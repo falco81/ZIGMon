@@ -1,10 +1,11 @@
+import { randomBytes } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parseAddress, type ServerAddress } from "./address.js";
 import { ZigmonClient, type Command, type Credentials, type DeckInfo } from "./client.js";
 import { ApiError, CertError, NetError, type CertSeen, type Transport } from "./http.js";
 import { IDLE, pairStep, pairView, type PairEvent, type PairState } from "./pairing.js";
-import { cleanText, ProtocolError, type Caps, type Hello, type Item, type ItemState, type Room, type Series, type SmsBook } from "./protocol.js";
+import { cleanText, newDeckToken, ProtocolError, type Caps, type Hello, type Item, type ItemState, type Room, type Series, type SmsBook } from "./protocol.js";
 import type { Protector } from "./secrets.js";
 import { cleanPowerStyle, type PowerStyle } from "./power-format.js";
 import { ACTION_KINDS, cleanCountdownDefaults, newInstallId, normalizeGlobal, sizesOf, type GlobalSettings, type SizeDefaults } from "./settings.js";
@@ -603,10 +604,17 @@ export class Hub {
     }
   }
 
-  private async refreshAll(creds: Credentials): Promise<void> {
+  private async refreshAll(given: Credentials): Promise<void> {
     const client = this.client!;
     const decks = this.d.decks();
-    const h = await client.hello(creds, decks);
+    let creds = given;
+    let h = await client.hello(creds, decks);
+    // (1.4) ZIGMon wants a new token: made here, given to ZIGMon, saved, used - hello again with it makes it the token
+    const rotated = await this.rotateIfDue(creds, h).catch(() => null);
+    if (rotated) {
+      creds = rotated;
+      h = await client.hello(creds, decks);
+    }
     this.helloInfo = h;
     this.deckApproved = new Map(h.decks.map((x) => [x.id, x.approved]));
     const c = await client.catalog(creds, decks, this.ask());
@@ -669,9 +677,58 @@ export class Hub {
     return backoff;
   }
 
+  /** (1.4) Not tried again sooner than this after a rotation that did not work. */
+  static readonly ROTATE_RETRY_MS = 10 * 60_000;
+  private rotateTried = -Infinity;
+
+  /**
+   * (1.4, ZIGMon 5.67) A rotation, when hello says this token is due: a new token made here (or the one made before and
+   * not yet in use - a restart half-way loses nothing), saved encrypted, given to ZIGMon beside the old one in its own
+   * header, and - once ZIGMon has taken it - saved as the token and used. Until then the old token goes on working;
+   * refused (400, 409), the new one is dropped and another is made next time. Never stops the plugin: whatever goes
+   * wrong, the token in use carries on. The new credentials when the token changed, else null.
+   */
+  private async rotateIfDue(creds: Credentials, h: Hello): Promise<Credentials | null> {
+    if (!h.rotate.due || !this.client) return null;
+    const now = this.now();
+    if (now - this.rotateTried < Hub.ROTATE_RETRY_MS) return null;
+    this.rotateTried = now;
+    let next: string | null = null;
+    if (this.g.nextTokenBlob) {
+      try {
+        next = await this.d.protector.unprotect(this.g.nextTokenBlob);
+      } catch {
+        next = null;
+      }
+    }
+    if (!next || next === creds.token || !/^zsd_[A-Za-z0-9_-]{32,64}$/.test(next)) {
+      next = newDeckToken(randomBytes);
+      this.g.nextTokenBlob = await this.d.protector.protect(next);
+      await this.persist();
+    }
+    try {
+      if (!(await this.client.rotate(creds, next))) return null;
+    } catch (e) {
+      if (e instanceof ApiError && (e.status === 400 || e.status === 409)) {
+        delete this.g.nextTokenBlob;
+        await this.persist();
+      }
+      this.log("changing the token did not work this time; the token in use goes on working");
+      return null;
+    }
+    this.g.tokenBlob = await this.d.protector.protect(next);
+    delete this.g.nextTokenBlob;
+    await this.persist();
+    this.token = next;
+    this.rotateTried = -Infinity;
+    this.log("the token was changed (rotation)");
+    return { token: next, install: creds.install };
+  }
+
   private async forgetToken(): Promise<void> {
     this.token = null;
     delete this.g.tokenBlob;
+    delete this.g.nextTokenBlob;
     this.helloInfo = null;
     this.items.clear();
     this.states.clear();
@@ -692,6 +749,7 @@ export class Hub {
       // a key belongs to the server it came from
       this.token = null;
       delete this.g.tokenBlob;
+      delete this.g.nextTokenBlob;
     }
     this.g.address = pa.address.base;
     this.useAddress(pa.address);
@@ -750,6 +808,7 @@ export class Hub {
     if (p.phase === "approved") {
       this.token = p.token;
       this.g.tokenBlob = await this.d.protector.protect(p.token);
+      delete this.g.nextTokenBlob;            // (1.4) paired again: nothing is on its way
       await this.persist();
       this.pair = IDLE;
       this.log("paired");

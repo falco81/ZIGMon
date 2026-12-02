@@ -292,6 +292,12 @@ export class FakeZigmon {
   historyAsks: { ids: string[]; span: number; points: number }[] = [];
   seq = 100;
   changes: { seq: number; id: string }[] = [];
+  /** (1.4) hello says a new token is wanted */
+  rotateDue = false;
+  /** (1.4) how POST rotate answers when not 200 */
+  rotateStatus = 200;
+  /** (1.4) sha256(new token) -> the installation it is for, until it is first used */
+  pendingNext = new Map<string, string>();
   /** sha256(token) -> install */
   tokens = new Map<string, { install: string; revoked: boolean; decks: Map<string, boolean> }>();
   pairs = new Map<string, { secret: string; code: string; install: string; expires: number; state: string; token?: string; decks: { id: string }[] }>();
@@ -428,6 +434,14 @@ export class FakeZigmon {
     // everything else needs the key
     const tok = String(req.headers["x-zigmon-deck"] ?? "");
     const inst = String(req.headers["x-zigmon-deck-install"] ?? "");
+    if (this.pendingNext.has(sha(tok))) {
+      // (1.4) a rotation's new token used for the first time: it is the token now
+      const oldHash = this.pendingNext.get(sha(tok))!;
+      const was = this.tokens.get(oldHash)!;
+      this.tokens.set(sha(tok), was);
+      this.pendingNext.delete(sha(tok));
+      this.rotateDue = false;
+    }
     const t = this.tokens.get(sha(tok));
     if (!t) return send(401, { ok: false, error: "This Stream Deck is not known to ZIGMon" });
     if (t.revoked) return send(401, { ok: false, error: "This Stream Deck was disconnected in ZIGMon", revoked: true });
@@ -449,8 +463,17 @@ export class FakeZigmon {
     };
     const all = () => [...this.items, ...(this.features.includes("extended") ? this.extended : []), ...(this.features.includes("extended") && this.features.includes("calc") ? this.calc : [])];
     switch (what) {
+      case "rotate": {
+        if (req.method !== "POST") return send(405, { ok: false, error: "rotate is asked by POST" });
+        const next = String(req.headers["x-zigmon-deck-next"] ?? "");
+        if (this.rotateStatus !== 200) return send(this.rotateStatus, { ok: false, error: "that key is not new - make another" });
+        if (!/^zsd_[A-Za-z0-9_-]{32,64}$/.test(next)) return send(400, { ok: false, error: "the new key is zsd_ and 32 to 64 characters" });
+        this.pendingNext.set(sha(next), sha(tok));
+        return send(200, { ok: true, use_next: true });
+      }
       case "hello":
         return send(200, {
+          ...(this.rotateDue ? { rotate: { every_days: 30, due: true } } : {}),
           ok: true, api: 1, server: "zigmon", version: this.features.length ? "5.59.4" : "5.59.0", house: "Chalupa", boot: this.boot, seq: this.seq,
           ...(this.features.length ? { features: this.features } : {}),
           install: { id: t.install, name: "OFFICE-PC", hint: "x9", caps: { view: { on: true, all: true, targets: [] }, switch: { on: true, all: false, targets: ["Lampa", "Garage"], hold: true }, dim: { on: true, all: true, targets: [], hold: false }, climate: { on: true, all: true, targets: [], hold: false }, status: { on: true } } },

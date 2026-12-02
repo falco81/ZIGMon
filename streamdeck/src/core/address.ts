@@ -13,7 +13,7 @@ export interface ServerAddress {
   pinScope: string;
 }
 
-export const DOS = ["pair", "pair_wait", "hello", "catalog", "state", "wait", "do", "update", "download"] as const;
+export const DOS = ["pair", "pair_wait", "hello", "catalog", "state", "wait", "do", "update", "download", "rotate"] as const;
 export type Do = (typeof DOS)[number];
 
 export function isLocalHost(host: string): boolean {

@@ -22,6 +22,11 @@ export interface GlobalSettings {
   install?: string;
   /** "dpapi:<base64>" - the deck key, encrypted for this Windows user. */
   tokenBlob?: string;
+  /**
+   * (1.4, ZIGMon 5.67) A rotation's new token, made here and given to ZIGMon but not yet in use - encrypted as the
+   * token is; kept until it is (or ZIGMon refuses it), so a restart half-way loses nothing.
+   */
+  nextTokenBlob?: string;
   /** host:port -> SHA-256 of a certificate the user chose to trust. */
   pins?: Pins;
   /**
@@ -59,6 +64,9 @@ export function normalizeGlobal(raw: unknown): GlobalSettings {
   if (typeof o.address === "string" && o.address.length <= 300) g.address = o.address;
   if (typeof o.install === "string" && /^[0-9a-f]{32}$/.test(o.install)) g.install = o.install;
   if (typeof o.tokenBlob === "string" && /^(dpapi|fake):[A-Za-z0-9+/=]{8,4096}$/.test(o.tokenBlob)) g.tokenBlob = o.tokenBlob;
+  if (g.tokenBlob && typeof o.nextTokenBlob === "string" && /^(dpapi|fake):[A-Za-z0-9+/=]{8,4096}$/.test(o.nextTokenBlob)) {
+    g.nextTokenBlob = o.nextTokenBlob;
+  }
   const pins: Pins = {};
   if (o.pins && typeof o.pins === "object" && !Array.isArray(o.pins)) {
     for (const [k, v] of Object.entries(o.pins as Record<string, unknown>)) {

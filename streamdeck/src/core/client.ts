@@ -82,8 +82,15 @@ export class ZigmonClient {
     maxBytes?: number;
     signal?: AbortSignal;
     raw?: boolean;
+    nextToken?: string;
   }): Promise<{ json: unknown; raw: Buffer }> {
     const headers: Record<string, string> = { "X-Zigmon-Client": CLIENT_NAME, Accept: opts.raw ? "application/octet-stream" : "application/json" };
+    // (1.4) this plugin can change its token when ZIGMon asks (ZIGMon 5.67 notes it from hello)
+    headers["X-Zigmon-Rotate"] = "1";
+    if (opts.nextToken !== undefined) {
+      if (!HEADER_SAFE.test(opts.nextToken)) throw new ProtocolError("the new key is malformed");
+      headers["X-Zigmon-Deck-Next"] = opts.nextToken;
+    }
     if (opts.creds) {
       if (!HEADER_SAFE.test(opts.creds.token) || !HEADER_SAFE.test(opts.creds.install)) throw new ProtocolError("the stored key is malformed");
       headers["X-Zigmon-Deck"] = opts.creds.token;
@@ -172,6 +179,15 @@ export class ZigmonClient {
     const query: Record<string, string> = { after: String(after), boot, ...deckQuery(decks) };
     if (ids.length) query.ids = ids.join(",");
     return parseWait((await this.call("wait", { creds, query, timeoutMs: 45_000, signal })).json);
+  }
+
+  /**
+   * (1.4, ZIGMon 5.67) A rotation: the new token, made here, goes in X-Zigmon-Deck-Next beside the token in use - never
+   * in a body or the address. ZIGMon keeps its hash; the old token works until the new one is first used.
+   */
+  async rotate(creds: Credentials, next: string): Promise<boolean> {
+    const { json } = await this.call("rotate", { creds, body: {}, nextToken: next });
+    return !!json && typeof json === "object" && (json as Record<string, unknown>).ok === true;
   }
 
   async do(creds: Credentials, cmd: Command): Promise<DoAnswer> {

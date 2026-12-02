@@ -155,6 +155,8 @@ export interface Hello {
   plugin: { version: string } | null;
   /** (1.3, ZIGMon 5.59.4) What this ZIGMon offers beyond 5.59.3: "extended", "timer"... Empty for an older one. */
   features: string[];
+  /** (1.4, ZIGMon 5.67) How often ZIGMon has the tokens changed (0 = never by itself) and whether this one is due. */
+  rotate: { everyDays: number; due: boolean };
 }
 
 export interface Catalog {
@@ -483,7 +485,21 @@ export function parseHello(v: unknown): Hello {
     decks,
     plugin,
     features: parseFeatures(o.features),
+    rotate: parseRotate(o.rotate),
   };
+}
+
+/** (1.4) hello.rotate: {every_days, due}; an older ZIGMon sends none - never due. */
+export function parseRotate(v: unknown): { everyDays: number; due: boolean } {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return { everyDays: 0, due: false };
+  const o = v as Record<string, unknown>;
+  const d = typeof o.every_days === "number" && Number.isInteger(o.every_days) && o.every_days >= 0 && o.every_days <= 3650 ? o.every_days : 0;
+  return { everyDays: d, due: o.due === true };
+}
+
+/** (1.4) A new deck token for a rotation: "zsd_" and 40 url-safe characters, ZIGMon's own shape. */
+export function newDeckToken(random: (n: number) => Buffer): string {
+  return "zsd_" + random(30).toString("base64url");
 }
 
 export function parseCatalog(v: unknown): Catalog {
