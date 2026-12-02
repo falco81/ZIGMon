@@ -8977,6 +8977,10 @@ class Storage(object):
             self._wq_pending += 1
             self._wq_idle.clear()
             self._wq.append((fn, args))
+        # (5.66.1) only the steady readings wait to go together: an event, a block, a tap, a sign-in is read back
+        # from the table (the log page, the guard, the counts) and lands at once, as before
+        if getattr(fn, '__name__', '') not in self.WRITER_GATHERED:
+            self._wq_hurry.set()
         self._wq_wake.set()
 
     def _writer_done(self):
@@ -9002,6 +9006,10 @@ class Storage(object):
     # the whole row). Nothing waits longer: the dashboard, the rules and the switches read the copies in memory;
     # flush() (a backup, a VACUUM, a restore) has the batch written at once.
     WRITER_GATHER_S = 1.0
+    # the writes that may wait for the gathering: readings and the meta, which every reader takes from the copies
+    # in memory. Any other write in the queue has the batch written at once.
+    WRITER_GATHERED = frozenset(('_write_sample', '_write_snapshot', '_write_past_sample', '_write_perf',
+                                 '_delete_perf', '_write_touch', '_write_meta', '_delete_meta'))
     WRITER_BATCH = 400
     # ...and holds the lock for at most this long at a time: a busy moment is several short transactions, the
     # readers (the status, the rules, a press) getting in between them - never one long wait behind the writer

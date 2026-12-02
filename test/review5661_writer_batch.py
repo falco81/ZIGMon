@@ -137,6 +137,21 @@ try:
     with st.lock:
         check(st.db.execute("SELECT count(*) FROM samples WHERE device='0xbbbb'").fetchone()[0] == 1, 'and it landed')
 
+    print('an event is in the table at once, a reading still waiting beside it (the log page, the guard read it back)')
+    st.store_sample('0xcccc', t0, {'v': 1})           # the writer now gathers...
+    time.sleep(0.05)
+    st.add_event('review5661-check', 'read back at once')
+    seen_at = None
+    a = time.time()
+    while time.time() - a < 2:
+        if any(e.get('kind') == 'review5661-check' for e in st.events(limit=20)):
+            seen_at = time.time() - a
+            break
+        time.sleep(0.01)
+    check(seen_at is not None and seen_at < 0.3,
+          'the event read back within 0.3 s (5.66.1 before the fix: a second later): %r' % seen_at)
+    st.flush(10)
+
     print('a reader never waits long behind the writer, even in a burst')
     import threading
     waits, stop = [], threading.Event()
