@@ -6390,6 +6390,7 @@ class Storage(object):
         self._feed_counts = None  # list -> how many ranges; the same, see feed_sizes
         self._wq = collections.deque()
         self._wq_wake = threading.Event()
+        self._wq_hurry = threading.Event()    # (5.66.1) somebody waits for the queue: no gathering
         self._wq_idle = threading.Event()
         self._wq_idle.set()
         # writes queued and not yet done - the one the writer is in the middle
@@ -8993,24 +8994,108 @@ class Storage(object):
                 self._wq_idle.set()
                 self._wq_cv.notify_all()
 
+    # (5.66.1) The queued writes land together: what came in over WRITER_GATHER_S, at most WRITER_BATCH of them,
+    # in ONE transaction - every write in a savepoint of its own, so one that fails is rolled back alone and the
+    # rest land. Before, every reading was a transaction of its own: the same index pages written to the log again
+    # and again, ~76 kB/s on a house of 80 devices for some 4 readings a second. A device's row of the latest
+    # readings (snapshots) and a meta key written twice in one batch are written once, the newest (each write is
+    # the whole row). Nothing waits longer: the dashboard, the rules and the switches read the copies in memory;
+    # flush() (a backup, a VACUUM, a restore) has the batch written at once.
+    WRITER_GATHER_S = 1.0
+    WRITER_BATCH = 400
+
+    def _writer_take(self):
+        """The next batch off the queue: up to WRITER_BATCH writes, the superseded ones marked (None)."""
+        batch = []
+        while len(batch) < self.WRITER_BATCH:
+            try:
+                batch.append(self._wq.popleft())
+            except IndexError:
+                break
+        last = {}
+        for i, (fn, args) in enumerate(batch):
+            name = getattr(fn, '__name__', '')
+            if name == '_write_snapshot' and args:
+                k = ('snap', args[0])
+            elif name in ('_write_meta', '_delete_meta') and args:
+                k = ('meta', args[0])
+            else:
+                continue
+            if k in last:
+                batch[last[k]] = None                 # the newer one writes the whole row anyway
+            last[k] = i
+        return batch
+
+    def _writer_run(self, batch):
+        """One batch in one transaction (a savepoint each). Every write is counted done only once the batch has
+        been committed, so flush() never returns before it has landed."""
+        done = 0
+        try:
+            with self.lock:
+                tx = False
+                if not self.db.in_transaction:
+                    try:
+                        self.db.execute('BEGIN')
+                        tx = True
+                    except Exception:                 # noqa: BLE001 - each write then lands on its own
+                        tx = False
+                failed = []
+                for item in batch:
+                    if item is None:
+                        continue
+                    fn, args = item
+                    try:
+                        if tx:
+                            self.db.execute('SAVEPOINT zw')
+                        fn(*args)
+                        if tx:
+                            self.db.execute('RELEASE zw')
+                    except Exception as e:            # noqa: BLE001
+                        if tx:
+                            try:
+                                self.db.execute('ROLLBACK TO zw')
+                                self.db.execute('RELEASE zw')
+                            except Exception:         # noqa: BLE001
+                                pass
+                        failed.append(e)
+                if tx:
+                    try:
+                        self.db.execute('COMMIT')
+                    except Exception as e:            # noqa: BLE001 - the whole batch did not land
+                        try:
+                            self.db.execute('ROLLBACK')
+                        except Exception:             # noqa: BLE001
+                            pass
+                        failed = [e] * sum(1 for x in batch if x is not None)
+            for e in failed:
+                self._writer_failed(e)
+            if not failed and self.write_trouble and any(x is not None for x in batch):
+                self._writer_recovered()
+        finally:
+            for _ in batch:
+                self._writer_done()
+                done += 1
+        return done
+
     def _writer_loop(self):
         background_thread()                 # (5.44.1) the rules never wait on a write
         while True:
             self._wq_wake.wait(0.5)
             self._wq_wake.clear()
-            while True:
-                try:
-                    fn, args = self._wq.popleft()
-                except IndexError:
+            if not self._wq:
+                continue
+            # what else comes in the next moment goes with it - unless somebody waits for it (flush)
+            if not self._wq_hurry.is_set() and len(self._wq) < self.WRITER_BATCH:
+                self._wq_hurry.wait(self.WRITER_GATHER_S)
+            self._wq_hurry.clear()
+            while self._wq:
+                batch = self._writer_take()
+                if not batch:
                     break
                 try:
-                    fn(*args)
-                    if self.write_trouble:
-                        self._writer_recovered()
-                except Exception as e:
-                    self._writer_failed(e)
-                finally:
-                    self._writer_done()
+                    self._writer_run(batch)
+                except Exception as e:                # noqa: BLE001 - the writer never dies
+                    log('the database writer: %s' % e, 'error')
 
     # (5.44.1) what the writer could not write: {since, last, error, lost},
     # None while every write lands
@@ -9057,6 +9142,7 @@ class Storage(object):
         the moment the writer takes it, before it is written, and a flush
         that went by that alone let a backup, a restore or a reading of the
         log in ahead of it."""
+        self._wq_hurry.set()
         self._wq_wake.set()
         with self._wq_cv:
             self._wq_cv.wait_for(lambda: self._wq_pending <= 0, timeout)
