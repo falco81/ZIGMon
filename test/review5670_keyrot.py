@@ -365,9 +365,41 @@ const PORT = %(port)d, SH = %(shots)s, S = %(s)s;
           'the click saved: %r / %r' % ((got.get('desk') or {}).get('deckAfter'), d.keyrot_days('deck')))
     print('  screenshots in ' + SHOTS)
 
+    print('through the relay (php -S): rotate, the new key header and the permissions mark')
+
+    def relay(query, headers, body=None):
+        req = urllib.request.Request('http://127.0.0.1:%d/index.php?%s' % (PHP_PORT, query), headers=headers,
+                                     data=None if body is None else json.dumps(body).encode(),
+                                     method='GET' if body is None else 'POST')
+        try:
+            with urllib.request.urlopen(req, timeout=60) as r:
+                return r.status, json.loads(r.read() or b'{}')
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read() or b'{}')
+    code, out = relay('api=notifier&do=hello', {'X-Zigmon-Notifier': NEW, 'X-Zigmon-Rotate': '1'})
+    check(code == 200 and out.get('rotate', {}).get('due') is True and out.get('perms'), 'hello by the relay: %s %r' % (code, out.get('rotate')))
+    NEW2 = new_key('zmn_')
+    SECRETS.append(NEW2)
+    code, out = relay('api=notifier&do=rotate', {'X-Zigmon-Notifier': NEW, 'X-Zigmon-Notifier-Next': NEW2}, {})
+    check(code == 200 and out.get('use_next') is True, 'rotate by the relay: %s %r' % (code, out))
+    code, out = relay('api=notifier&do=rotate', {'X-Zigmon-Notifier': NEW, 'X-Zigmon-Notifier-Next': NEW2})
+    check(code == 405, 'rotate by GET through the relay: %s' % code)
+    code, out = relay('api=notifier&do=hello', {'X-Zigmon-Notifier': NEW2})
+    check(code == 200 and out['key']['hint'] == NEW2[-2:] and out['rotate']['due'] is False, 'the new one by the relay: %s %r' % (code, out.get('rotate')))
+    code, out = relay('api=notifier&do=wait&after=%d&boot=%s&perms=0000' % (out['seq'], out['boot']), {'X-Zigmon-Notifier': NEW2})
+    check(code == 200 and out.get('perms') and out.get('events') == [], 'the mark through the relay ends the wait: %s %r' % (code, out))
+    NEWT2 = new_key('zsd_')
+    SECRETS.append(NEWT2)
+    code, out = relay('api=deck&do=rotate', {'X-Zigmon-Deck': NEWT, 'X-Zigmon-Deck-Install': IID, 'X-Zigmon-Deck-Next': NEWT2}, {})
+    check(code == 200 and out.get('use_next') is True, 'the deck by the relay: %s %r' % (code, out))
+    code, out = relay('api=deck&do=hello', {'X-Zigmon-Deck': NEWT2, 'X-Zigmon-Deck-Install': IID})
+    check(code == 200 and out['install']['hint'] == NEWT2[-2:], 'the deck\'s new one by the relay: %s' % code)
+    TOK_BEFORE = NEWT
+    NEWT = NEWT2
+
     code, out = call('/api/deck/admin', {'action': 'revoke', 'install': IID}, session=S)
     check(code == 200, 'revoked: %s %r' % (code, out))
-    for t in (TOK, NEWT):
+    for t in (TOK_BEFORE, NEWT):
         code, out = call('/api/deck/hello', deck=(t, IID))
         check(code == 401 and out.get('revoked') is True, 'every token it had is revoked: %s %r' % (code, out))
 
