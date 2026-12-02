@@ -7874,6 +7874,61 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .ntf-seen{display:block;font-size:12.5px;color:var(--tx-mut)}
   .ntf-acts{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}
   .ntf-none{display:flex;flex-direction:column;gap:2px;padding:16px;color:var(--tx-dim);font-size:13.5px}
+  /* (5.67) Key rotation - one card, the same in Desktop app and Stream Deck */
+  .krot{display:flex;flex-direction:column;gap:18px}
+  .krot-head{display:flex;align-items:center;gap:16px;flex-wrap:wrap}
+  .krot-badge{flex:0 0 auto;width:52px;height:52px;border-radius:15px;display:flex;align-items:center;justify-content:center;
+    background:var(--panel2);border:1px solid var(--line);color:var(--tx-dim);transition:background .25s,color .25s,border-color .25s}
+  .krot.on .krot-badge{background:var(--ok-bg);border-color:rgba(63,185,80,.35);color:var(--ok);box-shadow:0 0 0 6px rgba(63,185,80,.05)}
+  .krot-badge .ic{width:26px;height:26px;display:inline-flex}
+  .krot-title{flex:1 1 260px;min-width:0}
+  .krot-title h3{margin:0;font-size:16.5px;font-weight:650;letter-spacing:.1px;display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+  .krot-title .sub{color:var(--tx-dim);font-size:13px;margin-top:3px;line-height:1.5}
+  .krot-chip{display:inline-flex;align-items:center;gap:6px;padding:2px 10px;border-radius:999px;font-size:12px;font-weight:600;
+    border:1px solid var(--line);background:var(--panel2);color:var(--tx-dim);white-space:nowrap}
+  .krot-chip .dot{width:7px;height:7px;border-radius:50%;background:currentColor;flex:0 0 auto}
+  .krot-chip.ok{background:var(--ok-bg);color:var(--ok);border-color:rgba(63,185,80,.3)}
+  .krot-chip.info{background:var(--info-bg);color:var(--info);border-color:rgba(88,166,255,.3)}
+  .krot-chip.warn{background:var(--warn-bg);color:var(--warn);border-color:rgba(210,153,34,.35)}
+  .krot-every{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+  .krot-every .lbl{font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--tx-mut);font-weight:600}
+  .krot-seg{display:inline-flex;padding:3px;gap:3px;border-radius:12px;background:var(--panel2);border:1px solid var(--line);flex-wrap:wrap}
+  .krot-seg button{all:unset;cursor:pointer;padding:7px 14px;border-radius:9px;font-size:13px;font-weight:600;color:var(--tx-dim);
+    transition:background .15s,color .15s,box-shadow .15s;white-space:nowrap}
+  .krot-seg button:hover{color:var(--tx);background:rgba(255,255,255,.04)}
+  .krot-seg button:focus-visible{box-shadow:0 0 0 2px var(--info)}
+  .krot-seg button.on{background:var(--info-bg);color:var(--info);box-shadow:inset 0 0 0 1px rgba(88,166,255,.35)}
+  .krot-seg button.on.never{background:rgba(139,148,158,.12);color:var(--tx);box-shadow:inset 0 0 0 1px var(--line)}
+  .krot-seg button[disabled]{cursor:progress;opacity:.6}
+  .krot-how{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+  .krot-step{display:flex;gap:11px;align-items:flex-start;padding:12px 14px;border-radius:12px;background:var(--panel2);border:1px solid var(--line)}
+  .krot-step .n{flex:0 0 auto;width:24px;height:24px;border-radius:8px;display:flex;align-items:center;justify-content:center;
+    font-size:12px;font-weight:700;background:rgba(88,166,255,.12);color:var(--info)}
+  .krot-step b{display:block;font-size:13px;font-weight:650;color:var(--tx);margin-bottom:2px}
+  .krot-step span{font-size:12.5px;color:var(--tx-dim);line-height:1.45}
+  .krot-list{display:flex;flex-direction:column;gap:8px}
+  .krot-row{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1.6fr) auto;gap:16px;align-items:center;padding:12px 14px;
+    border-radius:12px;border:1px solid var(--line);background:var(--panel);transition:border-color .2s}
+  .krot-row:hover{border-color:#3a4354}
+  .krot-row.warn{border-color:rgba(210,153,34,.4)}
+  .krot-who{display:flex;align-items:center;gap:11px;min-width:0}
+  .krot-who .ic{width:18px;height:18px;display:inline-flex;color:var(--tx-dim);flex:0 0 auto}
+  .krot-who b{font-size:14px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:block}
+  .krot-who small{display:block;font-size:12px;color:var(--tx-mut);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .krot-life{display:flex;flex-direction:column;gap:6px;min-width:0}
+  .krot-life .top{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12.5px;color:var(--tx-dim)}
+  .krot-bar{height:6px;border-radius:999px;background:rgba(139,148,158,.16);overflow:hidden}
+  .krot-bar i{display:block;height:100%;border-radius:999px;background:linear-gradient(90deg,var(--ok),#56d364);transition:width .6s ease}
+  .krot-bar.late i{background:linear-gradient(90deg,var(--warn),#e3b341)}
+  .krot-bar.idle i{background:rgba(139,148,158,.35)}
+  .krot-note{font-size:12.5px;color:var(--warn);line-height:1.45}
+  .krot-acts{display:flex;gap:6px;justify-content:flex-end}
+  .krot-empty{padding:14px 16px;border-radius:12px;border:1px dashed var(--line);color:var(--tx-dim);font-size:13px}
+  @media (max-width:900px){
+    .krot-how{grid-template-columns:1fr}
+    .krot-row{grid-template-columns:minmax(0,1fr);gap:10px}
+    .krot-acts{justify-content:flex-start}
+  }
   .ntf-none b{color:var(--tx)}
   .ntf-foot{margin-top:12px}
   .ntf-get{display:flex;gap:14px;align-items:flex-start;margin:4px 0 14px;padding:14px 16px;border:1px solid rgba(88,166,255,.3);
@@ -9199,6 +9254,10 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
     <div class="card full ot ntf-card" data-sec="msg-desktop" id="ntf-card">
       <div id="ntf-host"></div>
     </div>
+    <!-- (5.67) the keys changed by themselves - the same card as Stream Deck's, drawn by krotDraw -->
+    <div class="card full ot krot-card" data-sec="msg-desktop" id="krot-card-notifier" hidden>
+      <div id="krot-host-notifier"></div>
+    </div>
     <div class="card full set-card" data-sec="msg-desktop" data-old="system">
       <h2>Settings</h2>
       <div class="set-host" id="set-host-msg-desktop" data-for="msg-desktop"></div>
@@ -9210,6 +9269,10 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
     <!-- Settings - Messages - Stream Deck (5.59): the master switch, the pairing requests, the installations -->
     <div class="card full ot dk-card" data-sec="msg-deck" id="dk-card">
       <div id="dk-host"></div>
+    </div>
+    <!-- (5.67) the tokens changed by themselves - the same card as the desktop app's, drawn by krotDraw -->
+    <div class="card full ot krot-card" data-sec="msg-deck" id="krot-card-deck" hidden>
+      <div id="krot-host-deck"></div>
     </div>
     <div class="card full set-card" data-sec="msg-deck" id="dk-set-card">
       <h2>Settings</h2>
@@ -41841,10 +41904,11 @@ function loadNtf(quiet) {
   rootTimer('msg-desktop', function () { loadNtf(true); }, 30000);
   if (!isUnlocked()) {
     rootLocked(host, 'An administrator’s to see: a key lets a computer watch the house’s sensors.', loadNtf);
+    krotDraw('notifier');
     return;
   }
   rootUnlockedHost(host);
-  api('notifier-keys').then(function (d) { NTF.d = d; drawNtf(); })
+  api('notifier-keys').then(function (d) { NTF.d = d; drawNtf(); krotDraw('notifier'); })
     .catch(function (e) { if (!quiet) zoops(e); });
 }
 /* The address the app is to use: the one set for outside (Settings - public_url), or the
@@ -41858,13 +41922,195 @@ function ntfAsk(body, b) {
   if (b) zbusy(b, true);
   return post('notifier-keys', body).then(function (x) {
     if (b) zbusy(b, false);
-    NTF.d = Object.assign({}, NTF.d || {}, {keys: x.keys || []},
+    NTF.d = Object.assign({}, NTF.d || {}, x.keys ? {keys: x.keys} : {},
                           typeof x.enabled === 'boolean' ? {enabled: x.enabled} : {});
     drawNtf();
+    krotDraw('notifier');
     return x;
   }, function (e) { if (b) zbusy(b, false); throw e; });
 }
 function ntfSensorsWord(n) { return n ? n + ' sensor' + (n === 1 ? '' : 's') : 'every sensor'; }
+/* ---- (5.67) Key rotation: the desktop app's keys and Stream Deck's tokens changed by themselves --------------
+   One card, drawn the same in both sections. The new secret is made on the computer and only its hash is kept here;
+   the old one goes on working until the new one is used, then KEYROT grace days more - a computer that is off for
+   months is never shut out. */
+var KROT = {
+  notifier: {host: 'krot-host-notifier', card: 'krot-card-notifier', what: 'key', whats: 'keys', app: 'ZIGMon Notifier 1.7',
+             noun: 'the desktop app', icon: 'pc', data: function () { return NTF.d; },
+             rows: function (d) { return (d && d.keys) || []; }, ask: function (b, btn) { return ntfAsk(b, btn); },
+             reload: function () { loadNtf(true); }, idKey: 'id', none: 'No key yet - a key made above is listed here.'},
+  deck: {host: 'krot-host-deck', card: 'krot-card-deck', what: 'token', whats: 'tokens', app: 'ZIGMon for Stream Deck 1.4',
+         noun: 'Stream Deck', icon: 'deck', data: function () { return DK.d; },
+         rows: function (d) { return (d && d.installs) || []; }, ask: function (b, btn) { return dkAsk(b, btn); },
+         reload: function () { loadDeck(true); }, idKey: 'install', none: 'No computer paired yet - one approved above is listed here.'}
+};
+function krotIcon(name) {
+  var paths = {
+    key: '<circle cx="8" cy="15" r="4"/><path d="M10.8 12.2L19 4"/><path d="M16 7l2.5 2.5"/><path d="M14 9l2 2"/>',
+    cycle: '<path d="M20 11a8 8 0 0 0-14.6-4.4"/><path d="M4 4v3.6h3.6"/><path d="M4 13a8 8 0 0 0 14.6 4.4"/><path d="M20 20v-3.6h-3.6"/>',
+    pc: '<rect x="3" y="4.5" width="18" height="12" rx="2"/><path d="M8.5 20h7"/><path d="M12 16.5V20"/>',
+    deck: '<rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M7 9h2M11 9h2M15 9h2M7 13h2M11 13h2M15 13h2"/>'
+  };
+  var span = document.createElement('span');
+  span.className = 'ic';
+  span.innerHTML = '<svg viewBox="0 0 24 24" width="100%" height="100%" fill="none" stroke="currentColor" stroke-width="1.8" '
+    + 'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + (paths[name] || paths.key) + '</svg>';
+  return span;
+}
+function krotChip(cls, text, title) {
+  var c = el('span', 'krot-chip ' + (cls || ''));
+  c.appendChild(el('span', 'dot'));
+  c.appendChild(el('span', '', text));
+  if (title) c.title = title;
+  return c;
+}
+function krotDays(n) { return n >= 365 ? (n % 365 ? n + ' days' : (n / 365 === 1 ? '1 year' : n / 365 + ' years')) : n + ' days'; }
+function krotIn(sec) {
+  var d = Math.max(0, sec) / 86400;
+  if (d >= 2) return Math.round(d) + ' days';
+  var h = Math.max(1, Math.round(d * 24));
+  return h + ' hour' + (h === 1 ? '' : 's');
+}
+function krotDraw(kind) {
+  var k = KROT[kind], host = $(k.host), card = $(k.card);
+  if (!host || !card) return;
+  var d = k.data();
+  if (!d || !isUnlocked()) { card.hidden = true; return; }
+  card.hidden = false;
+  var conf = d.rotation || {every_days: 0, choices: [0, 30, 90, 180, 365], grace_days: 14};
+  var every = conf.every_days || 0, grace = conf.grace_days || 14;
+  var rows = k.rows(d);
+  var now = Date.now() / 1000;
+  var root = el('div', 'krot' + (every ? ' on' : ''));
+  // the heading: what it is, and how it stands
+  var head = el('div', 'krot-head');
+  var badge = el('div', 'krot-badge');
+  badge.appendChild(krotIcon(every ? 'cycle' : 'key'));
+  head.appendChild(badge);
+  var tt = el('div', 'krot-title');
+  var h3 = el('h3', '', 'Key rotation');
+  var waiting = rows.filter(function (r) { return r.rotation && (r.rotation.due || r.rotation.pending); }).length;
+  var old = rows.filter(function (r) { return r.rotation && r.rotation.old_used_at; }).length;
+  h3.appendChild(every ? krotChip('ok', 'every ' + krotDays(every)) : krotChip('', 'off'));
+  if (waiting) h3.appendChild(krotChip('info', waiting + ' changing at the next contact'));
+  if (old) h3.appendChild(krotChip('warn', old + ' old ' + (old === 1 ? k.what : k.whats) + ' still in use'));
+  tt.appendChild(h3);
+  tt.appendChild(el('div', 'sub', every
+    ? 'Each computer of ' + k.noun + ' makes itself a new ' + k.what + ' every ' + krotDays(every)
+      + ' - nothing to type, nothing interrupted. A computer that is switched off changes it when it is back.'
+    : 'Each computer keeps its ' + k.what + ' until you take it away. Switched on, each one makes itself a new '
+      + k.what + ' every so often - nothing to type, nothing interrupted.'));
+  head.appendChild(tt);
+  root.appendChild(head);
+  // how often: one segmented control
+  var ev = el('div', 'krot-every');
+  ev.appendChild(el('span', 'lbl', 'A new ' + k.what));
+  var seg = el('div', 'krot-seg');
+  seg.setAttribute('role', 'radiogroup');
+  seg.setAttribute('aria-label', 'How often a new ' + k.what + ' is made');
+  (conf.choices || [0, 30, 90, 180, 365]).forEach(function (n) {
+    var b = el('button', (n === every ? 'on' : '') + (n ? '' : ' never'), n ? 'every ' + krotDays(n) : 'never');
+    b.type = 'button';
+    b.setAttribute('role', 'radio');
+    b.setAttribute('aria-checked', n === every ? 'true' : 'false');
+    b.onclick = function () {
+      if (n === every) return;
+      Array.prototype.forEach.call(seg.children, function (x) { x.disabled = true; });
+      k.ask({action: 'rotation', every_days: n}).then(function (x) {
+        toast(x.message || 'saved', true);
+        k.reload();
+      }, function (e) {
+        Array.prototype.forEach.call(seg.children, function (x) { x.disabled = false; });
+        zoops(e);
+      });
+    };
+    seg.appendChild(b);
+  });
+  ev.appendChild(seg);
+  root.appendChild(ev);
+  // how it works, in three steps
+  var how = el('div', 'krot-how');
+  [['Made on the computer', 'The new ' + k.what + ' is made where it is used and sent beside the old one - ZIGMon keeps only its fingerprint.'],
+   ['The old one keeps working', 'Until the computer has used the new one. One that is off for months carries on with what it has.'],
+   [grace + ' days to spare', 'The old ' + k.what + ' still opens the door for ' + grace + ' days after the change - a copy on a second computer is shown here, not shut out.']
+  ].forEach(function (x, i) {
+    var st = el('div', 'krot-step');
+    st.appendChild(el('span', 'n', String(i + 1)));
+    var t = el('div');
+    t.appendChild(el('b', '', x[0]));
+    t.appendChild(el('span', '', x[1]));
+    st.appendChild(t);
+    how.appendChild(st);
+  });
+  root.appendChild(how);
+  // each computer
+  var list = el('div', 'krot-list');
+  if (!rows.length) list.appendChild(el('div', 'krot-empty', k.none));
+  rows.forEach(function (r) {
+    var ro = r.rotation || {};
+    var row = el('div', 'krot-row' + (ro.old_used_at || (every && !ro.can) ? ' warn' : ''));
+    var who = el('div', 'krot-who');
+    who.appendChild(krotIcon(k.icon));
+    var wn = el('div');
+    wn.style.minWidth = '0';
+    wn.appendChild(el('b', '', r.name || r.computer || '(no name)'));
+    wn.appendChild(el('small', '', (ro.count ? 'changed ' + ro.count + '\u00d7' : 'never changed') + ' \u00b7 ' + k.what
+                                   + ' \u2026' + (r.hint || '')));
+    who.appendChild(wn);
+    row.appendChild(who);
+    var life = el('div', 'krot-life');
+    var top = el('div', 'top');
+    var bar = el('div', 'krot-bar');
+    var fill = el('i');
+    bar.appendChild(fill);
+    var since = ro.since || 0, pct = 0;
+    if (ro.pending) {
+      top.appendChild(krotChip('info', 'new ' + k.what + ' on its way', 'The computer has made a new ' + k.what
+                               + '; it takes over at its next request.'));
+      pct = 100;
+    } else if (ro.due) {
+      top.appendChild(krotChip('info', ro.asked ? 'asked to change - at the next contact' : 'due - changes at the next contact'));
+      pct = 100;
+      bar.className += ' late';
+    } else if (every && ro.next_at) {
+      pct = Math.max(2, Math.min(100, 100 * (now - since) / (ro.next_at - since)));
+      top.appendChild(krotChip('ok', 'next in ' + krotIn(ro.next_at - now), 'This ' + k.what + ' was made ' + stamp(since)));
+    } else {
+      bar.className += ' idle';
+      pct = 100;
+      top.appendChild(el('span', '', since ? k.what.charAt(0).toUpperCase() + k.what.slice(1) + ' made ' + ago(since)
+                                         : 'Not changed by itself'));
+    }
+    if (since && (ro.pending || ro.due || (every && ro.next_at))) top.appendChild(el('span', '', 'made ' + ago(since)));
+    fill.style.width = pct.toFixed(1) + '%';
+    life.appendChild(top);
+    life.appendChild(bar);
+    if (ro.old_used_at) {
+      life.appendChild(el('div', 'krot-note', 'The ' + k.what + ' from before the last change was used ' + ago(ro.old_used_at)
+        + (ro.old_used_from ? ' from ' + ro.old_used_from : '') + ' - is it on a second computer? It stops '
+        + (ro.old_until ? 'in ' + krotIn(ro.old_until - now) : 'soon') + '; give that computer its own.'));
+    } else if (every && !ro.can) {
+      life.appendChild(el('div', 'krot-note', 'Its version cannot change its ' + k.what + ' yet - it keeps the one it has. '
+        + k.app + ' and later can; it updates itself from ZIGMon.'));
+    }
+    row.appendChild(life);
+    var acts = el('div', 'krot-acts');
+    var now_b = el('button', 'btn small', 'Change now');
+    now_b.type = 'button';
+    now_b.disabled = !!(ro.pending || ro.asked);
+    now_b.title = 'A new ' + k.what + ' at its next contact - the computer makes it by itself';
+    now_b.onclick = function () {
+      var body = {action: 'rotate_now'};
+      body[k.idKey] = r.id;
+      k.ask(body, now_b).then(function (x) { toast(x.message || 'asked', true); k.reload(); }, zoops);
+    };
+    acts.appendChild(now_b);
+    row.appendChild(acts);
+    list.appendChild(row);
+  });
+  root.appendChild(list);
+  host.replaceChildren(root);
+}
 function ntfState(k) {
   var fresh = k.last_at && Date.now() / 1000 - k.last_at < 600;
   var p = el('span', 'ntf-state ' + (fresh ? 'ok' : k.last_at ? '' : 'info'));
@@ -43338,12 +43584,13 @@ function loadDeck(quiet) {
   rootTimer('msg-deck', function () { loadDeck(true); }, DK.d && (DK.d.pairs || []).length ? 4000 : 15000);
   if (!isUnlocked()) {
     rootLocked(host, 'An administrator’s to see: a Stream Deck that is approved here can see and control the house.', loadDeck);
+    krotDraw('deck');
     return;
   }
   rootUnlockedHost(host);
   api('deck-admin').then(function (d) {
     var had = DK.d && (DK.d.pairs || []).length;
-    DK.d = d; drawDeck();
+    DK.d = d; drawDeck(); krotDraw('deck');
     if (!had !== !(d.pairs || []).length) rootTimer('msg-deck', function () { loadDeck(true); }, (d.pairs || []).length ? 4000 : 15000);
   }).catch(function (e) { if (!quiet) zoops(e); });
 }
@@ -43353,6 +43600,7 @@ function dkAsk(body, b) {
     if (b) zbusy(b, false);
     DK.d = Object.assign({}, DK.d || {}, x);
     drawDeck();
+    krotDraw('deck');
     return x;
   }, function (e) { if (b) zbusy(b, false); throw e; });
 }

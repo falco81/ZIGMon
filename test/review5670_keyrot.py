@@ -24,6 +24,8 @@ import json
 import os
 import secrets
 import shutil
+import socket
+import subprocess
 import sys
 import tempfile
 import threading
@@ -34,7 +36,8 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent.parent
 W = Path(tempfile.mkdtemp(prefix='zigmon-keyrot-'))
-API_PORT = 20570
+API_PORT, PHP_PORT = 20570, 20571
+PROCS = []
 bad = []
 
 
@@ -259,6 +262,109 @@ try:
     r0 = [x for x in view['installs'] if x['id'] == IID][0]['rotation']
     check(view.get('rotation', {}).get('every_days') == 90 and r0.get('count') == 1 and r0.get('old_until'),
           'the admin view: %r %r' % (view.get('rotation'), r0))
+
+    print('the page: the same card in Desktop app and Stream Deck')
+    call('/api/notifier/keys', {'action': 'create', 'name': 'Old laptop', 'devices': []}, session=S)
+    shutil.copytree(HERE / 'web', W / 'web')
+    api_php = (W / 'web' / 'zigmon-api.php').read_text()
+    api_php = api_php.replace("const ZIGMON_PORT  = 9849;", "const ZIGMON_PORT  = %d;" % API_PORT)
+    api_php = api_php.replace("const ZIGMON_TOKEN = '/run/zigmon/api-token';", "const ZIGMON_TOKEN = '%s';" % (W / 'token'))
+    (W / 'web' / 'zigmon-api.php').write_text(api_php)
+    (W / 'token').write_text(d.token)
+    php = subprocess.Popen(['php', '-S', '127.0.0.1:%d' % PHP_PORT, str(W / 'web' / 'index.php')], cwd=str(W / 'web'),
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
+                           env=dict(os.environ, PHP_CLI_SERVER_WORKERS='4'))
+    PROCS.append(php)
+    for _ in range(50):
+        try:
+            socket.create_connection(('127.0.0.1', PHP_PORT), 0.2).close()
+            break
+        except OSError:
+            time.sleep(0.1)
+    SHOTS = os.environ.get('SHOTS') or str(W / 'shots')
+    os.makedirs(SHOTS, exist_ok=True)
+    js = r"""
+const { chromium } = require('playwright');
+const PORT = %(port)d, SH = %(shots)s, S = %(s)s;
+(async () => {
+  const b = await chromium.launch();
+  const out = {};
+  for (const [label, vp] of [['desk', {width: 1440, height: 1000}], ['phone', {width: 400, height: 900}]]) {
+    const ctx = await b.newContext({viewport: vp, deviceScaleFactor: 2});
+    await ctx.addCookies([{name: 'zigmon_session', value: S, url: 'http://127.0.0.1:' + PORT + '/'}]);
+    const errors = [];
+    const r = {};
+    let p = null;
+    for (const [sec, kind] of [['msg-desktop', 'notifier'], ['msg-deck', 'deck']]) {
+      if (p) await p.close();
+      p = await ctx.newPage();
+      p.on('pageerror', e => errors.push(String(e)));
+      await p.goto('http://127.0.0.1:' + PORT + '/#control/' + sec);
+      await p.waitForSelector('#krot-host-' + kind + ' .krot', {timeout: 20000}).catch(() => {});
+      await p.waitForTimeout(500);
+      const one = await p.evaluate((kind) => {
+        const q = s => document.querySelector(s);
+        const card = q('#krot-card-' + kind);
+        return {
+          shown: !!card && !card.hidden && card.getBoundingClientRect().height > 0,
+          title: (q('#krot-host-' + kind + ' .krot-title h3') || {}).innerText || '',
+          segs: Array.from(document.querySelectorAll('#krot-host-' + kind + ' .krot-seg button')).map(b => b.textContent + (b.classList.contains('on') ? '*' : '')),
+          rows: Array.from(document.querySelectorAll('#krot-host-' + kind + ' .krot-row')).map(r => r.innerText.replace(/\s+/g, ' ')),
+          warns: document.querySelectorAll('#krot-host-' + kind + ' .krot-row.warn').length,
+          steps: document.querySelectorAll('#krot-host-' + kind + ' .krot-step').length,
+          overflow: Array.from(document.querySelectorAll('#krot-host-' + kind + ' *')).filter(e => e.getBoundingClientRect().right > document.documentElement.clientWidth + 1).length,
+        };
+      }, kind);
+      const card = await p.$('#krot-card-' + kind);
+      if (one.shown) { await card.scrollIntoViewIfNeeded(); await card.screenshot({path: SH + '/keyrot-' + kind + '-' + label + '.png'}); }
+      else { one.locked = await p.evaluate(() => typeof isUnlocked === 'function' ? isUnlocked() : 'n/a');
+             one.ntf = await p.evaluate(() => (document.querySelector('#ntf-host') || {}).innerText || '');
+             await p.screenshot({path: SH + '/keyrot-fail-' + kind + '-' + label + '.png'}); }
+      r[kind] = one;
+    }
+    if (label === 'desk') {
+      // a choice clicked: saved in ZIGMon, the card drawn again
+      await p.click('#krot-host-deck .krot-seg button:nth-child(4)');
+      await p.waitForTimeout(1500);
+      r.deckAfter = await p.evaluate(() => Array.from(document.querySelectorAll('#krot-host-deck .krot-seg button.on')).map(b => b.textContent));
+    }
+    r.errors = errors;
+    out[label] = r;
+    await ctx.close();
+  }
+  console.log(JSON.stringify(out));
+  await b.close();
+})().catch(e => { console.log(JSON.stringify({fatal: String(e)})); process.exit(0); });
+""" % {'port': PHP_PORT, 'shots': json.dumps(SHOTS), 's': json.dumps(S)}
+    (W / 'run.js').write_text(js)
+    node_path = subprocess.run(['npm', 'root', '-g'], capture_output=True, text=True).stdout.strip()
+    try:
+        res = subprocess.run(['node', str(W / 'run.js')], capture_output=True, text=True, timeout=300, cwd=str(W),
+                             env=dict(os.environ, NODE_PATH=node_path))
+        got = json.loads((res.stdout.strip().splitlines() or ['{}'])[-1])
+    except Exception as e:                                       # noqa: BLE001
+        got = {'fatal': repr(e)}
+    check('fatal' not in got, 'the browser: %r' % got.get('fatal'))
+    for label in ('desk', 'phone'):
+        r = got.get(label) or {}
+        for kind, every in (('notifier', 'every 30 days*'), ('deck', 'every 90 days*')):
+            o = r.get(kind) or {}
+            check(o.get('shown') and 'Key rotation' in o.get('title', ''), '%s %s: the card: %r' % (label, kind, o))
+            check(o.get('segs') == [x + ('*' if x + '*' == every else '') for x in
+                                    ('never', 'every 30 days', 'every 90 days', 'every 180 days', 'every 1 year')]
+                  or (label == 'phone' and kind == 'deck'), '%s %s: the choices: %r' % (label, kind, o.get('segs')))
+            check(o.get('steps') == 3, '%s %s: how it works: %r' % (label, kind, o.get('steps')))
+            check(o.get('overflow') == 0, '%s %s: sticks out: %r' % (label, kind, o.get('overflow')))
+        n = (r.get('notifier') or {}).get('rows') or []
+        check(len(n) == 2 and any('Office PC' in x and 'changed 1' in x for x in n)
+              and any('Old laptop' in x and 'cannot change' in x for x in n), '%s: the keys: %r' % (label, n))
+        dk = (r.get('deck') or {}).get('rows') or []
+        check(len(dk) == 1 and 'Desk' in dk[0] and 'changed 1' in dk[0], '%s: the deck: %r' % (label, dk))
+        check(not r.get('errors'), '%s: page errors: %r' % (label, r.get('errors')))
+    check((got.get('desk') or {}).get('deckAfter') == ['every 180 days'] and d.keyrot_days('deck') == 180,
+          'the click saved: %r / %r' % ((got.get('desk') or {}).get('deckAfter'), d.keyrot_days('deck')))
+    print('  screenshots in ' + SHOTS)
+
     code, out = call('/api/deck/admin', {'action': 'revoke', 'install': IID}, session=S)
     check(code == 200, 'revoked: %s %r' % (code, out))
     for t in (TOK, NEWT):
@@ -273,6 +379,8 @@ try:
     for x in SECRETS:
         check(x not in every, 'a secret is written down: ...%s' % x[-4:])
 finally:
+    for p_ in PROCS:
+        p_.terminate()
     shutil.rmtree(W, ignore_errors=True)
 
 print()
