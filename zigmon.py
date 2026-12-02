@@ -25837,8 +25837,11 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                              'info')
         return {'message': 'The desktop app is %s' % ('on' if on else 'off')}
 
-    def _ntf_put(self, rows):
-        self.store.set_meta('notifier_keys', json.dumps(rows))
+    def _ntf_put(self, rows, own=False, deferred=False):
+        with self._keyrot_lock_of():
+            if not own:
+                self._keyrot_keep('notifier', rows)
+            self.store.set_meta('notifier_keys', json.dumps(rows), deferred=deferred)
         self._ntf_index = None            # (5.58) the rules' index is built again
 
     def notifier_keys_view(self):
@@ -25856,7 +25859,8 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                    'last_from': last_from or None, 'hint': r.get('hint') or '',
                    # (5.59.4) what it may do with SMS (every flag off unless granted), and the
                    # Stream Deck installations that may ask it - by hand, or by the computer's name
-                   'sms': self.notifier_sms_flags(r), 'decks': self._ntf_decks_of(r)}
+                   'sms': self.notifier_sms_flags(r), 'decks': self._ntf_decks_of(r),
+                   'rotation': self.keyrot_view(r, 'notifier')}                         # (5.67)
             if self.notifier_overview_flag(r):
                 # (5.63) the overview in the tray's menu - only when granted, so a key without is as it was
                 row['overview'] = True
@@ -25881,17 +25885,268 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
             out.append(row)
         return out
 
-    def notifier_find(self, given):
-        """The key a header carries, or None: its hash compared with every kept one."""
+    # ---- (5.67) the keys rotated: the desktop app's key and Stream Deck's token -------------------------------------
+    # Every so many days (Settings, off as it comes) the app and the plugin are given a new secret. The new one is made
+    # on the computer that holds the old one and comes in a header beside it (X-Zigmon-Notifier-Next,
+    # X-Zigmon-Deck-Next) - never in a body, never in an answer; only its hash is kept, as the old one's is. Until
+    # the new one is first used the old one goes on working: a computer that was off for a year carries on with the
+    # key it has and takes a new one the first time it is back, one whose answer was lost half-way asks again. Once
+    # the new one is used the old one answers KEYROT_GRACE_S longer (a key copied to a second computer would stop at
+    # once otherwise) - each use of it is shown on the key's row - and then never again.
+    KEYROT_DAYS = (0, 30, 90, 180, 365)
+    KEYROT_GRACE_S = 14 * 86400
+    KEYROT_KINDS = {'notifier': ('zmn_', 'the desktop app'), 'deck': ('zsd_', 'Stream Deck')}
+
+    def keyrot_days(self, kind):
+        """How many days a secret of this kind lives: 0 = it is never changed by itself."""
+        try:
+            v = json.loads(self.store.get_meta('keyrot') or '{}')
+        except ValueError:
+            v = {}
+        d = v.get(kind) if isinstance(v, dict) else None
+        return d if isinstance(d, int) and not isinstance(d, bool) and d in self.KEYROT_DAYS else 0
+
+    def keyrot_set_days(self, kind, days, by):
+        if not isinstance(days, int) or isinstance(days, bool) or days not in self.KEYROT_DAYS:
+            raise ValueError('every is %s days (0 = never)' % ', '.join(str(x) for x in self.KEYROT_DAYS if x))
+        try:
+            v = json.loads(self.store.get_meta('keyrot') or '{}')
+        except ValueError:
+            v = {}
+        v = v if isinstance(v, dict) else {}
+        was = self.keyrot_days(kind)
+        v[kind] = days
+        self.store.set_meta('keyrot', json.dumps(v, sort_keys=True))
+        label = self.KEYROT_KINDS[kind][1]
+        if was != days:
+            self.store.add_event('control', '%s set %s to change its keys %s' % (
+                by or 'somebody', label, 'every %d days' % days if days else 'never by itself'), 'info')
+        self._keyrot_wake(kind)
+        return {'message': ('%s changes its keys every %d days' % (label, days)) if days else
+                ('%s keeps its keys until you change them' % label), 'every_days': days}
+
+    def _keyrot_wake(self, kind):
+        """Whoever waits of this kind looks again now (its permissions' mark has changed)."""
+        cond = self.__dict__.get('_ntf_cond' if kind == 'notifier' else '_deck_cond')
+        if cond is not None:
+            with cond:
+                cond.notify_all()
+
+    KEYROT_FIELDS = ('hash', 'hint', 'next_hash', 'next_hint', 'next_at', 'prev_hash', 'prev_until', 'prev_used_at',
+                     'prev_used_from', 'rotated_at', 'rot_count', 'rotate_now', 'rot_can')
+
+    def _keyrot_keep(self, kind, rows, fresh=()):
+        """Rows about to be written by anything but the rotation: each one's secret and rotation as they are stored
+        now - a key's edit, its last use or a deck's approval read the rows a moment before, and must not put back a
+        secret that was changed since (the app would hold a key ZIGMon no longer knows). `fresh`: the rows whose
+        secret is new (a pairing again)."""
+        try:
+            raw = json.loads(self.store.get_meta('notifier_keys' if kind == 'notifier' else 'deck_installs') or '[]')
+        except ValueError:
+            raw = []
+        stored = {r['id']: r for r in raw if isinstance(r, dict) and r.get('id')} if isinstance(raw, list) else {}
+        for r in rows:
+            was = stored.get(r.get('id'))
+            if was is None or r.get('id') in fresh:
+                continue
+            for f in self.KEYROT_FIELDS:
+                if f in was:
+                    r[f] = was[f]
+                else:
+                    r.pop(f, None)
+
+    def keyrot_since(self, row):
+        return float(row.get('rotated_at') or row.get('approved_at') or row.get('created') or 0)
+
+    def keyrot_due(self, row, kind, now=None):
+        """Is a new secret wanted at its next contact? Asked for by hand, or older than the days set."""
+        if row.get('rotate_now'):
+            return True
+        days = self.keyrot_days(kind)
+        if not days:
+            return False
+        now = time.time() if now is None else now
+        return now - self.keyrot_since(row) >= days * 86400
+
+    def keyrot_offer(self, row, kind):
+        """What the app or plugin is told in its hello."""
+        return {'every_days': self.keyrot_days(kind), 'due': self.keyrot_due(row, kind)}
+
+    def keyrot_view(self, row, kind, now=None):
+        """A row's rotation as an administrator sees it - never a hash."""
+        now = time.time() if now is None else now
+        days = self.keyrot_days(kind)
+        since = self.keyrot_since(row)
+        old_until = float(row.get('prev_until') or 0)
+        return {'every_days': days, 'since': since or None, 'count': int(row.get('rot_count') or 0),
+                'due': self.keyrot_due(row, kind, now), 'asked': bool(row.get('rotate_now')),
+                'next_at': (since + days * 86400) if days and since else None,
+                'pending': bool(row.get('next_hash')), 'can': bool(row.get('rot_can')),
+                'old_until': old_until if row.get('prev_hash') and old_until > now else None,
+                'old_used_at': row.get('prev_used_at') if row.get('prev_hash') and old_until > now else None,
+                'old_used_from': row.get('prev_used_from') if row.get('prev_hash') and old_until > now else None}
+
+    @staticmethod
+    def _keyrot_which(row, digest, now):
+        """'key' (the one it has), 'next' (the new one, not used before), 'old' (the one before, in its grace) or
+        None. Each is compared in constant time."""
+        a = hmac.compare_digest(str(row.get('hash') or ''), digest)
+        b = bool(row.get('next_hash')) and hmac.compare_digest(str(row.get('next_hash') or ''), digest)
+        c = (bool(row.get('prev_hash')) and float(row.get('prev_until') or 0) > now
+             and hmac.compare_digest(str(row.get('prev_hash') or ''), digest))
+        return 'key' if a else 'next' if b else 'old' if c else None
+
+    def _keyrot_lock_of(self):
+        lk = self.__dict__.get('_keyrot_lk')
+        if lk is None:
+            lk = self.__dict__.setdefault('_keyrot_lk', threading.RLock())
+        return lk
+
+    def _keyrot_find(self, kind, given):
+        """(row, how) for a secret of this kind - how is 'key', 'next' or 'old' - or (None, None). The new one used
+        for the first time takes the old one's place here."""
+        prefix = self.KEYROT_KINDS[kind][0]
         given = str(given or '')
-        if not given.startswith('zmn_') or len(given) > 80:
-            return None
+        if not given.startswith(prefix) or len(given) > 80:
+            return None, None
         digest = hashlib.sha256(given.encode('utf-8')).hexdigest()
-        hit = None
-        for r in self.notifier_keys():
+        now = time.time()
+        rows = self.notifier_keys() if kind == 'notifier' else self.deck_installs()
+        hit, how = None, None
+        for r in rows:
             # every one compared, the first match kept: the time does not say which it was
-            if hmac.compare_digest(str(r.get('hash') or ''), digest) and hit is None:
-                hit = r
+            w = self._keyrot_which(r, digest, now)
+            if w and hit is None:
+                hit, how = r, w
+        if how == 'next':
+            hit = self._keyrot_promote(kind, hit['id'], digest) or hit
+            how = 'key'
+        return hit, how
+
+    def _keyrot_promote(self, kind, rid, digest):
+        """The new secret was used: it is the key from now on, the old one has KEYROT_GRACE_S left."""
+        with self._keyrot_lock_of():
+            rows = self.notifier_keys() if kind == 'notifier' else self.deck_installs()
+            row = next((r for r in rows if r['id'] == rid), None)
+            if row is None or not row.get('next_hash') or not hmac.compare_digest(str(row['next_hash']), digest):
+                return row                       # somebody else did it a moment ago
+            now = time.time()
+            row['prev_hash'], row['prev_until'] = row['hash'], now + self.KEYROT_GRACE_S
+            row.pop('prev_used_at', None)
+            row.pop('prev_used_from', None)
+            row['hash'] = row.pop('next_hash')
+            row['hint'] = row.pop('next_hint', '') or row.get('hint') or ''
+            row.pop('next_at', None)
+            row.pop('rotate_now', None)
+            row['rotated_at'] = now
+            row['rot_count'] = int(row.get('rot_count') or 0) + 1
+            if kind == 'notifier':
+                self._ntf_put(rows, own=True)
+            else:
+                self._deck_put(rows, own=True)
+        self.store.add_event('control', "%s '%s' changed its key (rotation %d) - the one before works %d more days"
+                             % (self.KEYROT_KINDS[kind][1], row.get('name') or rid, row['rot_count'],
+                                self.KEYROT_GRACE_S // 86400), 'info')
+        self._keyrot_wake(kind)
+        return row
+
+    def keyrot_old_used(self, kind, row, who):
+        """The secret before the last change was used - shown on the row, written at most once a minute."""
+        now = time.time()
+        if now - float(row.get('prev_used_at') or 0) < 60 and row.get('prev_used_from') == who:
+            return
+        with self._keyrot_lock_of():
+            rows = self.notifier_keys() if kind == 'notifier' else self.deck_installs()
+            for r in rows:
+                if r['id'] == row['id']:
+                    first = not r.get('prev_used_at')
+                    r['prev_used_at'], r['prev_used_from'] = now, str(who or '')[:60]
+            if kind == 'notifier':
+                self._ntf_put(rows, own=True)
+            else:
+                self._deck_put(rows, own=True)
+        if first:
+            self.store.add_event('security', "%s '%s' was reached with its key from before the last change, from %s - is "
+                                 "the same key on two computers? Give each its own" % (
+                                     self.KEYROT_KINDS[kind][1], row.get('name') or row['id'], who or 'somewhere'), 'warn')
+
+    def keyrot_can(self, kind, row, says):
+        """The app or plugin says, in a header of its hello, that it can change its key: kept on the row."""
+        if not says or row.get('rot_can'):
+            return
+        with self._keyrot_lock_of():
+            rows = self.notifier_keys() if kind == 'notifier' else self.deck_installs()
+            for r in rows:
+                if r['id'] == row['id']:
+                    r['rot_can'] = True
+            if kind == 'notifier':
+                self._ntf_put(rows, own=True)
+            else:
+                self._deck_put(rows, own=True)
+        row['rot_can'] = True
+
+    def keyrot_take(self, kind, row, nxt, how, who):
+        """(status, answer) for the new secret a computer made: kept by its hash, used from its next request on."""
+        prefix = self.KEYROT_KINDS[kind][0]
+        nxt = str(nxt or '').strip()
+        if how == 'old':
+            return 409, {'ok': False, 'error': 'this is the key from before the last change - this computer cannot make '
+                                               'a new one with it; give it its own key'}
+        if not re.match(r'^%s[A-Za-z0-9_-]{32,64}$' % re.escape(prefix), nxt):
+            return 400, {'ok': False, 'error': 'the new key is %s and 32 to 64 letters, digits, - or _' % prefix}
+        digest = hashlib.sha256(nxt.encode('utf-8')).hexdigest()
+        with self._keyrot_lock_of():
+            rows = self.notifier_keys() if kind == 'notifier' else self.deck_installs()
+            mine = next((r for r in rows if r['id'] == row['id']), None)
+            if mine is None:
+                return 401, {'ok': False, 'error': 'this key has been taken away'}
+            for r in rows:
+                for f in ('hash', 'prev_hash') + (('next_hash',) if r['id'] != mine['id'] else ()):
+                    if r.get(f) and hmac.compare_digest(str(r[f]), digest):
+                        return 409, {'ok': False, 'error': 'that key is not new - make another'}
+            if kind == 'deck':
+                for r in self._deck_revoked():
+                    if hmac.compare_digest(str(r.get('hash') or ''), digest):
+                        return 409, {'ok': False, 'error': 'that key is not new - make another'}
+            again = bool(mine.get('next_hash'))
+            mine['next_hash'], mine['next_hint'], mine['next_at'] = digest, nxt[-2:], time.time()
+            mine['rot_can'] = True
+            if kind == 'notifier':
+                self._ntf_put(rows, own=True)
+            else:
+                self._deck_put(rows, own=True)
+        if not again:
+            self.store.add_event('control', "%s '%s' is changing its key (from %s)"
+                                 % (self.KEYROT_KINDS[kind][1], mine.get('name') or mine['id'], who or 'somewhere'),
+                                 'info')
+        return 200, {'ok': True, 'message': 'use the new key from the next request on', 'use_next': True}
+
+    def keyrot_ask_now(self, kind, rid, by):
+        """An administrator's "change it now": the next contact makes a new one (or at once, if it is waiting)."""
+        with self._keyrot_lock_of():
+            rows = self.notifier_keys() if kind == 'notifier' else self.deck_installs()
+            row = next((r for r in rows if r['id'] == rid), None)
+            if row is None:
+                raise ValueError('no such %s' % ('key' if kind == 'notifier' else 'installation'))
+            row['rotate_now'] = True
+            if kind == 'notifier':
+                self._ntf_put(rows, own=True)
+            else:
+                self._deck_put(rows, own=True)
+        self.store.add_event('control', "%s asked %s '%s' to change its key" % (
+            by or 'somebody', self.KEYROT_KINDS[kind][1], row.get('name') or rid), 'info')
+        self._keyrot_wake(kind)
+        can = bool(row.get('rot_can'))
+        return {'message': ("'%s' changes its key the next time it is in touch" % (row.get('name') or rid)) if can else
+                ("'%s' will change its key once it runs a version that can - update it" % (row.get('name') or rid))}
+
+    def notifier_find(self, given):
+        """The key a header carries, or None: its hash compared with every kept one. (5.67) The new key of a
+        rotation, used for the first time, becomes the key; the one before, in its grace, still finds the row
+        (marked '_old')."""
+        hit, how = self._keyrot_find('notifier', given)
+        if hit is not None and how == 'old':
+            hit = dict(hit, _old=True)
         return hit
 
     def notifier_key_by_id(self, kid):
@@ -25909,7 +26164,9 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
         for r in rows:
             if r['id'] == key['id']:
                 r['last_at'], r['last_from'] = now, who
-        self.store.set_meta('notifier_keys', json.dumps(rows), deferred=True)
+        with self._keyrot_lock_of():
+            self._keyrot_keep('notifier', rows)            # (5.67) a rotation a moment ago is not undone
+            self.store.set_meta('notifier_keys', json.dumps(rows), deferred=True)
 
     def notifier_post(self, body, by):
         """create / update / delete - an administrator's, asked for the PIN before this."""
@@ -25917,6 +26174,10 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
         act = str(body.get('action') or '')
         if act in ('enable', 'disable'):                                   # (5.59.1)
             return self.notifier_set_enabled(act == 'enable', by)
+        if act == 'rotation':                                              # (5.67)
+            return self.keyrot_set_days('notifier', body.get('every_days'), by)
+        if act == 'rotate_now':
+            return self.keyrot_ask_now('notifier', str(body.get('id') or ''), by)
         rows = self.notifier_keys()
         known = {s['id'] for s in self.notifier_sensors()}
 
@@ -26101,6 +26362,9 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                             # (5.58) how many conditions it has, when it has some
                             **({'rules': nrules} if nrules else {})),
                 'boot': self.notifier_boot, 'seq': self._ntf_seq,
+                # (5.67) whether a new key is wanted, and how often; the mark of what this key may do - the wait says
+                # it again whenever it changes, so the app looks at its permissions at once
+                'rotate': self.keyrot_offer(key, 'notifier'), 'perms': self.notifier_perm_mark(key),
                 # (5.57) the app this server hands out, for the app to update itself from
                 'app': None if app is None else {'version': app['version']},
                 # (5.59.4) what this key may do with SMS, and whether the gateway is set up
@@ -26305,10 +26569,23 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                 # (5.58) and its conditions after them, kind "rule"
                 + self.notifier_rule_sensors(key)}
 
-    def notifier_wait(self, key, after, boot, timeout=None):
+    NOTIFIER_PERM_FIELDS = ('name', 'devices', 'sms', 'tv', 'topics', 'controls', 'overview', 'rules', 'decks')
+
+    def notifier_perm_mark(self, key):
+        """(5.67) A short mark of everything a key may do and see, and whether a new key is wanted: the app is told it
+        in each wait, and a wait ends at once when it is not the one the app has - a change in ZIGMon reaches the app
+        within a second, not at its next look a minute or two later."""
+        parts = {f: key.get(f) for f in self.NOTIFIER_PERM_FIELDS}
+        parts['decks_of'] = self._ntf_decks_of(key)
+        parts['rotate'] = self.keyrot_due(key, 'notifier') and not key.get('next_hash')
+        parts['rotate_days'] = self.keyrot_days('notifier')
+        return hashlib.sha256(json.dumps(parts, sort_keys=True, default=str).encode('utf-8')).hexdigest()[:16]
+
+    def notifier_wait(self, key, after, boot, timeout=None, perms=None):
         """The edges after `after` this key may see: at once when there are some, or when
         one comes within the wait; reset when the number is not this start's. None when the
-        key was taken away meanwhile."""
+        key was taken away meanwhile. (5.67) `perms`: the mark the app has - another one ends the wait at once,
+        with no events, and every answer carries the mark as it is."""
         self._ntf_setup()
         timeout = self.NOTIFIER_WAIT_S if timeout is None else max(0.0, min(self.NOTIFIER_WAIT_S, timeout))
         deadline = time.monotonic() + timeout
@@ -26320,10 +26597,16 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                 seq = self._ntf_seq
                 first = self._ntf_ring[0][0] if self._ntf_ring else seq + 1
                 if boot != self.notifier_boot or after > seq or after < first - 1:
-                    return {'ok': True, 'boot': self.notifier_boot, 'seq': seq, 'reset': True, 'events': []}
+                    cur = self.notifier_key_by_id(kid)
+                    return dict({'ok': True, 'boot': self.notifier_boot, 'seq': seq, 'reset': True, 'events': []},
+                                **({'perms': self.notifier_perm_mark(cur)} if cur else {}))
                 key = self.notifier_key_by_id(kid)
                 if key is None:
                     return None
+                mark = self.notifier_perm_mark(key)
+                if perms and perms != mark:
+                    return {'ok': True, 'boot': self.notifier_boot, 'seq': after, 'reset': False, 'events': [],
+                            'perms': mark}
                 # (5.58) a condition's event is its own key's only; (5.59.4) an SMS is for a key
                 # with sms.read, a Stream Deck's ask for the apps it was handed to
                 got = [e for e in self._ntf_ring if e[0] > after and self._ntf_for(key, e)]
@@ -26331,7 +26614,8 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                     break
                 remaining = deadline - time.monotonic()
                 if remaining <= 0 or self._stop.is_set():
-                    return {'ok': True, 'boot': self.notifier_boot, 'seq': seq, 'reset': False, 'events': []}
+                    return {'ok': True, 'boot': self.notifier_boot, 'seq': seq, 'reset': False, 'events': [],
+                            'perms': mark}
                 self._ntf_cond.wait(min(1.0, remaining))
         more = len(got) > self.NOTIFIER_BATCH
         got = got[:self.NOTIFIER_BATCH]
@@ -26371,7 +26655,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
         # more than one answer holds: the number goes only as far as this answer, so the
         # next one carries on from there
         return {'ok': True, 'boot': self.notifier_boot, 'seq': got[-1][0] if more else seq,
-                'reset': False, 'events': events}
+                'reset': False, 'events': events, 'perms': self.notifier_perm_mark(key)}
 
     # ---- SMS for the desktop app (5.59.4, windows/PROTOCOL-SMS.md section 2) ----------------
     # A key may be given, flag by flag, the house's SMS: read (the history, and each incoming
@@ -27954,8 +28238,11 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
             return []
         return [dict(r) for r in rows if isinstance(r, dict) and r.get('id') and r.get('hash')]
 
-    def _deck_put(self, rows):
-        self.store.set_meta('deck_installs', json.dumps(rows))
+    def _deck_put(self, rows, own=False, fresh=(), deferred=False):
+        with self._keyrot_lock_of():
+            if not own:
+                self._keyrot_keep('deck', rows, fresh)
+            self.store.set_meta('deck_installs', json.dumps(rows), deferred=deferred)
 
     def _deck_revoked(self):
         try:
@@ -27971,12 +28258,9 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
         if not given.startswith('zsd_') or len(given) > 80:
             return None, False
         digest = hashlib.sha256(given.encode('utf-8')).hexdigest()
-        hit = None
-        for r in self.deck_installs():
-            if hmac.compare_digest(str(r.get('hash') or ''), digest) and hit is None:
-                hit = r
+        hit, how = self._keyrot_find('deck', given)       # (5.67) a rotation's new token takes the old one's place
         if hit is not None:
-            return hit, False
+            return (dict(hit, _old=True) if how == 'old' else hit), False
         gone = False
         for r in self._deck_revoked():
             if hmac.compare_digest(str(r.get('hash') or ''), digest):
@@ -30610,7 +30894,9 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                         if x.get(k) is not None:
                             old[k] = x[k]
             mine['last_at'], mine['last_from'] = now, who
-            self.store.set_meta('deck_installs', json.dumps(rows), deferred=not news)
+            with self._keyrot_lock_of():
+                self._keyrot_keep('deck', rows)            # (5.67) a rotation a moment ago is not undone
+                self.store.set_meta('deck_installs', json.dumps(rows), deferred=not news)
             return mine
 
     def _deck_parse_decks(self, q, body=None):
@@ -30662,8 +30948,10 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
         permissions or its approved decks change, so a plugin waiting is told to start over
         (hello and the catalogue again) and learns what it may do now."""
         self._deck_setup()
-        mark = json.dumps([inst.get('caps'), sorted(x['id'] for x in inst.get('decks') or [] if x.get('approved'))],
-                          sort_keys=True)
+        mark = json.dumps([inst.get('caps'), sorted(x['id'] for x in inst.get('decks') or [] if x.get('approved'))]
+                          # (5.67) a new token wanted: a plugin that can make one hears it at once
+                          + ([True] if inst.get('rot_can') and not inst.get('next_hash')
+                             and self.keyrot_due(inst, 'deck') else []), sort_keys=True)
         return hashlib.sha256((self._deck_boot + mark).encode('utf-8')).hexdigest()[:12]
 
     def deck_hello(self, inst):
@@ -30677,6 +30965,8 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                            'approved': bool(x.get('approved')), 'type_name': self.deck_type_name(x.get('type')),
                            'cols': x.get('cols'), 'rows': x.get('rows')} for x in inst.get('decks') or []],
                 'plugin': None if plugin is None else {'version': plugin['version']},
+                # (5.67) whether a new token is wanted, and how often
+                'rotate': self.keyrot_offer(inst, 'deck'),
                 # (5.59.4) what may be asked for beyond api 1: the summaries ("extended") and a timer
                 'features': ['extended', 'timer', 'summaries-5.59.4', 'calc', 'tv', 'house-status',
                              # (for Stream Deck 1.3.6) rooms' and scenes' lights, room pages, unlock by two presses
@@ -31348,7 +31638,8 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                         # (5.59.4) the desktop apps it may ask: set by hand (a list), or None - then
                         # the keys named as its computer, which `linked` holds either way
                         'apps': list(r['apps']) if isinstance(r.get('apps'), list) else None,
-                        'apps_linked': [k['id'] for k in self.deck_linked_apps(r, keys)]})
+                        'apps_linked': [k['id'] for k in self.deck_linked_apps(r, keys)],
+                        'rotation': self.keyrot_view(r, 'deck')})                       # (5.67)
         return out
 
     def deck_admin_view(self, admin_items=True):
@@ -31359,6 +31650,9 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                'most': {'installs': self.deck_installs_most(), 'decks': self.DECK_DECKS_MOST,
                         'pairs': self.DECK_PAIRS_MOST},
                'plugin': self.deck_plugin_short(), 'caps': list(self.DECK_CAPS), 'cap_words': dict(self.DECK_CAP_WORDS),
+               # (5.67) how often the tokens are changed, and the choices
+               'rotation': {'every_days': self.keyrot_days('deck'), 'choices': list(self.KEYROT_DAYS),
+                            'grace_days': self.KEYROT_GRACE_S // 86400},
                'default_caps': self.deck_default_caps(),
                'address': re.sub(r'/(index\.php)?$', '', str(CONFIG.get('public_url') or '').strip()),
                'rooms': [{'id': r['id'], 'name': r['name']} for r in self.rooms()]}
@@ -31379,6 +31673,10 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
         self._deck_setup()
         act = str(body.get('action') or '')
         who = by or 'somebody'
+        if act == 'rotation':                                              # (5.67)
+            return self.keyrot_set_days('deck', body.get('every_days'), by)
+        if act == 'rotate_now':
+            return self.keyrot_ask_now('deck', str(body.get('install') or body.get('id') or ''), by)
         if act in ('enable', 'disable'):
             on = act == 'enable'
             self.store.set_meta('deck_enabled', '1' if on else '0')
@@ -31430,9 +31728,11 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
             if old is not None and isinstance(old.get('apps'), list):
                 row['apps'] = list(old['apps'])          # (5.59.4) paired again: its desktop apps kept
             if old is not None:
-                self._deck_revoke_hash(old['hash'], old['id'])
+                for f in ('hash', 'next_hash', 'prev_hash'):        # (5.67) every token it had
+                    if old.get(f):
+                        self._deck_revoke_hash(old[f], old['id'])
             rows = [r for r in rows if r['id'] != pair['install']] + [row]
-            self._deck_put(rows)
+            self._deck_put(rows, fresh=(pair['install'],))      # (5.67) its secret is a new one
             with self._deck_cond:
                 pair['state'] = 'approved'
                 pair['token'] = token
@@ -31497,7 +31797,9 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
             return {'message': '%s is %s' % (label, 'approved' if act == 'deck_approve' else 'removed')}
         if act == 'revoke':
             rows = [r for r in rows if r['id'] != iid]
-            self._deck_revoke_hash(mine['hash'], iid)
+            for f in ('hash', 'next_hash', 'prev_hash'):            # (5.67) every token it had
+                if mine.get(f):
+                    self._deck_revoke_hash(mine[f], iid)
             self._deck_put(rows)
             self._deck_seen.pop(iid, None)
             with self._deck_cond:
@@ -67151,7 +67453,8 @@ def full_sent(value):
 
 # Headers whose value is the thing itself: a link's secret, a six-digit code,
 # the API token, a session, and whatever a plug or Duo is answered with.
-SECRET_HEADER_NAMES = ('x-zigmon-tap', 'x-zigmon-notifier', 'x-zigmon-deck', 'x-zigmon-deck-pair', 'x-zigmon-code', 'x-zigmon-token', 'x-zigmon-session', 'x-zigmon-cli',
+SECRET_HEADER_NAMES = ('x-zigmon-tap', 'x-zigmon-notifier', 'x-zigmon-deck', 'x-zigmon-deck-pair',
+                       'x-zigmon-notifier-next', 'x-zigmon-deck-next', 'x-zigmon-code', 'x-zigmon-token', 'x-zigmon-session', 'x-zigmon-cli',
                        'authorization', 'cookie', 'proxy-authorization', 'www-authenticate',
                        'x-duo-signature', 'set-cookie')
 
@@ -68370,7 +68673,7 @@ class ApiHandler(BaseHTTPRequestHandler):
 
     # (5.59) the roads of ZIGMon for Stream Deck - its token in X-Zigmon-Deck is the whole
     # of its authority, the pairing secret in X-Zigmon-Deck-Pair the whole of a request's
-    DECK_ROADS = ('pair', 'pair_wait', 'hello', 'catalog', 'state', 'wait', 'do', 'update', 'download')
+    DECK_ROADS = ('pair', 'pair_wait', 'hello', 'catalog', 'state', 'wait', 'do', 'update', 'download', 'rotate')
 
     def _send_deck_plugin(self, d):
         """The .streamDeckPlugin - the file as it was checked against its manifest."""
@@ -68397,7 +68700,7 @@ class ApiHandler(BaseHTTPRequestHandler):
         d._deck_setup()
         if not d.deck_enabled():
             return self._send(403, {'ok': False, 'error': 'Stream Deck control is switched off in ZIGMon', 'off': True})
-        if which in ('pair', 'do') and method != 'POST':
+        if which in ('pair', 'do', 'rotate') and method != 'POST':
             return self._error(405, '%s is asked by POST' % which)
         if int(self.headers.get('Content-Length') or 0) > 16384:
             return self._error(413, 'a Stream Deck question is at most 16 KB')
@@ -68431,6 +68734,15 @@ class ApiHandler(BaseHTTPRequestHandler):
             d.tap_went_wrong(who)
             d.note_anomaly(who, 'bad-secret', 'deck install %s' % re.sub(r'[^0-9a-f]', '', named)[:10])
             return self._error(401, 'this Stream Deck token belongs to another installation')
+        if inst.get('_old'):
+            d.keyrot_old_used('deck', inst, who)              # (5.67) the token from before the last change
+        if which == 'rotate':
+            # (5.67) the plugin's new token, made on its computer: in a header, never in the body
+            status, out = d.keyrot_take('deck', inst, self.headers.get('X-Zigmon-Deck-Next'),
+                                        'old' if inst.get('_old') else 'key', who)
+            return self._send(status, out)
+        if which == 'hello':
+            d.keyrot_can('deck', inst, str(self.headers.get('X-Zigmon-Rotate') or '').strip() == '1')
         d._deck_wake()
         try:
             decks = d._deck_parse_decks(q, body)
@@ -68506,15 +68818,16 @@ class ApiHandler(BaseHTTPRequestHandler):
         secret is, against the address the request really came from."""
         who = self._caller()
         if which not in ('hello', 'sensors', 'wait', 'update', 'download', 'sms', 'contacts', 'sms/send',
-                         'contacts/export', 'tv', 'tv/do', 'topic/ack', 'topic/switch', 'topic/hush') \
+                         'contacts/export', 'tv', 'tv/do', 'topic/ack', 'topic/switch', 'topic/hush', 'rotate') \
                 and not re.match(r'^topic/[a-z]{1,20}$', which):
             return self._error(400, 'hello, sensors, wait, update, download, sms, contacts, contacts/export, sms/send, '
                                     'tv, tv/do, topic/<name>, topic/ack, topic/switch or topic/hush')
         # (5.59.4) a message is sent by POST, and only that is - and (5.60) a change to the
         # contacts, by POST to contacts, whose GET is still the read
-        if which in ('sms/send', 'tv/do', 'topic/ack', 'topic/switch', 'topic/hush') and method != 'POST':
+        if which in ('sms/send', 'tv/do', 'topic/ack', 'topic/switch', 'topic/hush', 'rotate') and method != 'POST':
             return self._error(405, '%s is asked by POST' % which)
-        if which not in ('sms/send', 'contacts', 'tv/do', 'topic/ack', 'topic/switch', 'topic/hush') and method != 'GET':
+        if which not in ('sms/send', 'contacts', 'tv/do', 'topic/ack', 'topic/switch', 'topic/hush', 'rotate') \
+                and method != 'GET':
             return self._error(405, '%s is asked by GET' % which)
         if not d.notifier_enabled():
             # (5.59.1) switched off: every road says so, the app's own update too
@@ -68530,7 +68843,15 @@ class ApiHandler(BaseHTTPRequestHandler):
             d.note_anomaly(who, 'bad-secret', hashlib.sha256(given.encode('utf-8')).hexdigest()[:10])
             return self._error(401, 'this notifier key is not known here - it may have been taken away')
         d.notifier_seen(key, who)
+        if key.get('_old'):
+            d.keyrot_old_used('notifier', key, who)          # (5.67) the key from before the last change
+        if which == 'rotate':
+            # (5.67) the app's new key, made on its computer: in a header, never in the body
+            status, out = d.keyrot_take('notifier', key, self.headers.get('X-Zigmon-Notifier-Next'),
+                                        'old' if key.get('_old') else 'key', who)
+            return self._send(status, out)
         if which == 'hello':
+            d.keyrot_can('notifier', key, str(self.headers.get('X-Zigmon-Rotate') or '').strip() == '1')
             return self._send(200, d.notifier_hello(key))
         if which == 'sensors':
             return self._send(200, d.notifier_sensors_for(key))
@@ -68607,7 +68928,8 @@ class ApiHandler(BaseHTTPRequestHandler):
         if busy:
             return self._error(503, 'too many waiting already - ask again in a while')
         try:
-            out = d.notifier_wait(key, int(after), boot)
+            perms = re.sub(r'[^0-9a-f]', '', str(q.get('perms') or '').lower())[:32]
+            out = d.notifier_wait(key, int(after), boot, perms=perms or None)
         finally:
             with d._ntf_cond:
                 d._ntf_waiting = max(0, d._ntf_waiting - 1)
@@ -69464,6 +69786,10 @@ class ApiHandler(BaseHTTPRequestHandler):
                 return self._send(200, {'ok': True, 'keys': d.notifier_keys_view(),
                                         'enabled': d.notifier_enabled(),           # (5.59.1)
                                         'sensors': d.notifier_sensors(), 'most': d.notifier_most(),
+                                        # (5.67) how often the keys are changed, and the choices
+                                        'rotation': {'every_days': d.keyrot_days('notifier'),
+                                                     'choices': list(d.KEYROT_DAYS),
+                                                     'grace_days': d.KEYROT_GRACE_S // 86400},
                                         'address': where, 'app': d.notifier_app_short(),
                                         # (5.58) every device a condition may be about
                                         'rule_devices': d.notifier_rule_devices(),
