@@ -32,7 +32,7 @@ public partial class TopicWindow : Window, INotifyPropertyChanged
     private bool _busy;
     private DateTimeOffset? _readAt;
     private PowerView? _power;
-    private EnergyView? _energy;      // (1.8.0)
+    private EnergyView? _energy;      // (1.7.0)
     private double _roomWidth = 260;
     private TopicSnapshot? _shown;
     private string? _focus;
@@ -780,7 +780,7 @@ public partial class TopicWindow : Window, INotifyPropertyChanged
         await RefreshAsync();
     }
 
-    /// <summary>(1.8.0) The thirty days in money or in kilowatt-hours.</summary>
+    /// <summary>(1.7.0) The thirty days in money or in kilowatt-hours.</summary>
     private void FillEnergyDays()
     {
         if (_energy is not { } v) return;

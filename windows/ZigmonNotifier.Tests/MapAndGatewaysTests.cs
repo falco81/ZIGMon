@@ -192,7 +192,7 @@ public class MapAndGatewaysTests
         Assert.Contains("Zigbee map", list.Select(w => w.Title));
         Assert.All(list.Where(w => !TopicNames.NeedsListed(w.Topic)), w => Assert.Null(w.Locked));
         Assert.NotNull(list.Single(w => w.Topic == TopicNames.Gateways).Locked); // a ZIGMon without it says so
-        Assert.NotNull(list.Single(w => w.Topic == TopicNames.Energy).Locked);   // (1.8.0) the same for Energy & prices
+        Assert.NotNull(list.Single(w => w.Topic == TopicNames.Energy).Locked);   // (1.7.0) the same for Energy & prices
         var none = TrayWindows.List(new TopicPermissions(false, false) { Offered = true }, ControlPermissions.None with { Offered = true });
         Assert.All(none, w => Assert.NotNull(w.Locked));
         Assert.Contains("Topic windows", none.First().Locked);

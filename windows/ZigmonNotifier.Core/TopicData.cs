@@ -150,7 +150,7 @@ public static partial class ProtocolParser
             TopicNames.Zigbee => ZigbeeOf(root),
             TopicNames.ZigbeeMap => ZigbeeOf(root),     // (1.6.0) the map draws the Zigbee network's answer
             TopicNames.Gateways => GatewaysOf(root),
-            TopicNames.Energy => EnergyOf(root),             // (1.8.0)
+            TopicNames.Energy => EnergyOf(root),             // (1.7.0)
             TopicNames.Power => PowerOf(root),
             TopicNames.Offline => OfflineOf(root),
             TopicNames.Alerts => AlertsOf(root),

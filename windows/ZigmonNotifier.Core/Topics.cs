@@ -30,7 +30,7 @@ public static class TopicNames
         Offline = "offline", Alerts = "alerts",
         // (1.6.0) the ESP32 gateways' health (the Gateway health key's own window), and the Zigbee network as a map
         Gateways = "gateways", ZigbeeMap = "zigbeemap",
-        // (1.8.0) what the house's energy costs: used, paid, heading, the prices
+        // (1.7.0) what the house's energy costs: used, paid, heading, the prices
         Energy = "energy";
 
     public static readonly IReadOnlyList<string> All = new[] { Security, Openings, Batteries, Zigbee, ZigbeeMap, Power, Energy, Heating, Offline, Alerts, Gateways };
@@ -363,7 +363,7 @@ public static class TopicIcons
     public const string Gateway = "M 4 13.5 H 20 V 19 H 4 Z M 7.5 16.25 L 7.51 16.25 M 12 13.5 V 9 M 8.5 7 A 5 5 0 0 1 15.5 7 M 6 4.5 A 8.5 8.5 0 0 1 18 4.5";
     public const string Bluetooth = "M 7 7.5 L 17 16.5 L 12 21 V 3 L 17 7.5 L 7 16.5";
     public const string Device = "M 6 3.5 H 18 V 20.5 H 6 Z M 10 17.5 H 14";
-    /// <summary>(1.8.0) A coin with a bolt: energy and its price.</summary>
+    /// <summary>(1.7.0) A coin with a bolt: energy and its price.</summary>
     public const string Coin = "M 12 3 A 9 9 0 1 1 11.99 3 Z M 13 7 L 9.5 12.5 H 12.5 L 11 17 L 14.5 11.5 H 11.5 Z";
 
     public static string For(string topic) => topic switch

@@ -1,4 +1,4 @@
-"""(5.68) The desktop app's Energy and prices window - the topic "energy".
+"""(5.67) The desktop app's Energy and prices window - the topic "energy".
 
   * what the metered sockets and lights used: today, yesterday, this month and last, this year and last - in kWh and,
     with a price set, money; each one's share of the month; thirty days and twelve months back; a typical day;
@@ -8,7 +8,7 @@
   * only a key with the topic windows; through the relay too; names only (no address, no device id);
   * worked out at most once a minute (the power now is live).
 
-    python3 test/review5680_energy.py < /dev/null
+    python3 test/review5670_energy.py < /dev/null
 
 Ports 20580-20581. Every name here is made up.
 """
@@ -214,5 +214,5 @@ finally:
     shutil.rmtree(W, ignore_errors=True)
 
 print()
-print('review5680_energy: %s' % ('all passed' if not bad else '%d failed' % len(bad)))
+print('review5670_energy: %s' % ('all passed' if not bad else '%d failed' % len(bad)))
 os._exit(1 if bad else 0)

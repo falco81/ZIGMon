@@ -510,7 +510,7 @@
         </DataTemplate>
 
         <!-- ===== power ===== -->
-        <!-- ===== (1.8.0) Energy & prices: a tile at the top, a device's row, where it is heading, a cheap window ===== -->
+        <!-- ===== (1.7.0) Energy & prices: a tile at the top, a device's row, where it is heading, a cheap window ===== -->
         <DataTemplate x:Key="EnergyTileTemplate" DataType="{x:Type c:EnergyTile}">
             <Border Style="{StaticResource TCard}" Padding="18,15,18,14" Margin="6,0">
                 <Border.Background>
@@ -1305,7 +1305,7 @@
                 </Border>
             </Grid>
 
-            <!-- ===== (1.8.0) Energy & prices: four tiles | 30 days, where it is heading | what uses it, the prices | 12 months, a typical day ===== -->
+            <!-- ===== (1.7.0) Energy & prices: four tiles | 30 days, where it is heading | what uses it, the prices | 12 months, a typical day ===== -->
             <ScrollViewer x:Name="EnergyView" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False"
                           Visibility="Collapsed" Margin="0,0,-14,0">
                 <StackPanel Margin="0,0,14,6">

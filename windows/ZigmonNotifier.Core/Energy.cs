@@ -6,7 +6,7 @@ using System.Text.Json;
 
 namespace ZigmonNotifier.Core;
 
-// ---- (1.8.0, ZIGMon 5.68) the Energy and prices window: what GET topic&name=energy answers --------------------------
+// ---- (1.7.0, ZIGMon 5.67) the Energy and prices window: what GET topic&name=energy answers --------------------------
 // What the metered sockets and lights used and what it cost - today, yesterday, this month and last, this year and
 // last - each one's share, thirty days and twelve months back, a typical day, where it is heading, and the spot prices
 // with the cheapest hours ahead. Names only; every field checked; every list bounded.

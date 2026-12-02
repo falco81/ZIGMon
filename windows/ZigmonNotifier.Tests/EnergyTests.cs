@@ -5,7 +5,7 @@ using ZigmonNotifier.Core;
 
 namespace ZigmonNotifier.Tests;
 
-/// <summary>(1.8.0, ZIGMon 5.68) The Energy and prices window: the topic read strictly, and its words and figures.</summary>
+/// <summary>(1.7.0, ZIGMon 5.67) The Energy and prices window: the topic read strictly, and its words and figures.</summary>
 public class EnergyTests
 {
     private static readonly DateTimeOffset Now = DateTimeOffset.FromUnixTimeSeconds(1796220000);

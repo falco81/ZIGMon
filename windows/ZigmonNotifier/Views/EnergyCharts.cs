@@ -10,7 +10,7 @@ using ZigmonNotifier.Core;
 namespace ZigmonNotifier.Views;
 
 /// <summary>
-/// (1.8.0) The Energy window's bars - thirty days, twelve months, a typical day: rounded columns in one tone with a soft
+/// (1.7.0) The Energy window's bars - thirty days, twelve months, a typical day: rounded columns in one tone with a soft
 /// gradient, the current one (today, this month, this hour) lit, a dashed line at the average of the others, a light
 /// scale on the right, and the value of the one under the mouse in a tip.
 /// </summary>
@@ -122,7 +122,7 @@ public sealed class EnergyBarsChart : FrameworkElement
 }
 
 /// <summary>
-/// (1.8.0) Today's and tomorrow's spot prices as a step line over a soft area, coloured by how cheap each slot is, the
+/// (1.7.0) Today's and tomorrow's spot prices as a step line over a soft area, coloured by how cheap each slot is, the
 /// cheapest hour ahead shaded, a line where tomorrow starts and a dot at now; hover for the price then.
 /// </summary>
 public sealed class SpotPriceChart : FrameworkElement

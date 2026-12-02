@@ -27659,7 +27659,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                 'cost_today': self.deck_energy_cost(kwh, price), 'price_per_kwh': price,
                 'currency': str(CONFIG.get('currency') or '')[:8] if price else None, 'spot': spot}
 
-    # ---- (5.68) the app's Energy and prices window ---------------------------------------------------------------
+    # ---- (5.67) the app's Energy and prices window ---------------------------------------------------------------
     NOTIFIER_ENERGY_KEEP_S = 60
     NOTIFIER_ENERGY_DEVICES = 60
 
@@ -27853,7 +27853,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
     # only the ones listed by their opaque ids) and hush (the alert notifications for a while, as the Stream Deck's
     # "alerts_mute" does). Granting one of them lets the key open the windows too (as topics.ack does).
     NOTIFIER_MORE_TOPICS = ('offline', 'alerts', 'gateways',    # (5.65) the ESP32 gateways' health
-                            'energy')                          # (5.68) energy and prices
+                            'energy')                          # (5.67) energy and prices
     NOTIFIER_CONTROL_FLAGS = ('switch', 'hush')
     NOTIFIER_CONTROL_PLUGS_MOST = 200
     NOTIFIER_SWITCH_RATE_S, NOTIFIER_SWITCH_RATE_MIN = 4, 60
