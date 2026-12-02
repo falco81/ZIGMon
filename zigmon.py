@@ -14457,6 +14457,22 @@ class EspGateways(object):
             log('ESP32 gateway %s is back' % name)
         self.bump()
 
+    ESP_GLITCH_S = 12               # (5.67) a gateway not answering this long is offline; shorter is a dropped connection
+
+    def _esp_glitch(self, rt, e, now=None):
+        """(5.67) Is this failure a dropped connection of a gateway that was online a moment ago (asked again, not said
+        offline)? Its web server keeps three connections and closes the oldest when a browser on its own page opens
+        another; the gateway answers again a second later. Refused connections, time-outs and every other failure say
+        offline at once, as before; so does a gateway that has not answered for ESP_GLITCH_S (shorter with a quicker
+        long poll, as in a test)."""
+        now = time.time() if now is None else now
+        first = rt.get('fail_since')
+        if first is None:
+            rt['fail_since'] = first = now
+        dropped = getattr(e, 'kind', '') == 'net' and bool(re.search(
+            r'reset by peer|broken answer|RemoteDisconnected|Broken pipe|aborted', str(getattr(e, 'words', '') or ''), re.I))
+        return dropped and rt.get('online') is True and now - first < min(self.ESP_GLITCH_S, 2 * self.ESP_WAIT_S)
+
     def _esp_loop(self, gwid, gen):
         after = None
         hello_at = 0.0
@@ -14501,6 +14517,7 @@ class EspGateways(object):
                     return
                 _s, ev = self._esp_call(row, 'GET', '/events?after=%d&wait=%d' % (after, self.ESP_WAIT_S),
                                         timeout=self.ESP_WAIT_S + self.ESP_TIMEOUT_S)
+                rt.pop('fail_since', None)               # (5.67) answering again: a glitch is over
                 if not self._esp_current(gwid, gen):
                     return
                 boot = esp_words(ev.get('boot'), 16)
@@ -14552,6 +14569,9 @@ class EspGateways(object):
                     elif isinstance(one, dict) and one.get('what') == 'radio_mode_request':
                         # (5.62.2, gateway 1.3.2) ... for a radio mode's image of the repository
                         self._esp_rmode_request_event(row, one)
+                    elif isinstance(one, dict) and one.get('what') == 'wifi_own_wanted':
+                        # (5.67, gateway 1.3.5) "Ask ZIGMon now" on its sniffer's Settings: UniFi read and sent again
+                        self.esp_wifiown_wanted(row)
                     elif isinstance(one, dict) and str(one.get('what') or '').endswith('_received'):
                         # (5.60, PROTOCOL.md 11.5) a code its IR or 433 MHz receiver heard: a press of
                         # the module's receiver, for the Buttons editor (and its state, when it says one)
@@ -14573,6 +14593,13 @@ class EspGateways(object):
                     return
                 after = None
                 row = self.esp_row(gwid) or row
+                # (5.67) one dropped connection is not a gateway gone: its web server keeps three connections and closes
+                # the oldest when a browser on its own page opens another - the gateway answers again a second later. Said
+                # offline (its devices too, the alerts) only when it has not answered for ESP_GLITCH_S.
+                if self._esp_glitch(rt, e):
+                    log('ESP32 gateway %s: %s - asked again' % (row.get('name') or gwid, e.words), 'debug')
+                    rt['wake'].wait(1.0)
+                    continue
                 self._esp_mark(row, False, e.words, e.kind)
                 # (PROTOCOL.md 15) away for a while: perhaps its address changed - looked for by its name and mDNS
                 if e.kind == 'net':
@@ -14778,6 +14805,34 @@ class EspGateways(object):
                              % ('on' if on else 'off', by or 'the dashboard'), 'info')
         self.bump()
         return {'ok': True, 'message': 'Your UniFi network for the Wi-Fi sniffers: %s' % ('on' if on else 'off')}
+
+    ESP_WIFIOWN_ASKED_S = 20        # (5.67) a gateway's "Ask ZIGMon now" taken at most this often
+
+    def esp_wifiown_wanted(self, row):
+        """(5.67) A gateway asked for your network now (its sniffer's Settings, "Ask ZIGMon now"): the controller read
+        again and the description sent to that gateway as soon as it is - whatever it was sent last. Only while the
+        setting is on in ZIGMon; said in the events either way."""
+        rt = self._esp_rt_of(row['id'])
+        now = time.time()
+        if now - float(rt.get('wifiown_asked') or 0) < self.ESP_WIFIOWN_ASKED_S:
+            return False
+        rt['wifiown_asked'] = now
+        name = row.get('name') or row['id']
+        if not self.esp_wifiown_on():
+            self.store.add_event('device', 'ESP32 gateway %s asked for your UniFi network - not sent: "Tell the gateways\' Wi-Fi '
+                                 'sniffers my UniFi network" is off in ZIGMon (Settings \u2192 Devices \u2192 ESP32 gateways)' % name,
+                                 'info', self.esp_device_id(row['id']))
+            return False
+        rt['wifiown_try'] = 0
+        rt['wifiown_sig'] = None                 # sent again even if nothing changed
+        self._wifi_detail_at = 0                 # the controller read again: what is new goes in the next one too
+        self.store.add_event('device', 'ESP32 gateway %s asked for your UniFi network: read again and sent' % name, 'info',
+                             self.esp_device_id(row['id']))
+        try:
+            return self._esp_wifiown_push(row, rt)
+        except Exception as e:                   # noqa: BLE001 - the long poll sends it on its next round
+            log('ESP32 gateway %s: your network for its Wi-Fi sniffer: %s%s' % (name, type(e).__name__, fault_where(e)), 'debug')
+            return False
 
     def _esp_wifiown_fits(self, row, rt):
         """A gateway that takes it: its firmware says so in hello and it has the wifisniff module."""
@@ -16896,7 +16951,7 @@ class EspGateways(object):
                 raise ValueError('it refused to begin: %s' % e.words)
             chunk = b.get('chunk')
             chunk = max(512, min(16384, int(chunk))) if isinstance(chunk, int) and not isinstance(chunk, bool) else 16384
-            off, again = 0, 0
+            off, again, dropped = 0, 0, 0
             if it is not None:
                 it['state'] = 'sending'
             while off < len(data):
@@ -16910,6 +16965,12 @@ class EspGateways(object):
                     want = e.data.get('expect')
                     if e.status == 409 and isinstance(want, int) and not isinstance(want, bool) and 0 <= want <= len(data) and again < 3:
                         again, off = again + 1, want
+                        continue
+                    # (5.67) a dropped connection (the gateway's web server closed it for a browser's): the same chunk
+                    # again on a new one - the gateway waits a minute for it; before, the whole send was given up
+                    if e.kind == 'net' and dropped < self.ESP_CHUNK_RETRIES and not str(e.words or '').startswith('nothing listens'):
+                        dropped += 1
+                        time.sleep(1.5 * dropped)
                         continue
                     self._esp_call_quiet(row, '/radio-firmware/abort')
                     raise ValueError('a chunk at %d was refused: %s' % (off, e.words))
@@ -16949,6 +17010,7 @@ class EspGateways(object):
 
     ESP_RMODE_SWITCH_S = 420        # (14.8) a switch from the repository: written, checked, perhaps ZIGMon radio put back
     ESP_RMODE_STALL_S = 120         # (5.67) a send that moved nothing this long has stopped: it no longer blocks a new one
+    ESP_CHUNK_RETRIES = 6           # (5.67) chunks sent again after a dropped connection, in one send
 
     def _esp_rmode_pushing(self, rt):
         """(5.67) Is ZIGMon sending a radio mode's image to this gateway now? A send that moved nothing for
@@ -27967,6 +28029,12 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
             mods = [m for m in (r.get('described') or {}).get('modules') or [] if isinstance(m, dict)]
             on_mods = [self.deck_scrub(m.get('name') or m.get('id'), 30) for m in mods if m.get('enabled', True) is not False]
             radio = (states.get('efr32radio.status') or {}).get('value')
+            # (5.67) another radio mode (a coordinator, a router, the Thread RCP) has no ZIGMon radio status: what runs,
+            # in words, from its GET /radio-mode - the window said "EFR32 radio -" while a Zigbee router ran
+            rm = rt.get('rmode_state') if isinstance(rt.get('rmode_state'), dict) else {}
+            rmode = self._esp_rmode_words(rm) if rm.get('mode') not in (None, '', 'zigmon') else ''
+            if rmode and not radio:
+                radio = 'running' if rm.get('mode_state') in ('running', 'assumed') else str(rm.get('mode_state') or 'starting')
             heap = diag.get('heap_free')
             room = r.get('room') or rooms.get(r['id'])
             num = lambda v: int(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) else None
@@ -27984,6 +28052,8 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                 'last_ok': self._ntf_int_ts(last_ok) if isinstance(last_ok, (int, float)) and last_ok > 0 else None,
                 'heap_kb': int(heap // 1024) if num(heap) is not None else None,
                 'radio': self.deck_scrub(radio, 24) if isinstance(radio, str) and radio else None,
+                # ZIGMon's own words (a mode and its version - "2.5.3.0" is no address to scrub)
+                'radio_mode': esp_words(rmode, 60) or None,
                 'modules': [m for m in on_mods if m][:24],
                 'reconnects_1h': len([x for x in rt.get('drops') or [] if now - x < 3600])})
         rows.sort(key=lambda g: (-order[g['level']], g['name'].lower()))

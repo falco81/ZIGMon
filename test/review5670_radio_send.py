@@ -76,6 +76,44 @@ try:
     check(d._esp_rmode_pushing(rt), 'one moving a moment ago is still sending')
     rt['rmode_push'] = {'state': 'finishing', 'at': int(time.time())}
     check(d._esp_rmode_pushing(rt), 'finishing just now')
+
+    print('the desktop app\'s Gateways window: another radio mode said by what runs')
+    d._esp_put([dict(row, hello={'fw': '1.3.5'})])
+    rt = d._esp_rt_of(GW)
+    rt['online'] = True
+    rt['rmode_state'] = {'mode': 'thread_rcp', 'mode_state': 'running', 'image': {'version': '2.5.3.0'}}
+    g = (d._ntf_topic_gateways().get('gateways') or [{}])[0]
+    check(g.get('radio') == 'running' and g.get('radio_mode') == 'Thread RCP (OpenThread) 2.5.3.0', 'the row: %r' % g)
+    rt['rmode_state'] = {'mode': 'zigmon', 'mode_state': 'running'}
+    g = (d._ntf_topic_gateways().get('gateways') or [{}])[0]
+    check(g.get('radio_mode') is None, 'ZIGMon radio is said by its own status: %r' % g)
+
+    print('"Ask ZIGMon now" on a gateway\'s sniffer Settings: read again and sent, at most every 20 s, only while on')
+    pushed = []
+    d._esp_wifiown_push = lambda r, t, now=None: pushed.append((r['id'], t.get('wifiown_sig'), t.get('wifiown_try'))) or True
+    d.store.set_meta('esp_wifi_own', '0')
+    check(d.esp_wifiown_wanted(row) is False and not pushed, 'off in ZIGMon: nothing sent')
+    d.store.flush(10)
+    check(any('is off in ZIGMon' in e['detail'] for e in d.store.events(limit=20)), 'and said so')
+    rt = d._esp_rt_of(GW)
+    rt['wifiown_asked'] = 0
+    rt['wifiown_sig'] = 'abc'
+    d.store.set_meta('esp_wifi_own', '1')
+    d._wifi_detail_at = time.time()
+    check(d.esp_wifiown_wanted(row) is True and pushed == [(GW, None, 0)] and d._wifi_detail_at == 0, 'sent at once: %r' % pushed)
+    check(d.esp_wifiown_wanted(row) is False and len(pushed) == 1, 'asked twice at once: taken once')
+
+    print('a dropped connection is not a gateway gone; a refused one, a time-out or a long silence are')
+    rt = {'online': True}
+    t0 = 1000.0
+    drop = zigmon.EspError('net', 'a broken answer (RemoteDisconnected)')
+    check(d._esp_glitch(rt, drop, t0) and d._esp_glitch(rt, zigmon.EspError('net', 'not reachable (Connection reset by peer)'), t0 + 3),
+          'a dropped connection: asked again')
+    check(not d._esp_glitch(rt, drop, t0 + d.ESP_GLITCH_S + 1), 'too long without an answer: offline')
+    for words in ('nothing listens on 192.0.2.1 port 443', 'no answer within 30 s'):
+        check(not d._esp_glitch({'online': True}, zigmon.EspError('net', words), t0), 'said offline at once: %s' % words)
+    check(not d._esp_glitch({'online': True}, zigmon.EspError('cert', 'not the pinned certificate'), t0), 'a certificate: at once')
+    check(not d._esp_glitch({'online': False}, drop, t0), 'offline already: as before')
 finally:
     shutil.rmtree(W, ignore_errors=True)
 

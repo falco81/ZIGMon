@@ -164,6 +164,18 @@ public class MapAndGatewaysTests
     }
 
     [Fact]
+    public void Another_radio_mode_is_said_by_what_runs()
+    {
+        // (1.7.0) a Zigbee router or the Thread RCP runs: no ZIGMon radio status, ZIGMon 5.67 sends the mode in words
+        using var doc = JsonDocument.Parse("{\"ok\":true,\"at\":1796000000,\"ok_n\":1,\"total\":1,\"gateways\":[" +
+            "{\"id\":\"g00000000000c\",\"name\":\"Stick\",\"level\":\"ok\",\"online\":true,\"net\":\"eth\",\"radio\":\"running\"," +
+            "\"radio_mode\":\"Thread RCP (OpenThread) 2.5.3.0\"}]}");
+        var d = (GatewaysData)ProtocolParser.Topic(TopicNames.Gateways, doc.RootElement).Data;
+        var c = TopicViews.Gateways(d, DateTimeOffset.FromUnixTimeSeconds(1796000060)).Cards[0];
+        Assert.Equal(("Thread RCP (OpenThread) 2.5.3.0 · runs", Tones.Ok), (c.Radio, c.RadioTone));
+    }
+
+    [Fact]
     public void The_gateways_window_needs_a_ZIGMon_that_has_it()
     {
         var topics = new TopicPermissions(true, false) { Offered = true };

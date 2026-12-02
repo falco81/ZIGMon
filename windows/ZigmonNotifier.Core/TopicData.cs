@@ -51,7 +51,11 @@ public sealed record ZigbeeDevice(string Name, string? Room, bool Online, string
 
 /// <summary>(1.6.0, ZIGMon 5.65) One ESP32 gateway's health, for the Gateways window. A name and an opaque id - never an address.</summary>
 public sealed record GatewayInfo(string Id, string Name, string? Room, string Level, string? Why, bool Online, string? Fw, string? Board,
-    string? Net, int? Rssi, long? UptimeS, DateTimeOffset? LastOk, int? HeapKb, string? Radio, IReadOnlyList<string> Modules, int Reconnects);
+    string? Net, int? Rssi, long? UptimeS, DateTimeOffset? LastOk, int? HeapKb, string? Radio, IReadOnlyList<string> Modules, int Reconnects)
+{
+    /// <summary>(1.7.0, ZIGMon 5.67) Another radio mode running, in words ("Thread RCP (OpenThread) 2.5.3.0"); null in ZIGMon radio.</summary>
+    public string? RadioMode { get; init; }
+}
 public sealed record GatewaysData(IReadOnlyList<GatewayInfo> Gateways, int OkN, int Total);
 public sealed record ZigbeeData(IReadOnlyList<ZigbeeDevice> Devices, bool Broker, string? Bridge);
 
@@ -301,7 +305,7 @@ public static partial class ProtocolParser
                 OneOf(g, "net", "", "", "eth", "wifi") is { Length: > 0 } net ? net : null,
                 Int(g, "rssi") is { } rs && rs is > -127 and < 20 ? rs : null, up, Time(g, "last_ok"),
                 Int(g, "heap_kb") is { } hk && hk is >= 0 and < 1_000_000 ? hk : null, Opt(g, "radio", 24), mods,
-                Int(g, "reconnects_1h") is { } rc ? Math.Clamp(rc, 0, 10_000) : 0));
+                Int(g, "reconnects_1h") is { } rc ? Math.Clamp(rc, 0, 10_000) : 0) { RadioMode = Opt(g, "radio_mode", 60) });
             if (list.Count >= 300) break;
         }
         int total = Int(r, "total") is { } t && t >= list.Count && t < 10_000 ? t : list.Count;

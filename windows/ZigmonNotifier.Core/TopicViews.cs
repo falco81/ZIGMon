@@ -314,7 +314,9 @@ public static class TopicViews
                 if (g.Board is { } b) sub.Add(b);
                 if (g.Fw is { } f) sub.Add("firmware " + f);
                 string link = g.Net == "eth" ? "Ethernet" : g.Net == "wifi" ? "Wi-Fi" + (g.Rssi is { } rs ? " " + rs.ToString(Inv) + " dBm" : "") : "—";
-                string radio = g.Radio switch
+                string radio = g.RadioMode is { } rm
+                    ? rm + (g.Radio == "running" ? " · runs" : g.Radio is { } rs0 ? " · " + rs0.Replace('_', ' ') : "")
+                    : g.Radio switch
                 {
                     null => "—",
                     "running" => "running",
