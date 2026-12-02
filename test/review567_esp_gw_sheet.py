@@ -165,6 +165,12 @@ try:
     code, out = call('/api/esp/firmware', {'part': 1, 'of': 1, 'upload_id': 'gwsheet01', 'notes': '',
                                            'data': base64.b64encode(img).decode()}, S)
     check(code == 200, 'the firmware upload: %s %r' % (code, out))
+    # switching the BLE module on restarts those gateways (the radio starts with it): the page is opened once they
+    # are back, as a person would find them - not in the second of the restart
+    check(until(lambda: all(getattr(G[k], 'reboots', 0) >= 1 and getattr(G[k], 'server', None) is not None
+                            for k in ('slzb', 'esp')), 20), 'the gateways did not come back from the restart')
+    check(until(lambda: all((gwv(k) or {}).get('online') is True for k in ('slzb', 'esp')), 20),
+          'not online after the restart')
     G['gone'].stop()
     check(until(lambda: (gwv('gone') or {}).get('online') is False, 20), 'the gone gateway is not offline')
     v = {k: gwv(k) for k in G}
