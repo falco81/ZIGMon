@@ -18,6 +18,10 @@ public interface INotifierApi
     Task<HelloInfo> HelloAsync(CancellationToken cancellationToken);
     Task<SensorsSnapshot> SensorsAsync(CancellationToken cancellationToken);
     Task<WaitResult> WaitAsync(long after, string boot, CancellationToken cancellationToken);
+
+    /// <summary>(1.7.0) The wait with the permissions' mark the app has (ZIGMon 5.67 answers at once when it changes).</summary>
+    Task<WaitResult> WaitAsync(long after, string boot, string? perms, CancellationToken cancellationToken) =>
+        WaitAsync(after, boot, cancellationToken);
 }
 
 /// <summary>
@@ -40,7 +44,9 @@ public sealed partial class ZigmonClient : INotifierApi, IUpdateSource, IDisposa
     private HttpClient _http;
     /// <summary>(1.5.0) Makes the connection pool again (<see cref="ResetConnections"/>); null for a client given its handler.</summary>
     private readonly Func<HttpMessageHandler>? _remake;
-    private readonly NotifierKey _key;
+    private NotifierKey _keyNow;
+    /// <summary>(1.7.0) The key now - a rotation swaps it (<see cref="UseKey"/>) while requests are in flight.</summary>
+    private NotifierKey _key => Volatile.Read(ref _keyNow);
     private readonly CertificateObserver _observer;
 
     public ServerAddress Address { get; }
@@ -54,7 +60,7 @@ public sealed partial class ZigmonClient : INotifierApi, IUpdateSource, IDisposa
     {
         _remake = remake;
         Address = address ?? throw new ArgumentNullException(nameof(address));
-        _key = key ?? throw new ArgumentNullException(nameof(key));
+        _keyNow = key ?? throw new ArgumentNullException(nameof(key));
         _observer = observer ?? new CertificateObserver();
         _http = NewHttp(handler, disposeHandler);
     }
@@ -96,12 +102,37 @@ public sealed partial class ZigmonClient : INotifierApi, IUpdateSource, IDisposa
         return ProtocolParser.Sensors(doc.RootElement);
     }
 
-    public async Task<WaitResult> WaitAsync(long after, string boot, CancellationToken cancellationToken)
+    public Task<WaitResult> WaitAsync(long after, string boot, CancellationToken cancellationToken) =>
+        WaitAsync(after, boot, null, cancellationToken);
+
+    public async Task<WaitResult> WaitAsync(long after, string boot, string? perms, CancellationToken cancellationToken)
     {
         string b = SafeText.Identifier(boot, 64);
         string q = "after=" + FormatInvariant.I(Math.Max(0, after)) + "&boot=" + Uri.EscapeDataString(b);
+        string p = SafeText.Identifier(perms, 32);
+        if (p.Length > 0) q += "&perms=" + Uri.EscapeDataString(p);
         using var doc = await GetAsync(Address.Endpoint("wait", q), WaitTimeout, cancellationToken).ConfigureAwait(false);
         return ProtocolParser.Wait(doc.RootElement);
+    }
+
+    /// <summary>(1.7.0) The key this client uses from now on (a rotation's new one, once ZIGMon has taken it).</summary>
+    public void UseKey(NotifierKey key) => Volatile.Write(ref _keyNow, key ?? throw new ArgumentNullException(nameof(key)));
+
+    /// <summary>The key this client uses now - the same object, for comparing (<see cref="NotifierKey.SameAs"/>).</summary>
+    public NotifierKey Key => _key;
+
+    /// <summary>
+    /// (1.7.0, ZIGMon 5.67) A rotation: the new key, made here, goes to ZIGMon in X-Zigmon-Notifier-Next beside the key
+    /// in use - never in a body. ZIGMon keeps its hash; the old key works until the new one is first used. True when
+    /// ZIGMon took it; a <see cref="ZigmonException"/> otherwise (Status 400 or 409: this new key is refused - make another).
+    /// </summary>
+    public async Task<bool> RotateAsync(NotifierKey next, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(next);
+        byte[] body = await FetchAsync(Address.Endpoint("rotate"), RequestTimeout, "application/json", 64 * 1024, cancellationToken,
+            HttpMethod.Post, System.Text.Encoding.ASCII.GetBytes("{}"), nextKey: next).ConfigureAwait(false);
+        using var doc = ProtocolParser.ParseDocument(body);
+        return ProtocolParser.IsOk(doc.RootElement);
     }
 
     /// <summary>/update: what the server offers (not verified here - see <see cref="UpdateVerifier"/>).</summary>
@@ -215,7 +246,8 @@ public sealed partial class ZigmonClient : INotifierApi, IUpdateSource, IDisposa
 
     /// <summary>One GET: the 2xx body (at most <paramref name="limit"/> bytes), or the error it was, in words.</summary>
     private async Task<byte[]> FetchAsync(Uri uri, TimeSpan timeout, string accept, int limit, CancellationToken cancellationToken,
-        HttpMethod? method = null, byte[]? jsonBody = null, bool refusalIsAnAnswer = false, bool notFoundIsAnAnswer = false)
+        HttpMethod? method = null, byte[]? jsonBody = null, bool refusalIsAnAnswer = false, bool notFoundIsAnAnswer = false,
+        NotifierKey? nextKey = null)
     {
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeoutCts.CancelAfter(timeout);
@@ -225,7 +257,11 @@ public sealed partial class ZigmonClient : INotifierApi, IUpdateSource, IDisposa
             request.Content = new ByteArrayContent(jsonBody);
             request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json") { CharSet = "utf-8" };
         }
-        request.Headers.TryAddWithoutValidation(AppInfo.KeyHeader, _key.Reveal());
+        var key = _key;
+        request.Headers.TryAddWithoutValidation(AppInfo.KeyHeader, key.Reveal());
+        // (1.7.0) this app can change its key when ZIGMon asks (ZIGMon 5.67 notes it from hello); the new one only here
+        request.Headers.TryAddWithoutValidation(AppInfo.RotateHeader, "1");
+        if (nextKey is not null) request.Headers.TryAddWithoutValidation(AppInfo.NextKeyHeader, nextKey.Reveal());
         request.Headers.TryAddWithoutValidation("User-Agent", AppInfo.UserAgent);
         request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue(accept));
         request.Headers.CacheControl = new CacheControlHeaderValue { NoCache = true, NoStore = true };
@@ -295,6 +331,7 @@ public sealed partial class ZigmonClient : INotifierApi, IUpdateSource, IDisposa
                     using var doc = ProtocolParser.ParseDocument(body);
                     serverWords = ProtocolParser.ErrorText(doc.RootElement);
                     if (serverWords is not null) serverWords = _key.Scrub(serverWords);
+                    if (serverWords is not null && nextKey is not null) serverWords = nextKey.Scrub(serverWords);
                 }
                 catch (ZigmonException)
                 {

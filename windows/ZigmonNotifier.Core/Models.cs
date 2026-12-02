@@ -20,6 +20,13 @@ public sealed record HelloInfo(
     /// <summary>The app version this ZIGMon offers (hello.app.version), when it offers one.</summary>
     public string? AppVersion { get; init; }
 
+    /// <summary>(1.7.0) Whether ZIGMon wants a new key, and how often (hello.rotate, ZIGMon 5.67); none from an older ZIGMon.</summary>
+    public KeyRotation Rotate { get; init; } = KeyRotation.None;
+
+    /// <summary>(1.7.0) The mark of what this key may do (hello.perms, ZIGMon 5.67): the wait says it again, and a new one
+    /// means a permission changed in ZIGMon - looked at at once. Null from an older ZIGMon.</summary>
+    public string? Perms { get; init; }
+
     /// <summary>What the key may do with SMS (hello.sms, ZIGMon 5.59.4); <see cref="SmsPermissions.None"/> from an older ZIGMon.</summary>
     public SmsPermissions Sms { get; init; } = SmsPermissions.None;
 
@@ -65,7 +72,17 @@ public sealed record TriggerEvent(
     public AlertInfo? Alert { get; init; }
 }
 
-public sealed record WaitResult(string Boot, long Seq, bool Reset, IReadOnlyList<TriggerEvent> Events);
+public sealed record WaitResult(string Boot, long Seq, bool Reset, IReadOnlyList<TriggerEvent> Events)
+{
+    /// <summary>(1.7.0) The mark of what the key may do now (ZIGMon 5.67); null from an older ZIGMon.</summary>
+    public string? Perms { get; init; }
+}
+
+/// <summary>(1.7.0) hello.rotate: how often ZIGMon has its keys changed (0 = never by itself), and whether this one is due.</summary>
+public sealed record KeyRotation(int EveryDays, bool Due)
+{
+    public static readonly KeyRotation None = new(0, false);
+}
 
 /// <summary>The sensor kinds protocol v1 knows; anything else is shown as "other".</summary>
 public static class SensorKinds

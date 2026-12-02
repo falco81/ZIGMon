@@ -65,6 +65,19 @@ public sealed class FakeZigmon : HttpMessageHandler
     /// <summary>Sent as Content-Length when set (to lie with).</summary>
     public long? DownloadLength { get; set; }
 
+    // ---- (1.7.0, ZIGMon 5.67) the key rotated, the permissions' mark ----
+    /// <summary>The key this fake takes; a rotation's new one replaces it the first time it is used.</summary>
+    public string Key { get; set; } = GoodKey;
+    /// <summary>The new key given by POST rotate, not yet used.</summary>
+    public string? PendingNext { get; private set; }
+    /// <summary>hello's "rotate": (every_days, due); null leaves it out, as an older ZIGMon does.</summary>
+    public (int Days, bool Due)? Rotate { get; set; }
+    /// <summary>hello's and wait's "perms"; null leaves it out.</summary>
+    public string? Perms { get; set; }
+    /// <summary>How POST rotate answers when not 200.</summary>
+    public int RotateStatus { get; set; } = 200;
+    public ConcurrentQueue<string> RotateNexts { get; } = new();
+
     public ConcurrentQueue<SeenRequest> Requests { get; } = new();
     public int Count(string what) => Requests.Count(r => r.Uri.Query.Contains("do=" + what, StringComparison.Ordinal));
 
@@ -131,8 +144,26 @@ public sealed class FakeZigmon : HttpMessageHandler
             return r;
         }
 
-        if (!request.Headers.TryGetValues(AppInfo.KeyHeader, out var keys) || keys.Single() != GoodKey)
+        string given = request.Headers.TryGetValues(AppInfo.KeyHeader, out var keys) ? keys.Single() : "";
+        if (PendingNext is not null && given == PendingNext)
+        {
+            // the new key used: it is the key now, the rotation done
+            Key = PendingNext;
+            PendingNext = null;
+            if (Rotate is { } r0) Rotate = (r0.Days, false);
+        }
+        if (given != Key)
             return Json(401, "{\"ok\":false,\"error\":\"wrong key\"}");
+        var q0 = HttpUtility.ParseQueryString(request.RequestUri!.Query);
+        if (q0["do"] == "rotate")
+        {
+            if (request.Method != HttpMethod.Post) return Json(405, "{\"ok\":false,\"error\":\"rotate is asked by POST\"}");
+            string next = request.Headers.TryGetValues(AppInfo.NextKeyHeader, out var nx) ? nx.Single() : "";
+            RotateNexts.Enqueue(next);
+            if (RotateStatus != 200) return Json(RotateStatus, "{\"ok\":false,\"error\":\"that key is not new - make another\"}");
+            PendingNext = next;
+            return Json(200, "{\"ok\":true,\"use_next\":true}");
+        }
 
         Methods.Enqueue(request.Method.Method);
         ContentTypes.Enqueue(request.Content?.Headers.ContentType?.ToString());
@@ -177,6 +208,8 @@ public sealed class FakeZigmon : HttpMessageHandler
                     ["key"] = new { name = "Office PC", devices = Sensors.Count, hint = "xQ" }, ["boot"] = Boot, ["seq"] = Seq,
                 };
                 if (HelloAppNull) hello["app"] = null;
+                if (Rotate is { } rot) hello["rotate"] = new { every_days = rot.Days, due = rot.Due };
+                if (Perms is not null) hello["perms"] = Perms;
                 if (HelloSms is not null) hello["sms"] = HelloSms;
                 else if (HelloAppVersion is not null) hello["app"] = new { version = HelloAppVersion };
                 return Json(200, JsonSerializer.Serialize(hello));
@@ -205,6 +238,8 @@ public sealed class FakeZigmon : HttpMessageHandler
                     if (ResetsToGive > 0) ResetsToGive--;
                     return Json(200, JsonSerializer.Serialize(new { ok = true, boot = Boot, seq = Seq, reset = true, events = Array.Empty<object>() }));
                 }
+                if (Perms is not null && q["perms"] is { } pm && pm != Perms)
+                    return Json(200, JsonSerializer.Serialize(new { ok = true, boot = Boot, seq = after, reset = false, events = Array.Empty<object>(), perms = Perms }));
                 var deadline = DateTime.UtcNow + Hold;
                 while (true)
                 {
@@ -216,7 +251,9 @@ public sealed class FakeZigmon : HttpMessageHandler
                         seqNow = fresh.Length > 0 ? Events.Where(e => e.Seq > after).Take(50).Last().Seq : Seq;
                     }
                     if (fresh.Length > 0 || DateTime.UtcNow >= deadline)
-                        return Json(200, JsonSerializer.Serialize(new { ok = true, boot = Boot, seq = seqNow, reset = false, events = fresh }));
+                        return Json(200, Perms is null
+                            ? JsonSerializer.Serialize(new { ok = true, boot = Boot, seq = seqNow, reset = false, events = fresh })
+                            : JsonSerializer.Serialize(new { ok = true, boot = Boot, seq = seqNow, reset = false, events = fresh, perms = Perms }));
                     var left = deadline - DateTime.UtcNow;
                     if (left > TimeSpan.Zero) await _news.WaitAsync(left, ct);
                 }

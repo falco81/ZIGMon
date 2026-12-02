@@ -45,6 +45,9 @@ public sealed class NotifierSettings
     public string? ProtectedKey { get; set; }
     /// <summary>The key's last two characters, to show "saved key …xQ".</summary>
     public string? KeyHint { get; set; }
+    /// <summary>(1.7.0) A rotation's new key, made here and given to ZIGMon but not yet in use - encrypted as the key is.
+    /// Kept until it is (or ZIGMon refuses it), so a crash half-way loses nothing.</summary>
+    public string? ProtectedNextKey { get; set; }
     public PinSetting? Pin { get; set; }
     public string? House { get; set; }
     public List<WatchedSensor> Watched { get; set; } = new();
@@ -143,6 +146,7 @@ public sealed class NotifierSettings
     {
         if (ServerUrl is not null) ServerUrl = ServerAddress.TryParse(ServerUrl, out var a, out _) ? a.Base : null;
         if (ProtectedKey is not null && ProtectedKey.Length > 4096) ProtectedKey = null;
+        if (ProtectedNextKey is not null && (ProtectedNextKey.Length > 4096 || ProtectedKey is null)) ProtectedNextKey = null;
         KeyHint = SafeText.Identifier(KeyHint, 4);
         House = SafeText.Clean(House, ProtocolParser.NameMax);
         if (Pin is not null && GetPin() is null) Pin = null;
@@ -298,6 +302,7 @@ public static class KeyVault
         {
             settings.ProtectedKey = Convert.ToBase64String(protector.Protect(plain));
             settings.KeyHint = key.Hint;
+            settings.ProtectedNextKey = null;     // (1.7.0) a new key in use: nothing is on its way any more
         }
         finally
         {
@@ -309,6 +314,42 @@ public static class KeyVault
     {
         settings.ProtectedKey = null;
         settings.KeyHint = null;
+        settings.ProtectedNextKey = null;
+    }
+
+    /// <summary>(1.7.0) The rotation's new key, kept encrypted until it is in use.</summary>
+    public static void StoreNext(NotifierSettings settings, NotifierKey key, ISecretProtector protector)
+    {
+        byte[] plain = Encoding.ASCII.GetBytes(key.Reveal());
+        try
+        {
+            settings.ProtectedNextKey = Convert.ToBase64String(protector.Protect(plain));
+        }
+        finally
+        {
+            Array.Clear(plain);
+        }
+    }
+
+    public static void ForgetNext(NotifierSettings settings) => settings.ProtectedNextKey = null;
+
+    public static NotifierKey? TryLoadNext(NotifierSettings settings, ISecretProtector protector)
+    {
+        if (string.IsNullOrEmpty(settings.ProtectedNextKey)) return null;
+        byte[]? plain = null;
+        try
+        {
+            plain = protector.Unprotect(Convert.FromBase64String(settings.ProtectedNextKey));
+            return NotifierKey.TryParse(Encoding.ASCII.GetString(plain), out var key, out _) ? key : null;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+        finally
+        {
+            if (plain is not null) Array.Clear(plain);
+        }
     }
 
     public static NotifierKey? TryLoad(NotifierSettings settings, ISecretProtector protector)

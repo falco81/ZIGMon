@@ -133,6 +133,10 @@ internal sealed partial class AppController : IDisposable
             SensorsChanged?.Invoke();
         });
         service.EventsArrived += list => _ui.BeginInvoke(() => { if (ReferenceEquals(service, _service)) OnEvents(list); });
+        // (1.7.0) a permission changed in ZIGMon: applied now, not at the next look a minute or two later
+        service.PermissionsChanged += h => _ui.BeginInvoke(() => { if (ReferenceEquals(service, _service)) ApplyPermissions(h); });
+        // (1.7.0) a new key when ZIGMon wants one: made here, given to ZIGMon, saved, used
+        service.Rotate = ct => RotateKeyAsync(client, ct);
 
         var cts = new CancellationTokenSource();
         _cts = cts;
@@ -1148,15 +1152,66 @@ internal sealed partial class AppController : IDisposable
         {
             var hello = await client.HelloAsync(CancellationToken.None);
             if (!ReferenceEquals(client, _client)) return;
-            SetSmsPermissions(hello.Sms, fresh: false);
-            SetRemotePermissions(hello.Remote, fresh: false);
-            SetTopicPermissions(hello.Topics, hello.Controls);
-            SetOverview(hello.Overview); // (1.4.7) the menu shows what it held at once and redraws now
+            ApplyPermissions(hello);
         }
         catch (Exception ex)
         {
             Log("permissions look: " + ex.GetType().Name); // the long poll reports connection trouble on its own
         }
+    }
+
+    /// <summary>What a hello says the key may do, applied everywhere: the tray menu, the windows, the remote.</summary>
+    private void ApplyPermissions(HelloInfo hello)
+    {
+        _lastPermLook = DateTimeOffset.UtcNow;
+        SetSmsPermissions(hello.Sms, fresh: false);
+        SetRemotePermissions(hello.Remote, fresh: false);
+        SetTopicPermissions(hello.Topics, hello.Controls);
+        SetOverview(hello.Overview); // (1.4.7) the menu shows what it held at once and redraws now
+    }
+
+    /// <summary>
+    /// (1.7.0) A rotation, when ZIGMon says this key is due: a new key made here (or the one made before and not yet in
+    /// use - a crash half-way loses nothing), saved encrypted, given to ZIGMon beside the old one, and - once ZIGMon has
+    /// taken it - saved as the key and used. Until then the old key goes on working; refused (400, 409), the new one is
+    /// dropped and another is made next time. The key never leaves the request header and DPAPI.
+    /// </summary>
+    private async Task<bool> RotateKeyAsync(ZigmonClient client, CancellationToken ct)
+    {
+        NotifierKey? next = null;
+        await _ui.InvokeAsync(() =>
+        {
+            next = KeyVault.TryLoadNext(Settings, _protector);
+            if (next is null || next.SameAs(client.Key))
+            {
+                next = NotifierKey.Generate();
+                KeyVault.StoreNext(Settings, next, _protector);
+                Save();
+            }
+        });
+        if (next is null) return false;
+        try
+        {
+            if (!await client.RotateAsync(next!, ct).ConfigureAwait(false)) return false;
+        }
+        catch (ZigmonException ex) when (ex.Status is 400 or 409)
+        {
+            await _ui.InvokeAsync(() => { KeyVault.ForgetNext(Settings); Save(); });
+            Log("ZIGMon did not take the new key (" + ex.Status + "); the key in use goes on working");
+            return false;
+        }
+        bool saved = false;
+        await _ui.InvokeAsync(() =>
+        {
+            if (!ReferenceEquals(client, _client)) return;
+            KeyVault.Store(Settings, next!, _protector);
+            Save();
+            saved = true;
+        });
+        if (!saved) return false;
+        client.UseKey(next!);
+        Log("the key was changed: …" + next!.Hint);
+        return true;
     }
 
     /// <summary>What a double-click (or a second start of the app) opens.</summary>

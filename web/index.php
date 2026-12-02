@@ -1150,7 +1150,8 @@ if (isset($_GET['api'])) {
            contact saved, removed or a file imported from the app - are the roads asked by POST */
         $byPost = ($do === 'sms-send' || $do === 'contacts-save' || $do === 'tv-do'    /* (5.62) tv-do: the TV remote */
                    || $do === 'topic-ack'                                             /* (5.63) a standing alert seen */
-                   || $do === 'topic-switch' || $do === 'topic-hush');               /* a socket switched, the alerts hushed */
+                   || $do === 'topic-switch' || $do === 'topic-hush'                 /* a socket switched, the alerts hushed */
+                   || $do === 'rotate');                                             /* (5.67) the app's new key */
         if ($byPost ? $method !== 'POST' : $method !== 'GET') {
             http_response_code(405);
             echo json_encode(['ok' => false, 'error' => $byPost ? $do . ' is asked by POST'
@@ -1159,13 +1160,22 @@ if (isset($_GET['api'])) {
         }
         if (!in_array($do, ['hello', 'sensors', 'wait', 'update', 'download', 'sms', 'contacts', 'sms-send',
                             'contacts-save', 'contacts-export', 'tv', 'tv-do', 'topic', 'topic-ack', 'topic-switch',
-                            'topic-hush'], true)) {
+                            'topic-hush', 'rotate'], true)) {
             http_response_code(400);
             echo json_encode(['ok' => false, 'error' => 'do is hello, sensors, wait, update, download, sms, contacts, '
-                              . 'sms-send, contacts-save, contacts-export, tv, tv-do, topic, topic-ack, topic-switch or topic-hush']);
+                              . 'sms-send, contacts-save, contacts-export, tv, tv-do, topic, topic-ack, topic-switch, '
+                              . 'topic-hush or rotate']);
             exit;
         }
         $key = substr(preg_replace('/[^A-Za-z0-9_-]/', '', (string) ($_SERVER['HTTP_X_ZIGMON_NOTIFIER'] ?? '')), 0, 80);
+        if ($do === 'rotate') {
+            /* (5.67) the app's new key, made on its computer: in a header beside the key, as the key itself - never
+               in the address or a body */
+            $next = substr(preg_replace('/[^A-Za-z0-9_-]/', '', (string) ($_SERVER['HTTP_X_ZIGMON_NOTIFIER_NEXT'] ?? '')), 0, 80);
+            zigmon_relay('/api/notifier/rotate', 'POST', [], 15.0,
+                         ['X-Zigmon-Notifier: ' . $key, 'X-Zigmon-Notifier-Next: ' . $next]);
+            exit;
+        }
         if ($do === 'sms-send') {
             $raw = (string) file_get_contents('php://input', false, null, 0, 16385);
             if (strlen($raw) > 16384) {
@@ -1275,10 +1285,15 @@ if (isset($_GET['api'])) {
             $after = preg_replace('/\D/', '', substr((string) ($_GET['after'] ?? '0'), 0, 18));
             $boot = preg_replace('/[^0-9a-f]/', '', strtolower(substr((string) ($_GET['boot'] ?? ''), 0, 32)));
             $ask = '?after=' . ($after === '' ? '0' : $after) . '&boot=' . $boot;
+            // (5.67) the mark of the key's permissions the app has: a change answers the wait at once
+            $perms = preg_replace('/[^0-9a-f]/', '', strtolower(substr((string) ($_GET['perms'] ?? ''), 0, 32)));
+            if ($perms !== '') { $ask .= '&perms=' . $perms; }
         }
+        $heads = ['X-Zigmon-Notifier: ' . $key];
+        // (5.67) an app that can change its key says so
+        if ((string) ($_SERVER['HTTP_X_ZIGMON_ROTATE'] ?? '') === '1') { $heads[] = 'X-Zigmon-Rotate: 1'; }
         // the wait is held up to 25 s in the daemon: the relay is given longer
-        zigmon_relay('/api/notifier/' . $do . $ask, 'GET', null, $do === 'wait' ? 45.0 : 15.0,
-                     ['X-Zigmon-Notifier: ' . $key]);
+        zigmon_relay('/api/notifier/' . $do . $ask, 'GET', null, $do === 'wait' ? 45.0 : 15.0, $heads);
         exit;
     }
     // (5.59) ZIGMon for Stream Deck, the Elgato plugin: pairing, hello, the catalogue, the
@@ -1292,7 +1307,7 @@ if (isset($_GET['api'])) {
         header('Cache-Control: no-store');
         $method = (string) ($_SERVER['REQUEST_METHOD'] ?? 'GET');
         $do = (string) ($_GET['do'] ?? '');
-        $roads = ['pair', 'pair_wait', 'hello', 'catalog', 'state', 'wait', 'do', 'update', 'download'];
+        $roads = ['pair', 'pair_wait', 'hello', 'catalog', 'state', 'wait', 'do', 'update', 'download', 'rotate'];
         if (!in_array($do, $roads, true)) {
             http_response_code(400);
             echo json_encode(['ok' => false, 'error' => 'do is ' . implode(', ', $roads)]);
@@ -1309,6 +1324,9 @@ if (isset($_GET['api'])) {
         $headers = ['X-Zigmon-Deck: ' . $cut('HTTP_X_ZIGMON_DECK'),
                     'X-Zigmon-Deck-Install: ' . $cut('HTTP_X_ZIGMON_DECK_INSTALL'),
                     'X-Zigmon-Deck-Pair: ' . $cut('HTTP_X_ZIGMON_DECK_PAIR')];
+        // (5.67) a rotation's new token, beside the token (only rotate reads it); a plugin that can change its token
+        if ($do === 'rotate') { $headers[] = 'X-Zigmon-Deck-Next: ' . $cut('HTTP_X_ZIGMON_DECK_NEXT'); }
+        if ((string) ($_SERVER['HTTP_X_ZIGMON_ROTATE'] ?? '') === '1') { $headers[] = 'X-Zigmon-Rotate: 1'; }
         if ($do === 'download') {
             // the plugin's new version: streamed through with its own headers
             zigmon_relay_download('/api/deck/download', 30, '', $headers, 'ZIGMon.streamDeckPlugin');

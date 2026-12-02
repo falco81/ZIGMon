@@ -52,6 +52,15 @@ public sealed class NotifierService
     public event Action<ConnectionStatus>? StatusChanged;
     public event Action<IReadOnlyList<SensorInfo>>? SensorsChanged;
     public event Action<IReadOnlyList<TriggerEvent>>? EventsArrived;
+    /// <summary>(1.7.0) A hello read again because ZIGMon said a permission changed (the wait's mark, ZIGMon 5.67) - what
+    /// the key may do now, for the app to apply at once.</summary>
+    public event Action<HelloInfo>? PermissionsChanged;
+
+    /// <summary>(1.7.0) Asked when hello says a new key is due (ZIGMon 5.67): makes one, gives it to ZIGMon and starts using
+    /// it; true when the key changed. Never asked more than once in <see cref="RotateRetry"/> after one that did not.</summary>
+    public Func<CancellationToken, Task<bool>>? Rotate { get; set; }
+    public static readonly TimeSpan RotateRetry = TimeSpan.FromMinutes(10);
+    private DateTimeOffset _rotateTried = DateTimeOffset.MinValue;
 
     public NotifierService(INotifierApi api, Action<string>? log = null, Func<TimeSpan, CancellationToken, Task>? delay = null)
     {
@@ -100,6 +109,7 @@ public sealed class NotifierService
         HelloInfo? hello = null;
         string boot = "";
         long seq = 0;
+        string? perms = null;
         int failures = 0;
         SetStatus(new ConnectionStatus(ConnectionState.Connecting, "Connecting…"));
 
@@ -120,16 +130,33 @@ public sealed class NotifierService
                     seq = h.Seq;
                     if (snap.Boot != h.Boot) { boot = snap.Boot; seq = snap.Seq; } // restarted in between
                     hello = h;
+                    perms = h.Perms;
                     failures = 0;
                     _log("connected to " + (h.House.Length > 0 ? h.House : "ZIGMon") + " " + h.Version);
                     SetStatus(Connected(h));
+                    if (await RotateIfDue(h, ct).ConfigureAwait(false)) { hello = null; continue; }
                 }
 
-                var w = await _api.WaitAsync(seq, boot, ct).ConfigureAwait(false);
+                var w = await _api.WaitAsync(seq, boot, perms, ct).ConfigureAwait(false);
                 if (failures > 0 || Status.State != ConnectionState.Connected)
                 {
                     failures = 0;
                     SetStatus(Connected(hello));
+                }
+
+                if (w.Perms is { } mark && perms is not null && mark != perms)
+                {
+                    // (1.7.0) a permission changed in ZIGMon (or a new key is wanted): what the key may do and see, now
+                    _log("permissions changed in ZIGMon; reading them again");
+                    var h = await _api.HelloAsync(ct).ConfigureAwait(false);
+                    var snap = await _api.SensorsAsync(ct).ConfigureAwait(false);
+                    PublishSensors(snap.Sensors);
+                    hello = h;
+                    perms = h.Perms ?? mark;
+                    SetStatus(Connected(h));
+                    Raise(() => PermissionsChanged?.Invoke(h));
+                    if (snap.Boot != boot || w.Reset) { boot = snap.Boot; seq = snap.Seq; continue; }
+                    if (await RotateIfDue(h, ct).ConfigureAwait(false)) { hello = null; continue; }
                 }
 
                 if (w.Reset || w.Boot != boot)
@@ -209,6 +236,33 @@ public sealed class NotifierService
                     return;
                 }
             }
+        }
+    }
+
+    /// <summary>(1.7.0) A new key when ZIGMon wants one: true when the key changed (hello is then asked again with it,
+    /// which makes it the key in ZIGMon).</summary>
+    private async Task<bool> RotateIfDue(HelloInfo h, CancellationToken ct)
+    {
+        if (!h.Rotate.Due || Rotate is not { } rotate) return false;
+        var now = DateTimeOffset.UtcNow;
+        if (now - _rotateTried < RotateRetry) return false;
+        _rotateTried = now;
+        try
+        {
+            if (!await rotate(ct).ConfigureAwait(false)) return false;
+            _rotateTried = DateTimeOffset.MinValue;
+            _log("the key was changed (rotation)");
+            return true;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            // the key in use goes on working: tried again later, nothing else stops
+            _log("changing the key did not work this time (" + ex.GetType().Name + "); the key in use goes on working");
+            return false;
         }
     }
 

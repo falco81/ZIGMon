@@ -9,6 +9,10 @@ public static class AppInfo
 
     /// <summary>The header that carries the notifier key - and the only place the key ever travels.</summary>
     public const string KeyHeader = "X-Zigmon-Notifier";
+    /// <summary>(1.7.0) A rotation's new key, beside the key in use - only on POST rotate.</summary>
+    public const string NextKeyHeader = "X-Zigmon-Notifier-Next";
+    /// <summary>(1.7.0) "1": this app can change its key.</summary>
+    public const string RotateHeader = "X-Zigmon-Rotate";
 
     /// <summary>Protocol version this build speaks (hello's "api").</summary>
     public const int ProtocolVersion = 1;

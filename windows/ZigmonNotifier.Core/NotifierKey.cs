@@ -51,6 +51,22 @@ public sealed class NotifierKey
         return true;
     }
 
+    /// <summary>(1.7.0) A new key made here, for a rotation: "zmn_" and 40 url-safe characters from 30 random bytes -
+    /// the shape ZIGMon itself makes. Only its hash ever reaches ZIGMon's store.</summary>
+    public static NotifierKey Generate()
+    {
+        byte[] raw = System.Security.Cryptography.RandomNumberGenerator.GetBytes(30);
+        try
+        {
+            string body = Convert.ToBase64String(raw).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+            return new NotifierKey(Prefix + body);
+        }
+        finally
+        {
+            Array.Clear(raw);
+        }
+    }
+
     /// <summary>Replaces any copy of the key in <paramref name="text"/> (an echo from a server, say).</summary>
     public string Scrub(string? text)
     {

@@ -256,7 +256,7 @@ public class OneHomePerSettingTests
     /// <summary>Kept by the app itself, not set in a window (or set with another key above).</summary>
     private static readonly string[] NotSetInAWindow =
     {
-        "Format", "ProtectedKey", "KeyHint", "Pin", "House", "Mutes", "PausedUntilResumed", "AutoClose", "HasConnection",
+        "Format", "ProtectedKey", "KeyHint", "ProtectedNextKey", "Pin", "House", "Mutes", "PausedUntilResumed", "AutoClose", "HasConnection",
     };
 
     [Fact]

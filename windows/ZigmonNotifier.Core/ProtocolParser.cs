@@ -70,7 +70,8 @@ public static partial class ProtocolParser
             appVersion = AppVersions.Format(v);
         return new HelloInfo(api, "zigmon", Str(root, "version", 24), Str(root, "house", NameMax), key,
             Boot(root), Seq(root)) { AdvertisesApp = advertises, AppVersion = appVersion, Sms = SmsPerms(root), Remote = RemotePerms(root),
-              Overview = Overview(root), Topics = TopicPerms(root), Controls = ControlPerms(root) };
+              Overview = Overview(root), Topics = TopicPerms(root), Controls = ControlPerms(root),
+              Rotate = Rotation(root), Perms = PermsMark(root) };
     }
 
     /// <summary>
@@ -188,7 +189,26 @@ public static partial class ProtocolParser
         }
         list.Sort((a, b) => a.Seq.CompareTo(b.Seq));
         bool reset = root.TryGetProperty("reset", out var r) && r.ValueKind == JsonValueKind.True;
-        return new WaitResult(Boot(root), Seq(root), reset, list);
+        return new WaitResult(Boot(root), Seq(root), reset, list) { Perms = PermsMark(root) };
+    }
+
+    /// <summary>(1.7.0) hello.rotate, ZIGMon 5.67: {every_days, due}.</summary>
+    public static KeyRotation Rotation(JsonElement root)
+    {
+        if (!root.TryGetProperty("rotate", out var o) || o.ValueKind != JsonValueKind.Object) return KeyRotation.None;
+        int days = Int(o, "every_days") ?? 0;
+        return new KeyRotation(days is >= 0 and <= 3650 ? days : 0, Bool(o, "due") == true);
+    }
+
+    /// <summary>(1.7.0) The permissions' mark: 1-32 hex characters, or null.</summary>
+    public static string? PermsMark(JsonElement root)
+    {
+        if (!root.TryGetProperty("perms", out var p) || p.ValueKind != JsonValueKind.String) return null;
+        string s = p.GetString() ?? "";
+        if (s.Length is < 1 or > 32) return null;
+        foreach (char c in s)
+            if (!(c is >= '0' and <= '9' or >= 'a' and <= 'f')) return null;
+        return s;
     }
 
     // ---- SMS, contacts and the Stream Deck (5.59.4) ------------------------------------
