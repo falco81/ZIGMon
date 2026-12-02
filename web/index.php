@@ -1253,7 +1253,7 @@ if (isset($_GET['api'])) {
             /* (5.63) a topic window's overview: only the names ZIGMon has, nothing else goes into the address */
             $name = (string) ($_GET['name'] ?? '');
             if (!in_array($name, ['security', 'openings', 'batteries', 'zigbee', 'power', 'heating'], true)
-                && !in_array($name, ['offline', 'alerts', 'gateways'], true)) {   /* the app's own: offline, alerts; (5.65.1) the gateways */
+                && !in_array($name, ['offline', 'alerts', 'gateways', 'energy'], true)) {   /* the app's own: offline, alerts; (5.65.1) the gateways; (5.67) energy */
                 http_response_code(400);
                 echo json_encode(['ok' => false, 'error' => 'name is security, openings, batteries, zigbee, power, heating, offline, alerts or gateways']);
                 exit;

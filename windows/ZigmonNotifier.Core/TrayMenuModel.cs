@@ -108,6 +108,7 @@ public static class TrayWindows
         (TopicNames.Alerts, "standing and recent"),
         (TopicNames.Openings, "what is open, by room"),
         (TopicNames.Power, "now, today, every socket"),
+        (TopicNames.Energy, "what it costs, where it is heading"),
         (TopicNames.Heating, "every room"),
         (TopicNames.Batteries, "the lowest first"),
         (TopicNames.Offline, "what has gone quiet"),
