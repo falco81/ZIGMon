@@ -24811,6 +24811,15 @@ function optionGroup(value, label) {
   if (head.indexOf(ICON.ap) === 0) return 'Wi-Fi';        // before the modem: they share a look
   if (head.indexOf(ICON.modem) === 0) return 'The SMS gateway';
   if (head.indexOf(ICON.router) === 0 || head.indexOf(ICON.coordinator) === 0 || head.indexOf(ICON.gateway) === 0) return 'Gateways';
+  // (5.68.2) every other kind under its own heading: a TV, a lock, a device that has not said
+  // what it is yet (its address for a name, "never reported") all fell through to Sockets
+  if (head.indexOf(ICON.espgw) === 0) return 'Gateways';
+  if (head.indexOf(ICON.tv) === 0) return 'TVs';
+  if (head.indexOf(ICON.lock) === 0) return 'Locks';
+  if (head.indexOf(ICON.relay) === 0) return 'Relays';
+  if (head.indexOf(ICON.cover) === 0) return 'Blinds & covers';
+  if (head.indexOf(ICON.wifialert) === 0) return 'Wi-Fi';
+  if (head.indexOf(ICON.sensor) === 0) return 'Other devices';
   return 'Sockets';
 }
 function espGroupName(gwid) {
@@ -25985,6 +25994,8 @@ var SETTINGS_LAYOUT = [
      'Told under <i>The machine itself</i>, at most once in six hours. 0 is off'],
     ['alert_cpu_temp_c', 'The processor is at or over (\u00b0C)',
      'Where the machine says its temperature (a Raspberry Pi does). Told under <i>The machine itself</i>. 0 is off'],
+    ['broker_lost_notify_s', 'The broker is away for (s)',
+     'Told that the link to the MQTT broker was lost only once it has stayed lost this long - it is made again within seconds by itself, and a moment\u2019s drop is kept in the events without a message to the phone. <i>The broker connection is back</i> is told only after a lost one was. 0 tells every drop at once'],
   ]],
   ['When a device has gone quiet', [
     ['|', 'how long before it counts as quiet'],

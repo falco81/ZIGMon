@@ -105,6 +105,7 @@ DEFAULTS = {
     'mqtt_ca': '',               # CA file to verify the broker; empty = no verification
     'mqtt_client_id': 'zigmon',
     'mqtt_keepalive': 20,      # a dead broker link is noticed within ~30 s, not 90
+    'broker_lost_notify_s': 60,  # (5.68.2) "the broker connection was lost" told only once it stays lost this long
 
     # --- what to listen to --------------------------------------------------
     'base_topic': 'zigbee2mqtt',
@@ -9726,6 +9727,21 @@ def reason_text(rc):
         if hasattr(rc, 'is_failure'):
             return str(rc)
         return mqtt.connack_string(rc) if mqtt else str(rc)
+    except Exception:
+        return str(rc)
+
+
+def disconnect_text(rc):
+    """(5.68.2) Why a connection ended, in words. paho 1.x gives a client error number
+    (7: the connection was lost), not a CONNACK code - read as one, it said
+    "Connection Refused: unknown reason"."""
+    try:
+        if hasattr(rc, 'is_failure'):
+            return str(rc)
+        rc = int(rc)
+        if rc == 0:
+            return 'disconnected'
+        return mqtt.error_string(rc) if mqtt else 'error %d' % rc
     except Exception:
         return str(rc)
 
@@ -23890,7 +23906,9 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
         self.client = make_mqtt_client(CONFIG.get('mqtt_client_id') or 'zigmon')
         self.client.on_connect = self._on_connect
         self.client.on_disconnect = self._on_disconnect
-        self.client.on_message = self._on_message
+        # (5.68.2) paho's thread only reads and writes the socket; what came is handled on a thread of its own
+        self.client.on_message = self._message_in
+        self._message_worker_start()
         if hasattr(self.client, 'on_connect_fail'):
             self.client.on_connect_fail = self._on_connect_fail
         host, port = CONFIG['mqtt_host'], int(CONFIG['mqtt_port'])
@@ -23959,7 +23977,9 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
         if getattr(self, '_broker_lost_told', False):
             # said when it went, so said when it is back
             self._broker_lost_told = False
-            self.notify('The broker connection is back.', 'info', dedup='broker-back', about='broker')
+            gone = time.time() - (self.last_disconnect or time.time())
+            self.notify('The broker connection is back%s.' % (
+                (' after %s' % human_span(gone)) if gone >= 1 else ''), 'info', dedup='broker-back', about='broker')
         client.subscribe(self.topics() + [('zigmon/ping', 0), ('zigmon/rpc', 0)])
         log('connected; subscribed to %s' % ', '.join(t for t, _ in self.topics()))
         if (getattr(self, '_connected_before', False) or self.last_disconnect) \
@@ -24034,6 +24054,56 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                 log('%s: the state asked after the reconnect: %s' % (dev['name'], e), 'debug')
             self._stop.wait(gap)
 
+    # ---- (5.68.2) the broker's messages handled off paho's thread ------------------------------
+    # paho reads and writes the socket and calls on_message on one thread. Everything done
+    # with a message - a rule, a socket switched over HTTP, a database write behind the
+    # VACUUM, a notification - was done there, and while it was nothing was read or written:
+    # not the broker's PINGRESP, not our PINGREQ. With mqtt_keepalive at 20 s a stall of half
+    # a minute was a dead link to mosquitto ("exceeded timeout"), the connection dropped,
+    # was made again a second later - and "The broker connection was lost" / "...is back"
+    # went to the phone each time. paho's thread now only hands each message over; one thread
+    # (named paho-messages: "on the broker's thread" as everything else knows it) takes them
+    # in the order they came, so nothing is reordered and a message is never handled twice.
+    MESSAGE_LAG_WARN_S = 5.0        # a message waiting this long to be handled is said (once a minute)
+
+    def _message_worker_start(self):
+        if getattr(self, '_mq_thread', None) is not None and self._mq_thread.is_alive():
+            return
+        import queue as _queue
+        if getattr(self, '_mq', None) is None:
+            self._mq = _queue.SimpleQueue()
+        self._mq_lag = {'max_ms': 0.0, 'said': 0.0, 'waiting': 0}
+        self._mq_thread = threading.Thread(target=self._message_worker, name='paho-messages', daemon=True)
+        self._mq_thread.start()
+
+    def _message_in(self, client, userdata, msg):
+        """paho's on_message: the message handed over, nothing else - paho's thread goes back to the socket."""
+        self._mq.put((time.monotonic(), client, userdata, msg))
+
+    def _message_worker(self):
+        q = self._mq
+        while True:
+            item = q.get()
+            if item is None:
+                return
+            at, client, userdata, msg = item
+            lag = time.monotonic() - at
+            ml = self._mq_lag
+            if lag * 1000 > ml['max_ms']:
+                ml['max_ms'] = round(lag * 1000, 1)
+            if lag >= self.MESSAGE_LAG_WARN_S and time.monotonic() - ml['said'] >= 60:
+                ml['said'] = time.monotonic()
+                try:
+                    waiting = q.qsize()
+                except NotImplementedError:
+                    waiting = -1
+                log('the broker\'s messages waited %.1f s to be handled (%d more waiting): something held '
+                    'the thread that handles them - the link to the broker itself stays up' % (lag, waiting), 'warn')
+            try:
+                self._on_message(client, userdata, msg)
+            except Exception as e:                      # noqa: BLE001 - one message never stops the rest
+                log('a message on %s could not be handled: %s' % (str(getattr(msg, 'topic', '?'))[:120], e), 'warn')
+
     def _on_connect_fail(self, client, userdata, *rest):
         self.connect_failures += 1
         self.last_error = 'cannot reach the broker at %s:%s' % (CONFIG['mqtt_host'], CONFIG['mqtt_port'])
@@ -24048,12 +24118,35 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
         self.connected = False
         self.last_disconnect = time.time()
         if was and not self._stop.is_set():
-            self.last_error = 'broker connection lost (%s)' % reason_text(rc)
+            why = disconnect_text(rc)
+            self.last_error = 'broker connection lost (%s)' % why
             log(self.last_error, 'warn')
-            self.store.add_event('broker', 'connection lost', 'warn')
-            self._broker_lost_told = True
-            self.notify('The broker connection was lost. Nothing is being heard or switched until '
-                        'it comes back.', 'warn', dedup='broker-lost', about='broker')
+            self.store.add_event('broker', 'connection lost (%s)' % why, 'warn')
+            # (5.68.2) said to the phone only when it stays lost: a link paho makes again within
+            # a second or two (it tries every 1-5 s) was "lost" and "back" on the phone every time
+            stamp = self.last_disconnect
+            wait = self.broker_lost_tell_s()
+
+            def tell():
+                if self.connected or self._stop.is_set() or self.last_disconnect != stamp:
+                    return
+                self._broker_lost_told = True
+                self.notify('The broker connection was lost (%s). Nothing is being heard or switched until '
+                            'it comes back.' % why, 'warn', dedup='broker-lost', about='broker')
+            if wait <= 0:
+                tell()
+            else:
+                t = threading.Timer(wait, tell)
+                t.daemon = True
+                t.name = 'broker-lost-tell'
+                t.start()
+
+    @staticmethod
+    def broker_lost_tell_s():
+        try:
+            return max(0.0, min(3600.0, float(CONFIG.get('broker_lost_notify_s', 60))))
+        except (TypeError, ValueError):
+            return 60.0
 
     def say(self, topic, payload, qos=0, retain=False):
         """Everything this daemon publishes goes through here, so the trace
@@ -32875,6 +32968,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
         # because the page posts every box it draws and this is one of them.
         'plug_command_overtakes_poll': (0, 1),
         'plug_keepalive_s': (0, 60),
+        'broker_lost_notify_s': (0, 3600),
         'plug_warm_spare': (0, 4),
         'sample_interval': (0, 86400), 'networkmap_interval': (0, 86400), 'manual_hold_s': (0, 604800),
         'presence_look_s': (0.05, 10, True),
