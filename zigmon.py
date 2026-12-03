@@ -31,7 +31,7 @@ command line for testing:
 """
 
 # Bumped by hand with every change to this file.
-__version__ = '5.69.0'
+__version__ = '5.69.1'
 # (5.44) the level of the system parts this version needs install.sh to have
 # put in - the same number as SYSTEM_LEVEL in install.sh, which writes it to
 # /etc/zigmon-system.json. Raised by a release whose system parts must be put
@@ -26151,6 +26151,9 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
     # once otherwise) - each use of it is shown on the key's row - and then never again.
     KEYROT_DAYS = (0, 30, 90, 180, 365)
     KEYROT_GRACE_S = 14 * 86400
+    # (5.69.1) the old secret used this soon after the change, from the address that made the change, is the same
+    # computer's request that was already on its way - not a second computer
+    KEYROT_SETTLE_S = 300
     KEYROT_KINDS = {'notifier': ('zmn_', 'the desktop app'), 'deck': ('zsd_', 'Stream Deck')}
 
     def keyrot_days(self, kind):
@@ -26189,7 +26192,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                 cond.notify_all()
 
     KEYROT_FIELDS = ('hash', 'hint', 'next_hash', 'next_hint', 'next_at', 'prev_hash', 'prev_until', 'prev_used_at',
-                     'prev_used_from', 'rotated_at', 'rot_count', 'rotate_now', 'rot_can')
+                     'prev_used_from', 'rotated_at', 'rotated_from', 'rot_count', 'rotate_now', 'rot_can')
 
     def _keyrot_keep(self, kind, rows, fresh=()):
         """Rows about to be written by anything but the rotation: each one's secret and rotation as they are stored
@@ -26234,13 +26237,15 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
         days = self.keyrot_days(kind)
         since = self.keyrot_since(row)
         old_until = float(row.get('prev_until') or 0)
+        old_used = bool(row.get('prev_hash')) and old_until > now and bool(row.get('prev_used_at')) \
+            and not self.keyrot_settling(row, row.get('prev_used_at'), row.get('prev_used_from'))
         return {'every_days': days, 'since': since or None, 'count': int(row.get('rot_count') or 0),
                 'due': self.keyrot_due(row, kind, now), 'asked': bool(row.get('rotate_now')),
                 'next_at': (since + days * 86400) if days and since else None,
                 'pending': bool(row.get('next_hash')), 'can': bool(row.get('rot_can')),
                 'old_until': old_until if row.get('prev_hash') and old_until > now else None,
-                'old_used_at': row.get('prev_used_at') if row.get('prev_hash') and old_until > now else None,
-                'old_used_from': row.get('prev_used_from') if row.get('prev_hash') and old_until > now else None}
+                'old_used_at': row.get('prev_used_at') if old_used else None,
+                'old_used_from': row.get('prev_used_from') if old_used else None}
 
     @staticmethod
     def _keyrot_which(row, digest, now):
@@ -26258,7 +26263,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
             lk = self.__dict__.setdefault('_keyrot_lk', threading.RLock())
         return lk
 
-    def _keyrot_find(self, kind, given):
+    def _keyrot_find(self, kind, given, who=None):
         """(row, how) for a secret of this kind - how is 'key', 'next' or 'old' - or (None, None). The new one used
         for the first time takes the old one's place here."""
         prefix = self.KEYROT_KINDS[kind][0]
@@ -26275,11 +26280,11 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
             if w and hit is None:
                 hit, how = r, w
         if how == 'next':
-            hit = self._keyrot_promote(kind, hit['id'], digest) or hit
+            hit = self._keyrot_promote(kind, hit['id'], digest, who) or hit
             how = 'key'
         return hit, how
 
-    def _keyrot_promote(self, kind, rid, digest):
+    def _keyrot_promote(self, kind, rid, digest, who=None):
         """The new secret was used: it is the key from now on, the old one has KEYROT_GRACE_S left."""
         with self._keyrot_lock_of():
             rows = self.notifier_keys() if kind == 'notifier' else self.deck_installs()
@@ -26295,6 +26300,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
             row.pop('next_at', None)
             row.pop('rotate_now', None)
             row['rotated_at'] = now
+            row['rotated_from'] = str(who or '')[:60]
             row['rot_count'] = int(row.get('rot_count') or 0) + 1
             if kind == 'notifier':
                 self._ntf_put(rows, own=True)
@@ -26306,9 +26312,25 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
         self._keyrot_wake(kind)
         return row
 
+    @classmethod
+    def keyrot_settling(cls, row, at, who):
+        """(5.69.1) The old secret used at `at` from `who` is the changing computer's own request still on its way:
+        within KEYROT_SETTLE_S of the change and from the address the new one came from (any address for a change
+        made before that address was kept)."""
+        try:
+            gap = float(at) - float(row.get('rotated_at') or 0)
+        except (TypeError, ValueError):
+            return False
+        if not row.get('rotated_at') or not -5 <= gap <= cls.KEYROT_SETTLE_S:
+            return False
+        by = str(row.get('rotated_from') or '')
+        return not by or by == str(who or '')[:60]
+
     def keyrot_old_used(self, kind, row, who):
         """The secret before the last change was used - shown on the row, written at most once a minute."""
         now = time.time()
+        if self.keyrot_settling(row, now, who):
+            return
         if now - float(row.get('prev_used_at') or 0) < 60 and row.get('prev_used_from') == who:
             return
         with self._keyrot_lock_of():
@@ -26396,11 +26418,11 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
         return {'message': ("'%s' changes its key the next time it is in touch" % (row.get('name') or rid)) if can else
                 ("'%s' will change its key once it runs a version that can - update it" % (row.get('name') or rid))}
 
-    def notifier_find(self, given):
+    def notifier_find(self, given, who=None):
         """The key a header carries, or None: its hash compared with every kept one. (5.67) The new key of a
         rotation, used for the first time, becomes the key; the one before, in its grace, still finds the row
         (marked '_old')."""
-        hit, how = self._keyrot_find('notifier', given)
+        hit, how = self._keyrot_find('notifier', given, who)
         if hit is not None and how == 'old':
             hit = dict(hit, _old=True)
         return hit
@@ -28828,14 +28850,14 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
             rows = []
         return [r for r in rows if isinstance(r, dict) and r.get('hash')] if isinstance(rows, list) else []
 
-    def deck_find(self, given):
+    def deck_find(self, given, who=None):
         """(install, revoked): the installation a token belongs to - its hash compared with every
         kept one - or (None, True) for a token taken away, (None, False) for one never made."""
         given = str(given or '')
         if not given.startswith('zsd_') or len(given) > 80:
             return None, False
         digest = hashlib.sha256(given.encode('utf-8')).hexdigest()
-        hit, how = self._keyrot_find('deck', given)       # (5.67) a rotation's new token takes the old one's place
+        hit, how = self._keyrot_find('deck', given, who)  # (5.67) a rotation's new token takes the old one's place
         if hit is not None:
             return (dict(hit, _old=True) if how == 'old' else hit), False
         gone = False
@@ -69472,7 +69494,7 @@ class ApiHandler(BaseHTTPRequestHandler):
                 return self._error(401, 'this pairing request is not known here - it may have run out: pair again')
             return self._deck_held(d, lambda: d.deck_pair_wait(pair), who='pair:' + pair.get('install', ''))
         given = str(self.headers.get('X-Zigmon-Deck') or '').strip()
-        inst, revoked = d.deck_find(given)
+        inst, revoked = d.deck_find(given, who)
         if inst is None:
             if revoked:
                 # a token ZIGMon made and took away: the plugin is told so, and nothing is counted
@@ -69590,7 +69612,7 @@ class ApiHandler(BaseHTTPRequestHandler):
             d.note_anomaly(who, 'too-many', 'past the limit')
             return self._error(429, 'too many tries')
         given = str(self.headers.get('X-Zigmon-Notifier') or '').strip()
-        key = d.notifier_find(given)
+        key = d.notifier_find(given, who)
         if key is None:
             d.tap_went_wrong(who)
             d.note_anomaly(who, 'bad-secret', hashlib.sha256(given.encode('utf-8')).hexdigest()[:10])

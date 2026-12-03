@@ -178,6 +178,22 @@ try:
     d.notifier_seen(dict(STALE[0], last_at=0), '192.168.40.10')
     code, out = call('/api/notifier/hello', key=NEW)
     check(code == 200, 'a stale write did not put the old key back: %s' % code)
+    # (5.69.1) the same computer's request that was on its way with the old key as the new one took over: not a
+    # second computer - nothing shown, nothing said
+    code, out = call('/api/notifier/hello', key=KEY)
+    check(code == 200, 'the old one, from the computer that changed it, a moment after: %s' % code)
+    view = call('/api/notifier/keys', session=S)[1]['keys'][0]['rotation']
+    check(not view.get('old_used_at'), 'its own request on its way is no second computer: %r' % view)
+    check(not any(e['kind'] == 'security' and 'two computers' in e['detail'] for e in d.store.events(limit=50)),
+          'and nothing said of it')
+    row = dict(d.notifier_keys()[0])
+    check(row.get('rotated_from') == '192.168.40.10', 'the change kept where it came from: %r' % row.get('rotated_from'))
+    legacy = dict(row, prev_used_at=row['rotated_at'] + 1, prev_used_from='192.168.40.12')
+    legacy.pop('rotated_from')
+    check(not d.keyrot_view(legacy, 'notifier').get('old_used_at'),
+          'a change made before 5.69.1 with the old key used a second after it: not shown')
+    check(d.keyrot_view(dict(legacy, prev_used_at=row['rotated_at'] + 3600), 'notifier').get('old_used_at'),
+          'an hour after it: shown')
     code, out = call('/api/notifier/hello', key=KEY, client='192.168.40.66')
     check(code == 200, 'the old one in its grace: %s' % code)
     code, out = call('/api/notifier/rotate', {}, key=KEY, headers={'X-Zigmon-Notifier-Next': new_key('zmn_')},

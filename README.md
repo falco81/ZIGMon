@@ -2387,7 +2387,11 @@ H&T Gen3 and a Plug M Gen3 over `shellies/`:
 * a polled sensor, GET and POST webhook pushes, and a push carrying nothing usable
 * the installer's dry run
 
-Current version: **5.69.0**
+Current version: **5.69.1**
+
+5.69.1 — a key or token changed by rotation no longer warns of a second computer for the request that was already on its way.
+
+- Fixed: right after the desktop app or Stream Deck changed its key/token, the row said *The token from before the last change was used ... - is it on a second computer?* (and *N old tokens still in use*, a security event). It was the same computer: a request it had sent with the old one a moment before the new one took over. ZIGMon now keeps the address the change came from; the old one used within 5 minutes of the change from that address is that request, not a second computer, and is neither shown nor said. From another address, or later, it still is. The warnings already on the rows from a change before 5.69.1 go away by themselves.
 
 5.69.0 — our own ESP32 gateway's EFR32 as a Zigbee router is one of the Zigbee gateways, read like an SLZB-06; Upgrade from the web starts at once again; the link to the broker stays up while a message takes its time, and a moment's drop is no longer a message to the phone; every kind of device under its own heading in the device lists. ESP32 gateway firmware 1.3.8.
 
