@@ -3188,7 +3188,7 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .gw-row input:focus,.gw-row select:focus{outline:none;border-color:var(--info)}
   .gw-row input:disabled,.gw-row select:disabled{opacity:.55}
   .gw-btns{display:inline-flex;gap:6px}
-  .gw-info{font-size:12.5px;color:var(--tx-dim);padding:2px 0 8px 4px;margin-top:0} .gw-info .dim{color:var(--tx-mut)}
+  .gw-info{font-size:12.5px;color:var(--tx-dim);padding:2px 0 8px 4px;margin-top:0} .gw-info .dim{color:var(--tx-mut)} .gw-info .gw-esp-warn{color:var(--warn)} .gw-info .mono{font-family:var(--mono,ui-monospace,monospace);font-size:11.5px}
   .gw-head{color:var(--tx-mut);font-size:11px;letter-spacing:.09em;text-transform:uppercase;border-bottom:1px solid var(--line);padding-bottom:8px}
   .dev-row .btn.cmd{width:100%;justify-content:center}
   body:not(.locked) .cangrab{cursor:grab}
@@ -29325,6 +29325,19 @@ function paintGateways(st) {
     if (g.target && !opts.some(function (o) { return o[0] === g.target; })) opts.push([g.target, g.target + ' (not seen yet)']);
     g.target = fillSelect(target, opts, g.target || 'coordinator');
     target.onchange = function () { g.target = target.value; markGateways(); };
+    if (g.kind === 'esp') {
+      // (5.69) our own ESP32 gateway: asked with the key it was paired with, its router found by its IEEE address
+      user.disabled = pw.disabled = true;
+      user.value = ''; pw.value = '';
+      user.placeholder = pw.placeholder = 'its paired key';
+      user.title = pw.title = 'ZIGMon asks its own gateways with the key they were paired with (Settings \u2192 Devices \u2192 ESP32 gateways)';
+      target.innerHTML = '';
+      var found = el('option', '', (g.esp && g.esp.device) ? g.esp.device : 'its router, by its IEEE address');
+      found.value = g.target || '';
+      target.appendChild(found);
+      target.disabled = true;
+      target.title = 'The Zigbee device whose IEEE address the router\u2019s console says - whatever Zigbee2MQTT calls it';
+    }
     if (fromConfig) [name, host2, user, pw].forEach(function (x) { x.style.opacity = '.55'; });
     var detect = cmdButton('Detect', 'search', 'small'); detect.classList.remove('needs-unlock');
     attachHint(detect, '<b>/ha_info</b> and <b>/ha_sensors</b> from the server to this address.<br>Reads the model, firmware, Zigbee radio and mode (coordinator / router), fills the name if empty and suggests the target. Asks for the PIN.');
@@ -29335,7 +29348,8 @@ function paintGateways(st) {
         return post('gateway-detect', {host: host2.value, username: user.value, password: pw.value, pin: pin}).then(function (r) {
           g.model = r.model || g.model; g.fw = r.fw || g.fw; g.kind = r.kind || g.kind;
           if (!g.name && (r.hostname || r.model)) g.name = (r.hostname || r.model).replace(/[^A-Za-z0-9 _.-]/g, '').slice(0, 40);
-          if (r.mode === 'coordinator') g.target = 'coordinator';
+          if (r.kind === 'esp') { if (r.target) g.target = r.target; }
+          else if (r.mode === 'coordinator') g.target = 'coordinator';
           else if (r.mode === 'router' && (!g.target || g.target === 'coordinator')) {
             // a router shows on the mesh as a device: prefer one with a matching MAC/model, else the only Router
             var routers = (STATE.status.devices || []).filter(function (d) { return d.kind === 'Router' && d.source !== 'plug'; });
@@ -29344,8 +29358,9 @@ function paintGateways(st) {
             else if (routers.length === 1) g.target = routers[0].name;
           }
           markGateways(); paintGateways(STATE.status);
-          var proto = r.kind === 'shelly' ? 'Shelly RPC' : 'SLZB-style HTTP';
-          return (r.model || '?') + (r.fw ? ' \u00b7 ' + r.fw : '') + ' \u00b7 ' + proto + (r.mode ? ' \u00b7 ' + r.mode : '') + (r.zb_hw ? ' \u00b7 ' + r.zb_hw : '') + (r.zb_channel !== null && r.zb_channel !== undefined ? ' \u00b7 ch ' + r.zb_channel : '') + ' \u00b7 ' + r.fields + ' fields';
+          var proto = gatewayProto(r.kind);
+          return (r.model || '?') + (r.fw ? ' \u00b7 ' + r.fw : '') + ' \u00b7 ' + proto + (r.mode ? ' \u00b7 ' + r.mode : '') + (r.zb_hw ? ' \u00b7 ' + r.zb_hw : '') + (r.zb_channel !== null && r.zb_channel !== undefined ? ' \u00b7 ch ' + r.zb_channel : '')
+            + (r.eui64 ? ' \u00b7 ' + r.eui64 + (r.target ? ' = ' + r.target : ' (not in Zigbee2MQTT yet)') : '') + ' \u00b7 ' + r.fields + ' fields' + (r.note ? ' \u2014 ' + r.note : '');
         });
       });
       setTimeout(function () { detect.disabled = false; detect.classList.remove('busy'); }, 3000);
@@ -29363,13 +29378,27 @@ function paintGateways(st) {
     host.appendChild(gwPack);
     if (g.model || g.fw) {
       var info = el('div', 'gw-info');
-      var protoLabel = g.kind === 'shelly' ? 'Shelly RPC' : 'SLZB-style HTTP';
-      info.innerHTML = withIcon('gateway', esc(g.model || '?')) + (g.fw ? ' <span class="dim">\u00b7 ' + esc(g.fw) + '</span>' : '') + ' <span class="dim">\u00b7 ' + esc(protoLabel) + '</span>';
+      var protoLabel = gatewayProto(g.kind);
+      info.innerHTML = withIcon('gateway', esc(g.model || '?')) + (g.fw ? ' <span class="dim">\u00b7 ' + esc(g.fw) + '</span>' : '') + ' <span class="dim">\u00b7 ' + esc(protoLabel) + '</span>'
+        + gatewayEspWords(g.esp);
       gwPack.appendChild(info);
     }
   });
   if (!GATEWAYS.dirty) $('gateway-note').textContent = '';
   setTimeout(function () { sizeGatewayButtons(); markHeaderIndent(); }, 0);
+}
+function gatewayProto(kind) {
+  return kind === 'shelly' ? 'Shelly RPC' : kind === 'esp' ? 'ZIGMon gateway API' : 'SLZB-style HTTP';
+}
+// (5.69) our own gateway's router: which gateway, which Zigbee device it is, or what keeps it from being read
+function gatewayEspWords(e) {
+  if (!e) return '';
+  var out = ' <span class="dim">\u00b7 ' + esc(e.gateway) + '</span>';
+  if (e.error) return out + ' <span class="gw-esp-warn">\u00b7 ' + esc(e.error) + '</span>';
+  if (e.device) out += ' <span class="dim">\u00b7 router</span> <b>' + esc(e.device) + '</b>';
+  if (e.eui64) out += ' <span class="dim mono">' + esc(e.eui64) + '</span>';
+  if (!e.at) out += ' <span class="dim">\u00b7 not read yet</span>';
+  return out;
 }
 // A column left to size itself by what it holds is answered once per row,
 // because every row on this page is a grid of its own: the header's last cell

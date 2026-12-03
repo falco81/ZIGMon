@@ -57,12 +57,15 @@ class Efr32ModesGateway(mockesp_efr32.Efr32Gateway):
         self.rm_images, self.rm_received, self.rm_router_cli, self.rm_detail, self.rm_last = True, [], False, None, None
         self.rm_install_s = 0.3
         self.rm_variants, self.rm_begins, self.rm_image = True, [], None   # (variants)
+        # (1.3.8, PROTOCOL.md 14.9) GET /radio-router: off unless a test says the firmware has it; rm_router is its answer
+        self.rm_router_api, self.rm_router, self.rm_router_reads = False, None, 0
         mockesp_efr32.Efr32Gateway.__init__(self, port, **kw)
 
     def answer(self, h, status, obj, nonce=None, sign=True):
         if isinstance(obj, dict) and 'mac_tail' in obj and 'fw' in obj and 'model' in obj:
             obj = dict(obj, radio_modes=True, **({'radio_mode_images': True} if self.rm_images else {}),
-                       **({'radio_mode_variants': True} if self.rm_variants else {}))
+                       **({'radio_mode_variants': True} if self.rm_variants else {}),
+                       **({'radio_router': True} if self.rm_router_api else {}))
         return mockesp_efr32.Efr32Gateway.answer(self, h, status, obj, nonce, sign)
 
     # -- (shipped images) a mode's image sent by ZIGMon --
@@ -243,6 +246,17 @@ class Efr32ModesGateway(mockesp_efr32.Efr32Gateway):
             self.rm_eth_only = bool(vals.get('bridge_eth_only', self.rm_eth_only))
             self.module_posts.append((mockesp_efr32.MID, json.loads(json.dumps(vals))))
             return self.answer(h, 200, {'ok': True, 'applied': vals, 'pending': None}, nonce)
+        if what == 'radio-router' and self.rm_router_api:
+            self.requests.append((method, h.path))
+            nonce = self._check(h, method, raw)
+            if nonce is None:
+                return None
+            if method != 'GET':
+                return self.answer(h, 404, {'ok': False, 'error': 'not found'}, nonce)
+            self.rm_router_reads += 1
+            here = self.rm_mode == 'zigbee_router'
+            out = dict(self.rm_router or {}, running=here) if here else {'running': False, 'console': False, 'busy': False}
+            return self.answer(h, 200, dict(out, ok=True), nonce)
         if not what.startswith('radio-mode'):
             return mockesp_efr32.Efr32Gateway.handle(self, h, method)
         self.requests.append((method, h.path))

@@ -31,7 +31,7 @@ command line for testing:
 """
 
 # Bumped by hand with every change to this file.
-__version__ = '5.68.2'
+__version__ = '5.69.0'
 # (5.44) the level of the system parts this version needs install.sh to have
 # put in - the same number as SYSTEM_LEVEL in install.sh, which writes it to
 # /etc/zigmon-system.json. Raised by a release whose system parts must be put
@@ -13077,6 +13077,8 @@ class EspGateways(object):
                 out['radio_mode_images'] = True
             if h.get('radio_mode_variants') is True:     # (variants) a mode's build named: /radio-mode, /radio-firmware/begin
                 out['radio_mode_variants'] = True
+            if h.get('radio_router') is True:            # (5.69, firmware 1.3.8) GET /radio-router: the router's network
+                out['radio_router'] = True
         for k in ('rssi', 'uptime'):
             v = h.get(k)
             if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v):
@@ -47975,10 +47977,151 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
         return out
 
     def gateways_for_ui(self):
-        return [{'name': g['name'], 'host': g['host'], 'target': g.get('target') or 'coordinator',
-                'username': g.get('username') or '', 'password_set': bool(g.get('password')),
-                'model': g.get('model') or '', 'fw': g.get('fw') or '', 'kind': g.get('kind') or 'slzb',
-                'source': g.get('source', 'ui')} for g in self.gateway_configs()]
+        out = []
+        for g in self.gateway_configs():
+            row = self._gateway_esp_row(g['host'])     # (5.69) our own ESP32 gateway, whatever Detect said
+            out.append({'name': g['name'], 'host': g['host'], 'target': g.get('target') or 'coordinator',
+                        'username': g.get('username') or '', 'password_set': bool(g.get('password')),
+                        'model': g.get('model') or ('ZIGMon ESP32 Gateway' if row else ''), 'fw': g.get('fw') or '',
+                        'kind': 'esp' if row else (g.get('kind') or 'slzb'), 'source': g.get('source', 'ui'),
+                        'esp': self._gateway_esp_view(g, row) if row else None})
+        return out
+
+    # ---- (5.69) the EFR32 of our own ESP32 gateway as a Zigbee router ---------------------------------------
+    # A gateway of ours whose EFR32 runs the Zigbee router image is a router on the mesh like an SLZB-06 in
+    # router mode - but it has no /ha_info: what its router says (its EUI64, network, parent, children,
+    # neighbours, counters) is read with the gateway's own signed API (GET /radio-router, firmware 1.3.8),
+    # with the key it was paired with - the row's username and password are not used. The Zigbee device it
+    # lands on is found by its EUI64, whatever the row's target says (Zigbee2MQTT names it as it likes).
+    def _gateway_esp_row(self, host):
+        host = str(host or '').strip().lower()
+        if not host:
+            return None
+        for r in self.esp_rows():
+            try:
+                h, port, canon = esp_address(r.get('address'))
+            except ValueError:
+                continue
+            h = str(h).lower()
+            if host in (h, '%s:%s' % (h, port), str(canon).lower(), str(r.get('address') or '').strip().lower()):
+                return r
+        return None
+
+    def _gateway_esp_view(self, g, row):
+        rt = self._esp_rt_of(row['id'])
+        st = rt.get('router_gw') or {}
+        return {'gateway': row.get('name') or row['id'], 'id': row['id'],
+                'api': bool((rt.get('hello') or {}).get('radio_router')), 'eui64': st.get('eui64') or '',
+                'device': st.get('device') or '', 'running': st.get('running'), 'at': st.get('at') or 0,
+                'error': st.get('error') or ''}
+
+    @staticmethod
+    def _router_ieee(net):
+        eui = str((net or {}).get('eui64') or '').strip().lower()
+        if eui.startswith('0x'):
+            eui = eui[2:]
+        return '0x' + eui if re.match(r'^[0-9a-f]{16}$', eui) else None
+
+    def _router_readings(self, rd):
+        """What GET /radio-router said, as the readings of a gateway (gw_...): numbers and words, never the lists."""
+        out = {}
+        net = rd.get('network') if isinstance(rd.get('network'), dict) else {}
+        for k in ('state', 'node_id', 'pan_id', 'ext_pan_id', 'channel', 'parent_id', 'parent_rssi', 'tx_power', 'stack',
+                  'node_type'):
+            v = net.get(k)
+            if isinstance(v, bool) or v is None:
+                continue
+            if isinstance(v, (int, float)) or isinstance(v, str):
+                out['gw_' + k] = esp_words(v, 60) if isinstance(v, str) else v
+        for part in ('children', 'neighbors'):
+            c = rd.get(part) if isinstance(rd.get(part), dict) else {}
+            for k in ('used', 'size'):
+                if isinstance(c.get(k), int) and not isinstance(c.get(k), bool):
+                    out['gw_%s_%s' % (part, k)] = c[k]
+            lst = c.get('list') if isinstance(c.get('list'), list) else []
+            if part == 'neighbors':
+                lqis = [x.get('lqi') for x in lst if isinstance(x, dict) and isinstance(x.get('lqi'), int)]
+                if lqis:
+                    out['gw_neighbors_lqi_min'] = min(lqis)
+                    out['gw_neighbors_lqi_avg'] = round(sum(lqis) / len(lqis), 1)
+        for c in (rd.get('counters') if isinstance(rd.get('counters'), list) else [])[:64]:
+            if isinstance(c, dict) and isinstance(c.get('value'), int) and not isinstance(c.get('value'), bool):
+                key = re.sub(r'[^a-z0-9]+', '_', str(c.get('name') or '').lower()).strip('_')[:40]
+                if key:
+                    out['gw_counter_' + key] = c['value']
+        if isinstance(rd.get('refreshed_ago'), (int, float)) and not isinstance(rd.get('refreshed_ago'), bool):
+            out['gw_refreshed_ago'] = rd['refreshed_ago']
+        out['gw_console'] = 'answers' if rd.get('console') else 'silent'
+        return out
+
+    def _detect_gateway_esp(self, row):
+        rt = self._esp_rt_of(row['id'])
+        try:
+            _s, m = self._esp_call(row, 'GET', '/radio-mode')
+        except EspError as e:
+            raise ValueError('%s is ZIGMon\'s ESP32 gateway %s, and its radio could not be asked: %s'
+                             % (row.get('address'), row.get('name') or row['id'], e))
+        mode = str(m.get('mode') or '')
+        words = {'zigbee_router': 'router', 'zigbee_ncp': 'coordinator', 'thread_rcp': 'thread', 'zigmon': 'zigmon radio'}
+        out = {'host': str(row.get('address') or ''), 'kind': 'esp', 'model': 'ZIGMon ESP32 Gateway',
+               'hostname': str(row.get('name') or ''), 'fw': esp_words(m.get('detail') or m.get('firmware_label') or '', 60),
+               'mac': '', 'ip': '', 'zb_channel': None, 'zb_hw': esp_words(m.get('chip') or 'EFR32', 20),
+               'mode': words.get(mode, mode), 'uptime': None, 'temp': None, 'fields': len(m), 'gateway': row['id']}
+        if mode != 'zigbee_router':
+            out['note'] = ('its EFR32 runs %s, not the Zigbee router: only a router is read here (switch the mode on the '
+                           'gateway\'s EFR32 page)' % esp_words(m.get('label') or mode, 60))
+            return out
+        if not (rt.get('hello') or {}).get('radio_router'):
+            out['note'] = 'the router\'s network is read from gateway firmware 1.3.8 on: update the gateway'
+            return out
+        try:
+            _s, rd = self._esp_call(row, 'GET', '/radio-router')
+        except EspError as e:
+            out['note'] = 'its router could not be read: %s' % e
+            return out
+        net = rd.get('network') if isinstance(rd.get('network'), dict) else {}
+        ieee = self._router_ieee(net)
+        if net.get('stack'):
+            out['fw'] = esp_words(net.get('stack'), 60)
+        if isinstance(net.get('channel'), int):
+            out['zb_channel'] = net['channel']
+        out['fields'] += len(self._router_readings(rd))
+        if ieee:
+            out['eui64'] = ieee
+            dev = self.store.device(ieee)
+            if dev:
+                out['target'] = dev.get('alias') or dev.get('name') or ieee
+        return out
+
+    def _poll_gateway_esp(self, g, row):
+        rt = self._esp_rt_of(row['id'])
+        st = rt.setdefault('router_gw', {})
+        if not (rt.get('hello') or {}).get('radio_router'):
+            st.update(error='gateway firmware 1.3.8 or newer reads the router', at=int(time.time()))
+            return
+        try:
+            _s, rd = self._esp_call(row, 'GET', '/radio-router')
+        except EspError as e:
+            st.update(error=esp_words(str(e), 160), at=int(time.time()))
+            log('gateway %s: the router of %s: %s' % (g['name'], row.get('name') or row['id'], e), 'debug')
+            return
+        net = rd.get('network') if isinstance(rd.get('network'), dict) else {}
+        ieee = self._router_ieee(net)
+        st.update(running=rd.get('running') is True, eui64=ieee or '', at=int(time.time()), error='')
+        if rd.get('running') is not True:
+            st['error'] = 'its EFR32 does not run the Zigbee router'
+            return
+        device_id = self.store.resolve(ieee) if ieee else None
+        if device_id is None:
+            got = self.gateway_device_id(g)
+            device_id = got if got and not str(got).startswith(('esp:', 'gw:')) else None
+        if device_id is None:
+            st['error'] = ('Zigbee2MQTT has no device %s yet: pair the router (Permit join), or its console has not said '
+                           'its EUI64' % ieee) if ieee else 'its console has not said its EUI64 yet'
+            log('gateway %s: %s' % (g['name'], st['error']), 'debug')
+            return
+        st['device'] = (self.store.device(device_id) or {}).get('name') or device_id
+        self._gateway_took(g, device_id, self._router_readings(rd), 'esp')
 
     def save_managed_gateways(self, items):
         old = {str(g['name']): g for g in self.managed_gateways()}
@@ -48026,6 +48169,12 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
         return json.loads(raw)
 
     def detect_gateway(self, host, username='', password=''):
+        row = self._gateway_esp_row(host)
+        if row is not None:                             # (5.69) one of our own gateways: asked with its key
+            return self._detect_gateway_esp(row)
+        return self._detect_gateway_other(host, username, password)
+
+    def _detect_gateway_other(self, host, username='', password=''):
         """Say what sits at `host`: an SLZB-style box (HTTP JSON on /ha_info)
         or a Shelly Gen2+ device with its Zigbee component (JSON-RPC on /rpc,
         e.g. a Power Strip 4 Gen4 acting as a router) - tried in that order,
@@ -48113,6 +48262,9 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
 
     def poll_gateway(self, g):
         host = g['host']
+        row = self._gateway_esp_row(host)
+        if row is not None:                             # (5.69) our own ESP32 gateway's router
+            return self._poll_gateway_esp(g, row)
         device_id = self.gateway_device_id(g)
         if device_id is None:
             log('gateway %s: no Zigbee device named %r yet, will retry' % (g['name'], g.get('target') or g['name']), 'debug')
@@ -48162,6 +48314,10 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                 log('gateway %s stopped answering; %s is back on what the bridge says'
                     % (g['name'], (self.store.device(device_id) or {}).get('name') or device_id))
             return
+        self._gateway_took(g, device_id, merged, kind)
+
+    def _gateway_took(self, g, device_id, merged, kind):
+        """What a gateway's own API said, onto the device it is: its readings, and online whatever the bridge says."""
         if device_id == 'gw:coordinator':
             known = self.store.device('gw:coordinator') or {}
             # The firmware belongs to the gateway entry and is shown from
@@ -65796,6 +65952,13 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
             reasons.append('battery low flag')
         stale_warn = int(CONFIG.get('stale_warn_min') or 0) * 60
         stale_crit = int(CONFIG.get('stale_crit_min') or 0) * 60
+        # (5.69) a Zigbee router with nothing to report (a router image - an SLZB-06 or our own gateway's EFR32 as a
+        # router - exposes no reading, at most its link quality): it never says anything of its own, so it was "never
+        # reported" for good, a warning in Needs attention while Zigbee2MQTT had it online. Whether it is there is its
+        # availability (and its gateway's own API, when it has a row under Zigbee gateways).
+        quiet_router = dev['source'] == 'zigbee' and dev.get('kind') == 'Router' and set(exposes) <= {'linkquality'}
+        if quiet_router:
+            stale_warn, stale_crit = 0, 0
         if dev['source'] in ('plug', 'esp'):
             # (5.59.4) an ESP32 gateway's entity says something only when it changes: whether
             # it is there is its gateway's long poll, said as its availability
@@ -65812,7 +65975,9 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
             # a button/remote only reports when pressed - "quiet for 6 hours"
             # is normal for it, not a fault, unless someone turns this off
             stale_warn, stale_crit = 0, 0
-        if age is None:                 # never reported, or a timestamp of zero
+        if age is None and quiet_router and availability != 'offline':
+            pass                        # (5.69) nothing to report is not a fault: offline is said above
+        elif age is None:               # never reported, or a timestamp of zero
             worst('warn')
             reasons.append('never reported')
         elif stale_crit and age > stale_crit:
@@ -67272,6 +67437,14 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                     del self.names[n]
         elif scope == 'history':
             pass
+        if scope in ('all', 'device') and self.connected:
+            # (5.69) what Zigbee2MQTT still has comes back at once, fresh: with its name gone from the list, every
+            # message of a device forgotten here was "a message the broker kept" for a device "Zigbee2MQTT does not
+            # have" - ignored until the next restart, though it was there and talking all along
+            try:
+                self.bindings_reload()
+            except Exception as e:                      # noqa: BLE001
+                log('the bridge\'s device list asked again: %s' % e, 'debug')
         self.say_event('control', 'recorded data erased: %s%s' % (scope, ' ' + device if device else ''),
                        'warn', about='data_erased', title='Recorded data was erased')
         log('data reset: %s %s' % (scope, device or ''))

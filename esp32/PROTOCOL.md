@@ -1755,6 +1755,27 @@ bridge's own path stays as it was. The page shows "What went over the bridge": t
 errors), the log newest first. There is no console in these modes: the radio belongs to the bridge's client, and a
 second talker would break its session.
 
+### 14.9 The Zigbee router's network, for ZIGMon (firmware 1.3.8, ZIGMon 5.69, additive)
+
+A gateway whose EFR32 runs the Zigbee router image (14.8) is a router on the house's mesh, as an SLZB-06 in router mode
+is. ZIGMon reads it as one of its Zigbee gateways (Settings -> Zigbee -> Zigbee gateways, the gateway's address): its
+hello says `"radio_router": true` and
+
+    GET /zigmon/v1/radio-router      (signed, read only)
+
+answers what the router page's `GET router` answers - `running`, `console` (false: its console is silent, assumed
+running), `busy`, `network` {`state`, `eui64` (upper-case hex, as the console prints it), `node_id`, `pan_id`,
+`ext_pan_id`, `channel`, `parent_id`, `parent_rssi`, `tx_power`, `stack`, `node_type`, `manufacturer`} or null,
+`children` and `neighbors` {`used`, `size`, `list`}, `counters` [{`name`, `value`}], `refreshed_at`, `refreshed_ago` -
+with `"ok": true`, and asks for a refresh, so the next read is fresh (at most every 15 s; more often, or while the
+router is busy, the last read stands). Nothing but the router's read commands is sent to the radio. 404 on a board
+without the second radio.
+
+ZIGMon puts what it reads on the Zigbee device whose IEEE address is the router's EUI64 (whatever Zigbee2MQTT calls it):
+its network, parent, children and neighbours as readings, and online while the gateway answers - the router image
+publishes nothing over Zigbee that would say so. The gateway row's username and password are not used: ZIGMon asks
+with the key the gateway was paired with.
+
 ## 15. When the gateway's address changes (ZIGMon 5.62, additive)
 
 ZIGMon pins a gateway by its **identity**: the certificate fingerprint pinned at pairing, the gateway id and the device
