@@ -31,7 +31,7 @@ command line for testing:
 """
 
 # Bumped by hand with every change to this file.
-__version__ = '5.68.1'
+__version__ = '5.68.2'
 # (5.44) the level of the system parts this version needs install.sh to have
 # put in - the same number as SYSTEM_LEVEL in install.sh, which writes it to
 # /etc/zigmon-system.json. Raised by a release whose system parts must be put
@@ -41242,7 +41242,10 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                                   if x.get('notes') else None})          # (5.44)
             row['older_list'] = older
         return {'online': row, 'url': self.online_url(), 'check': self.online_on(),
-                'busy': bool(ONLINE_WORK['busy'] or ONLINE_WORK['fetching'])}
+                'busy': bool(ONLINE_WORK['busy'] or ONLINE_WORK['fetching']),
+                # (5.68.2) which version is being fetched and checked just now: the card says so
+                # while it is, rather than nothing until it is done
+                'fetching': ONLINE_WORK['fetching'] if isinstance(ONLINE_WORK['fetching'], str) else None}
 
     def online_fetch(self, version, who='', back=False):
         """The package of `version`, fetched from where it was found and taken
@@ -41271,7 +41274,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
         with ONLINE_LOCK:
             if ONLINE_WORK['fetching']:
                 raise ValueError('a version is being fetched already')
-            ONLINE_WORK['fetching'] = True
+            ONLINE_WORK['fetching'] = version
         tmp = None
         try:
             self.root_folders()

@@ -2387,7 +2387,12 @@ H&T Gen3 and a Plug M Gen3 over `shellies/`:
 * a polled sensor, GET and POST webhook pushes, and a push carrying nothing usable
 * the installer's dry run
 
-Current version: **5.68.1**
+Current version: **5.68.2**
+
+5.68.2 — Upgrade from the web starts at once again.
+
+- **Fixed: Upgrade to X now (and Only fetch it) took a minute and more before anything happened.** The check of a package read its files in the order of their names, and a .tar.gz cannot be read backwards: each file before the one just read unpacked the whole package again from its start. Packages have grown to 1408 files, so the check took over a minute of the server's time (and root's upgrade checked it once more) - now about a second, with the same signature and the same check of every file. The upgrade *to* 5.68.2 still runs the slower check that is on the server now, once; every one after it is quick.
+- From the web now says *Fetching zigmon X and checking its signature and every file in it…* with a moving bar from the moment Upgrade or Only fetch it is pressed, and on every redraw while the server is at it - before, the button only turned busy until it was all done. The creeping bar of the upgrade pages had never had its animation and stood still; it moves now.
 
 5.68.1 — a gateway's radio install request reaches ZIGMon again; the Power & cost key on a Stream Deck may open the desktop app's Energy & prices window. ESP32 gateway firmware 1.3.7, ZIGMon for Stream Deck 1.4.1.
 

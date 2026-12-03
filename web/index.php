@@ -5391,6 +5391,9 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .ot .going .bar{height:7px;border-radius:99px;background:var(--panel2);overflow:hidden}
   .ot .going .bar span{display:block;height:100%;width:0;border-radius:99px; background:var(--info);transition:width .4s ease}
   .ot .going .bar span.creeping{width:35% !important; animation:creep 1.3s ease-in-out infinite alternate}
+  /* (5.68.2) the keyframes the creeping bar always named and never had: it stood still */
+  @keyframes creep{from{margin-left:0}to{margin-left:65%}}
+  @media (prefers-reduced-motion:reduce){.ot .going .bar span.creeping{animation-duration:4s}}
   .ot .going .says{margin-top:6px;color:var(--tx-dim);font-size:12.5px;white-space:nowrap; overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums}
   .ot .formgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px 18px}
   .ot .formgrid .wide{grid-column:1/-1}
@@ -38018,13 +38021,15 @@ function drawUpWeb(d) {
   var w = d.web || {}, o = w.online || {};
   // (5.44.1) the list of versions open, or one just chosen from it: drawn
   // again every 8 s with nothing new, the list closed under the pointer
-  var sig = JSON.stringify([w.busy, w.check, w.url, o, !!d.running, !!d.asked]);
+  var sig = JSON.stringify([w.busy, w.fetching, w.check, w.url, o, !!d.running, !!d.asked]);
   if (typingIn(host) && UP.webSig === sig) return;
   UP.webSig = sig;
   var here = esc(o.here || d.version || '?');
   host.innerHTML = '';
   upWebState(w, o);
   var p = el('p', 'note' + (o.error ? ' bad' : (o.newer ? ' good' : '')));
+  // (5.68.2) a version being fetched: said at once, the bar moving, until it is checked
+  if (w.fetching) { upWebFetching(host, w.fetching, w.url || o.url); return; }
   if (!o.at && w.busy) p.innerHTML = 'Looking at the address now&hellip;';    // (5.43.4)
   else if (!o.at) p.innerHTML = w.check ? 'Not looked at yet &ndash; within minutes, or press Look now.'
     : 'Not looked at: looking every day is switched off below. Look now asks once.';
@@ -38102,6 +38107,7 @@ function drawUpWeb(d) {
         + 'house stops following its sensors for a minute or so. If the new version does not answer, the old one is put '
         + 'back by itself.', 'Upgrade', function () {
           zbusy(up, true);
+          upWebFetching(host, v, vurl);
           rootPost('upgrade-do', {action: 'online_get', version: v, start: true}).then(function (x) {
             toast(x.message, true); drawUpgrade(x);
           }, zoops).then(function () { zbusy(up, false); });
@@ -38112,6 +38118,7 @@ function drawUpWeb(d) {
     cliSet();
     only.onclick = function () {
       zbusy(only, true);
+      upWebFetching(host, v, vurl);
       rootPost('upgrade-do', {action: 'online_get', version: v}).then(function (x) {
         toast(x.message, true); drawUpgrade(x);
       }, zoops).then(function () { zbusy(only, false); });
@@ -38119,6 +38126,20 @@ function drawUpWeb(d) {
     row.appendChild(only);
   }
   host.appendChild(row);
+}
+/* (5.68.2) a version being fetched and checked: said on the card the moment
+   it is asked for, and on every redraw while the server says it still is -
+   a fetch was a busy button and nothing else until it was all done. */
+function upWebFetching(host, version, url) {
+  UP.webSig = null;                              // what comes next is drawn, whatever it is
+  host.innerHTML = '';
+  var p = el('p', 'note');
+  p.innerHTML = 'Fetching zigmon <b>' + esc(version) + '</b> and checking its signature and every file in it&hellip;';
+  host.appendChild(p);
+  var fb = upBar(0, '', '', true);
+  fb.querySelector('.bar span').className = 'creeping';   // how far is not known: it creeps
+  host.appendChild(fb);
+  host.appendChild(el('p', 'mono small muted', url || '\u2013'));
 }
 /* (5.43.4) beside the title of From the web, as acme has it: a dot for
    looking every day, a dot for what the last look found, and a circle that

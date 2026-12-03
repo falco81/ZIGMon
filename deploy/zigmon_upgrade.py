@@ -476,7 +476,14 @@ def inspect(path, extract_to=None):
             changelog = ''
             zig_version = ''
             zig_level, notes_raw = None, None              # (5.44)
-            for rel in sorted(have):
+            # (5.68.2) read in the order the files lie in the package: a .tar.gz
+            # cannot be read backwards, and each file asked for out of order
+            # (they were asked in the order of their names) unpacked it again
+            # from its start - with 1408 files a minute and more of a server's
+            # time before anything else happened, and the dashboard's check
+            # gives up after two
+            order = [r for r in ('/'.join(one.name.split('/')[1:]) for one in members) if r in have]
+            for rel in order:
                 h = hashlib.sha256()
                 keep = rel in ('README.md', 'zigmon.py', 'release.json')
                 body = []
