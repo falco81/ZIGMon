@@ -31,6 +31,7 @@ const ok = (cond, what) => { out.checked++; if (!cond) out.bad.push(what); retur
               mainCls: (q('.reading.esp-v') || {}).className || '', mainL: t('.reading.esp-v .l'),
               last: t('.esp-last-r .v'), lastCls: (q('.esp-last-r') || {}).className || '',
               acts: Array.from(c.querySelectorAll('.esp-acts .btn')).map(x => x.className),
+              refCorner: !!q('.readings.has-ref .esp-ref-corner.esp-act-refresh'),
               batt: t('.f-batt'), via: t('.f-via'), sig: t('.f-lqi'), mdl: t('.head .mdl'), sw: !!q('.esp-acts .sw'),
               setbox: !!q('.esp-setbox'), art: (q('.esp-dev-art') || {}).className || ''};
     }, id);
@@ -41,7 +42,8 @@ const ok = (cond, what) => { out.checked++; if (!cond) out.bad.push(what); retur
       ok(fr.main === 'locked' && / ok/.test(fr.mainCls) && fr.mainL.toLowerCase() === 'lock', W + 'the lock\'s state: ' + JSON.stringify(fr));
       ok(/ok/.test(fr.art), W + 'the lock\'s icon not green: ' + fr.art);
       ok(/✓/.test(fr.last) && / ok/.test(fr.lastCls), W + 'the last action: ' + fr.last);
-      ok(['open', 'unlock', 'lock', 'refresh'].every(a => fr.acts.some(c => c.indexOf('esp-act-' + a) >= 0)), W + 'the buttons: ' + fr.acts);
+      ok(['open', 'unlock', 'lock'].every(a => fr.acts.some(c => c.indexOf('esp-act-' + a) >= 0)), W + 'the buttons: ' + fr.acts);
+      ok(fr.refCorner && !fr.acts.some(c => /esp-act-refresh/.test(c)), W + 'the refresh by the lock\'s state (5.70.1), not on a line of its own: ' + fr.refCorner + ' ' + fr.acts);
       ok(fr.acts.filter(c => /esp-sensitive/.test(c)).length === 2, W + 'the sensitive ones: ' + fr.acts);
       ok(/^Battery \d+%$/.test(fr.batt.trim()), W + 'the battery: ' + fr.batt);
       ok(fr.via.trim() === 'via Hall', W + 'the way in: ' + fr.via);
