@@ -7078,6 +7078,8 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .esp-ents .esp-ent:first-child{border-top:0}
   .esp-ents-none{padding:12px;color:var(--tx-dim);font-size:13px}
   .esp-ents-more{align-self:flex-start;font:inherit;font-size:12.5px;font-weight:600;padding:6px 13px;border-radius:999px;border:1px solid var(--line);background:var(--panel2);
+  .esp-ents-more.danger{color:var(--crit);border-color:rgba(248,81,73,.35);background:transparent}
+  .esp-ents-more.danger:hover{background:var(--crit-bg)}
     color:var(--info);cursor:pointer}
   .esp-ents-more:hover{border-color:rgba(88,166,255,.5)}
   @media (max-width:760px){
@@ -7288,6 +7290,8 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .btn.esp-mini.esp-sensitive{border-color:rgba(210,153,34,.45)}
   .btn.esp-mini.esp-act-lock{border-color:rgba(63,185,80,.45)}
   .btn.esp-mini.esp-mini-ic{padding:5px 8px;margin-left:auto}
+  .readings.has-ref{position:relative;padding-right:36px}
+  .btn.esp-mini.esp-mini-ic.esp-ref-corner{position:absolute;top:0;right:0;margin:0}
   .btn.esp-mini.danger{color:var(--crit);border-color:rgba(248,81,73,.45)}
   .btn.esp-mini.esp-wait,.btn.esp-mini.busy{color:transparent !important;pointer-events:none}
   .btn.esp-mini.esp-wait::after,.btn.esp-mini.busy::after{content:'';position:absolute;left:50%;top:50%;width:14px;height:14px;margin:-7px 0 0 -7px;
@@ -46107,7 +46111,13 @@ function espEntityCard(d, st, e, g) {
   if (list.indexOf('refresh') >= 0) {
     var rb = espMiniBtn(e, 'refresh', '');
     rb.classList.add('esp-mini-ic');
-    acts.appendChild(rb);
+    if (e.type === 'lock') {
+      // (5.70.1) a lock's Open, Unlock and Lock fill the row: "ask it where it stands" sits by what it says
+      // it stands at, not alone on a line of its own under them
+      rb.classList.add('esp-ref-corner');
+      readings.classList.add('has-ref');
+      readings.appendChild(rb);
+    } else acts.appendChild(rb);
   }
   if (e.gone && isAdmin()) {
     var rm = el('button', 'btn esp-mini danger');
@@ -46238,6 +46248,22 @@ function buildEspDeviceCard(d, st) {
   var g = ix.gwByDev[d.id];
   if (g) return espGatewayCard(d, st, g);
   return null;
+}
+function espForgetMany(gwid, list, what, b) {
+  var names = list.map(function (x) { return x.name || x.id; });
+  withDangerConfirm('Remove ' + names.length + ' kept device' + (names.length === 1 ? '' : 's'),
+    names.join(', ') + ' - kept while ' + what + ' is switched off - go from the dashboard; their history is kept. '
+    + 'If the module is switched on again, they come back as new devices.', function () {
+    zbusy(b, true);
+    var done = 0, chain = Promise.resolve();
+    list.forEach(function (x) {
+      chain = chain.then(function () { return post('esp-admin', {action: 'forget_entity', id: gwid, entity: x.id}); })
+                   .then(function () { done++; });
+    });
+    return chain.then(function () {
+      zbusy(b, false); if (ESP.d) loadEsp(true); return done + ' removed';
+    }, function (x) { zbusy(b, false); if (ESP.d) loadEsp(true); throw x; });
+  });
 }
 function espForgetEntity(gwid, eid, name, b) {
   withDangerConfirm('Remove ' + name, name + ' is not on its gateway any more. Its device goes from the dashboard; '
@@ -48193,6 +48219,14 @@ function espModPanel(g, m, gwOn) {
       kb.type = 'button';
       kb.onclick = function () { ESP.sheet.kept[m.id] = !kopen; espSheetDraw(); };
       p.appendChild(kb);
+      if (isAdmin()) {
+        // (5.70.1) switched off on purpose and not wanted back: all of them away in one go
+        var kr = el('button', 'esp-ents-more danger', 'Remove ' + (gone.length === 1 ? 'it' : 'all ' + gone.length));
+        kr.type = 'button';
+        kr.title = 'Not wanted back: take their devices away (their history stays). Switched on again, the module brings them back as new.';
+        kr.onclick = function () { espForgetMany(g.id, gone, m.name || m.id, kr); };
+        p.appendChild(kr);
+      }
       if (kopen) {
         var kl = el('div', 'esp-ents');
         gone.forEach(function (x) { kl.appendChild(espEntRow(g, {id: x.id, name: x.name, shown: x.name, type: x.type, gone: true, at: x.at, module_off: x.module_off}, gwOn)); });

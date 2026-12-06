@@ -12809,7 +12809,10 @@ class EspGateways(object):
                                          'enabled': m.get('enabled', True) is not False,
                                          'entities': len(m.get('entities') or []),
                                          'used': len([e for e in used if e.get('module') == m.get('id')])} for m in mods],
-                        'gone': len(r.get('gone') or {})})
+                        # (5.70.1) what its own module was switched off for is kept quietly - switched off on
+                        # purpose is no warning; only what it lost by itself is
+                        'gone': len([g for g in (r.get('gone') or {}).values() if not (g or {}).get('module_off')]),
+                        'kept_off': len([g for g in (r.get('gone') or {}).values() if (g or {}).get('module_off')])})
             for eid, g in sorted((r.get('gone') or {}).items()):
                 dev = self.store.device(self.esp_device_id(r['id'], eid)) or {}
                 if not dev or dev.get('removed'):
