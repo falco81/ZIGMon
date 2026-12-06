@@ -13574,13 +13574,14 @@ function stripTargetOptions(st, current) {
 function stripLabel(b) { return ICON.plug + ' ' + (b.name || b.key) + ' \u00b7 whole strip, ' + (b.sockets || []).length + ' sockets'; }
 /* the part of a socket's name that is its own: "PlugX4-TVLoznice-AppleTV" among its box's sockets is "AppleTV";
    where that leaves only a number ("PlugX4-TVObyvak-1"), "socket 1" */
-function boxShortNames(sockets) {
+function boxShortNames(sockets, own) {
   var names = sockets.map(function (s) { return String(s.name); });
   var pre = names.reduce(function (a, b) { var i = 0; while (i < a.length && i < b.length && a[i] === b[i]) i++; return a.slice(0, i); });
   var cut = Math.max(pre.lastIndexOf('-'), pre.lastIndexOf('_'), pre.lastIndexOf(' '), pre.lastIndexOf('.')) + 1;
   var out = names.map(function (n) { var s = n.slice(cut).replace(/^[-_ .]+/, ''); return s || n; });
-  // (5.70.2) sockets told apart by a bare number only (PlugX4-TVObyvak-1 ... -4): their own names, never "socket 1"
-  if (out.every(function (x) { return /^\d+$/.test(x); })) out = names;
+  // sockets told apart by a bare number only (PlugX4-Room-1 ... -4): "socket 1" ..., or (5.70.2, chosen under
+  // Settings - strip_socket_names) their own names
+  if (out.every(function (x) { return /^\d+$/.test(x); })) out = own ? names : out.map(function (x) { return 'socket ' + x; });
   return out;
 }
 function boxDoOptions() {
@@ -13789,7 +13790,7 @@ function boxDdClose(focus) {
   if (focus) o.btn.focus();
 }
 function boxPicker(st, box, target, current, put) {
-  var bx = boxDoParts(current), socks = box.sockets, short = boxShortNames(socks);
+  var bx = boxDoParts(current), socks = box.sockets, short = boxShortNames(socks, box.own_names === true);
   var chosen = bx.ids.filter(function (i) { return socks.some(function (s) { return s.relay === i; }); });
   if (!chosen.length) {
     chosen = socks.map(function (s) { return s.relay; });
@@ -13855,7 +13856,7 @@ function boxPicker(st, box, target, current, put) {
       cb.innerHTML = '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 6.4l2.6 2.6L10 3.6" stroke="#0d1117" stroke-width="2.2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>';
       r.appendChild(cb);
       r.appendChild(el('span', 'boxdd-ico', ICON[s.role === 'light' ? 'light' : 'plug'] || ''));
-      r.appendChild(el('span', 'boxdd-n', s.name));                      // (5.70.2) the socket's own name
+      r.appendChild(el('span', 'boxdd-n', box.own_names === true ? s.name : short[i]));   // (5.70.2) as chosen under Settings
       var now = stateOf(s.name);
       if (now[1]) {
         var stt = el('span', 'boxdd-st' + (now[0] ? ' ' + now[0] : ''));
@@ -25420,7 +25421,8 @@ var LIST_CACHE = {stamp: null, devices: null, targets: null};
 function listStamp(st) { return [(st.devices || []).length, (st.plugs || []).length, (st.scenes || []).length,
                                  (st.sequences || []).length, (st.messages || []).length, ((st.heating || {}).rooms || []).length,
                                  // (5.70.1) a strip is offered once its firmware is known to take its sockets in one request
-                                 (st.plugs || []).filter(function (p) { return p.box && p.box.one_call === true; }).length].join(':'); }
+                                 (st.plugs || []).filter(function (p) { return p.box && p.box.one_call === true; }).length,
+                                 (st.plugs || []).some(function (p) { return p.box && p.box.own_names === true; }) ? 'own' : ''].join(':'); }
 function sortedDeviceOptions(st, list) {
   var stamp = listStamp(st), key = list.length + ':' + (list.length ? (list[0] || {}).id + '>' + (list[list.length - 1] || {}).id : '');
   if (LIST_CACHE.stamp !== stamp) { LIST_CACHE.stamp = stamp; LIST_CACHE.devices = null; LIST_CACHE.targets = null; }
@@ -26335,6 +26337,8 @@ var SETTINGS_LAYOUT = [
      'How many switch commands one box may answer at once. 1 (the default): one after another, in the order the scene or rule gives them - on real boxes 4 made a scene\'s sockets switch in random order and tens of seconds late. Raise it only for a box shown to cope, or give that box "commands_at_once" in its own entry. A box that answers “too many requests” to a signed request, or fails one command while it answers another sent with it, is asked one thing at a time for the next two minutes, by itself. A “too many requests” before the box has its password challenge answered is not that: it is asked for the challenge again a second later.'],
     ['plug_set_many', 'A strip\u2019s sockets in one request',
      'The actions "whole strip" and "picked sockets" on a socket of a Shelly strip: a strip that can (firmware 2.2 and later) is told all of them in one request (Switch.SetMany), and they switch together. Off, or on an older firmware, they go one after another in the order of their relays. A strip that answers it does not know the request is asked one by one for six hours, by itself'],
+    ['strip_socket_names', 'A strip\u2019s sockets by their own names',
+     'How the picker of a strip\u2019s sockets ("picked on \u2026") calls them. Off (as it always was): a name that says something stays short (AppleTV, PS5), and sockets told apart only by a number are "socket 1", "socket 2" \u2026 On: the open list shows each socket\u2019s whole name (PlugX4-Room-1), and the line beside the action does too where the short name would be only a number'],
     ['plug_command_overtakes_poll', 'A press does not wait for a poll',
      'A poll is a reading and a press is somebody standing there waiting: with this on, a switch command goes out even while a poll of that box is still on the wire. Off, it waits its turn — for a box that cannot answer two things at once'],
     ['plug_command_patience_s', 'Keep asking a busy box for (s)',

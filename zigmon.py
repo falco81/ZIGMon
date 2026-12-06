@@ -350,6 +350,8 @@ DEFAULTS = {
                                     # that box "commands_at_once" in its own entry)
     'plug_set_many': True,          # (5.70) the sockets of one box switched together go in one request where the
                                     # box can take it (Switch.SetMany, Shelly firmware 2.2+); off, one by one
+    'strip_socket_names': False,    # (5.70.2) a strip's socket picker: off, sockets numbered only are "socket 1" ...
+                                    # (as 5.70.1); on, each socket by its own name (PlugX4-Room-1)
     'plug_command_overtakes_poll': True,   # a press does not wait out a poll already on the wire: the poll
                                     # is a read and the press is what somebody is standing there waiting
                                     # for. Off for a box that cannot answer two things at once
@@ -33082,6 +33084,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
         # because the page posts every box it draws and this is one of them.
         'plug_command_overtakes_poll': (0, 1),
         'plug_set_many': (0, 1),
+        'strip_socket_names': (0, 1),
         'plug_keepalive_s': (0, 60),
         'broker_lost_notify_s': (0, 3600),
         'plug_warm_spare': (0, 4),
@@ -45048,7 +45051,9 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
         return {'sockets': [{'name': q.name, 'relay': int(q.cfg.get('switch_id') or 0),
                              'role': str(q.cfg.get('role') or 'plug')} for q in sockets],
                 'name': self.strip_name(sockets), 'key': sockets[0].name,
-                'one_call': one, 'model': str((p.info or {}).get('model') or (p.cfg or {}).get('model') or '')}
+                'one_call': one, 'model': str((p.info or {}).get('model') or (p.cfg or {}).get('model') or ''),
+                # (5.70.2) the picker's look, set under Settings: the sockets' own names, or "socket 1" ...
+                'own_names': str(CONFIG.get('strip_socket_names', False)).lower() in ('1', 'true')}
 
     def _counter_reset_at(self, p, flat, counter):
         reported = numeric(flat.get('switch.' + PLUG_RESET_FIELDS[counter], None)) \

@@ -412,7 +412,7 @@ const look = (host) => {
             check(pop.get('inside') and pop.get('focus') and pop.get('tick') == 'rgb(88, 166, 255)',
                   '%s %s: the list opens inside the window, the first socket focused, ticks filled: %r' % (label, key, pop))
         pop = (r.get('auto-scenes') or {}).get('pop') or {}
-        check(pop.get('rows') == ['PlugX4-TVLoznice-AppleTV*:on', 'PlugX4-TVLoznice-PS5:on', 'PlugX4-TVLoznice-Switch*:off', 'PlugX4-TVLoznice-SamsungTV*:off'] and pop.get('how') == 'in one request',
+        check(pop.get('rows') == ['AppleTV*:on', 'PS5:on', 'Switch*:off', 'SamsungTV*:off'] and pop.get('how') == 'in one request',
               '%s: each by name, ticked, as it stands now: %r' % (label, pop))
         check(not r.get('errors'), '%s: page errors: %r' % (label, r.get('errors')))
     ph, dk = got.get('phone') or {}, got.get('desk') or {}

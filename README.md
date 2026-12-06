@@ -2389,9 +2389,9 @@ H&T Gen3 and a Plug M Gen3 over `shellies/`:
 
 Current version: **5.70.2**
 
-5.70.2 — a strip's sockets are called by their own names in the picker.
+5.70.2 — how a strip's socket picker calls the sockets is a setting.
 
-- **The picked sockets by name, never "socket 1"**: sockets told apart only by a number at the end (PlugX4-Room-1 … -4) were "socket 1" … "socket 4" in the picker and on its button. The open list now shows each socket's whole name; the button keeps a short name where it says something (AppleTV, PS5), else the whole name (on a phone, where it does not fit, "PlugX4-Room-1 +2").
+- **New setting: *A strip's sockets by their own names*** (Settings → How often the boxes are asked, beside *A strip's sockets in one request*; `strip_socket_names`). Off, the default: the picker as it was in 5.70.1 - a short name that says something (AppleTV, PS5), and sockets told apart only by a number as "socket 1", "socket 2" … On: the open list shows each socket's whole name (PlugX4-Room-1), and the line beside the action does too where the short name would be only a number.
 
 5.70.1 — a Shelly strip is a thing of its own to switch, offered where its firmware takes the sockets in one request; its sockets are as they were; the picked sockets are chosen from a drop-down by name.
 
