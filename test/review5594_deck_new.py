@@ -390,8 +390,10 @@ try:
           and len(sm['last_text']) <= 80 and '192.168' not in sm['last_text'] and 'fd12' not in sm['last_text']
           and sm['last_text'].startswith('Ahoj, router …') and isinstance(sm['last_at'], int)
           and sm['muted_until'] is None, 'sms: %r' % sm)
-    check('603' not in json.dumps(cat['status:sms']) and '555' not in json.dumps(cat['status:sms']),
-          'the number in the sms item: %r' % cat['status:sms'])
+    # (the clock's own digits left out: a last_at of 1796555971 holds "555" and is no phone number)
+    said = json.dumps(dict(cat['status:sms'], state=dict(cat['status:sms']['state'],
+                                                         attrs=dict(sm, last_at=None))))
+    check('603' not in said and '555' not in said, 'the number in the sms item: %r' % cat['status:sms'])
     code, out = do({'id': 'status:sms', 'action': 'mute', 'minutes': 30, 'held_ms': 1500})
     check(code == 403, 'mute without system: %s %r' % (code, out))
     code, out = do({'id': 'status:sms', 'action': 'mute', 'minutes': 30}, system={'on': True, 'all': True, 'hold': False})
