@@ -2387,7 +2387,14 @@ H&T Gen3 and a Plug M Gen3 over `shellies/`:
 * a polled sensor, GET and POST webhook pushes, and a push carrying nothing usable
 * the installer's dry run
 
-Current version: **5.70.0**
+Current version: **5.70.1**
+
+5.70.1 — a Shelly strip is a thing of its own to switch, offered where its firmware takes the sockets in one request; its sockets are as they were; the picked sockets are chosen from a drop-down by name.
+
+- **New: the strip itself in every list of things to switch**, under *Socket strips* just above the sockets - "PlugX4-TVLoznice · whole strip, 4 sockets", named by what its sockets' names share. It is offered only for a box of two or more sockets whose firmware takes them in one request (2.2 and later, with `plug_set_many` on); a strip on older firmware, a plug of its own, and a socket watched only are not. Its actions: *● all on*, *○ all off*, *⇄ all on / off*, the same three for *picked …*, and all of them on for 10 minutes, half an hour, two hours, or off for half an hour. Stored as `strip:<a socket of it>` (the socket with the lowest relay); a socket renamed takes its strip with it.
+- **A strip's sockets are told what they always were**: the strip's actions are no longer on each socket's list. What 5.70.0 saved on a socket (`box:...`) is moved to its strip once, at start; nothing else changes.
+- **The picked sockets: one line, a list under it.** Beside the action: the sockets' names and how many ("AppleTV, Switch, SamsungTV 3/4"; on a phone, where they do not fit, "AppleTV +2"). A click opens a list with a tick for each socket by name, its icon, and whether it is on now; *pick all*; whether they go in one request. At least one stays picked; Escape, a click away or Tab closes it; the arrow keys move in it. In a rule it heads the line under the rule (*sockets*), where there is room for it; in a sequence on a phone it goes on a line of its own.
+- The on / off symbols in every list are ● and ○: ⏻ was an empty box in Windows menus.
 
 5.70.0 — the sockets of a Shelly strip together: the whole strip, or the sockets you pick by name, on, off or on / off - in every editor, and in one request on firmware 2.2.
 

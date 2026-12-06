@@ -3164,37 +3164,53 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .bind-row .bind-do .ms.show input{flex:1 1 64px;min-width:64px}
   .bind-row .bind-do:has(.ms.show) + .ms{display:none}
   .rule-row .ms.show input{min-width:64px;width:72px}
-  .rule-boxline{display:flex;align-items:flex-start;gap:12px;padding:2px 0 8px 44px}
-  .rule-boxline > .sublbl{padding-top:7px;flex:0 0 auto;font-size:11px;letter-spacing:.1em;text-transform:uppercase;color:var(--tx-mut);margin-left:2px}
-  .rule-boxline > .ms{flex:1 1 auto;min-width:0}
-  @media (max-width:900px){.rule-boxline{padding-left:0;flex-direction:column;gap:6px}}
-  /* (5.70) the sockets of a strip, picked by name */
-  .ms.boxed{flex:1 1 100%;min-width:0}
-  .boxpick{display:flex;flex-direction:column;gap:5px;min-width:0;width:100%}
-  .boxpick-chips{display:flex;flex-wrap:wrap;gap:6px;min-width:0}
-  .boxchip{display:inline-flex;align-items:center;gap:6px;margin:0;padding:4px 11px 4px 6px;height:auto;min-height:0;border-radius:999px;border:1px solid var(--line);
-    background:var(--panel2);color:#8b94a3;font:500 12px/1.25 inherit;cursor:pointer;white-space:nowrap;max-width:100%;box-shadow:none;
-    transition:background .15s ease,border-color .15s ease,color .15s ease,transform .1s ease}
-  .boxchip:hover{border-color:rgba(88,166,255,.55);color:var(--tx);background:var(--panel2)}
-  .boxchip:active{transform:scale(.96)}
-  .boxchip:focus-visible{outline:2px solid var(--info);outline-offset:2px}
-  .boxchip-tick{display:inline-grid;place-items:center;flex:0 0 auto;width:16px;height:16px;border-radius:50%;border:1.5px solid #4a5361;
-    font-size:10px;font-weight:800;color:#0d1117;transition:background .15s ease,border-color .15s ease}
-  .boxchip-ico{font-size:12px;line-height:1}
-  .bind-row .ms .boxpick span{color:inherit;font-size:inherit;flex:0 1 auto}
-  .bind-row .ms .boxpick .boxchip-tick,.bind-row .ms .boxpick .boxchip-ico{flex:0 0 auto}
-  .bind-row .ms .boxpick .boxchip-tick{font-size:10px;color:#0d1117}
-  .boxchip-name{overflow:hidden;text-overflow:ellipsis}
-  .boxchip.on{background:rgba(88,166,255,.15);border-color:rgba(88,166,255,.6);color:var(--tx)}
-  .boxchip.on:hover{background:rgba(88,166,255,.22)}
-  .boxpick .boxchip.on .boxchip-tick{background:var(--info);border-color:var(--info);color:#0d1117}
-  .boxchip.self .boxchip-name{font-weight:650}
-  .boxpick.all .boxchip,.boxpick.all .boxchip:disabled{cursor:default;opacity:1;transform:none}
-  .boxpick.all .boxchip:hover{border-color:rgba(88,166,255,.6);background:rgba(88,166,255,.15)}
-  .boxpick-foot{font-size:11px;color:#8b94a3;letter-spacing:.2px;padding-left:2px}
-  .boxchip.nudge{animation:boxnudge .32s ease}
+  /* (5.70.1) the sockets of a strip picked by name: one line in the row, a list with ticks that opens under it */
+  .ms.boxed{flex:0 0 auto;min-width:0;max-width:100%}
+  .boxdd{position:relative;display:inline-flex;min-width:0;max-width:100%}
+  .boxdd-btn{display:inline-flex;align-items:center;gap:8px;margin:0;height:34px;min-height:0;padding:0 30px 0 11px;min-width:150px;max-width:300px;
+    border-radius:8px;border:1px solid var(--line);background:#11161d var(--pickarrow) no-repeat right 9px center/14px;color:var(--tx);
+    font:inherit;font-size:13px;font-weight:500;cursor:pointer;text-align:left;transition:border-color .15s,box-shadow .15s}
+  .boxdd-btn:hover{border-color:rgba(88,166,255,.55)}
+  .boxdd-btn:focus-visible,.boxdd-btn[aria-expanded="true"]{outline:none;border-color:var(--info);box-shadow:0 0 0 3px rgba(88,166,255,.16)}
+  .boxdd-names{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .boxdd-cnt{flex:0 0 auto;padding:1px 8px;border-radius:999px;background:rgba(88,166,255,.13);color:var(--info);font-size:11.5px;font-weight:650;
+    font-variant-numeric:tabular-nums;letter-spacing:.2px}
+  .boxdd-pop{position:fixed;z-index:9000;min-width:240px;max-width:min(340px,calc(100vw - 16px));padding:6px;border-radius:11px;
+    background:#1b212a;border:1px solid #333c4a;box-shadow:0 14px 34px rgba(0,0,0,.55),0 2px 6px rgba(0,0,0,.3);
+    animation:boxddin .12s ease-out;font-size:13px;color:var(--tx)}
+  .boxdd-pop[data-up]{animation-name:boxddup}
+  @keyframes boxddin{from{opacity:0;transform:translateY(-4px)}to{opacity:1;transform:none}}
+  @keyframes boxddup{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
+  .boxdd-head{padding:5px 9px 6px;font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--tx-mut)}
+  .boxdd-opt{display:flex;align-items:center;gap:10px;width:100%;margin:0;height:auto;min-height:0;padding:8px 9px;border:0;border-radius:7px;
+    background:transparent;color:var(--tx);font:inherit;font-size:13px;text-align:left;cursor:pointer}
+  .boxdd-opt:hover,.boxdd-opt:focus-visible{background:#252c37;outline:none}
+  .boxdd-cb{display:grid;place-items:center;flex:0 0 auto;width:18px;height:18px;border-radius:5px;border:1.5px solid #4a5464;
+    background:transparent;transition:background .12s,border-color .12s}
+  .boxdd-cb svg{width:11px;height:11px;opacity:0;transform:scale(.6);transition:opacity .12s,transform .12s}
+  .boxdd-opt[aria-checked="true"] .boxdd-cb{background:var(--info);border-color:var(--info)}
+  .boxdd-opt[aria-checked="true"] .boxdd-cb svg{opacity:1;transform:none}
+  .boxdd-n{flex:1 1 auto;min-width:0;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .boxdd-ico{flex:0 0 auto;font-size:13px;opacity:.85}
+  .boxdd-st{flex:0 0 auto;display:inline-flex;align-items:center;gap:5px;font-size:11.5px;color:var(--tx-mut)}
+  .boxdd-st i{width:7px;height:7px;border-radius:50%;background:currentColor;opacity:.9}
+  .boxdd-st.live{color:var(--ok)}
+  .boxdd-st.gone{color:var(--warn)}
+  .boxdd-opt.nudge .boxdd-cb{animation:boxnudge .32s ease}
   @keyframes boxnudge{20%{transform:translateX(-3px)}60%{transform:translateX(3px)}100%{transform:none}}
-  @media (prefers-reduced-motion: reduce){.boxchip{transition:none}.boxchip.nudge{animation:none}}
+  .boxdd-foot{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:4px;padding:8px 9px 3px;border-top:1px solid var(--line);font-size:12px}
+  .boxdd-all{margin:0;height:auto;min-height:0;padding:0;border:0;background:none;color:var(--info);font:inherit;font-size:12px;cursor:pointer}
+  .boxdd-all:hover{text-decoration:underline}
+  .boxdd-all:disabled{color:var(--tx-mut);cursor:default;text-decoration:none}
+  .boxdd-how{color:var(--tx-mut);text-align:right}
+  .bind-row .ms .boxdd span{color:inherit;font-size:inherit}
+  .bind-row .ms .boxdd .boxdd-names{flex:1 1 auto}
+  .bind-row .ms .boxdd .boxdd-cnt{color:var(--info);font-size:11.5px;flex:0 0 auto}
+  @media (prefers-reduced-motion: reduce){.boxdd-pop{animation:none}.boxdd-opt.nudge .boxdd-cb{animation:none}.boxdd-cb,.boxdd-cb svg{transition:none}}
+  @media (max-width:640px){.ms.boxed{flex:0 1 auto}.boxdd-btn{max-width:100%;min-width:0;width:100%}.boxdd{display:flex;width:100%}
+    /* a step of a sequence has no room left on a phone: the sockets go on a line of their own under it */
+    .seq-steps .step:has(> .ms.boxed){flex-wrap:wrap}
+    .seq-steps .step > .ms.boxed{order:9;flex:1 1 100%;padding-left:28px}}
   .bind-row input{font:inherit;font-size:13.5px;background:var(--panel2);color:var(--tx);border:1px solid var(--line);border-radius:10px;padding:8px 12px;width:100%;min-width:0}
   .bind-row input:focus,select:focus{outline:none;border-color:var(--info)}
   .bind-row select{width:100%}
@@ -3285,7 +3301,6 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .scene-row{display:grid;grid-template-columns:1.2fr 2fr 76px;gap:8px;align-items:start;padding:8px 0;border-bottom:1px solid rgba(38,44,55,.5)}
   .scene-side{display:flex;gap:6px;align-items:flex-start;justify-content:flex-end;position:sticky;top:6px}
   .scene-actions .act > select,.scene-actions .act > .ms{flex:1 1 150px;min-width:0}
-  .scene-actions .act > .ms.boxed{flex:0 1 auto}
   .scene-actions .act .iconbtn{flex:0 0 auto}
   .scene-row input,.scene-actions select,.scene-actions input{font:inherit;font-size:13.5px;background:var(--panel2);color:var(--tx);border:1px solid var(--line);border-radius:10px;padding:8px 12px}
   .scene-actions{display:flex;flex-direction:column;gap:6px}
@@ -3301,7 +3316,6 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .seq-status b{color:var(--info)}
   .sched-row{display:grid;grid-template-columns:36px minmax(130px,1.1fr) minmax(190px,1.5fr) minmax(230px,1.1fr) minmax(150px,1.2fr) minmax(105px,.8fr) 104px;gap:8px;align-items:center;padding:8px 0;border-bottom:1px solid rgba(38,44,55,.5)}
   .sched-row input[type=text],.sched-row .whenbox input{min-width:0;width:100%}
-  .sched-row > .ms.boxed{grid-column:2 / -1;padding-bottom:4px}
   /* (5.43.3) these editors' rows are a grid with a floor under every column
      (about 950 px for a schedule): under a desk's width - an iPad upright, a
      phone - a row ran past the screen and took the whole page with it. The
@@ -3526,6 +3540,8 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .rule-sub{display:flex;flex-direction:column;gap:7px;padding:4px 0 12px 4px;margin-top:-2px;
     border-bottom:1px solid rgba(38,44,55,.5);font-size:13px;color:var(--tx-dim)}
   .rule-sub-line{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+  .rule-socks{display:inline-flex;align-items:center;gap:8px;margin-right:6px;min-width:0;max-width:100%}
+  .rule-socks[hidden]{display:none}
   .rule-sub .sublbl{font-size:11px;letter-spacing:.1em;text-transform:uppercase;color:var(--tx-mut);margin-left:2px}
   .rule-sub .wend{display:inline-flex;gap:6px;align-items:center}
   .rule-sub input,.rule-sub select{font:inherit;font-size:13px;background:var(--panel2);color:var(--tx);
@@ -8918,7 +8934,7 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
     </div>
     <div class="card full" data-sec="auto-groups" data-old="automation" id="bindings-card" hidden>
       <h2>Button bindings</h2>
-      <p class="note">When a Zigbee button reports an action, the daemon switches the plug. <code>*</code> matches any action. One button and action may appear on several rows — every matching row fires, in parallel — and the plug column offers <b>all plugs</b> as one row. The icons say what a target is — 🔌 plug · ⚡ Zigbee switch (a wall switch channel, a bulb; driven through Zigbee2MQTT) · 🎬 scene · 🔁 sequence (next step) · ↺ sequence reset — and what an action does: ⏻ on · ⭘ off · ⇄ toggle · ⏱ pulse. <b>all plugs</b> never includes Zigbee switches. <b>pulse</b> flips the socket and flips it back after the delay: off → wait → on when it is on, on → wait → off when it is off. Saved behind the PIN; takes effect immediately.</p>
+      <p class="note">When a Zigbee button reports an action, the daemon switches the plug. <code>*</code> matches any action. One button and action may appear on several rows — every matching row fires, in parallel — and the plug column offers <b>all plugs</b> as one row. The icons say what a target is — 🔌 plug · ⚡ Zigbee switch (a wall switch channel, a bulb; driven through Zigbee2MQTT) · 🎬 scene · 🔁 sequence (next step) · ↺ sequence reset — and what an action does: ● on · ○ off · ⇄ toggle · ⏱ pulse. <b>all plugs</b> never includes Zigbee switches. <b>pulse</b> flips the socket and flips it back after the delay: off → wait → on when it is on, on → wait → off when it is off. Saved behind the PIN; takes effect immediately.</p>
       <div id="bindings-list"></div>
       <div class="btnrow" style="margin-top:12px">
         <button class="btn cmd" id="binding-add">Add binding</button>
@@ -9907,6 +9923,8 @@ function editorBusy(id) {
   // are redrawn by their own section code, not by this.
   if (ROWDRAG || Date.now() - ROWDROPPED < 800) return true;
   var host = document.getElementById(id), a = document.activeElement;
+  // (5.70.1) a strip's list of sockets held open: it lives outside the editor, its button inside
+  if (host && typeof BOXDD !== 'undefined' && BOXDD && BOXDD.open && host.contains(BOXDD.open.btn)) return true;
   if (!host || !a || a === document.body || !host.contains(a)) return false;
   // only a field someone may be typing in or a dropdown held open counts;
   // a button keeps focus after its click, and that must not freeze the editor
@@ -13408,6 +13426,9 @@ function sortWithinHeadings(options) {
     if (la >= 0 || lb >= 0) return (la < 0 ? -1 : la + 1) - (lb < 0 ? -1 : lb + 1);
     return order.indexOf(a) - order.indexOf(b);
   });
+  // (5.70.1) the strips just above the sockets they are made of
+  var si = order.indexOf('Socket strips'), pi = order.indexOf('Sockets');
+  if (si >= 0 && pi >= 0 && si !== pi - 1) { order.splice(si, 1); order.splice(order.indexOf('Sockets'), 0, 'Socket strips'); }
   order.forEach(function (g) {
     buckets[g].sort(function (a, b) {
       return String(a[1]).replace(/^\S+\s*/, '').localeCompare(String(b[1]).replace(/^\S+\s*/, ''), undefined, {numeric: true, sensitivity: 'base'});
@@ -13511,37 +13532,61 @@ var NOTIFY_CATEGORY_HELP = {
   'switch': 'Every socket and light as it changes. Chattier still'
 };
 var TIME_KIND_OPTIONS = [['clock', ICON.clock + ' at'], ['sunrise', ICON.sunrise + ' sunrise'], ['sunset', ICON.sunset + ' sunset']];
-var DO_LABELS = { toggle: '\u21c4 toggle', on: '\u23fb switch on', off: '\u2b58 switch off', pulse: '\u23f1 pulse',
+var DO_LABELS = { toggle: '\u21c4 toggle', on: '\u25cf switch on', off: '\u25cb switch off', pulse: '\u23f1 pulse',
                   'reboot': '\u21bb reboot the box', 'reset-counters': '\u2205 reset its counters' };
-// (5.70) the sockets of a multi-socket box together: every one, or the ones picked (box:on:0.2.3)
-var BOX_DO = { on: ['\u23fb', 'on'], off: ['\u2b58', 'off'], toggle: ['\u21c4', 'on / off'] };
+// (5.70) the sockets of a multi-socket box together: every one, or the ones picked (box:on:0.2.3) -
+// (5.70.1) said of the strip itself, strip:<a socket of it>, which is listed only where the strip takes
+// them in one request (Shelly firmware 2.2 and later); its sockets keep their own actions as they were
+var BOX_DO = { on: ['\u25cf', 'on'], off: ['\u25cb', 'off'], toggle: ['\u21c4', 'on / off'] };
 function boxDoParts(a) {
   var m = /^box:(on|off|toggle)(?::([0-7](?:\.[0-7])*)?)?$/.exec(String(a || ''));
   if (!m) return null;
   var picked = /:/.test(String(a).slice(4)) ;
   return {what: m[1], pick: picked, ids: m[2] ? m[2].split('.').map(Number) : []};
 }
+function isStripTarget(target) { return String(target || '').indexOf('strip:') === 0; }
+function stripPlug(st, target) {
+  if (!isStripTarget(target)) return null;
+  var n = String(target).slice(6);
+  return ((st || {}).plugs || []).filter(function (x) { return x.name === n; })[0] || null;
+}
 function boxOf(st, target) {
-  var p = ((st || {}).plugs || []).filter(function (x) { return x.name === target; })[0];
+  var p = stripPlug(st, target);
   return p && p.box && (p.box.sockets || []).length > 1 ? p.box : null;
 }
-/* the part of a socket's name that is its own: "PlugX4-TVLoznice-AppleTV" among its box's sockets is "AppleTV" */
+/* the strips to offer: one per box of two or more, where they go in one request - and the one a row names */
+function stripTargetOptions(st, current) {
+  var out = [], seen = {};
+  ((st || {}).plugs || []).forEach(function (p) {
+    var b = p.box;
+    if (!b || !b.key || (b.sockets || []).length < 2 || seen[b.key]) return;
+    seen[b.key] = true;
+    var v = 'strip:' + b.key;
+    if (b.one_call !== true && v !== current) return;
+    out.push([v, stripLabel(b)]);
+  });
+  return out;
+}
+function stripLabel(b) { return ICON.plug + ' ' + (b.name || b.key) + ' \u00b7 whole strip, ' + (b.sockets || []).length + ' sockets'; }
+/* the part of a socket's name that is its own: "PlugX4-TVLoznice-AppleTV" among its box's sockets is "AppleTV";
+   where that leaves only a number ("PlugX4-TVObyvak-1"), "socket 1" */
 function boxShortNames(sockets) {
   var names = sockets.map(function (s) { return String(s.name); });
   var pre = names.reduce(function (a, b) { var i = 0; while (i < a.length && i < b.length && a[i] === b[i]) i++; return a.slice(0, i); });
   var cut = Math.max(pre.lastIndexOf('-'), pre.lastIndexOf('_'), pre.lastIndexOf(' '), pre.lastIndexOf('.')) + 1;
-  return names.map(function (n) { var s = n.slice(cut).replace(/^[-_ .]+/, ''); return s || n; });
+  var out = names.map(function (n) { var s = n.slice(cut).replace(/^[-_ .]+/, ''); return s || n; });
+  if (out.every(function (x) { return /^\d+$/.test(x); })) out = out.map(function (x) { return 'socket ' + x; });
+  return out;
 }
-function boxDoOptions(st, target) {
-  if (!boxOf(st, target)) return [];
+function boxDoOptions() {
   var out = [];
-  ['on', 'off', 'toggle'].forEach(function (w) { out.push(['box:' + w, BOX_DO[w][0] + ' whole strip ' + BOX_DO[w][1]]); });
-  ['on', 'off', 'toggle'].forEach(function (w) { out.push(['box:' + w + ':', BOX_DO[w][0] + ' picked sockets ' + BOX_DO[w][1] + ' \u2026']); });
+  ['on', 'off', 'toggle'].forEach(function (w) { out.push(['box:' + w, BOX_DO[w][0] + ' all ' + BOX_DO[w][1]]); });
+  ['on', 'off', 'toggle'].forEach(function (w) { out.push(['box:' + w + ':', BOX_DO[w][0] + ' picked ' + BOX_DO[w][1] + ' \u2026']); });
   return out;
 }
 function doLabel(a, long) {
   var bx = boxDoParts(a);
-  if (bx) return BOX_DO[bx.what][0] + (bx.pick ? ' picked sockets ' : ' whole strip ') + BOX_DO[bx.what][1];
+  if (bx) return BOX_DO[bx.what][0] + (bx.pick ? ' picked ' : ' all ') + BOX_DO[bx.what][1];
   var am = /^set:([a-z][a-z0-9_]*)=(.+)$/.exec(String(a));
   if (am) return 'set its ' + am[1].replace(/_/g, ' ') + ' to ' + am[2];        // (5.60) a climate's mode, fan, swing
   if (String(a).indexOf('set:') === 0) return 'set to ' + a.slice(4);
@@ -13581,7 +13626,7 @@ function runsItsOwnSteps(doSel, target) {
 function doOptionsFor(st, target, current) {
   // (5.63) a host of a gateway's Bluetooth remote: the keys a remote has (its power key is a toggle)
   if (String(target || '').indexOf('remote:') === 0) {
-    var ro = [['power:toggle', '⏻ the power key'], ['volume:up', '🔊 volume up'], ['volume:down', '🔉 volume down'], ['volume:mute', '🔇 mute'],
+    var ro = [['power:toggle', '\u25c9 the power key'], ['volume:up', '🔊 volume up'], ['volume:down', '🔉 volume down'], ['volume:mute', '🔇 mute'],
       ['channel:up', '⬆️ channel up'], ['channel:down', '⬇️ channel down'], ['key:KEY_HOME', '🏠 Home'], ['key:KEY_RETURN', '↩ Back'],
       ['key:KEY_MENU', '☰ Menu'], ['key:KEY_ENTER', '⏎ OK'], ['key:KEY_UP', '▲ Up'], ['key:KEY_DOWN', '▼ Down'], ['key:KEY_LEFT', '◀ Left'],
       ['key:KEY_RIGHT', '▶ Right'], ['key:KEY_PLAYPAUSE', '⏯ Play / Pause'], ['key:KEY_NEXT', '⏭ Next'], ['key:KEY_PREV', '⏮ Previous']];
@@ -13593,11 +13638,11 @@ function doOptionsFor(st, target, current) {
     var tt = (st.switch_targets || []).filter(function (x) { return x.value === target; })[0];
     var tb = ((tt || {}).tv || {}).brand || 'samsung';
     var to = tb === 'apple'
-      ? [['power:on', '⏻ wake'], ['power:off', '⏻ put to sleep'], ['power:toggle', '⇄ wake / sleep'],
+      ? [['power:on', '\u25cf wake'], ['power:off', '\u25cb put to sleep'], ['power:toggle', '⇄ wake / sleep'],
          ['volume:up', '🔊 volume up'], ['volume:down', '🔉 volume down'],
          ['key:KEY_HOME', '🏠 Home (TV)'], ['key:KEY_MENU', '↩ Menu (Back)'], ['key:KEY_PLAYPAUSE', '⏯ Play / Pause'],
          ['key:KEY_PLAY', '▶ Play'], ['key:KEY_PAUSE', '⏸ Pause'], ['key:KEY_SCREENSAVER', '🌌 Screensaver']]
-      : [['power:on', '⏻ turn on'], ['power:off', '⏻ turn off'], ['power:toggle', '⇄ on / off'],
+      : [['power:on', '\u25cf turn on'], ['power:off', '\u25cb turn off'], ['power:toggle', '⇄ on / off'],
          ['volume:up', '🔊 volume up'], ['volume:down', '🔉 volume down'], ['volume:mute', '🔇 mute'],
          ['channel:up', '⬆️ channel up'], ['channel:down', '⬇️ channel down'],
          ['key:KEY_HOME', '🏠 Home'], ['key:KEY_RETURN', '↩ Back'], ['key:KEY_SOURCE', '📺 ' + (tb === 'lg' ? 'Inputs' : 'Source')],
@@ -13625,7 +13670,7 @@ function doOptionsFor(st, target, current) {
       (et.esp.attrs || []).forEach(function (a) {
         if (acts.indexOf('set') < 0 || !(a.options || []).length) return;
         a.options.forEach(function (o) {
-          eo.push(['set:' + a.key + '=' + o, (a.key === 'mode' ? (o === 'off' ? '\u2b58 mode off' : (o === 'cool' ? '\u2744\ufe0f ' : o === 'heat' ? '\ud83d\udd25 ' : '') + 'mode ' + o)
+          eo.push(['set:' + a.key + '=' + o, (a.key === 'mode' ? (o === 'off' ? '\u25cb mode off' : (o === 'cool' ? '\u2744\ufe0f ' : o === 'heat' ? '\ud83d\udd25 ' : '') + 'mode ' + o)
                                               : a.key + ' ' + o)]);
         });
       });
@@ -13667,6 +13712,14 @@ function doOptionsFor(st, target, current) {
   // work out which is which.
   if (isSystemTarget(target))
     return [['on', '\u25b6 do it']];
+  if (isStripTarget(target)) {
+    // (5.70.1) a strip: all of its sockets or the ones picked, and all of them for a while
+    var so = boxDoOptions().concat([['for:10m', '\u23f1\ufe0f all on for 10 minutes'], ['for:30m', '\u23f1\ufe0f all on for half an hour'],
+                                    ['for:2h', '\u23f1\ufe0f all on for two hours'], ['off-for:30m', '\u23f1\ufe0f all off for half an hour']]);
+    if (current && !keepsOwnDo(current) && !/^(on|off|toggle)$/.test(current) && so.every(function (o) { return o[0] !== current; }))
+      so.push([current, doLabel(current)]);
+    return so;
+  }
   // A scene or a sequence has its own steps; the daemon runs them and takes no
   // notice of what is asked of it here. Offering on, off and toggle beside one
   // is offering a choice that does not exist - two editors said so in a note
@@ -13683,7 +13736,6 @@ function doOptionsFor(st, target, current) {
   // a Shelly box takes a few more, over MQTT or HTTP alike
   if (String(target || '').indexOf('zb:') !== 0 && String(target || '').indexOf('heat:') !== 0 && String(target || '').indexOf('scene:') !== 0 && String(target || '').indexOf('seq') !== 0 && String(target || '').indexOf('msg:') !== 0)
     opts = opts.concat((st.plug_extra_actions || []).map(function (a) { return [a, doLabel(a, true)]; }));
-  opts = opts.concat(boxDoOptions(st, target));             // (5.70) a socket of a strip: the strip's sockets together
   // on for a while, and back again after - a light in a cellar, a fan, a pump
   if (String(target || '').indexOf('notify') !== 0)
     opts = opts.concat([['for:10m', '\u23f1\ufe0f on for 10 minutes'], ['for:30m', '\u23f1\ufe0f on for half an hour'],
@@ -13716,57 +13768,154 @@ function keptDo(st, target, keep, sel, dflt) {
   return String(keep).indexOf('set:') === 0 ? keep : (sel.value || dflt);
 }
 function keepsOwnDo(v) { v = String(v || ''); return v.indexOf('set:') === 0 || /^box:(on|off|toggle):/.test(v); }
-/* (5.70) the sockets of a strip to pick, by their names: a row of chips, the ones it switches lit */
+/* (5.70.1) the sockets of a strip to pick, by their names: one line in the row ("AppleTV, PS5 3/4") that opens a
+   list with a tick for each, how each stands now, and "all" */
+var BOXDD = {open: null};
+function boxDdClose(focus) {
+  var o = BOXDD.open;
+  if (!o) return;
+  BOXDD.open = null;
+  if (o.pop.parentNode) o.pop.parentNode.removeChild(o.pop);
+  o.btn.setAttribute('aria-expanded', 'false');
+  document.removeEventListener('pointerdown', o.away, true);
+  document.removeEventListener('keydown', o.key, true);
+  window.removeEventListener('scroll', o.scroll, true);
+  window.removeEventListener('resize', o.shut);
+  if (focus) o.btn.focus();
+}
 function boxPicker(st, box, target, current, put) {
-  var bx = boxDoParts(current), wrap = el('div', 'boxpick' + (bx.pick ? '' : ' all'));
-  var socks = box.sockets, short = boxShortNames(socks);
-  var chosen = bx.pick ? bx.ids.filter(function (i) { return socks.some(function (s) { return s.relay === i; }); }) : socks.map(function (s) { return s.relay; });
-  if (bx.pick && !chosen.length) {
+  var bx = boxDoParts(current), socks = box.sockets, short = boxShortNames(socks);
+  var chosen = bx.ids.filter(function (i) { return socks.some(function (s) { return s.relay === i; }); });
+  if (!chosen.length) {
     chosen = socks.map(function (s) { return s.relay; });
     put('box:' + bx.what + ':' + chosen.join('.'));
   }
-  var row = el('div', 'boxpick-chips');
-  row.setAttribute('role', 'group');
-  row.setAttribute('aria-label', bx.pick ? 'The sockets it switches' : 'Every socket of the strip');
-  socks.forEach(function (s, i) {
-    var on = chosen.indexOf(s.relay) >= 0;
-    var chip = el('button', 'boxchip' + (on ? ' on' : '') + (s.name === target ? ' self' : ''));
-    chip.type = 'button';
-    chip.title = s.name + ' \u2014 relay #' + s.relay + (s.name === target ? ' (the one chosen on the left)' : '');
-    chip.setAttribute('aria-pressed', on ? 'true' : 'false');
-    chip.appendChild(el('span', 'boxchip-tick', on ? '\u2713' : ''));
-    chip.appendChild(el('span', 'boxchip-ico', ICON[s.role === 'light' ? 'light' : 'plug'] || ''));
-    chip.appendChild(el('span', 'boxchip-name', short[i]));
-    if (!bx.pick) { chip.disabled = true; chip.tabIndex = -1; }
-    else chip.onclick = function () {
-      var at = chosen.indexOf(s.relay);
-      if (at >= 0 && chosen.length === 1) {                    // one at least: none is nothing to do
-        chip.classList.remove('nudge'); void chip.offsetWidth; chip.classList.add('nudge');
-        return;
-      }
-      if (at >= 0) chosen.splice(at, 1); else chosen.push(s.relay);
-      chosen.sort(function (a, b) { return a - b; });
-      var lit = chosen.indexOf(s.relay) >= 0;
-      chip.classList.toggle('on', lit);
-      chip.setAttribute('aria-pressed', lit ? 'true' : 'false');
-      chip.firstChild.textContent = lit ? '\u2713' : '';
-      put('box:' + bx.what + ':' + chosen.join('.'));
-      foot.textContent = footWords();
-    };
-    row.appendChild(chip);
-  });
-  wrap.appendChild(row);
-  var foot = el('div', 'boxpick-foot');
-  function footWords() {
-    var n = chosen.length;
-    return (bx.pick ? n + ' of ' + socks.length : 'all ' + socks.length) + ' sockets'
-      + (box.one_call === true ? ' \u00b7 in one request' : box.one_call === false ? ' \u00b7 one after another' : '');
+  var wrap = el('span', 'boxdd');
+  var btn = el('button', 'boxdd-btn');
+  btn.type = 'button';
+  btn.setAttribute('aria-haspopup', 'true');
+  btn.setAttribute('aria-expanded', 'false');
+  var names = el('span', 'boxdd-names'), cnt = el('span', 'boxdd-cnt');
+  btn.appendChild(names); btn.appendChild(cnt);
+  wrap.appendChild(btn);
+  var how = box.one_call === true ? 'in one request' : box.one_call === false ? 'one after another' : '';
+  function paint() {
+    var picked = socks.filter(function (s) { return chosen.indexOf(s.relay) >= 0; });
+    names.textContent = picked.length === socks.length ? 'all ' + socks.length + ' sockets'
+      : picked.map(function (s) { return short[socks.indexOf(s)]; }).join(', ');
+    cnt.textContent = picked.length + '/' + socks.length;
+    // where the names do not fit (a phone, a narrow column): the first of them and how many more
+    if (picked.length > 1 && picked.length < socks.length) {
+      var full = names.textContent, first = short[socks.indexOf(picked[0])] + ' +' + (picked.length - 1);
+      requestAnimationFrame(function () {
+        if (names.textContent !== full || names.scrollWidth <= names.clientWidth + 1) return;
+        names.textContent = first;
+        if (names.scrollWidth > names.clientWidth + 1) names.textContent = picked.length + ' picked';
+      });
+    }
+    btn.title = 'The sockets it switches: ' + picked.map(function (s) { return s.name; }).join(', ')
+      + (how ? ' — ' + how : '') + '\nClick to choose';
   }
-  foot.textContent = footWords();
-  foot.title = box.one_call === true ? 'The strip switches them together in a single request (Switch.SetMany, Shelly firmware 2.2 and later)'
-    : box.one_call === false ? 'This strip takes them one by one: its firmware is older than 2.2 (or one request is switched off in the settings, plug_set_many)'
-    : 'Sent in one request if the strip\u2019s firmware takes it (2.2 and later), otherwise one by one';
-  wrap.appendChild(foot);
+  function save() {
+    chosen.sort(function (a, b) { return a - b; });
+    put('box:' + bx.what + ':' + chosen.join('.'));
+    paint();
+  }
+  paint();
+  function stateOf(name) {
+    var p = (((STATE || {}).status || st || {}).plugs || []).filter(function (x) { return x.name === name; })[0];
+    if (!p) return ['', ''];
+    if (p.online === false) return ['gone', 'unreachable'];
+    return p.output === 1 || p.output === true ? ['live', 'on'] : p.output === 0 || p.output === false ? ['', 'off'] : ['', ''];
+  }
+  function open() {
+    boxDdClose(false);
+    var pop = el('div', 'boxdd-pop');
+    pop.setAttribute('role', 'menu');
+    pop.setAttribute('aria-label', 'The sockets of ' + (box.name || 'the strip'));
+    pop.appendChild(el('div', 'boxdd-head', (box.name || 'the strip') + ' · sockets'));
+    var rows = [];
+    var allBtn;
+    function sync() {
+      rows.forEach(function (r) { r.setAttribute('aria-checked', chosen.indexOf(r._relay) >= 0 ? 'true' : 'false'); });
+      if (allBtn) allBtn.disabled = chosen.length === socks.length;
+    }
+    socks.forEach(function (s, i) {
+      var r = el('button', 'boxdd-opt');
+      r.type = 'button';
+      r.setAttribute('role', 'menuitemcheckbox');
+      r._relay = s.relay;
+      r.title = s.name + ' — relay #' + s.relay;
+      var cb = el('span', 'boxdd-cb');
+      cb.innerHTML = '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 6.4l2.6 2.6L10 3.6" stroke="#0d1117" stroke-width="2.2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+      r.appendChild(cb);
+      r.appendChild(el('span', 'boxdd-ico', ICON[s.role === 'light' ? 'light' : 'plug'] || ''));
+      r.appendChild(el('span', 'boxdd-n', short[i]));
+      var now = stateOf(s.name);
+      if (now[1]) {
+        var stt = el('span', 'boxdd-st' + (now[0] ? ' ' + now[0] : ''));
+        stt.appendChild(el('i'));
+        stt.appendChild(document.createTextNode(now[1]));
+        r.appendChild(stt);
+      }
+      r.onclick = function (e) {
+        e.preventDefault();
+        var at = chosen.indexOf(s.relay);
+        if (at >= 0 && chosen.length === 1) {                  // one at least: none would be nothing to do
+          r.classList.remove('nudge'); void r.offsetWidth; r.classList.add('nudge');
+          return;
+        }
+        if (at >= 0) chosen.splice(at, 1); else chosen.push(s.relay);
+        save(); sync();
+      };
+      rows.push(r);
+      pop.appendChild(r);
+    });
+    var foot = el('div', 'boxdd-foot');
+    allBtn = el('button', 'boxdd-all', 'pick all');
+    allBtn.type = 'button';
+    allBtn.onclick = function (e) { e.preventDefault(); chosen = socks.map(function (s) { return s.relay; }); save(); sync(); };
+    foot.appendChild(allBtn);
+    foot.appendChild(el('span', 'boxdd-how', how));
+    pop.appendChild(foot);
+    sync();
+    document.body.appendChild(pop);
+    var up = null;
+    function place() {                                       // under the button, or over it where there is no room
+      var rb = btn.getBoundingClientRect(), ph = pop.offsetHeight, pw = pop.offsetWidth;
+      var vw = document.documentElement.clientWidth, vh = window.innerHeight;
+      if (!btn.isConnected || rb.bottom < 0 || rb.top > vh) return false;
+      if (up === null) up = rb.bottom + 6 + ph > vh - 8 && rb.top - 6 - ph > 8;
+      pop.style.left = Math.max(8, Math.min(rb.left, vw - pw - 8)) + 'px';
+      pop.style.top = (up ? rb.top - 6 - ph : rb.bottom + 6) + 'px';
+      return true;
+    }
+    place();
+    if (up) pop.setAttribute('data-up', '');
+    btn.setAttribute('aria-expanded', 'true');
+    var o = {pop: pop, btn: btn};
+    o.away = function (e) { if (!pop.contains(e.target) && !btn.contains(e.target)) boxDdClose(false); };
+    o.shut = function () { boxDdClose(false); };
+    o.scroll = function (e) { if (!pop.contains(e.target) && !place()) boxDdClose(false); };   // it goes with the page
+    o.key = function (e) {
+      var items = rows.concat(allBtn.disabled ? [] : [allBtn]), at = items.indexOf(document.activeElement);
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); boxDdClose(true); }
+      else if (e.key === 'ArrowDown') { e.preventDefault(); items[(at + 1) % items.length].focus(); }
+      else if (e.key === 'ArrowUp') { e.preventDefault(); items[(at - 1 + items.length) % items.length].focus(); }
+      else if (e.key === 'Tab') { boxDdClose(false); }
+    };
+    document.addEventListener('pointerdown', o.away, true);
+    document.addEventListener('keydown', o.key, true);
+    window.addEventListener('scroll', o.scroll, true);
+    window.addEventListener('resize', o.shut);
+    BOXDD.open = o;
+    (rows[0] || btn).focus({preventScroll: true});
+  }
+  btn.onclick = function (e) {
+    e.preventDefault();
+    if (BOXDD.open && BOXDD.open.btn === btn) boxDdClose(true); else open();
+  };
+  btn.onkeydown = function (e) { if (e.key === 'ArrowDown' && !BOXDD.open) { e.preventDefault(); open(); } };
   return wrap;
 }
 function settableTarget(st, target) {
@@ -13783,7 +13932,7 @@ function setValueBox(st, get, put) {
   box.refresh = function (target, current) {
     var t = settableTarget(st, target);
     box.innerHTML = '';
-    var bx = boxDoParts(current), strip = bx && boxOf(st, target);
+    var bx = boxDoParts(current), strip = bx && bx.pick && boxOf(st, target);
     box.classList.toggle('boxed', !!strip);
     if (strip) {                                              // (5.70) the sockets of its strip, by name
       box.classList.add('show');
@@ -24920,6 +25069,7 @@ function optionGroup(value, label) {
   if (v.indexOf('grp:') === 0) return 'Sensor groups';
   if (v.indexOf('act:') === 0) return 'Action groups';
   if (v.indexOf('zb:') === 0) return 'Zigbee switches';
+  if (v.indexOf('strip:') === 0) return 'Socket strips';       // (5.70.1)
   if (/^esp:[0-9a-f]{12}(:|$)/.test(v)) return espGroupName(v.slice(4, 16));   // (5.59.4) under its gateway
   if (v.indexOf('heat:') === 0) return 'Heating';
   if (v.indexOf('scene:') === 0) return 'Scenes';
@@ -25263,7 +25413,9 @@ function duplicateRuleIds(rows) {
 // now keeps its own slot for the pass, and the target list stands alone.
 var LIST_CACHE = {stamp: null, devices: null, targets: null};
 function listStamp(st) { return [(st.devices || []).length, (st.plugs || []).length, (st.scenes || []).length,
-                                 (st.sequences || []).length, (st.messages || []).length, ((st.heating || {}).rooms || []).length].join(':'); }
+                                 (st.sequences || []).length, (st.messages || []).length, ((st.heating || {}).rooms || []).length,
+                                 // (5.70.1) a strip is offered once its firmware is known to take its sockets in one request
+                                 (st.plugs || []).filter(function (p) { return p.box && p.box.one_call === true; }).length].join(':'); }
 function sortedDeviceOptions(st, list) {
   var stamp = listStamp(st), key = list.length + ':' + (list.length ? (list[0] || {}).id + '>' + (list[list.length - 1] || {}).id : '');
   if (LIST_CACHE.stamp !== stamp) { LIST_CACHE.stamp = stamp; LIST_CACHE.devices = null; LIST_CACHE.targets = null; }
@@ -25280,10 +25432,15 @@ function sortedDeviceOptions(st, list) {
 // rule about a person's presence, because a person sorts first in the list.
 // Schedules and scenes have guarded this for releases; rules and bindings
 // did not.
-function targetOptionsKeeping(st, current) {
-  var options = cachedTargetOptions(st);
+function targetOptionsKeeping(st, current, list) {
+  var options = list || cachedTargetOptions(st);
   if (!current) return options;
   var there = options.some(function (o) { return o[0] === current; });
+  if (!there && isStripTarget(current)) {                  // (5.70.1) a strip kept where it is no longer offered
+    var b = boxOf(st, current);
+    if (b) return sortByKind(options.concat([[current, stripLabel(b)]]));
+    return options.concat([[current, current.slice(6) + ' \u00b7 whole strip (gone)']]);
+  }
   return there ? options : options.concat([[current, current + ' (gone)']]);
 }
 function cachedTargetOptions(st) {
@@ -25461,17 +25618,6 @@ function renderRules(st) {
     var doBox = el('span'); doBox.style.display = 'flex'; doBox.style.gap = '6px'; doBox.style.alignItems = 'center';
     var limits = st.pulse_ms || {default: 5000, min: 100, max: 3600000};
     var setBoxR = setValueBox(st, null, function (v) { r.do = v; markRules(); });
-    // (5.70) the sockets of a strip need the width of the rule: a line of their own under it
-    var boxLineR = el('div', 'rule-boxline'), refreshR = setBoxR.refresh;
-    boxLineR.appendChild(el('span', 'sublbl', 'sockets'));
-    boxLineR.hidden = true;
-    setBoxR.refresh = function (t, c) {
-      refreshR(t, c);
-      var boxed = setBoxR.classList.contains('boxed');
-      boxLineR.hidden = !boxed;
-      if (boxed && setBoxR.parentNode !== boxLineR) boxLineR.appendChild(setBoxR);
-      else if (!boxed && setBoxR.parentNode === boxLineR) doBox.appendChild(setBoxR);
-    };
     function refillDoR() {
       var keep = r.do || 'on';
       fillDoSelect(doSel, st, r.plug, keep);
@@ -25482,7 +25628,7 @@ function renderRules(st) {
     refillDoR();
     doSel.onchange = function () { r.do = doSel.value; setBoxR.refresh(r.plug, r.do); syncDoExtrasR(); if (r.do === 'pulse') r.pulse_ms = parseInt(ms.value, 10) || limits.default; markRules(); };
     doBox.appendChild(doSel);
-    if (setBoxR.parentNode !== boxLineR) doBox.appendChild(setBoxR);
+    doBox.appendChild(setBoxR);
     var cool = el('input'); cool.type = 'number'; cool.min = 0; cool.step = 10; cool.value = r.cooldown_s !== undefined ? r.cooldown_s : 300; cool.title = 'seconds before the same rule may fire again';
     cool.oninput = function () { r.cooldown_s = parseInt(cool.value, 10) || 0; markRules(); };
     // pulse duration and hysteresis need room to type in - they live on the
@@ -25551,7 +25697,6 @@ function renderRules(st) {
       pack.appendChild(tag);
     }
     pack.appendChild(row);
-    pack.appendChild(boxLineR);
     host.appendChild(pack);
 
     // the clock window, on its own quiet line under the rule
@@ -25618,7 +25763,7 @@ function renderRules(st) {
     line1.appendChild(winMode);
     line1.appendChild(winBox);
     var endSel = el('select');
-    fillSelect(endSel, [['', withIcon('leave', 'leave it as it is')], ['off', '\u2b58 switch it off'], ['on', '\u23fb switch it on']], r.window_end || '');
+    fillSelect(endSel, [['', withIcon('leave', 'leave it as it is')], ['off', '\u25cb switch it off'], ['on', '\u25cf switch it on']], r.window_end || '');
     endSel.onchange = function () { r.window_end = endSel.value; markRules(); };
     endSel.title = 'The safe state: a motion-driven light is switched off when its night window ends, whether or not anyone walked by at that moment';
     var closeLbl = el('span', 'sublbl', 'when it closes');
@@ -25682,6 +25827,19 @@ function renderRules(st) {
     line1.appendChild(mph);
     line1.appendChild(msLbl); line1.appendChild(ms); line1.appendChild(msUnit);
     line1.appendChild(backLbl); line1.appendChild(back);
+    // (5.70.1) a strip's picked sockets: the Do column is too narrow for them, so they head the line under it
+    var sockLbl = el('span', 'sublbl', 'sockets'), sockCell = el('span', 'rule-socks');
+    sockCell.appendChild(sockLbl);
+    line1.insertBefore(sockCell, line1.firstChild);
+    var refreshR = setBoxR.refresh;
+    setBoxR.refresh = function (t, c) {
+      refreshR(t, c);
+      var boxed = setBoxR.classList.contains('boxed');
+      sockCell.hidden = !boxed;
+      if (boxed && setBoxR.parentNode !== sockCell) sockCell.appendChild(setBoxR);
+      else if (!boxed && setBoxR.parentNode === sockCell) doBox.appendChild(setBoxR);
+    };
+    setBoxR.refresh(r.plug, r.do);
 
     // -- the optional second condition ----------------------------------------
     var combineSel = el('select'); combineSel.className = 'combine-sel';
@@ -29355,6 +29513,7 @@ function targetOptions(st, current) {
   var plugs = st.plugs || [];
   var out = plugs.filter(function (p) { return !p.monitor_only; })
     .map(function (p) { return [p.name, withIcon(plugRoleKind(p), p.name + (p.online ? '' : ' (unreachable)'))]; });
+  out = out.concat(stripTargetOptions(st, current));      // (5.70.1) a Shelly strip as one thing
   (st.switch_targets || []).forEach(function (t) {
     if (t.value.indexOf('heat:') === 0 || t.value.indexOf('script:') === 0) return;
     if (t.kind === 'tv') { out.push([t.value, withIcon('tv', t.name + ' (TV)')]); return; }
@@ -32368,15 +32527,6 @@ function paintSchedules(st) {
     var onSwS = makeSwitch(sch.enabled !== false, function (v) { sch.enabled = v; row.classList.toggle('off', !v); markSchedules(); }, {small: true, title: 'Enabled: the schedule runs. Off: kept, but skipped.'});
     row.classList.toggle('off', sch.enabled === false);
     [onSwS, target, days, atBox, doBox, del].forEach(function (x) { row.appendChild(x); });
-    // (5.70) the sockets of a strip need the width of the row: a line of their own under it
-    var refreshS = setBoxS.refresh;
-    function placeS() {
-      var boxed = setBoxS.classList.contains('boxed');
-      if (boxed && setBoxS.parentNode !== row) row.appendChild(setBoxS);
-      else if (!boxed && setBoxS.parentNode === row) doBox.insertBefore(setBoxS, tellNote);
-    }
-    setBoxS.refresh = function (t, c) { refreshS(t, c); placeS(); };
-    placeS();
     objTargetMark(target);               // the schedule's own mark is on the row
     makeRowSortable(row, host, SCHEDULES, markSchedules, function () { paintSchedules(STATE.status); }, sch);
     host.appendChild(row);
@@ -32407,6 +32557,7 @@ function sceneTargetOptions(st) {
   // schedule off. Only scenes are left out, since a scene running a scene is
   // a knot nobody wants to unpick at three in the morning.
   var out = (st.plugs || []).filter(function (p) { return !p.monitor_only; }).map(function (p) { return [p.name, withIcon(plugRoleKind(p), p.name)]; });
+  out = out.concat(stripTargetOptions(st, null));           // (5.70.1) a Shelly strip as one thing
   heatingTargetOptions(st).forEach(function (o) { out.push(o); });
   (st.switch_targets || []).forEach(function (t) { if (t.value.indexOf('heat:') === 0) return; out.push([t.value, withIcon('zb', t.name)]); });
   sequenceTargetOptions(st).forEach(function (o) { out.push(o); });
@@ -33474,7 +33625,7 @@ function paintScenes(st) {
       // (5.44) the scene's own list as it is, not a copy for every action: the
       // same list is the one whose markup is kept (optionsMarkup)
       var opts = options;
-      if (a.target && !opts.some(function (o) { return o[0] === a.target; })) opts = options.concat([[a.target, a.target + ' (gone)']]);
+      if (a.target && !opts.some(function (o) { return o[0] === a.target; })) opts = targetOptionsKeeping(st, a.target, options);
       a.target = fillSelect(target, opts, a.target);
       attachTargetReadings(target, function () { return a.target; });
       target.onchange = function () {

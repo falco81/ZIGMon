@@ -17,10 +17,7 @@ Switch.SetMany, one on 1.7.1 that does not, one plug of its own.
   * a scene with box actions beside plain ones on the same box (the road that took "for:" as off once);
   * a box action on something that is not a socket of a box does nothing (and says so);
   * the dashboard's plug knows its strip: the sockets by name, whether they go in one request;
-  * the page (Playwright, desktop and phone): Scenes, Rules and Button bindings offer the six actions on a
-    strip's socket and none on a plug of its own; the picked ones are chips with the sockets' own names
-    (the part of the name that is theirs), lit for the ones it switches; a click changes what is saved;
-    the last one cannot be put out; nothing sticks out, no page errors. Screenshots in SHOTS.
+  * (the page, since 5.70.1 a strip of its own with a drop-down: test/review5701_strip.py)
 
     python3 test/review570_box_actions.py < /dev/null
 
@@ -28,7 +25,6 @@ Ports 20700-20705. Every name and address here is made up.
 """
 import json
 import os
-import shutil
 import socket
 import subprocess
 import sys
@@ -256,170 +252,7 @@ try:
     check(snap['Plug-Alone'].get('box') is None, 'a plug of its own has no strip')
     check([s['name'] for s in snap['Strip-Hot-A']['box']['sockets']] == NAMES[FAIL_PORT][:3], 'monitor only is not offered')
 
-    print('the page')
-    api = zigmon.ApiServer(d)
-    api.start()
-    time.sleep(0.3)
-
-    def call(path, body=None, session=None):
-        h = {'X-Zigmon-Token': d.token, 'Content-Type': 'application/json', 'X-Zigmon-Client': '192.168.40.10'}
-        if session:
-            h['X-Zigmon-Session'] = session
-            if body is not None:
-                body = dict(body, session=session)
-        req = urllib.request.Request('http://127.0.0.1:%d%s' % (API_PORT, path), headers=h,
-                                     data=None if body is None else json.dumps(body).encode(),
-                                     method='GET' if body is None else 'POST')
-        try:
-            with urllib.request.urlopen(req, timeout=30) as r:
-                return r.status, json.loads(r.read() or b'{}')
-        except urllib.error.HTTPError as e:
-            return e.code, json.loads(e.read() or b'{}')
-
-    d.account_add('owner', 'admin', 'owner pass 12', must_change=False, quiet=True)
-    S = call('/api/auth/login', {'name': 'owner', 'password': 'owner pass 12'})[1].get('token') or ''
-    d.save_scenes([{'id': 'sc1', 'name': 'TVLoznice-All-ON', 'enabled': True, 'actions': [
-        {'target': 'PlugX4-TVLoznice-SamsungTV', 'do': 'box:on:0.2.3'},
-        {'target': 'PlugX4-TVLoznice-AppleTV', 'do': 'box:off'},
-        {'target': 'Plug-Alone', 'do': 'on'}]}])
-    d.store.upsert_device({'id': 'zigbee:PIR-Chodba', 'name': 'PIR-Chodba', 'source': 'zigbee', 'kind': 'EndDevice',
-                           'exposes': {'occupancy': {}}})
-    d.store.upsert_device({'id': 'zigbee:Button4X', 'name': 'Button4X', 'source': 'zigbee', 'kind': 'EndDevice',
-                           'exposes': {'action': {}}})
-    d.names.update({'PIR-Chodba': 'zigbee:PIR-Chodba', 'Button4X': 'zigbee:Button4X'})
-    d.save_rules([{'id': 'r1', 'device': 'zigbee:PIR-Chodba', 'key': 'occupancy', 'op': '==', 'value': 1,
-                   'plug': 'PlugX4-TVLoznice-PS5', 'do': 'box:toggle:1.3', 'enabled': True, 'cooldown_s': 0}])
-    d.save_bindings([{'device': 'zigbee:Button4X', 'action': '1_single', 'plug': 'PlugX4-TVLoznice-AppleTV',
-                      'do': 'box:off:0.1', 'enabled': True}])
-    d.save_schedules([{'id': 's1', 'target': 'PlugX4-TVLoznice-Switch', 'at': '07:00', 'do': 'box:off:2.3', 'days': 'all',
-                       'enabled': True}])
-    d.save_sequences([{'id': 'q1', 'name': 'TV-Cycle', 'enabled': True,
-                       'steps': ['PlugX4-TVLoznice-AppleTV|box:on:0.1', 'PlugX4-TVLoznice-AppleTV|box:off']}])
-    d.save_presence_triggers([{'id': 't1', 'who': 'anyone', 'event': 'last_left', 'plug': 'PlugX4-TVLoznice-PS5',
-                               'do': 'box:off', 'enabled': True}])
-    check(d.schedules()[0]['do'] == 'box:off:2.3' and d.sequences()[0]['steps'][0] == 'PlugX4-TVLoznice-AppleTV|box:on:0.1'
-          and d.presence_triggers()[0]['do'] == 'box:off', 'a schedule, a sequence and a presence trigger saved')
-    check(len(d.rules()) == 1 and d.rules()[0]['do'] == 'box:toggle:1.3', 'the rule saved: %r' % d.rules())
-    check(len(d.bindings()) == 1 and d.bindings()[0]['do'] == 'box:off:0.1', 'the binding saved: %r' % d.bindings())
-    shutil.copytree(HERE / 'web', W / 'web')
-    api_php = (W / 'web' / 'zigmon-api.php').read_text()
-    api_php = api_php.replace("const ZIGMON_PORT  = 9849;", "const ZIGMON_PORT  = %d;" % API_PORT)
-    api_php = api_php.replace("const ZIGMON_TOKEN = '/run/zigmon/api-token';", "const ZIGMON_TOKEN = '%s';" % (W / 'token'))
-    (W / 'web' / 'zigmon-api.php').write_text(api_php)
-    (W / 'token').write_text(d.token)
-    PROCS.append(subprocess.Popen(['php', '-S', '127.0.0.1:%d' % PHP_PORT, str(W / 'web' / 'index.php')],
-                                  cwd=str(W / 'web'), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                  stdin=subprocess.DEVNULL, env=dict(os.environ, PHP_CLI_SERVER_WORKERS='4')))
-    until(lambda: socket.create_connection(('127.0.0.1', PHP_PORT), 0.2).close() or True)
-    SHOTS = os.environ.get('SHOTS') or str(W / 'shots')
-    os.makedirs(SHOTS, exist_ok=True)
-    js = r"""
-const { chromium } = require('playwright');
-const PORT = %(port)d, SH = %(shots)s, S = %(s)s;
-const pick = el => el ? {
-  chips: Array.from(el.querySelectorAll('.boxchip')).map(c => c.querySelector('.boxchip-name').textContent + (c.classList.contains('on') ? '*' : '')),
-  foot: (el.querySelector('.boxpick-foot') || {}).textContent || '', all: el.classList.contains('all'),
-  shown: el.getBoundingClientRect().height > 0} : null;
-(async () => {
-  const b = await chromium.launch();
-  const out = {};
-  for (const [label, vp] of [['desk', {width: 2000, height: 1100}], ['phone', {width: 400, height: 900}]]) {
-    const ctx = await b.newContext({viewport: vp, deviceScaleFactor: 2});
-    await ctx.addCookies([{name: 'zigmon_session', value: S, url: 'http://127.0.0.1:' + PORT + '/'}]);
-    const errors = [], r = {};
-    let p = null;
-    for (const [key, sec, host] of [['auto-scenes', 'auto-scenes', '#scenes-list'], ['auto-rules', 'auto-rules', '#rules-list'],
-                                    ['auto-groups', 'auto-groups', '#bindings-list'], ['sched', 'auto-scenes', '#schedules-list'],
-                                    ['seq', 'auto-scenes', '#sequences-list'], ['ptrig', 'presence', '#ptrig-list']]) {
-      if (p) await p.close();
-      p = await ctx.newPage();
-      p.on('pageerror', e => errors.push(String(e)));
-      await p.goto('http://127.0.0.1:' + PORT + '/#control/' + sec);
-      await p.waitForSelector(host + ' .boxpick', {timeout: 40000}).catch(() => {});
-      await p.waitForTimeout(600);
-      r[key] = await p.evaluate((host) => {
-        const root = document.querySelector(host);
-        if (!root) return {missing: true};
-        const sels = Array.from(root.querySelectorAll('select')).filter(s => Array.from(s.options).some(o => o.value.indexOf('box:') === 0));
-        const opts = sels.length ? Array.from(sels[0].options).filter(o => o.value.indexOf('box:') === 0).map(o => o.value + '=' + o.textContent) : [];
-        const lone = Array.from(root.querySelectorAll('select')).filter(s => s.value === 'on' && Array.from(s.options).some(o => o.value === 'pulse'))
-          .map(s => Array.from(s.options).some(o => o.value.indexOf('box:') === 0));
-        const vw = document.documentElement.clientWidth;
-        const lit = root.querySelector('.boxpick .boxchip.on .boxchip-tick');
-        return {tick: lit ? getComputedStyle(lit).backgroundColor : null, opts: opts, pickers: Array.from(root.querySelectorAll('.boxpick')).map(e => (function (el) {
-          return {chips: Array.from(el.querySelectorAll('.boxchip')).map(c => c.querySelector('.boxchip-name').textContent + (c.classList.contains('on') ? '*' : '')),
-                  foot: (el.querySelector('.boxpick-foot') || {}).textContent || '', all: el.classList.contains('all'),
-                  shown: el.getBoundingClientRect().height > 0}; })(e)),
-                lone: lone,
-                overflow: Array.from(root.querySelectorAll('.boxpick *')).filter(e => e.getBoundingClientRect().right > vw + 1).length};
-      }, host);
-      const first = await p.$(host + ' .boxpick');
-      if (first) {
-        const row = await first.evaluateHandle(e => e.closest('.act, .rule-pack, .bind-row, .sched-row, .step, .ptrig-row, .scene') || e.parentElement);
-        await row.asElement().scrollIntoViewIfNeeded();
-        await row.asElement().screenshot({path: SH + '/box-' + key + '-' + label + '.png'});
-      } else await p.screenshot({path: SH + '/box-missing-' + key + '-' + label + '.png'});
-      if (label === 'phone' && key === 'auto-scenes') {
-        // the second chip of the first picker (PS5) lit, then the last one cannot be put out
-        await p.click('#scenes-list .boxpick:not(.all) .boxchip:nth-child(2)');
-        await p.waitForTimeout(200);
-        r.afterClick = await p.evaluate(() => Array.from(document.querySelectorAll('#scenes-list .boxpick:not(.all) .boxchip.on .boxchip-name')).map(e => e.textContent));
-        await p.screenshot({path: SH + '/box-scenes-page-' + label + '.png'});
-        await p.click('#scene-save');
-        await p.waitForTimeout(1500);
-      }
-    }
-    r.errors = errors;
-    out[label] = r;
-    await ctx.close();
-  }
-  console.log(JSON.stringify(out));
-  await b.close();
-})().catch(e => { console.log(JSON.stringify({fatal: String(e)})); process.exit(0); });
-""" % {'port': PHP_PORT, 'shots': json.dumps(SHOTS), 's': json.dumps(S)}
-    (W / 'run.js').write_text(js)
-    node_path = subprocess.run(['npm', 'root', '-g'], capture_output=True, text=True).stdout.strip()
-    try:
-        res = subprocess.run(['node', str(W / 'run.js')], capture_output=True, text=True, timeout=300, cwd=str(W),
-                             env=dict(os.environ, NODE_PATH=node_path))
-        got = json.loads((res.stdout.strip().splitlines() or ['{}'])[-1])
-    except Exception as e:                                       # noqa: BLE001
-        got = {'fatal': repr(e)}
-    check('fatal' not in got, 'the browser: %r' % got.get('fatal'))
-    SIX = ['box:on', 'box:off', 'box:toggle', 'box:on:', 'box:off:', 'box:toggle:']
-    for label in ('desk', 'phone'):
-        r = got.get(label) or {}
-        for sec in ('auto-scenes', 'auto-rules', 'auto-groups'):
-            o = r.get(sec) or {}
-            check([x.split('=')[0] for x in o.get('opts') or []] == SIX, '%s %s: the six actions: %r' % (label, sec, o.get('opts')))
-            check(o.get('overflow') == 0, '%s %s: nothing sticks out (%r)' % (label, sec, o.get('overflow')))
-        sc = (r.get('auto-scenes') or {}).get('pickers') or []
-        check(len(sc) == 2 and sc[0]['chips'] == ['AppleTV*', 'PS5', 'Switch*', 'SamsungTV*'] and not sc[0]['all']
-              and sc[0]['foot'].startswith('3 of 4 sockets') and 'one request' in sc[0]['foot'],
-              '%s scenes: the picked ones by their names: %r' % (label, sc[:1]))
-        check(len(sc) == 2 and sc[1]['all'] and all(c.endswith('*') for c in sc[1]['chips']) and sc[1]['foot'].startswith('all 4'),
-              '%s scenes: every socket, shown: %r' % (label, sc[1:]))
-        check((r.get('auto-scenes') or {}).get('lone') == [False], '%s scenes: a plug of its own has none: %r'
-              % (label, (r.get('auto-scenes') or {}).get('lone')))
-        ru = (r.get('auto-rules') or {}).get('pickers') or []
-        check(len(ru) == 1 and ru[0]['chips'] == ['AppleTV', 'PS5*', 'Switch', 'SamsungTV*'], '%s rules: %r' % (label, ru))
-        bi = (r.get('auto-groups') or {}).get('pickers') or []
-        check(len(bi) == 1 and bi[0]['chips'] == ['AppleTV*', 'PS5*', 'Switch', 'SamsungTV'], '%s bindings: %r' % (label, bi))
-        for key, want in (('sched', [['AppleTV', 'PS5', 'Switch*', 'SamsungTV*']]),
-                          ('seq', [['AppleTV*', 'PS5*', 'Switch', 'SamsungTV'], ['AppleTV*', 'PS5*', 'Switch*', 'SamsungTV*']]),
-                          ('ptrig', [['AppleTV*', 'PS5*', 'Switch*', 'SamsungTV*']])):
-            o = r.get(key) or {}
-            # (the schedule row is wider than a phone as it always was: it scrolls there, the picker with it)
-            check([x['chips'] for x in o.get('pickers') or []] == want and (o.get('overflow') == 0 or (key, label) == ('sched', 'phone')),
-                  '%s %s: %r' % (label, key, o))
-        check(not r.get('errors'), '%s: page errors: %r' % (label, r.get('errors')))
-        check((r.get('auto-scenes') or {}).get('tick') == 'rgb(88, 166, 255)', '%s: a lit chip\'s tick is filled: %r'
-              % (label, (r.get('auto-scenes') or {}).get('tick')))
-    check((got.get('phone') or {}).get('afterClick') == ['AppleTV', 'PS5', 'Switch', 'SamsungTV'],
-          'a click lights PS5: %r' % (got.get('phone') or {}).get('afterClick'))
-    check([a['do'] for a in d.scenes()[0]['actions']][:1] == ['box:on:0.1.2.3'], 'and it is what is saved: %r'
-          % [a['do'] for a in d.scenes()[0]['actions']])
-    print('  screenshots in ' + SHOTS)
+    # the page: the strip as a thing of its own and its drop-down are test/review5701_strip.py (5.70.1)
 finally:
     for pr in PROCS:
         pr.terminate()

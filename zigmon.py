@@ -31,7 +31,7 @@ command line for testing:
 """
 
 # Bumped by hand with every change to this file.
-__version__ = '5.70.0'
+__version__ = '5.70.1'
 # (5.44) the level of the system parts this version needs install.sh to have
 # put in - the same number as SYSTEM_LEVEL in install.sh, which writes it to
 # /etc/zigmon-system.json. Raised by a release whose system parts must be put
@@ -3226,6 +3226,15 @@ def box_action(do):
         return None
     ids = sorted(set(int(x) for x in m.group(2).split('.'))) if m.group(2) else None
     return m.group(1), ids
+
+
+def strip_do(do):
+    """(5.70.1) What a strip (strip:<a socket of it>) is told: its own box action, or a plain on / off /
+    toggle meaning every socket of it; None for anything a strip does not take."""
+    low = str(do or '').strip().lower()
+    if box_action(low):
+        return low
+    return 'box:' + low if low in ('on', 'off', 'toggle') else None
 # Settable things that are not an on/off state: a valve's target temperature,
 # its mode, the comforts around them. Driven with "set:<value>".
 SETTABLE_KEYS = {
@@ -23385,6 +23394,57 @@ class DeckExtras(object):
     DECK_PAGE_READINGS = ('temperature', 'humidity', 'contact', 'occupancy', 'presence', 'water_leak', 'smoke',
                           'gas', 'vibration', 'illuminance_lux', 'illuminance', 'co2', 'pm25', 'voc', 'power',
                           'pressure', 'battery')
+
+    BOX_ROW_PLACES = (('rules', 'plug', 'do'), ('schedules', 'target', 'do'), ('bindings', 'plug', 'do'),
+                      ('presence_triggers', 'plug', 'do'), ('taps', 'target', 'do'), ('sms_commands', 'target', 'do'))
+
+    def _box_rows_migrate(self):
+        """(5.70.1) Once: what 5.70.0 wrote as a socket told "box:..." (its strip's sockets together) is written as
+        the strip itself, strip:<that socket>, which is where those actions now live. Nothing else is touched."""
+        if str(self.store.get_meta('box_rows_migrated') or '') == '1':
+            return
+        moved = 0
+
+        def plain(t):
+            t = str(t or '')
+            return t and ':' not in t and t not in ('*', '*lights')
+        for key, tf, df in self.BOX_ROW_PLACES:
+            rows = self.store.meta_json(key) or []
+            touched = False
+            for r in rows if isinstance(rows, list) else []:
+                if isinstance(r, dict) and plain(r.get(tf)) and box_action(r.get(df)):
+                    r[tf] = 'strip:' + str(r[tf])
+                    touched = True
+                    moved += 1
+            if touched:
+                self.store.set_meta(key, json.dumps(rows))
+        rows = self.store.meta_json('scenes') or []
+        touched = False
+        for sc in rows if isinstance(rows, list) else []:
+            for act in (sc.get('actions') or []) if isinstance(sc, dict) else []:
+                if isinstance(act, dict) and plain(act.get('target')) and box_action(act.get('do')):
+                    act['target'] = 'strip:' + str(act['target'])
+                    touched = True
+                    moved += 1
+        if touched:
+            self.store.set_meta('scenes', json.dumps(rows))
+        rows = self.store.meta_json('sequences') or []
+        touched = False
+        for sq in rows if isinstance(rows, list) else []:
+            steps = sq.get('steps') or [] if isinstance(sq, dict) else []
+            for i, step in enumerate(steps):
+                if isinstance(step, str) and '|' in step:
+                    t, d = step.split('|', 1)
+                    if plain(t) and box_action(d):
+                        steps[i] = 'strip:' + step
+                        touched = True
+                        moved += 1
+        if touched:
+            self.store.set_meta('sequences', json.dumps(rows))
+        if moved:
+            self.store.add_event('control', '%d action(s) on a strip\'s sockets now name the strip itself' % moved,
+                                 'info')
+        self.store.set_meta('box_rows_migrated', '1')
 
     def _deck_unlock_migrate(self):
         """Once, when "unlock" first exists: every installation that was granted "locks" before (which
@@ -44984,6 +45044,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
             one = None
         return {'sockets': [{'name': q.name, 'relay': int(q.cfg.get('switch_id') or 0),
                              'role': str(q.cfg.get('role') or 'plug')} for q in sockets],
+                'name': self.strip_name(sockets), 'key': sockets[0].name,
                 'one_call': one, 'model': str((p.info or {}).get('model') or (p.cfg or {}).get('model') or '')}
 
     def _counter_reset_at(self, p, flat, counter):
@@ -45951,6 +46012,36 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                if self._box_host(q) == host and not q.cfg.get('monitor_only')
                and (ids is None or int(q.cfg.get('switch_id') or 0) in ids)]
         return sorted(out, key=lambda q: (int(q.cfg.get('switch_id') or 0), q.name))
+
+    @staticmethod
+    def strip_name(sockets):
+        """(5.70.1) A strip called by what its sockets' names share: PlugX4-TVLoznice-AppleTV, -PS5, ... are
+        "PlugX4-TVLoznice"; with nothing worth the name in common, the first socket's name and "strip"."""
+        names = [str(q.name) for q in sockets]
+        if not names:
+            return 'strip'
+        pre = names[0]
+        for n in names[1:]:
+            i = 0
+            while i < len(pre) and i < len(n) and pre[i] == n[i]:
+                i += 1
+            pre = pre[:i]
+        if len(names) > 1 and pre not in names:
+            cut = max(pre.rfind(c) for c in '-_ .')
+            pre = pre[:cut] if cut > 0 else pre
+        pre = pre.rstrip('-_ .')
+        return pre if len(pre) >= 2 and len(names) > 1 else '%s strip' % names[0]
+
+    def strip_of(self, spec):
+        """(5.70.1) The socket a strip:<name> target stands for, when it is a socket of a box of two or more
+        switched here - else None."""
+        spec = str(spec or '')
+        if not spec.startswith('strip:'):
+            return None
+        p = self.plug_by_name(spec[6:])
+        if p is None or p.cfg.get('monitor_only') or len(self.box_siblings(p)) < 2:
+            return None
+        return p
 
     def box_command(self, p, do, origin, honour_hold=False):
         """box:on / box:off / box:toggle (:relays): the sockets of p's box together. Toggled together as a scene
@@ -47288,6 +47379,8 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
         kind = target[0]
         if kind == 'plug':
             return getattr(target[1], 'name', str(target[1]))
+        if kind == 'strip':
+            return 'strip:' + getattr(target[1], 'name', str(target[1]))
         if kind == 'zb':
             return 'zb:%s:%s' % (target[1], target[2])
         if kind == 'switchable':
@@ -55432,6 +55525,9 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
         """
         wanted = {}
         plugs = [t[1] for t in targets if t[0] == 'plug']
+        for t in targets:
+            if t[0] == 'strip':
+                plugs.extend(self.box_siblings(t[1]))       # (5.70.1) a strip: its sockets
         for kind, ident in [(t[0], t[1]) for t in targets if t[0] == 'scene']:
             scene = next((x for x in self.scenes() if x.get('id') == ident), None)
             for step in (scene or {}).get('actions') or []:
@@ -55803,7 +55899,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                               {'device': scene['name'], 'action': action['do'],
                                'target': self.target_label(action['target'])},
                               honour_hold=honour_hold, hold_by=hold_by, stagger=stagger, deep=deep)
-            if hold_by and target[0] in ('plug', 'zb'):
+            if hold_by and target[0] in ('plug', 'zb', 'strip'):
                 threading.Thread(target=self._settle_member, args=(target, action['do'], hold_by),
                                  name='hold', daemon=True).start()
 
@@ -56311,6 +56407,10 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
             if not dev or dev['source'] != 'zigbee':
                 return None
             return 'zb:%s:%s' % (resolved, key)
+        if spec.startswith('strip:'):
+            # (5.70.1) a Shelly strip as one thing: named by a socket of it, its sockets together
+            p = self.strip_of(spec)
+            return ('strip:' + p.name) if p is not None else None
         canonical = next((n for n in self.plug_names_all() if n.lower() == spec.lower()), None)
         return canonical
 
@@ -56532,6 +56632,10 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
         return words
 
     def _target_label(self, spec):
+        if isinstance(spec, str) and spec.startswith('strip:'):
+            p = self.strip_of(spec)
+            return ('the strip %s' % self.strip_name(self.box_siblings(p))) if p is not None \
+                else 'the strip of %s (gone)' % spec[6:]
         if spec == '*':
             return 'every socket'
         if spec == '*lights':
@@ -56718,6 +56822,9 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
         if spec.startswith('zb:'):
             pieces = spec.split(':')
             return [('zb', ':'.join(pieces[1:-1]), pieces[-1])]
+        if spec.startswith('strip:'):
+            p = self.strip_of(spec)                          # (5.70.1)
+            return [('strip', p)] if p is not None else []
         p = self.plug_by_name(spec)
         return [('plug', p)] if p is not None else []
 
@@ -56785,6 +56892,13 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                 log('a nudge needs something to nudge from, and %r has no value yet' % (target[1],), 'warn')
                 return
             do = 'set:%g' % (now + step)
+        if target[0] == 'strip':
+            # (5.70.1) a strip: every socket of it, or the ones picked - "on" alone is every one
+            told = strip_do(do)
+            if not told:
+                log('%s: a strip takes on, off and on / off - not %r' % (origin, do), 'warn')
+                return
+            target, do = ('plug', target[1]), told
         if target[0] == 'plug' and box_action(do):
             # (5.70) the sockets of its box together: each one's own hold is minded, not the named one's alone
             trace = getattr(ACTION_TRACE, 'trace', None)
@@ -56941,8 +57055,8 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
     @staticmethod
     def _for_key(target):
         """One name per thing that can be switched, whichever way it was named."""
-        if target[0] == 'plug':
-            return 'plug:' + str(getattr(target[1], 'name', target[1]))
+        if target[0] in ('plug', 'strip'):
+            return target[0] + ':' + str(getattr(target[1], 'name', target[1]))
         if target[0] in ('zb', 'esp'):
             return '%s:%s:%s' % (target[0], target[1], target[2])
         return '%s:%s' % (target[0], target[1] if len(target) > 1 else '')
@@ -59737,6 +59851,8 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
         if not old or not new or old == new:
             return 0
         done = 0
+        if ':' not in old and ':' not in new:
+            done += self.retarget('strip:' + old, 'strip:' + new)    # (5.70.1) the strip named by that socket
 
         def pick(value):
             return new if str(value or '') == old else value
@@ -59846,6 +59962,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
         mine = set()
         if kind == 'plug':
             mine.add(str(oid))
+            mine.add('strip:%s' % oid)
         elif kind == 'device':
             mine.add('zb:%s:' % oid)
         elif kind in ('scene', 'rule', 'agroup', 'sgroup'):
@@ -65726,7 +65843,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                 self._fire_target(target, b['do'], origin, b.get('pulse_ms'),
                                   {'device': name, 'action': b['do'], 'key': action,
                                    'target': self.target_label(b['plug'])}, hold_by=hold_by)
-                if hold_by and target[0] in ('plug', 'zb'):
+                if hold_by and target[0] in ('plug', 'zb', 'strip'):
                     # Whether the press takes the target over or gives it back
                     # depends on where it ends up, which for a toggle is only
                     # known once the plug has answered.
@@ -65772,6 +65889,18 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
     def _settle_member(self, target, do, by):
         """On means the person wants it on and the rules should keep off; off
         means they are done with it."""
+        if target[0] == 'strip':
+            # (5.70.1) a strip: each socket it switched; "on for ten minutes" holds them all for those minutes
+            low = str(do or '').lower()
+            if low.startswith('for:') or low.startswith('off-for:'):
+                span = parse_while(low.split(':', 1)[1]) or 600
+                for q in self.box_siblings(target[1]):
+                    self.hold_target(q.name, by, seconds=int(span) + 1)
+                return
+            told = strip_do(do)
+            if not told:
+                return
+            target, do = ('plug', target[1]), told
         boxed = box_action(do) if target[0] == 'plug' else None
         if boxed:
             # (5.70) every socket it switched is taken over (or given back) as it now stands
@@ -67675,6 +67804,10 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
             self.follow_renames()          # what everything is called now, for the next rename
         except Exception as e:
             log('the names of things could not be read: %s' % e, 'warn')
+        try:
+            self._box_rows_migrate()       # (5.70.1) a strip's sockets told together: the strip itself
+        except Exception as e:             # noqa: BLE001
+            log('the strips\' actions moved to their strips: %s' % e, 'warn')
         try:
             server = ApiServer(self)
         except OSError as e:
