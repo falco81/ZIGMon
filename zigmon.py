@@ -31,7 +31,7 @@ command line for testing:
 """
 
 # Bumped by hand with every change to this file.
-__version__ = '5.69.1'
+__version__ = '5.70.0'
 # (5.44) the level of the system parts this version needs install.sh to have
 # put in - the same number as SYSTEM_LEVEL in install.sh, which writes it to
 # /etc/zigmon-system.json. Raised by a release whose system parts must be put
@@ -348,6 +348,8 @@ DEFAULTS = {
                                     # had: on real boxes 4 made a scene's sockets switch in random order and
                                     # tens of seconds late. Raise it only for a box shown to cope (or give
                                     # that box "commands_at_once" in its own entry)
+    'plug_set_many': True,          # (5.70) the sockets of one box switched together go in one request where the
+                                    # box can take it (Switch.SetMany, Shelly firmware 2.2+); off, one by one
     'plug_command_overtakes_poll': True,   # a press does not wait out a poll already on the wire: the poll
                                     # is a read and the press is what somebody is standing there waiting
                                     # for. Off for a box that cannot answer two things at once
@@ -1708,6 +1710,10 @@ class PlugError(Exception):
     pass
 
 
+class _NoSetMany(Exception):
+    """(5.70) A box that does not know Switch.SetMany (firmware before 2.2): its sockets go one by one."""
+
+
 class ShellyTLSRefused(PlugError):
     """(5.52) A box with HTTPS on showed a certificate that is not the one
     trusted for it. Refused, and not asked again in the same breath: a
@@ -2225,10 +2231,10 @@ class ShellyRPC(object):
                 'for it - "zigmon shelly NAME tls on", or HTTPS in the box\'s settings on the dashboard'
                 % (self.label, self.host))
 
-    COMMANDS = ('Switch.Set', 'Switch.Toggle')
+    COMMANDS = ('Switch.Set', 'Switch.Toggle', 'Switch.SetMany')
     # Saying it twice is the same as saying it once. Toggle is not here, and
-    # neither is anything that counts or reboots.
-    REPEATABLE = ('Switch.Set',)
+    # neither is anything that counts or reboots. (5.70) Switch.SetMany sets them to on or to off, as Set does.
+    REPEATABLE = ('Switch.Set', 'Switch.SetMany')
 
     LADDER_STEPS = (1.5, 1.5, 2.0)   # (5.62) the waits of a command that may be said again (command_ladder)
 
@@ -3208,6 +3214,18 @@ BINDING_ACTIONS = ['toggle', 'on', 'off', 'pulse']
 # and two that carry a value: on for a while, and a nudge from where it is
 TIMED_ACTIONS = ['for:10m', 'off-for:10m']
 PLUG_EXTRA_ACTIONS = ['reboot', 'reset-counters']   # a Shelly box does these too; over MQTT or HTTP alike
+# (5.70) the sockets of a multi-socket box together: every one of them ("box:on"), or the ones chosen by their relay
+# number ("box:on:0.2.3"); a box that can (Shelly firmware 2.2+, Switch.SetMany) is told in one request
+BOX_ACTION_RE = re.compile(r'^box:(on|off|toggle)(?::([0-7](?:\.[0-7]){0,7}))?$')
+
+
+def box_action(do):
+    """(5.70) ('on'|'off'|'toggle', [relay numbers] or None for every socket) for a box action, else None."""
+    m = BOX_ACTION_RE.match(str(do or '').strip().lower())
+    if not m:
+        return None
+    ids = sorted(set(int(x) for x in m.group(2).split('.'))) if m.group(2) else None
+    return m.group(1), ids
 # Settable things that are not an on/off state: a valve's target temperature,
 # its mode, the comforts around them. Driven with "set:<value>".
 SETTABLE_KEYS = {
@@ -3294,6 +3312,12 @@ def action_words(do):
         return 'off for ' + do[8:]
     if do.startswith('step:'):
         return '%s from where it is' % do[5:]
+    boxed = box_action(do)
+    if boxed:
+        what = {'on': 'on', 'off': 'off', 'toggle': 'on or off together'}[boxed[0]]
+        if boxed[1] is None:
+            return 'every socket of its box %s' % what
+        return 'socket%s %s of its box %s' % ('s' if len(boxed[1]) > 1 else '', ', '.join('#%d' % i for i in boxed[1]), what)
     return do
 
 
@@ -4492,6 +4516,9 @@ def valid_action(do):
     do = str(do or '').strip()
     if do.lower() in BINDING_ACTIONS or do.lower() in PLUG_EXTRA_ACTIONS:
         return do.lower()
+    boxed = box_action(do)                      # (5.70) the sockets of its box together
+    if boxed:
+        return 'box:%s' % boxed[0] + (':' + '.'.join(str(i) for i in boxed[1]) if boxed[1] is not None else '')
     if do.lower() in ESP_ACTION_WORDS:          # (5.59.4) an ESP32 gateway's entity: its own action
         return do.lower()
     tv_do = SamsungTVs.tv_valid_do(do)          # a Samsung TV: power:, key:, app:, volume:, channel:
@@ -30770,7 +30797,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
     @staticmethod
     def _rule_turns_off(do):
         low = str(do or '').strip().lower()
-        return low in ('off', 'set:off') or low.startswith('off-for:')
+        return low in ('off', 'set:off', 'box:off') or low.startswith('off-for:') or low.startswith('box:off:')
 
     def _rule_blocked_at(self, r, rt, at):
         """Whether a rule acting at `at` (epoch s) would be held back: its cooldown, its hourly cap,
@@ -32991,6 +33018,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
         # Settings card raised TypeError, answered 500 and wrote nothing,
         # because the page posts every box it draws and this is one of them.
         'plug_command_overtakes_poll': (0, 1),
+        'plug_set_many': (0, 1),
         'plug_keepalive_s': (0, 60),
         'broker_lost_notify_s': (0, 3600),
         'plug_warm_spare': (0, 4),
@@ -44935,7 +44963,28 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
             'info': p.info or {},
             'counters': counters,
             'tls': self.shelly_tls_brief(p.cfg.get('host')),      # (5.52) HTTPS for its box
+            'relay': int(p.cfg.get('switch_id') or 0),
+            'box': self.box_view(p),                               # (5.70) its box's sockets, when it has several
         }
+
+    def box_view(self, p):
+        """(5.70) The sockets of p's box switched here, for the box actions' pickers - None for a box of one.
+        one_call: whether they go in one request (firmware 2.2+ and plug_set_many on), False when they go one by
+        one, None while its firmware is not known."""
+        sockets = self.box_siblings(p)
+        if len(sockets) < 2:
+            return None
+        ver = str(((p.info or {}).get('ver') or '')).strip()
+        m = re.match(r'^(\d+)\.(\d+)', ver)
+        if not self.set_many_ok(p):
+            one = False
+        elif m:
+            one = (int(m.group(1)), int(m.group(2))) >= (2, 2)
+        else:
+            one = None
+        return {'sockets': [{'name': q.name, 'relay': int(q.cfg.get('switch_id') or 0),
+                             'role': str(q.cfg.get('role') or 'plug')} for q in sockets],
+                'one_call': one, 'model': str((p.info or {}).get('model') or (p.cfg or {}).get('model') or '')}
 
     def _counter_reset_at(self, p, flat, counter):
         reported = numeric(flat.get('switch.' + PLUG_RESET_FIELDS[counter], None)) \
@@ -45886,6 +45935,128 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
             if not p.inflight:
                 p.wanted = None
         return True, '%s switched %s' % (p.name, 'on' if on else 'off')
+
+    # -- (5.70) the sockets of one box together ---------------------------------------------------------------
+    @staticmethod
+    def _box_host(p):
+        return str((p.cfg or {}).get('host') or '').strip().lower().rstrip('/')
+
+    def box_siblings(self, p, ids=None):
+        """The sockets of p's box ZIGMon switches - p's own among them - in the order of their relays; only the
+        relays in `ids` when it is given. A socket that is monitor only is never one of them."""
+        host = self._box_host(p)
+        if not host:
+            return [p]
+        out = [q for q in list(self.plugs.values())
+               if self._box_host(q) == host and not q.cfg.get('monitor_only')
+               and (ids is None or int(q.cfg.get('switch_id') or 0) in ids)]
+        return sorted(out, key=lambda q: (int(q.cfg.get('switch_id') or 0), q.name))
+
+    def box_command(self, p, do, origin, honour_hold=False):
+        """box:on / box:off / box:toggle (:relays): the sockets of p's box together. Toggled together as a scene
+        toggles: any of them on means all of them off, else all on."""
+        boxed = box_action(do)
+        if not boxed:
+            return False, '%r is not an action on a box' % (do,)
+        what, ids = boxed
+        sockets = self.box_siblings(p, ids)
+        if honour_hold:
+            kept = []
+            for q in sockets:
+                held = self.target_held(q.name)
+                if held:
+                    log('%s left alone: taken over by %s' % (q.name, held.get('by')), 'debug')
+                else:
+                    kept.append(q)
+            sockets = kept
+        if not sockets:
+            log('%s: %s - none of the sockets it names is switched here' % (origin, action_words(do)), 'warn')
+            return False, 'none of the sockets it names is switched here'
+        on = (what == 'on') if what != 'toggle' else not any(q.output == 1 for q in sockets)
+        return self.set_box_outputs(sockets, on, origin)
+
+    def set_many_ok(self, p):
+        """May the sockets of p's box go in one request? The setting (plug_set_many, on), a box that has not
+        said it cannot (an older firmware: asked one by one for six hours), and HTTP open to it."""
+        if not CONFIG.get('plug_set_many', True) or str(CONFIG.get('plug_set_many')).lower() in ('0', 'false'):
+            return False
+        if p.cfg.get('mqtt') and CONFIG.get('mqtt_only'):
+            return False
+        return self.__dict__.setdefault('_set_many_no', {}).get(self._box_host(p), 0) <= time.time()
+
+    SET_MANY_UNKNOWN = ('RPC error 404', 'RPC error -114')
+    SET_MANY_REST_S = 6 * 3600
+
+    def set_box_outputs(self, sockets, on, origin):
+        """Sockets of ONE box to on or off: one Switch.SetMany where the box takes it, else one Switch.Set each in
+        the order of their relays. Each is said as switched (or as missed) just as a socket switched alone is."""
+        sockets = [q for q in sockets if self._monitor_guard(q)[0] and not self._plug_already(q, on, origin)]
+        if not sockets:
+            return True, 'already %s' % ('on' if on else 'off')
+        if len(sockets) > 1 and self.set_many_ok(sockets[0]):
+            try:
+                return self._set_many(sockets, on, origin)
+            except _NoSetMany as e:
+                self._set_many_no[self._box_host(sockets[0])] = time.time() + self.SET_MANY_REST_S
+                log('%s cannot switch several sockets in one request (%s) - one by one; asked again in %d h'
+                    % (self._box_host(sockets[0]), e, self.SET_MANY_REST_S // 3600), 'info')
+        bad = 0
+        for q in sockets:
+            try:
+                ok, message = self.set_plug_output(q, on, origin)
+            except Exception as e:                      # noqa: BLE001
+                ok, message = False, str(e)
+            if not ok:
+                bad += 1
+                self._command_missed(q, 'on' if on else 'off', origin, message)
+        words = '%d socket%s %s' % (len(sockets), 's' if len(sockets) > 1 else '', 'on' if on else 'off')
+        return (bad == 0), (words if not bad else '%s - %d of them did not switch' % (words, bad))
+
+    def _set_many(self, sockets, on, origin):
+        """One Switch.SetMany for these sockets of one box; what each answered, each said as a Switch.Set's is."""
+        for q in sockets:
+            q.inflight = getattr(q, 'inflight', 0) + 1
+            q.wanted = bool(on)
+            q.cmd_asked = getattr(q, 'cmd_asked', 0) + 1
+        held = []
+        try:
+            for q in sockets:                            # in the order of their relays, as every box command takes them
+                q.cmd_lock.acquire()
+                held.append(q)
+                q.cmd_seq = getattr(q, 'cmd_seq', 0) + 1
+            ids = [int(q.cfg.get('switch_id') or 0) for q in sockets]
+            self.debug('%s: Switch.SetMany over HTTP' % ', '.join(q.name for q in sockets),
+                       '%s %s' % (ids, 'on' if on else 'off'))
+            try:
+                reply = sockets[0].rpc().call('Switch.SetMany', {'ids': ids, 'on': bool(on)})
+            except PlugError as e:
+                if any(str(e).startswith(w) for w in self.SET_MANY_UNKNOWN):
+                    raise _NoSetMany(str(e))
+                for q in sockets:
+                    self.store.add_event('plug', 'switch %s failed: %s' % ('on' if on else 'off', e), 'warn', q.device_id)
+                    self._command_missed(q, 'on' if on else 'off', origin, str(e))
+                return False, str(e)
+            results = reply.get('results') if isinstance(reply, dict) else None
+            bad = 0
+            for i, q in enumerate(sockets):
+                err = results[i] if isinstance(results, list) and i < len(results) else None
+                if isinstance(err, dict):
+                    bad += 1
+                    why = 'RPC error %s: %s' % (err.get('code'), err.get('message'))
+                    self.store.add_event('plug', 'switch %s failed: %s' % ('on' if on else 'off', why), 'warn',
+                                         q.device_id)
+                    self._command_missed(q, 'on' if on else 'off', origin, why)
+                else:
+                    self._plug_switched(q, on, origin)
+            words = '%s %s in one request' % (', '.join(q.name for q in sockets), 'on' if on else 'off')
+            return (bad == 0), (words if not bad else '%s - %d did not switch' % (words, bad))
+        finally:
+            for q in reversed(held):
+                q.cmd_lock.release()
+            for q in sockets:
+                q.inflight = max(0, getattr(q, 'inflight', 1) - 1)
+                if not q.inflight:
+                    q.wanted = None
 
     def pulse_plug(self, p, ms, origin='the dashboard'):
         ok, message = self._monitor_guard(p)
@@ -55700,7 +55871,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                 # so a scene saying "on for ten minutes" switched two sockets
                 # on the same box OFF, and set no timer, while the same scene
                 # with one socket per box did as it was told.
-                if str(action.get('do') or '').lower().split(':')[0] in ('for', 'off-for', 'step'):
+                if str(action.get('do') or '').lower().split(':')[0] in ('for', 'off-for', 'step', 'box'):
                     send(target, action, 0.0)
                     continue
                 if honour_hold:
@@ -56614,6 +56785,15 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                 log('a nudge needs something to nudge from, and %r has no value yet' % (target[1],), 'warn')
                 return
             do = 'set:%g' % (now + step)
+        if target[0] == 'plug' and box_action(do):
+            # (5.70) the sockets of its box together: each one's own hold is minded, not the named one's alone
+            trace = getattr(ACTION_TRACE, 'trace', None)
+            threading.Thread(target=traced(self.box_command, trace, getattr(target[1], 'name', '')),
+                             args=(target[1], do, origin, honour_hold), name='binding-box', daemon=True).start()
+            return
+        if box_action(do):
+            log('%s: "%s" is for a socket of a Shelly box, not for %s' % (origin, action_words(do), target[0]), 'warn')
+            return
         if honour_hold:
             key = self.hold_key(target)
             held = self.target_held(key) if key else None
@@ -65592,6 +65772,16 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
     def _settle_member(self, target, do, by):
         """On means the person wants it on and the rules should keep off; off
         means they are done with it."""
+        boxed = box_action(do) if target[0] == 'plug' else None
+        if boxed:
+            # (5.70) every socket it switched is taken over (or given back) as it now stands
+            time.sleep(0.6)
+            for q in self.box_siblings(target[1], boxed[1]):
+                if q.output == 1:
+                    self.hold_target(q.name, by)
+                else:
+                    self.release_target(q.name)
+            return
         key = self.hold_key(target)
         if not key:
             return
@@ -65649,6 +65839,10 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
         if stagger > 0:
             time.sleep(stagger)             # its place in the queue for this box
         low = str(do).lower()
+        if box_action(low):
+            # (5.70) its box's sockets together - never read as "off", whichever road brought it here
+            self.box_command(p, low, origin)
+            return
         if low in ('reboot', 'reset-counters'):
             ok, message = self._monitor_guard(p)
             if not ok:

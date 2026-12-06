@@ -3164,6 +3164,37 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .bind-row .bind-do .ms.show input{flex:1 1 64px;min-width:64px}
   .bind-row .bind-do:has(.ms.show) + .ms{display:none}
   .rule-row .ms.show input{min-width:64px;width:72px}
+  .rule-boxline{display:flex;align-items:flex-start;gap:12px;padding:2px 0 8px 44px}
+  .rule-boxline > .sublbl{padding-top:7px;flex:0 0 auto;font-size:11px;letter-spacing:.1em;text-transform:uppercase;color:var(--tx-mut);margin-left:2px}
+  .rule-boxline > .ms{flex:1 1 auto;min-width:0}
+  @media (max-width:900px){.rule-boxline{padding-left:0;flex-direction:column;gap:6px}}
+  /* (5.70) the sockets of a strip, picked by name */
+  .ms.boxed{flex:1 1 100%;min-width:0}
+  .boxpick{display:flex;flex-direction:column;gap:5px;min-width:0;width:100%}
+  .boxpick-chips{display:flex;flex-wrap:wrap;gap:6px;min-width:0}
+  .boxchip{display:inline-flex;align-items:center;gap:6px;margin:0;padding:4px 11px 4px 6px;height:auto;min-height:0;border-radius:999px;border:1px solid var(--line);
+    background:var(--panel2);color:#8b94a3;font:500 12px/1.25 inherit;cursor:pointer;white-space:nowrap;max-width:100%;box-shadow:none;
+    transition:background .15s ease,border-color .15s ease,color .15s ease,transform .1s ease}
+  .boxchip:hover{border-color:rgba(88,166,255,.55);color:var(--tx);background:var(--panel2)}
+  .boxchip:active{transform:scale(.96)}
+  .boxchip:focus-visible{outline:2px solid var(--info);outline-offset:2px}
+  .boxchip-tick{display:inline-grid;place-items:center;flex:0 0 auto;width:16px;height:16px;border-radius:50%;border:1.5px solid #4a5361;
+    font-size:10px;font-weight:800;color:#0d1117;transition:background .15s ease,border-color .15s ease}
+  .boxchip-ico{font-size:12px;line-height:1}
+  .bind-row .ms .boxpick span{color:inherit;font-size:inherit;flex:0 1 auto}
+  .bind-row .ms .boxpick .boxchip-tick,.bind-row .ms .boxpick .boxchip-ico{flex:0 0 auto}
+  .bind-row .ms .boxpick .boxchip-tick{font-size:10px;color:#0d1117}
+  .boxchip-name{overflow:hidden;text-overflow:ellipsis}
+  .boxchip.on{background:rgba(88,166,255,.15);border-color:rgba(88,166,255,.6);color:var(--tx)}
+  .boxchip.on:hover{background:rgba(88,166,255,.22)}
+  .boxpick .boxchip.on .boxchip-tick{background:var(--info);border-color:var(--info);color:#0d1117}
+  .boxchip.self .boxchip-name{font-weight:650}
+  .boxpick.all .boxchip,.boxpick.all .boxchip:disabled{cursor:default;opacity:1;transform:none}
+  .boxpick.all .boxchip:hover{border-color:rgba(88,166,255,.6);background:rgba(88,166,255,.15)}
+  .boxpick-foot{font-size:11px;color:#8b94a3;letter-spacing:.2px;padding-left:2px}
+  .boxchip.nudge{animation:boxnudge .32s ease}
+  @keyframes boxnudge{20%{transform:translateX(-3px)}60%{transform:translateX(3px)}100%{transform:none}}
+  @media (prefers-reduced-motion: reduce){.boxchip{transition:none}.boxchip.nudge{animation:none}}
   .bind-row input{font:inherit;font-size:13.5px;background:var(--panel2);color:var(--tx);border:1px solid var(--line);border-radius:10px;padding:8px 12px;width:100%;min-width:0}
   .bind-row input:focus,select:focus{outline:none;border-color:var(--info)}
   .bind-row select{width:100%}
@@ -3254,6 +3285,7 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .scene-row{display:grid;grid-template-columns:1.2fr 2fr 76px;gap:8px;align-items:start;padding:8px 0;border-bottom:1px solid rgba(38,44,55,.5)}
   .scene-side{display:flex;gap:6px;align-items:flex-start;justify-content:flex-end;position:sticky;top:6px}
   .scene-actions .act > select,.scene-actions .act > .ms{flex:1 1 150px;min-width:0}
+  .scene-actions .act > .ms.boxed{flex:0 1 auto}
   .scene-actions .act .iconbtn{flex:0 0 auto}
   .scene-row input,.scene-actions select,.scene-actions input{font:inherit;font-size:13.5px;background:var(--panel2);color:var(--tx);border:1px solid var(--line);border-radius:10px;padding:8px 12px}
   .scene-actions{display:flex;flex-direction:column;gap:6px}
@@ -3269,6 +3301,7 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .seq-status b{color:var(--info)}
   .sched-row{display:grid;grid-template-columns:36px minmax(130px,1.1fr) minmax(190px,1.5fr) minmax(230px,1.1fr) minmax(150px,1.2fr) minmax(105px,.8fr) 104px;gap:8px;align-items:center;padding:8px 0;border-bottom:1px solid rgba(38,44,55,.5)}
   .sched-row input[type=text],.sched-row .whenbox input{min-width:0;width:100%}
+  .sched-row > .ms.boxed{grid-column:2 / -1;padding-bottom:4px}
   /* (5.43.3) these editors' rows are a grid with a floor under every column
      (about 950 px for a schedule): under a desk's width - an iPad upright, a
      phone - a row ran past the screen and took the whole page with it. The
@@ -13480,7 +13513,35 @@ var NOTIFY_CATEGORY_HELP = {
 var TIME_KIND_OPTIONS = [['clock', ICON.clock + ' at'], ['sunrise', ICON.sunrise + ' sunrise'], ['sunset', ICON.sunset + ' sunset']];
 var DO_LABELS = { toggle: '\u21c4 toggle', on: '\u23fb switch on', off: '\u2b58 switch off', pulse: '\u23f1 pulse',
                   'reboot': '\u21bb reboot the box', 'reset-counters': '\u2205 reset its counters' };
+// (5.70) the sockets of a multi-socket box together: every one, or the ones picked (box:on:0.2.3)
+var BOX_DO = { on: ['\u23fb', 'on'], off: ['\u2b58', 'off'], toggle: ['\u21c4', 'on / off'] };
+function boxDoParts(a) {
+  var m = /^box:(on|off|toggle)(?::([0-7](?:\.[0-7])*)?)?$/.exec(String(a || ''));
+  if (!m) return null;
+  var picked = /:/.test(String(a).slice(4)) ;
+  return {what: m[1], pick: picked, ids: m[2] ? m[2].split('.').map(Number) : []};
+}
+function boxOf(st, target) {
+  var p = ((st || {}).plugs || []).filter(function (x) { return x.name === target; })[0];
+  return p && p.box && (p.box.sockets || []).length > 1 ? p.box : null;
+}
+/* the part of a socket's name that is its own: "PlugX4-TVLoznice-AppleTV" among its box's sockets is "AppleTV" */
+function boxShortNames(sockets) {
+  var names = sockets.map(function (s) { return String(s.name); });
+  var pre = names.reduce(function (a, b) { var i = 0; while (i < a.length && i < b.length && a[i] === b[i]) i++; return a.slice(0, i); });
+  var cut = Math.max(pre.lastIndexOf('-'), pre.lastIndexOf('_'), pre.lastIndexOf(' '), pre.lastIndexOf('.')) + 1;
+  return names.map(function (n) { var s = n.slice(cut).replace(/^[-_ .]+/, ''); return s || n; });
+}
+function boxDoOptions(st, target) {
+  if (!boxOf(st, target)) return [];
+  var out = [];
+  ['on', 'off', 'toggle'].forEach(function (w) { out.push(['box:' + w, BOX_DO[w][0] + ' whole strip ' + BOX_DO[w][1]]); });
+  ['on', 'off', 'toggle'].forEach(function (w) { out.push(['box:' + w + ':', BOX_DO[w][0] + ' picked sockets ' + BOX_DO[w][1] + ' \u2026']); });
+  return out;
+}
 function doLabel(a, long) {
+  var bx = boxDoParts(a);
+  if (bx) return BOX_DO[bx.what][0] + (bx.pick ? ' picked sockets ' : ' whole strip ') + BOX_DO[bx.what][1];
   var am = /^set:([a-z][a-z0-9_]*)=(.+)$/.exec(String(a));
   if (am) return 'set its ' + am[1].replace(/_/g, ' ') + ' to ' + am[2];        // (5.60) a climate's mode, fan, swing
   if (String(a).indexOf('set:') === 0) return 'set to ' + a.slice(4);
@@ -13622,6 +13683,7 @@ function doOptionsFor(st, target, current) {
   // a Shelly box takes a few more, over MQTT or HTTP alike
   if (String(target || '').indexOf('zb:') !== 0 && String(target || '').indexOf('heat:') !== 0 && String(target || '').indexOf('scene:') !== 0 && String(target || '').indexOf('seq') !== 0 && String(target || '').indexOf('msg:') !== 0)
     opts = opts.concat((st.plug_extra_actions || []).map(function (a) { return [a, doLabel(a, true)]; }));
+  opts = opts.concat(boxDoOptions(st, target));             // (5.70) a socket of a strip: the strip's sockets together
   // on for a while, and back again after - a light in a cellar, a fan, a pump
   if (String(target || '').indexOf('notify') !== 0)
     opts = opts.concat([['for:10m', '\u23f1\ufe0f on for 10 minutes'], ['for:30m', '\u23f1\ufe0f on for half an hour'],
@@ -13640,8 +13702,72 @@ function doOptionsFor(st, target, current) {
    set:mode=cool) stays itself; any other set:<value> is "set to …" with its box */
 function fillDoSelect(sel, st, target, keep) {
   var opts = doOptionsFor(st, target, keep);
+  var bx = boxDoParts(keep);
+  if (bx && bx.pick) keep = 'box:' + bx.what + ':';         // (5.70) the picked sockets are the box beside it
   var own = keep && keep !== 'set:' && opts.some(function (o) { return o[0] === keep; });
   return fillSelect(sel, opts, own ? keep : (String(keep).indexOf('set:') === 0 ? 'set:' : keep));
+}
+/* (5.70) an action whose value lives in the box beside the list: "set to 21" and the sockets picked of a strip */
+/* where there is no box beside the list for the picked sockets (a text command, a link), the whole strip only */
+function noPickDo(o) { return !/^box:(on|off|toggle):$/.test(o[0]); }
+function keptDo(st, target, keep, sel, dflt) {
+  var bx = boxDoParts(keep);
+  if (bx && bx.pick) return boxOf(st, target) ? keep : (sel.value || dflt);
+  return String(keep).indexOf('set:') === 0 ? keep : (sel.value || dflt);
+}
+function keepsOwnDo(v) { v = String(v || ''); return v.indexOf('set:') === 0 || /^box:(on|off|toggle):/.test(v); }
+/* (5.70) the sockets of a strip to pick, by their names: a row of chips, the ones it switches lit */
+function boxPicker(st, box, target, current, put) {
+  var bx = boxDoParts(current), wrap = el('div', 'boxpick' + (bx.pick ? '' : ' all'));
+  var socks = box.sockets, short = boxShortNames(socks);
+  var chosen = bx.pick ? bx.ids.filter(function (i) { return socks.some(function (s) { return s.relay === i; }); }) : socks.map(function (s) { return s.relay; });
+  if (bx.pick && !chosen.length) {
+    chosen = socks.map(function (s) { return s.relay; });
+    put('box:' + bx.what + ':' + chosen.join('.'));
+  }
+  var row = el('div', 'boxpick-chips');
+  row.setAttribute('role', 'group');
+  row.setAttribute('aria-label', bx.pick ? 'The sockets it switches' : 'Every socket of the strip');
+  socks.forEach(function (s, i) {
+    var on = chosen.indexOf(s.relay) >= 0;
+    var chip = el('button', 'boxchip' + (on ? ' on' : '') + (s.name === target ? ' self' : ''));
+    chip.type = 'button';
+    chip.title = s.name + ' \u2014 relay #' + s.relay + (s.name === target ? ' (the one chosen on the left)' : '');
+    chip.setAttribute('aria-pressed', on ? 'true' : 'false');
+    chip.appendChild(el('span', 'boxchip-tick', on ? '\u2713' : ''));
+    chip.appendChild(el('span', 'boxchip-ico', ICON[s.role === 'light' ? 'light' : 'plug'] || ''));
+    chip.appendChild(el('span', 'boxchip-name', short[i]));
+    if (!bx.pick) { chip.disabled = true; chip.tabIndex = -1; }
+    else chip.onclick = function () {
+      var at = chosen.indexOf(s.relay);
+      if (at >= 0 && chosen.length === 1) {                    // one at least: none is nothing to do
+        chip.classList.remove('nudge'); void chip.offsetWidth; chip.classList.add('nudge');
+        return;
+      }
+      if (at >= 0) chosen.splice(at, 1); else chosen.push(s.relay);
+      chosen.sort(function (a, b) { return a - b; });
+      var lit = chosen.indexOf(s.relay) >= 0;
+      chip.classList.toggle('on', lit);
+      chip.setAttribute('aria-pressed', lit ? 'true' : 'false');
+      chip.firstChild.textContent = lit ? '\u2713' : '';
+      put('box:' + bx.what + ':' + chosen.join('.'));
+      foot.textContent = footWords();
+    };
+    row.appendChild(chip);
+  });
+  wrap.appendChild(row);
+  var foot = el('div', 'boxpick-foot');
+  function footWords() {
+    var n = chosen.length;
+    return (bx.pick ? n + ' of ' + socks.length : 'all ' + socks.length) + ' sockets'
+      + (box.one_call === true ? ' \u00b7 in one request' : box.one_call === false ? ' \u00b7 one after another' : '');
+  }
+  foot.textContent = footWords();
+  foot.title = box.one_call === true ? 'The strip switches them together in a single request (Switch.SetMany, Shelly firmware 2.2 and later)'
+    : box.one_call === false ? 'This strip takes them one by one: its firmware is older than 2.2 (or one request is switched off in the settings, plug_set_many)'
+    : 'Sent in one request if the strip\u2019s firmware takes it (2.2 and later), otherwise one by one';
+  wrap.appendChild(foot);
+  return wrap;
 }
 function settableTarget(st, target) {
   if (String(target || '').indexOf('heat:room:') === 0)
@@ -13657,6 +13783,14 @@ function setValueBox(st, get, put) {
   box.refresh = function (target, current) {
     var t = settableTarget(st, target);
     box.innerHTML = '';
+    var bx = boxDoParts(current), strip = bx && boxOf(st, target);
+    box.classList.toggle('boxed', !!strip);
+    if (strip) {                                              // (5.70) the sockets of its strip, by name
+      box.classList.add('show');
+      input = null;
+      box.appendChild(boxPicker(st, strip, target, current, put));
+      return;
+    }
     // (5.60) set:<attr>=<word> is a choice of its own in the list, with nothing to type
     var on = t && String(current || '').indexOf('set:') === 0 && !/^set:[a-z][a-z0-9_]*=/.test(String(current));
     box.classList.toggle('show', !!on);
@@ -20353,7 +20487,7 @@ function renderPtrig(st) {
       fillDoSelect(doSel, STATE.status, t.plug, keep);
       runsItsOwnSteps(doSel, t.plug);
       attachTargetReadings(doSel, function () { return t.plug; });
-      t.do = String(keep).indexOf('set:') === 0 ? keep : (doSel.value || 'off');
+      t.do = keptDo(STATE.status, t.plug, keep, doSel, 'off');
       setBoxP.refresh(t.plug, t.do);
     }
     refillDoP();
@@ -24984,7 +25118,7 @@ function renderBindings(st) {
       fillDoSelect(doSel, st, b.plug, keep);
       attachTargetReadings(doSel, function () { return b.plug; });
       if (doSel.value === '' || !doSel.options.length) doSel.value = 'toggle';
-      b.do = String(keep).indexOf('set:') === 0 ? keep : (doSel.value || 'toggle');
+      b.do = keptDo(st, b.plug, keep, doSel, 'toggle');
       setBox.refresh(b.plug, b.do);
     }
     refillDo();
@@ -25327,16 +25461,28 @@ function renderRules(st) {
     var doBox = el('span'); doBox.style.display = 'flex'; doBox.style.gap = '6px'; doBox.style.alignItems = 'center';
     var limits = st.pulse_ms || {default: 5000, min: 100, max: 3600000};
     var setBoxR = setValueBox(st, null, function (v) { r.do = v; markRules(); });
+    // (5.70) the sockets of a strip need the width of the rule: a line of their own under it
+    var boxLineR = el('div', 'rule-boxline'), refreshR = setBoxR.refresh;
+    boxLineR.appendChild(el('span', 'sublbl', 'sockets'));
+    boxLineR.hidden = true;
+    setBoxR.refresh = function (t, c) {
+      refreshR(t, c);
+      var boxed = setBoxR.classList.contains('boxed');
+      boxLineR.hidden = !boxed;
+      if (boxed && setBoxR.parentNode !== boxLineR) boxLineR.appendChild(setBoxR);
+      else if (!boxed && setBoxR.parentNode === boxLineR) doBox.appendChild(setBoxR);
+    };
     function refillDoR() {
       var keep = r.do || 'on';
       fillDoSelect(doSel, st, r.plug, keep);
       attachTargetReadings(doSel, function () { return r.plug; });
-      r.do = String(keep).indexOf('set:') === 0 ? keep : (doSel.value || 'on');
+      r.do = keptDo(st, r.plug, keep, doSel, 'on');
       setBoxR.refresh(r.plug, r.do);
     }
     refillDoR();
     doSel.onchange = function () { r.do = doSel.value; setBoxR.refresh(r.plug, r.do); syncDoExtrasR(); if (r.do === 'pulse') r.pulse_ms = parseInt(ms.value, 10) || limits.default; markRules(); };
-    doBox.appendChild(doSel); doBox.appendChild(setBoxR);
+    doBox.appendChild(doSel);
+    if (setBoxR.parentNode !== boxLineR) doBox.appendChild(setBoxR);
     var cool = el('input'); cool.type = 'number'; cool.min = 0; cool.step = 10; cool.value = r.cooldown_s !== undefined ? r.cooldown_s : 300; cool.title = 'seconds before the same rule may fire again';
     cool.oninput = function () { r.cooldown_s = parseInt(cool.value, 10) || 0; markRules(); };
     // pulse duration and hysteresis need room to type in - they live on the
@@ -25405,6 +25551,7 @@ function renderRules(st) {
       pack.appendChild(tag);
     }
     pack.appendChild(row);
+    pack.appendChild(boxLineR);
     host.appendChild(pack);
 
     // the clock window, on its own quiet line under the rule
@@ -26023,6 +26170,8 @@ var SETTINGS_LAYOUT = [
      'How many connections are kept ready to each box a rule, a binding or a scene switches, or that was switched in the last six hours (0 none). They are opened afresh every couple of seconds, so the first press after a quiet spell goes straight out instead of waiting for a new connection across the Wi-Fi. No request is made on them, a box nobody switches is left alone, and a box never gets more than the sockets of it that are switched. 4 lets a strip switched as one send all four at once'],
     ['plug_commands_at_once', 'Switch commands at once',
      'How many switch commands one box may answer at once. 1 (the default): one after another, in the order the scene or rule gives them - on real boxes 4 made a scene\'s sockets switch in random order and tens of seconds late. Raise it only for a box shown to cope, or give that box "commands_at_once" in its own entry. A box that answers “too many requests” to a signed request, or fails one command while it answers another sent with it, is asked one thing at a time for the next two minutes, by itself. A “too many requests” before the box has its password challenge answered is not that: it is asked for the challenge again a second later.'],
+    ['plug_set_many', 'A strip\u2019s sockets in one request',
+     'The actions "whole strip" and "picked sockets" on a socket of a Shelly strip: a strip that can (firmware 2.2 and later) is told all of them in one request (Switch.SetMany), and they switch together. Off, or on an older firmware, they go one after another in the order of their relays. A strip that answers it does not know the request is asked one by one for six hours, by itself'],
     ['plug_command_overtakes_poll', 'A press does not wait for a poll',
      'A poll is a reading and a press is somebody standing there waiting: with this on, a switch command goes out even while a poll of that box is still on the wire. Off, it waits its turn — for a box that cannot answer two things at once'],
     ['plug_command_patience_s', 'Keep asking a busy box for (s)',
@@ -29501,7 +29650,7 @@ function paintSequences(st) {
         fillDoSelect(doSel, st, stepTarget, stepDo);
         runsItsOwnSteps(doSel, stepTarget);
         attachTargetReadings(doSel, function () { return stepTarget; });
-        if (String(stepDo).indexOf('set:') !== 0) stepDo = doSel.value || 'on';
+        stepDo = keptDo(st, stepTarget, stepDo, doSel, 'on');
         sq.steps[j] = stepTarget + '|' + stepDo;
         setBox.refresh(stepTarget, stepDo);
       }
@@ -29549,7 +29698,7 @@ function paintSequences(st) {
       if (plain) { sq.reset_scene = rTarget; return; }
       fillDoSelect(resetDo, st, rTarget, rDo);
       runsItsOwnSteps(resetDo, rTarget);
-      if (String(rDo).indexOf('set:') !== 0) rDo = resetDo.value || 'on';
+      rDo = keptDo(st, rTarget, rDo, resetDo, 'on');
       sq.reset_scene = rTarget + '|' + rDo;
       rSetBox.refresh(rTarget, rDo);
     }
@@ -31862,7 +32011,7 @@ function paintSmsCmd(st) {
         c.do = fillSelect(doSel, [['script', '\ud83d\udcdc run it, line by line']], 'script');
         return;
       }
-      c.do = fillSelect(doSel, doOptionsFor(st, c.target, c.do), c.do || 'on');
+      c.do = fillSelect(doSel, doOptionsFor(st, c.target, c.do).filter(noPickDo), c.do || 'on');
       runsItsOwnSteps(doSel, c.target);
       attachTargetReadings(doSel, function () { return c.target; });
     }
@@ -32195,7 +32344,7 @@ function paintSchedules(st) {
       fillDoSelect(doSel, st, sch.target, keep);
       runsItsOwnSteps(doSel, sch.target);
       attachTargetReadings(doSel, function () { return sch.target; });
-      sch.do = String(keep).indexOf('set:') === 0 ? keep : (doSel.value || 'on');
+      sch.do = keptDo(st, sch.target, keep, doSel, 'on');
       setBoxS.refresh(sch.target, sch.do);
     }
     refillDoS();
@@ -32219,6 +32368,15 @@ function paintSchedules(st) {
     var onSwS = makeSwitch(sch.enabled !== false, function (v) { sch.enabled = v; row.classList.toggle('off', !v); markSchedules(); }, {small: true, title: 'Enabled: the schedule runs. Off: kept, but skipped.'});
     row.classList.toggle('off', sch.enabled === false);
     [onSwS, target, days, atBox, doBox, del].forEach(function (x) { row.appendChild(x); });
+    // (5.70) the sockets of a strip need the width of the row: a line of their own under it
+    var refreshS = setBoxS.refresh;
+    function placeS() {
+      var boxed = setBoxS.classList.contains('boxed');
+      if (boxed && setBoxS.parentNode !== row) row.appendChild(setBoxS);
+      else if (!boxed && setBoxS.parentNode === row) doBox.insertBefore(setBoxS, tellNote);
+    }
+    setBoxS.refresh = function (t, c) { refreshS(t, c); placeS(); };
+    placeS();
     objTargetMark(target);               // the schedule's own mark is on the row
     makeRowSortable(row, host, SCHEDULES, markSchedules, function () { paintSchedules(STATE.status); }, sch);
     host.appendChild(row);
@@ -32623,7 +32781,7 @@ function renderTaps(st) {
       if (String(targetValue).indexOf('script:') === 0) {
         return [['script', '\ud83d\udcdc run it, line by line']];
       }
-      return doOptionsFor(st, targetValue, tap.do || 'toggle');
+      return doOptionsFor(st, targetValue, tap.do || 'toggle').filter(noPickDo);
     };
     // the list and the line that replaces it share one cell of the grid, so
     // the row keeps its shape whichever of the two is showing - as a sibling
@@ -33332,7 +33490,7 @@ function paintScenes(st) {
         fillDoSelect(doSel, st, a.target, keep);
         runsItsOwnSteps(doSel, a.target);
         attachTargetReadings(doSel, function () { return a.target; });
-        a.do = String(keep).indexOf('set:') === 0 ? keep : (doSel.value || 'on');
+        a.do = keptDo(st, a.target, keep, doSel, 'on');
         setBoxA.refresh(a.target, a.do);
       }
       refillDoA();

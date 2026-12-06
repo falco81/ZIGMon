@@ -2387,7 +2387,13 @@ H&T Gen3 and a Plug M Gen3 over `shellies/`:
 * a polled sensor, GET and POST webhook pushes, and a push carrying nothing usable
 * the installer's dry run
 
-Current version: **5.69.1**
+Current version: **5.70.0**
+
+5.70.0 — the sockets of a Shelly strip together: the whole strip, or the sockets you pick by name, on, off or on / off - in every editor, and in one request on firmware 2.2.
+
+- **New: "whole strip" and "picked sockets" actions** for any socket of a multi-socket Shelly box (a Power Strip 4 Gen4, a Pro 4PM, ...), wherever something can be switched: scenes, rules, button bindings, schedules, sequences and presence triggers (a text command and a link take the whole strip). *⏻ whole strip on*, *⭘ whole strip off*, *⇄ whole strip on / off*, and the same three for *picked sockets …*: the strip's sockets appear beside the action as chips with their own names - the part of the name that is theirs, "AppleTV", "PS5" - lit for the ones it switches; a click picks or drops one (at least one stays). Under them: how many, and whether they go in one request. *On / off* works as a scene's toggle does: any of them on means all of them off, otherwise all on.
+- On firmware 2.2 and later (Shelly API 2.2.0, 2026-11-11) the sockets are told in **one request** (`Switch.SetMany`) and switch together; each socket's answer is read on its own - one in overpower or overvoltage is said as not switched (an event, as any missed command is), the others are switched. An older firmware answers that it does not know the request: its sockets then go one after another in the order of their relays, and it is not asked again for six hours. *A strip's sockets in one request* (Settings → Polling, `plug_set_many`, on) turns the one request off.
+- Everything a single socket's switch does is done for each: a socket taken over by hand is left alone by a rule or a scene that minds that, a socket that is monitor only is never one of them, a button with *by hand* takes over each socket it switched (and gives back the ones it switched off), a rule saying a strip off counts as turning things off. Stored as `box:on`, `box:off`, `box:toggle`, or `box:on:0.2.3` with the relay numbers.
 
 5.69.1 — a key or token changed by rotation no longer warns of a second computer for the request that was already on its way.
 

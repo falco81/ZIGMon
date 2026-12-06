@@ -39,11 +39,18 @@ _CONNECT = [float(x) for x in (os.environ.get('MOCKPLUG_CONNECT_MS') or '0').spl
 _NOTIFY_SOCK = socket.socket(socket.AF_INET, socket.SOCK_DGRAM) if _NOTIFY else None
 PORT_SELF = int(sys.argv[1]) if len(sys.argv) > 1 and sys.argv[1].isdigit() else 0
 CALLS_AT = []              # (monotonic, method, params), for GET /calls_at
+# (5.70) optional, from the environment (nothing changes without them):
+#   MOCKPLUG_VER          the firmware it says it runs (1.7.1)
+#   MOCKPLUG_SETMANY      "1": it knows Switch.SetMany and Switch.SetAll (firmware 2.2+)
+#   MOCKPLUG_FAIL_RELAYS  "2" or "1,3": those relays refuse a Switch.SetMany as a box in overpower does
+_VER = os.environ.get('MOCKPLUG_VER') or '1.7.1'
+_SETMANY = os.environ.get('MOCKPLUG_SETMANY') == '1'
+_FAILS = set(int(x) for x in (os.environ.get('MOCKPLUG_FAIL_RELAYS') or '').split(',') if x.strip())
 
 
 def _told(m, p):
     CALLS_AT.append((time.monotonic(), m, p))
-    if _NOTIFY_SOCK is not None and m in ('Switch.Set', 'Switch.Toggle'):
+    if _NOTIFY_SOCK is not None and m in ('Switch.Set', 'Switch.Toggle', 'Switch.SetMany'):
         try:
             _NOTIFY_SOCK.sendto(json.dumps([time.monotonic(), m, p, PORT_SELF]).encode(), ('127.0.0.1', _NOTIFY))
         except OSError:
@@ -74,7 +81,7 @@ class H(BaseHTTPRequestHandler):
             # four-socket box can be tested the way a real one behaves
             r = {'switch:%d' % n: dict(CH[n], id=n) for n in range(CHANNELS)}
             r.update({'temperature:0': {'id': 0, 'tC': 22.5, 'tF': 72.5}, 'humidity:0': {'id': 0, 'rh': 48.0}, 'devicepower:0': {'id': 0, 'battery': {'V': 2.95, 'percent': 88}, 'external': {'present': False}}, 'wifi': {'rssi': -58, 'sta_ip': '172.16.16.12', 'ssid': 'iot'}, 'sys': {'uptime': 4242, 'ram_free': 100000}, 'cloud': {'connected': False}, 'mqtt': {'connected': True}})
-        elif m == 'Shelly.ListMethods': r = {'methods': ['Shelly.GetStatus','Shelly.GetConfig','Shelly.GetDeviceInfo','Shelly.ListMethods','Shelly.Reboot','Switch.GetStatus','Switch.GetConfig','Switch.SetConfig','Switch.Set','Switch.Toggle','Switch.ResetCounters','BLE.GetConfig','BLE.SetConfig','BLE.GetStatus','Matter.GetConfig','Matter.SetConfig','Matter.GetStatus','Sys.GetStatus','Sys.GetConfig','Wifi.GetStatus','Wifi.GetConfig','Cloud.GetStatus','MQTT.GetStatus','Webhook.List']}
+        elif m == 'Shelly.ListMethods': r = {'methods': (['Switch.SetMany', 'Switch.SetAll'] if _SETMANY else []) + ['Shelly.GetStatus','Shelly.GetConfig','Shelly.GetDeviceInfo','Shelly.ListMethods','Shelly.Reboot','Switch.GetStatus','Switch.GetConfig','Switch.SetConfig','Switch.Set','Switch.Toggle','Switch.ResetCounters','BLE.GetConfig','BLE.SetConfig','BLE.GetStatus','Matter.GetConfig','Matter.SetConfig','Matter.GetStatus','Sys.GetStatus','Sys.GetConfig','Wifi.GetStatus','Wifi.GetConfig','Cloud.GetStatus','MQTT.GetStatus','Webhook.List']}
         elif m == 'MQTT.SetConfig':
             cfgin = (p.get('config') or {})
             # a real Shelly keeps the old client id while MQTT is enabled
@@ -106,7 +113,18 @@ class H(BaseHTTPRequestHandler):
         elif m == 'Switch.Toggle':
             cs['output'] = not cs['output']; cs['apower'] = 85.2 if cs['output'] else 0.0; r = {'was_on': not cs['output']}
         elif m == 'Shelly.Reboot': r = {}
-        elif m == 'Shelly.GetDeviceInfo': r = {'id': 'shellyplugsg3-aabbcc', 'model': 'S3PL-00112EU', 'app': 'PlugSG3', 'ver': '1.7.1', 'gen': 3, 'name': 'Plug-TST'}
+        elif m == 'Shelly.GetDeviceInfo': r = {'id': 'shellyplugsg3-aabbcc', 'model': 'S3PL-00112EU', 'app': 'PlugSG3', 'ver': _VER, 'gen': 3, 'name': 'Plug-TST'}
+        elif m == 'Switch.SetMany' and _SETMANY:
+            res = []
+            for i in p.get('ids') or []:
+                if i not in CH:
+                    res.append({'code': -105, 'message': 'id %d not found' % i})
+                elif i in _FAILS:
+                    res.append({'code': -109, 'message': 'Precondition failed: Overpower condition present!'})
+                else:
+                    CH[i]['output'] = bool(p.get('on')); CH[i]['apower'] = 85.2 if CH[i]['output'] else 0.0
+                    res.append(None)
+            r = {'results': res}
         elif m == 'Switch.Set':
             was = cs['output']; cs['output'] = bool(p.get('on')); cs['apower'] = 85.2 if cs['output'] else 0.0
             r = {'was_on': was}
