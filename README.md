@@ -2387,7 +2387,11 @@ H&T Gen3 and a Plug M Gen3 over `shellies/`:
 * a polled sensor, GET and POST webhook pushes, and a push carrying nothing usable
 * the installer's dry run
 
-Current version: **5.70.1**
+Current version: **5.70.2**
+
+5.70.2 — a strip's sockets are called by their own names in the picker.
+
+- **The picked sockets by name, never "socket 1"**: sockets told apart only by a number at the end (PlugX4-Room-1 … -4) were "socket 1" … "socket 4" in the picker and on its button. The open list now shows each socket's whole name; the button keeps a short name where it says something (AppleTV, PS5), else the whole name (on a phone, where it does not fit, "PlugX4-Room-1 +2").
 
 5.70.1 — a Shelly strip is a thing of its own to switch, offered where its firmware takes the sockets in one request; its sockets are as they were; the picked sockets are chosen from a drop-down by name.
 

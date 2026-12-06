@@ -13579,7 +13579,8 @@ function boxShortNames(sockets) {
   var pre = names.reduce(function (a, b) { var i = 0; while (i < a.length && i < b.length && a[i] === b[i]) i++; return a.slice(0, i); });
   var cut = Math.max(pre.lastIndexOf('-'), pre.lastIndexOf('_'), pre.lastIndexOf(' '), pre.lastIndexOf('.')) + 1;
   var out = names.map(function (n) { var s = n.slice(cut).replace(/^[-_ .]+/, ''); return s || n; });
-  if (out.every(function (x) { return /^\d+$/.test(x); })) out = out.map(function (x) { return 'socket ' + x; });
+  // (5.70.2) sockets told apart by a bare number only (PlugX4-TVObyvak-1 ... -4): their own names, never "socket 1"
+  if (out.every(function (x) { return /^\d+$/.test(x); })) out = names;
   return out;
 }
 function boxDoOptions() {
@@ -13854,7 +13855,7 @@ function boxPicker(st, box, target, current, put) {
       cb.innerHTML = '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 6.4l2.6 2.6L10 3.6" stroke="#0d1117" stroke-width="2.2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>';
       r.appendChild(cb);
       r.appendChild(el('span', 'boxdd-ico', ICON[s.role === 'light' ? 'light' : 'plug'] || ''));
-      r.appendChild(el('span', 'boxdd-n', short[i]));
+      r.appendChild(el('span', 'boxdd-n', s.name));                      // (5.70.2) the socket's own name
       var now = stateOf(s.name);
       if (now[1]) {
         var stt = el('span', 'boxdd-st' + (now[0] ? ' ' + now[0] : ''));
