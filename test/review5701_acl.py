@@ -77,6 +77,21 @@ text = acl.read_text()
 check(text.count('user zigmon') == 1 and text.count('user plug') == 1 and 'topic read light-hall/#' in text,
       'into each user\'s own block, nothing else touched')
 
+print('the file out of reach')
+import getpass                                              # noqa: E402
+import os                                                   # noqa: E402
+who = getpass.getuser()
+real_rules, real_access = d._acl_rules, os.access
+d._acl_rules = lambda path: ([], "[Errno 13] Permission denied: '%s'" % path)
+os.access = lambda p, mode: False if p == str(W) else real_access(p, mode)
+fix = d.acl_review(str(acl))['fix']
+check('setfacl -m u:%s:x %s && setfacl -m u:%s:rw %s' % (who, W, who, acl) in fix and 'not even into' in fix,
+      'a folder it may not enter: that line first - %r' % fix)
+os.access = lambda p, mode: True
+fix = d.acl_review(str(acl))['fix']
+check('    setfacl -m u:%s:rw %s' % (who, acl) in fix and ':x ' not in fix, 'a folder it may enter: the file alone - %r' % fix)
+d._acl_rules, os.access = real_rules, real_access
+
 if bad:
     print('\n%d FAILED' % len(bad))
     sys.exit(1)

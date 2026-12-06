@@ -45241,13 +45241,18 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
             who = getpass.getuser()
             # (5.70.1) read AND write in the one line: reading lets the lines be checked, writing lets
             # "Add them for me" put the missing ones in (the service may already write /etc/mosquitto)
-            fix = ('%s may not read the file. One line lets it check the file and add the missing lines for you:\n'
-                   '    setfacl -m u:%s:rw %s\n'
+            # ...and a folder it may not enter (/etc/mosquitto is 0750 mosquitto:mosquitto on EL9) stops
+            # it before the file's own permissions are even asked, so that line comes first when it is so
+            folder = os.path.dirname(os.path.abspath(path)) or '/'
+            enter = '' if os.access(folder, os.X_OK) else 'setfacl -m u:%s:x %s && ' % (who, folder)
+            fix = ('%s may not read the file%s. One line lets it check the file and add the missing lines for you:\n'
+                   '    %ssetfacl -m u:%s:rw %s\n'
                    'or, to let it only check (you paste the lines yourself):\n'
-                   '    setfacl -m u:%s:r %s\n'
+                   '    %ssetfacl -m u:%s:r %s\n'
                    'or, without the acl package:\n'
                    '    chmod 640 %s && chgrp mosquitto %s && usermod -aG mosquitto %s && systemctl restart zigmon'
-                   % (who, who, path, who, path, path, path, who))
+                   % (who, (' - not even into %s' % folder) if enter else '', enter, who, path, enter, who, path,
+                      path, path, who))
         elif err:
             fix = 'Set "mqtt_acl_file" in the configuration when the file lives elsewhere; a broker on another machine cannot be checked from here.'
         return {'file': path, 'readable': err is None, 'error': err, 'fix': fix, 'wanted': wanted,
