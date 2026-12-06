@@ -45189,12 +45189,18 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
         base = (CONFIG.get('base_topic') or 'zigbee2mqtt').rstrip('/')
         me = CONFIG.get('mqtt_username') or ''
         boxes = CONFIG.get('plug_mqtt_user') or 'plug'
-        prefixes = sorted({str(p.cfg.get('mqtt_name') or '').strip().strip('/')
-                           for p in self.plugs.values() if p.cfg.get('mqtt') and p.cfg.get('mqtt_name')})
+        # (5.70.1) every prefix ZIGMon listens on (topics(): each plug and sensor with an MQTT name), not
+        # only the ones it also sends commands down: a box switched over HTTP still reports its state there,
+        # and with no "read" for it the subscription was dropped by the broker without a word
+        heard = [p for p in list(self.plugs.values()) + list(self.sensors.values())
+                 if str(p.cfg.get('mqtt_name') or '').strip().strip('/')]
+        prefixes = sorted({str(p.cfg.get('mqtt_name') or '').strip().strip('/') for p in heard})
+        told = {str(p.cfg.get('mqtt_name') or '').strip().strip('/') for p in heard if p.cfg.get('mqtt')}
         # which socket a line is for, where it is for one: its row then
         # carries that socket's mark rather than none
-        by_prefix = {str(p.cfg.get('mqtt_name') or '').strip().strip('/'): p.name
-                     for p in self.plugs.values() if p.cfg.get('mqtt') and p.cfg.get('mqtt_name')}
+        by_prefix = {}
+        for p in heard:
+            by_prefix.setdefault(str(p.cfg.get('mqtt_name') or '').strip().strip('/'), p.name)
         wanted = []
 
         def want(user, rw, topic, why, plug=''):
@@ -45202,12 +45208,17 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
         want(me, 'read', base + '/#', 'the Zigbee feed')
         want(me, 'write', base + '/+/set', 'switching a Zigbee device')
         want(me, 'readwrite', 'zigmon/#', 'answers to our own MQTT commands, and the broker round-trip ping')
+        for extra in CONFIG.get('extra_topics') or []:
+            extra = str(extra or '').strip()
+            if extra and extra.rstrip('/') != base:
+                want(me, 'read', extra, 'a feed set in extra_topics')
         for prefix in prefixes:
             named = by_prefix.get(prefix, '')
-            want(me, 'write', prefix + '/rpc', 'commands to the box with this prefix', named)
+            if prefix in told:
+                want(me, 'write', prefix + '/rpc', 'commands to the box with this prefix', named)
             want(me, 'read', prefix + '/#', 'what that box reports', named)
             want(boxes, 'readwrite', prefix + '/#', 'the box itself, on its own prefix', named)
-        if prefixes:
+        if told:
             want(boxes, 'write', 'zigmon/rpc', 'the boxes answering our commands')
         rules, err = self._acl_rules(path)
         for w in wanted:
@@ -45228,11 +45239,15 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
             # mosquitto keeps its ACL to itself (0600 mosquitto:mosquitto), and
             # rightly so - one line of ACL is enough to let the daemon read it
             who = getpass.getuser()
-            fix = ('%s may not read the file. Either give it the one read:\n'
+            # (5.70.1) read AND write in the one line: reading lets the lines be checked, writing lets
+            # "Add them for me" put the missing ones in (the service may already write /etc/mosquitto)
+            fix = ('%s may not read the file. One line lets it check the file and add the missing lines for you:\n'
+                   '    setfacl -m u:%s:rw %s\n'
+                   'or, to let it only check (you paste the lines yourself):\n'
                    '    setfacl -m u:%s:r %s\n'
                    'or, without the acl package:\n'
                    '    chmod 640 %s && chgrp mosquitto %s && usermod -aG mosquitto %s && systemctl restart zigmon'
-                   % (who, who, path, path, path, who))
+                   % (who, who, path, who, path, path, path, who))
         elif err:
             fix = 'Set "mqtt_acl_file" in the configuration when the file lives elsewhere; a broker on another machine cannot be checked from here.'
         return {'file': path, 'readable': err is None, 'error': err, 'fix': fix, 'wanted': wanted,
