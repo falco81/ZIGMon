@@ -379,6 +379,17 @@
                                 </Grid>
                             </Border>
 
+                            <!-- (1.8.1) how the codes, numbers and links in an SMS are marked to copy with a click -->
+                            <TextBlock Style="{StaticResource Label}" Margin="0,18,0,6" Text="Codes, numbers and links in an SMS" />
+                            <WrapPanel x:Name="SmsHighlightChoices" />
+                            <TextBlock x:Name="SmsHighlightNote" Style="{StaticResource Hint}" Margin="0,4,0,0" />
+                            <Border x:Name="SmsHighlightPreview" Margin="0,10,0,0" MaxWidth="420" HorizontalAlignment="Left" CornerRadius="4,12,12,12"
+                                    Padding="12,9,12,10" BorderThickness="1"
+                                    Background="{StaticResource Panel2Brush}" BorderBrush="{StaticResource LineBrush}" />
+                            <ContentControl x:Name="SmsHighlightUnder" MaxWidth="420" HorizontalAlignment="Left" Focusable="False" IsTabStop="False" />
+                            <TextBlock Style="{StaticResource Hint}" Margin="0,8,0,0"
+                                       Text="In the SMS pop-up and in Messages. A click copies it (a code without its spaces); the text can be selected and copied with Ctrl+C as well. A made-up message above: try it." />
+
                             <CheckBox x:Name="SmsSoundOn" Style="{StaticResource Switch}" Margin="0,14,0,0" Click="OnSmsSound"
                                       Content="Play a sound for an SMS" />
                             <WrapPanel x:Name="SmsSoundChoices" Margin="44,8,0,0" />

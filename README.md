@@ -2387,7 +2387,13 @@ H&T Gen3 and a Plug M Gen3 over `shellies/`:
 * a polled sensor, GET and POST webhook pushes, and a push carrying nothing usable
 * the installer's dry run
 
-Current version: **5.70.2**
+Current version: **5.70.3**
+
+5.70.3 — ZIGMon Notifier 1.8.1: an SMS's text can be selected, and its codes, numbers and links are copied with a click.
+
+- **ZIGMon Notifier 1.8.1 - selectable SMS**: the text of an SMS, in its pop-up and in Messages, can be selected with the mouse and copied with Ctrl+C (the Copy button for the whole text stays; right-click offers *Copy* for what is selected).
+- **ZIGMon Notifier 1.8.1 - a click copies it**: a one-time code or PIN (4-8 digits by a word such as *kód*, *code*, *PIN*, *heslo*), a password after *heslo:* / *password:*, a phone number, a link, an e-mail, a VS and an amount are marked and copied with a click - a code without its spaces ("482 913" → 482913), a number without them; "Copied" says so for a moment and the thing turns green. Found in the app only: nothing is sent anywhere or kept, a link is copied and never opened.
+- **ZIGMon Notifier 1.8.1 - four ways to mark them**, under Settings › SMS pop-ups › *Codes, numbers and links in an SMS*, with a made-up message to try: **Link** (the default: the card's colour, a dashed line under it), **Chip** (each in a chip with a copy mark), **Highlighter + chips** (a highlighter's stroke in the text and a row of chips under the message), **Big code** (the one-time code large under the message, the whole box a button).
 
 5.70.2 — how a strip's socket picker calls the sockets is a setting.
 

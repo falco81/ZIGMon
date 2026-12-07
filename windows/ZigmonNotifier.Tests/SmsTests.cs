@@ -637,11 +637,16 @@ public class SmsXamlTests
     [Fact]
     public void TheSmsTextIsPlainTextInAScroller()
     {
+        // (1.8.1) the text is SmsTextView's (selectable, its codes and numbers marked), still in the scroller
         var doc = Xaml("Views/SmsWindow.xaml");
-        var body = doc.Descendants(P + "TextBlock").Single(t => (string?)t.Attribute(X + "Name") == "Body");
-        Assert.Equal("Wrap", (string?)body.Attribute("TextWrapping"));
+        var body = doc.Descendants(P + "ContentControl").Single(t => (string?)t.Attribute(X + "Name") == "BodyHost");
         Assert.Equal(P + "StackPanel", body.Parent!.Name);
         Assert.Equal(P + "ScrollViewer", body.Parent!.Parent!.Name);
+        // and plain text: Runs of the message's own characters, never markup read from it
+        string view = File.ReadAllText(Path.Combine(ReleaseKeyTests.RepoRoot(), "windows", "ZigmonNotifier", "Views", "SmsTextView.cs"));
+        Assert.Contains("new Run(", view);
+        Assert.DoesNotContain("XamlReader", view);
+        Assert.DoesNotContain("Process.Start", view);   // a link is copied, never opened
     }
 
     [Fact]

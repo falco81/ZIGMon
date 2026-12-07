@@ -368,19 +368,12 @@ public partial class MessagesWindow : Window
     {
         bool failed = !m.Incoming && m.Ok == false;
         string accent = failed ? Palette.Crit : Palette.Info;
-        var text = new TextBox
-        {
-            Style = (Style)FindResource("BareField"),
-            Text = m.Text, // plain text from the core, cleaned
-            IsReadOnly = true,
-            IsTabStop = false,
-            TextWrapping = TextWrapping.Wrap,
-            AcceptsReturn = true,
-            FontSize = 14,
-            Padding = new Thickness(0),
-            Foreground = Ui.Brush(Palette.Text),
-            Cursor = Cursors.IBeam,
-        };
+        // (1.8.1) plain text from the core, cleaned; selectable, its codes, numbers and links marked as Settings → SMS
+        // pop-ups chooses and copied with a click (what the style puts under the text: under an incoming one only)
+        string marks = m.Incoming ? Avatars.Accent(t.Key) : Palette.Text;
+        var text = SmsTextView.Build(m.Text, _app.Settings.SmsHighlight, marks, 14, 20, Ui.Brush(Palette.Text), extras: m.Incoming,
+            p => ShowFeedback("Copied " + (p.Kind is SmsTokenKind.Link or SmsTokenKind.Email ? "the " + SmsTokens.Label(p.Kind.Value).ToLowerInvariant() : p.Copy) + ".", true),
+            out var under, fitWidth: 520 - 26);
         var bubble = new Border
         {
             MaxWidth = 520,
@@ -406,6 +399,14 @@ public partial class MessagesWindow : Window
         };
         var stack = new StackPanel();
         stack.Children.Add(bubble);
+        if (under is not null)
+        {
+            under.HorizontalAlignment = HorizontalAlignment.Left;
+            under.MaxWidth = 520;
+            under.MinWidth = 260;
+            under.Margin = new Thickness(0, 6, 80, 0);
+            stack.Children.Add(under);
+        }
         stack.Children.Add(meta);
         // (1.4.1) with "Show deleted": what was deleted here, dimmed, to restore
         bool deleted = _showDeleted && _app.IsHidden(m);
@@ -428,12 +429,12 @@ public partial class MessagesWindow : Window
 
     private static string Short(string s, int max) => s.Length <= max ? s : s[..(max - 1)].TrimEnd() + "…";
 
-    private ContextMenu BubbleMenu(SmsConversation t, SmsMessage m, TextBox text, bool deleted)
+    private ContextMenu BubbleMenu(SmsConversation t, SmsMessage m, RichTextBox text, bool deleted)
     {
         var menu = Menus.New();
         bool canSend = Sms.CanSend;
         // the selected words, when some are selected; else the whole text
-        var copySelection = Menus.Item("_Copy", "", () => text.Copy(), gesture: "Ctrl+C");
+        var copySelection = Menus.Item("_Copy", "", () => Copied(Ui.CopyText(SmsTextView.SelectedText(text)), "Copied."), gesture: "Ctrl+C");
         menu.Items.Add(copySelection);
         menu.Items.Add(Menus.Item("Copy _text", "", () => Copied(Ui.CopyText(m.Text), "Text copied.")));
         if (m.Incoming)
@@ -452,8 +453,8 @@ public partial class MessagesWindow : Window
             menu.Items.Add(Menus.Item("Re_store message", "", () => _app.RestoreMessage(m)));
         menu.Opened += (_, _) =>
         {
-            copySelection.Visibility = text.SelectionLength > 0 ? Visibility.Visible : Visibility.Collapsed;
-            copySelection.IsEnabled = text.SelectionLength > 0;
+            copySelection.Visibility = !text.Selection.IsEmpty ? Visibility.Visible : Visibility.Collapsed;
+            copySelection.IsEnabled = !text.Selection.IsEmpty;
         };
         return menu;
     }

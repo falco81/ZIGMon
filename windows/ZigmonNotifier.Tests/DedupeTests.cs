@@ -245,6 +245,8 @@ public class OneHomePerSettingTests
         // (1.5.0) each sensor's and each kind of ZIGMon's alerts' own card, sound, volume, times: Watched sensors
         ("Sources", @"\.SetSourceOn\(|\.SaveAlertStyle\(", "SensorsWindow"),
         ("ContactsView", Assign("ContactsView"), "ContactsWindow"),
+        // (1.8.1) how an SMS marks its codes, numbers and links: Settings → SMS pop-ups
+        ("SmsHighlight", Assign("SmsHighlight"), "SettingsWindow"),
         ("SmsHidden", @"\.HideConversation\(|\.HideMessage\(|\.RestoreConversation\(|\.RestoreMessage\(", "MessagesWindow"),
         // (1.4.4) the TV remote's shortcut, wheel and typing: Settings. What the Remote window is like (the TV
         // chosen last, "send as you type", Enter, on top) is kept by the window itself, as ContactsView is

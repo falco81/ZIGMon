@@ -43,6 +43,9 @@ public partial class SmsWindow : Window, IStackCard
     public double ExpectedHeight => ActualHeight > 0 ? ActualHeight : 230;
 
     private SmsMessage Latest => _messages[^1];
+    /// <summary>(1.8.1) The latest message's text, selectable.</summary>
+    private RichTextBox? _body;
+    private DispatcherTimer? _copiedTimer;
 
     internal SmsWindow(AppController app, SmsMessage first)
     {
@@ -51,6 +54,7 @@ public partial class SmsWindow : Window, IStackCard
         _app = app;
         ThreadKey = first.ThreadKey;
         _messages.Add(first);
+        Root.ContextMenu = Menus.New(); // before Fill: the message's text takes this menu too
         Fill();
 
         _clock = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(1) };
@@ -69,7 +73,6 @@ public partial class SmsWindow : Window, IStackCard
         MouseEnter += (_, _) => _closeClock.Restart(DateTimeOffset.UtcNow);
         MouseLeave += (_, _) => _closeClock.Restart(DateTimeOffset.UtcNow);
         // the right-click menu (and Shift+F10 / the Menu key while the card has the keyboard)
-        Root.ContextMenu = Menus.New();
         Root.ContextMenuOpening += OnMenu;
     }
 
@@ -108,8 +111,14 @@ public partial class SmsWindow : Window, IStackCard
         WhoText.Text = m.Who;
         NumberText.Text = m.Contact is not null ? m.Number : "Not in your contacts";
         NumberText.Visibility = m.Number.Length > 0 || m.Contact is null ? Visibility.Visible : Visibility.Collapsed;
-        Body.Text = m.Text.Length > 0 ? m.Text : "(an empty message)";
-        Body.Foreground = m.Text.Length > 0 ? Ui.Brush(Palette.Text) : Ui.Brush(Palette.TextMuted);
+        // (1.8.1) selectable, its codes, numbers and links marked as Settings → SMS pop-ups chooses, copied with a click
+        string style = _app.Settings.SmsHighlight;
+        _body = SmsTextView.Build(m.Text.Length > 0 ? m.Text : "(an empty message)", m.Text.Length > 0 ? style : SmsHighlight.Link, accent,
+            14, 20, m.Text.Length > 0 ? Ui.Brush(Palette.Text) : Ui.Brush(Palette.TextMuted), extras: true, ShowCopied, out var under);
+        _body.ContextMenu = Root.ContextMenu; // the card's own menu (with Copy for the selection), not the text box's
+        BodyHost.Content = _body;
+        ExtrasHost.Content = under;
+        ExtrasHost.Visibility = under is null ? Visibility.Collapsed : Visibility.Visible;
 
         Earlier.Children.Clear();
         foreach (var e in _messages.Take(_messages.Count - 1))
@@ -118,11 +127,10 @@ public partial class SmsWindow : Window, IStackCard
             {
                 Text = Clock(e.At), FontSize = 11, Foreground = Ui.Brush(Palette.TextMuted), Margin = new Thickness(0, 0, 0, 2),
             });
-            Earlier.Children.Add(new TextBlock
-            {
-                Text = e.Text, FontSize = 13.5, TextWrapping = TextWrapping.Wrap, Foreground = Ui.Brush(Palette.TextDim),
-                Margin = new Thickness(0, 0, 6, 10), LineHeight = 19,
-            });
+            var earlier = SmsTextView.Build(e.Text, style, accent, 13.5, 19, Ui.Brush(Palette.TextDim), extras: false, ShowCopied, out _);
+            earlier.Margin = new Thickness(0, 0, 6, 10);
+            earlier.ContextMenu = Root.ContextMenu;
+            Earlier.Children.Add(earlier);
         }
         if (_messages.Count > 1)
             Earlier.Children.Add(new TextBlock { Text = Clock(m.At), FontSize = 11, Foreground = Ui.Brush(Palette.TextMuted), Margin = new Thickness(0, 0, 0, 2) });
@@ -207,7 +215,11 @@ public partial class SmsWindow : Window, IStackCard
                 if (IsReplying) TakeFocus(ReplyBox);
                 else OnReply(this, new RoutedEventArgs());
             }));
-        menu.Items.Add(Menus.Item("_Copy text", "\uE8C8", () => OnCopy(this, new RoutedEventArgs())));
+        // (1.8.1) the words selected in the message, when some are
+        var selected = Selected(e.OriginalSource as DependencyObject);
+        if (selected.Length > 0)
+            menu.Items.Add(Menus.Item("_Copy", "\uE8C8", () => { if (Ui.CopyText(selected)) ShowCopied(null); }, gesture: "Ctrl+C"));
+        menu.Items.Add(Menus.Item(selected.Length > 0 ? "Copy the whole _text" : "_Copy text", "\uE8C8", () => OnCopy(this, new RoutedEventArgs())));
         if (_app.Sms.Read)
             menu.Items.Add(Menus.Item("_Open in Messages", "\uE8F2", () => OnOpenThread(this, new RoutedEventArgs())));
         menu.Items.Add(Menus.Line());
@@ -219,6 +231,33 @@ public partial class SmsWindow : Window, IStackCard
             _closeClock.Restart(DateTimeOffset.UtcNow);
         };
         Menus.Open(menu, Root, e);
+    }
+
+    /// <summary>(1.8.1) The words selected in the message the menu was opened on (the latest, or an earlier one).</summary>
+    private static string Selected(DependencyObject? source)
+    {
+        for (DependencyObject? x = source; x is not null; x = x is Visual or System.Windows.Media.Media3D.Visual3D ? VisualTreeHelper.GetParent(x) : LogicalTreeHelper.GetParent(x))
+            if (x is RichTextBox rtb) return SmsTextView.SelectedText(rtb);
+        return "";
+    }
+
+    /// <summary>(1.8.1) "Copied 482913" over the bottom of the card for a moment (null: the selected words).</summary>
+    private void ShowCopied(SmsPiece? p)
+    {
+        CopiedText.Text = p is null ? "Copied" : "Copied " + (p.Kind is SmsTokenKind.Link or SmsTokenKind.Email ? SmsTokens.Label(p.Kind.Value).ToLowerInvariant() : p.Copy);
+        _closeClock.Restart(DateTimeOffset.UtcNow);
+        var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+        CopiedToast.BeginAnimation(OpacityProperty, new DoubleAnimation(1, TimeSpan.FromMilliseconds(160)) { EasingFunction = ease });
+        CopiedShift.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(0, TimeSpan.FromMilliseconds(160)) { EasingFunction = ease });
+        _copiedTimer?.Stop();
+        _copiedTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1.4) };
+        _copiedTimer.Tick += (_, _) =>
+        {
+            _copiedTimer?.Stop();
+            CopiedToast.BeginAnimation(OpacityProperty, new DoubleAnimation(0, TimeSpan.FromMilliseconds(220)));
+            CopiedShift.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(6, TimeSpan.FromMilliseconds(220)));
+        };
+        _copiedTimer.Start();
     }
 
     private static bool IsWithin(DependencyObject d, DependencyObject ancestor)

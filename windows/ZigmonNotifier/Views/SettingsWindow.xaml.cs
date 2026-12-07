@@ -234,6 +234,31 @@ public partial class SettingsWindow : Window
             };
             SmsSoundChoices.Children.Add(pill);
         }
+
+        // (1.8.1) how an SMS marks what to copy: A link (the default), B chip, C highlighter + chips, D big code
+        foreach (var (id, name, note) in SmsHighlight.All)
+        {
+            var pill = new RadioButton { GroupName = "smshighlight", Style = (Style)FindResource("Choice"), Content = name, Tag = id, ToolTip = note };
+            pill.Click += (_, _) =>
+            {
+                S.SmsHighlight = id;
+                _app.Save();
+                FillSmsHighlight();
+            };
+            SmsHighlightChoices.Children.Add(pill);
+        }
+    }
+
+    /// <summary>(1.8.1) The chosen way, its words, and a made-up message drawn that way (clicks in it copy, as in the card).</summary>
+    private void FillSmsHighlight()
+    {
+        string id = SmsHighlight.Clean(S.SmsHighlight);
+        foreach (RadioButton p in SmsHighlightChoices.Children) p.IsChecked = (string)p.Tag == id;
+        SmsHighlightNote.Text = SmsHighlight.All.First(x => x.Id == id).Note;
+        const string sample = "Your login code is 482 913. Questions: +420 800 123 456 or help@bank.example.";
+        SmsHighlightPreview.Child = SmsTextView.Build(sample, id, Palette.Water, 13.5, 19, Ui.Brush(Palette.Text), extras: true,
+            null, out var under);
+        SmsHighlightUnder.Content = under;
     }
 
     private void BuildMonitors()
@@ -381,6 +406,7 @@ public partial class SettingsWindow : Window
     /// <summary>(1.4.0) The SMS switches, and what ZIGMon allows this computer.</summary>
     private void FillSms()
     {
+        FillSmsHighlight();
         SmsPopupsOn.IsChecked = S.SmsPopups;
         SmsSoundOn.IsChecked = S.SmsSound;
         DeckOn.IsChecked = S.DeckPopups;

@@ -656,6 +656,16 @@ rows of the tray menu do.
   administrator switches it on; taken away, the open details close at once.
   Every window has a right-click menu; what is not allowed is greyed with where
   to allow it.
+* **An SMS's codes and numbers to copy with a click (1.8.1).** The text of an SMS -
+  in its pop-up and in Messages - can be selected and copied with Ctrl+C. A one-time
+  code or PIN, a password, a phone number, a link, an e-mail, a VS or an amount in it
+  is marked and copied with a click (a code without its spaces: "482 913" → 482913);
+  "Copied" says so for a moment. How they are marked is chosen under Settings › SMS
+  pop-ups › *Codes, numbers and links in an SMS*: **Link** (the default - the card's
+  colour, a dashed line under it), **Chip**, **Highlighter + chips** (a row of chips
+  under the message) or **Big code** (the code large under the message), with a
+  made-up message there to try. Found here only, nothing is sent or kept; a link is
+  copied, never opened.
 * **HTTPS only.** Plain `http://` is refused except for `localhost`,
   `127.0.0.1` and `::1`. TLS 1.2/1.3, Windows' own certificate validation.
 * **Self-made certificates** are not accepted silently. The app shows the

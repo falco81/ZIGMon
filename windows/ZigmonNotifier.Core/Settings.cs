@@ -90,6 +90,9 @@ public sealed class NotifierSettings
     public string SmsSoundId { get; set; } = AlarmSounds.DefaultId;
     /// <summary>(1.4.1) Conversations and messages deleted in this app's Messages (ZIGMon keeps its log).</summary>
     public SmsHiddenSettings SmsHidden { get; set; } = new();
+    /// <summary>(1.8.1) How an SMS marks the codes, numbers and links in it to copy with a click (<see cref="Core.SmsHighlight"/>):
+    /// "link" (the default), "chip", "marker" or "code".</summary>
+    public string SmsHighlight { get; set; } = Core.SmsHighlight.Default;
 
     /// <summary>(1.4.2) Where each window was (by its name: <see cref="WindowPlacement.Messages"/>, …), to open there again.</summary>
     public Dictionary<string, WindowPlace> Windows { get; set; } = new(StringComparer.Ordinal);
@@ -183,6 +186,7 @@ public sealed class NotifierSettings
         Monitor = Monitor is AlertChoices.MonitorPrimary or AlertChoices.MonitorCursor ? Monitor : CleanMonitor(Monitor);
         if (!AlarmSounds.IsKnown(SmsSoundId)) SmsSoundId = AlarmSounds.DefaultId;
         SmsHidden = SmsHiding.Sanitize(SmsHidden);
+        SmsHighlight = Core.SmsHighlight.Clean(SmsHighlight);
         Windows = WindowPlacement.Sanitize(Windows);
         ContactsView = ContactsView == "list" ? "list" : "cards";
         TrayClicks = TrayClickSettings.Sanitize(TrayClicks);
