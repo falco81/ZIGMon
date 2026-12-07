@@ -79,7 +79,7 @@ internal static class SmsTextView
         foreach (var p in pieces)
         {
             if (!p.IsToken) { AddPlain(para, p.Text); continue; }
-            if (style == SmsHighlight.Chip) para.Inlines.Add(InlineChip(p, accent, fontSize, marks, CopyInText));
+            if (style == SmsHighlight.Chip) para.Inlines.Add(InlineChip(p, accent, fontSize, marks, Copy));
             else para.Inlines.Add(InlineLink(p, accent, foreground, style == SmsHighlight.Marker, marks, CopyInText));
         }
         var doc = new FlowDocument(para)
@@ -178,7 +178,7 @@ internal static class SmsTextView
             if (style == SmsHighlight.Chip)
             {
                 tb.Inlines.Add(new Run(p.Text) { FontWeight = FontWeights.SemiBold, FontSize = fontSize - 1, FontFamily = mono ?? face });
-                tb.Inlines.Add(new InlineUIContainer(new Border { Width = 31, Height = 1 }));
+                tb.Inlines.Add(new InlineUIContainer(new Border { Width = SmsHighlight.PillExtraWidth, Height = 1 }));
             }
             else tb.Inlines.Add(new Run(p.Text) { FontWeight = FontWeights.SemiBold });
         }
@@ -257,22 +257,33 @@ internal static class SmsTextView
         return b;
     }
 
-    /// <summary>B: the words in a chip of their own, in a fixed-width face, with a copy mark.</summary>
+    /// <summary>B: the words in a pill of their own, in a fixed-width face, with a copy mark. (1.8.3) The words sit
+    /// on the sentence's line and in the middle of the pill (<see cref="SmsHighlight.PillLayout"/>); a click anywhere
+    /// on the pill copies, not only on its mark - the pill takes the press, so it never starts a selection.</summary>
     private static Inline InlineChip(SmsPiece p, string accent, double fontSize, List<(string, Action<bool>)> marks, Action<SmsPiece> copy)
     {
-        var words = new TextBlock { Text = p.Text, FontSize = fontSize - 1, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center };
+        double size = fontSize - 1;
+        var words = new TextBlock { Text = p.Text, FontSize = size, FontWeight = FontWeights.SemiBold, IsHitTestVisible = false, VerticalAlignment = VerticalAlignment.Top };
         if (Application.Current?.TryFindResource("MonoFont") is FontFamily mono) words.FontFamily = mono;
-        var glyph = Glyph("", 10);
-        glyph.Margin = new Thickness(5, 1, 0, 0);
-        glyph.Opacity = 0.6;
-        var row = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        double caps = 0.7;
+        if (new Typeface(words.FontFamily, FontStyles.Normal, FontWeights.SemiBold, FontStretches.Normal).TryGetGlyphTypeface(out var gt)) caps = gt.CapsHeight;
+        var (height, top, baseline) = SmsHighlight.PillLayout(fontSize, size, words.FontFamily.Baseline, caps);
+        words.Margin = new Thickness(0, top - 1, 0, 0);    // inside the frame's 1 px
+        var glyph = Glyph("\uE8C8", 10);
+        glyph.Margin = new Thickness(6, 0, 0, 0);
+        glyph.IsHitTestVisible = false;
+        glyph.VerticalAlignment = VerticalAlignment.Center;
+        var row = new Grid { IsHitTestVisible = false };
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        Grid.SetColumn(glyph, 1);
         row.Children.Add(words);
         row.Children.Add(glyph);
         var chip = new Border
         {
-            CornerRadius = new CornerRadius(6),
-            Padding = new Thickness(6, 0, 6, 0),
-            Margin = new Thickness(1, 0, 1, 0),
+            CornerRadius = new CornerRadius(height / 2),
+            Padding = new Thickness(10, 0, 9, 0),
+            Margin = new Thickness(2, 0, 2, 0),
             Height = SmsHighlight.ChipHeight(fontSize),
             BorderThickness = new Thickness(1),
             Child = row,
@@ -280,23 +291,35 @@ internal static class SmsTextView
             ToolTip = Tip(p),
             SnapsToDevicePixels = true,
         };
-        bool done = false;
+        TextBlock.SetBaselineOffset(chip, baseline);
+        bool done = false, pressed = false;
         void Paint()
         {
             string c = done ? Palette.Ok : accent;
-            chip.Background = Ui.Brush(c, done ? (byte)0x29 : chip.IsMouseOver ? (byte)0x3D : (byte)0x21);
-            chip.BorderBrush = Ui.Brush(c, 0x6B);
+            chip.Background = Ui.Brush(c, done ? (byte)0x29 : chip.IsMouseOver ? (byte)0x3D : (byte)0x14);
+            chip.BorderBrush = Ui.Brush(c, done ? (byte)0x6B : (byte)0x80);
             words.Foreground = Ui.Brush(c);
             glyph.Foreground = Ui.Brush(c);
             glyph.Opacity = chip.IsMouseOver || done ? 1 : 0.6;
-            glyph.Text = done ? "" : "";
+            glyph.Text = done ? "\uE73E" : "\uE8C8";
         }
         Paint();
         chip.MouseEnter += (_, _) => Paint();
         chip.MouseLeave += (_, _) => Paint();
-        chip.MouseLeftButtonUp += (_, e) => { e.Handled = true; copy(p); };
+        // the whole pill is the button: it takes the press (the text box would start a selection and keep the release)
+        chip.PreviewMouseLeftButtonDown += (_, e) => { e.Handled = true; pressed = chip.CaptureMouse(); };
+        chip.PreviewMouseLeftButtonUp += (_, e) =>
+        {
+            if (!pressed) return;
+            e.Handled = true;
+            pressed = false;
+            bool inside = chip.InputHitTest(e.GetPosition(chip)) is not null;
+            chip.ReleaseMouseCapture();
+            if (inside) copy(p);
+        };
+        chip.LostMouseCapture += (_, _) => pressed = false;
         marks.Add((p.Copy, d => { done = d; Paint(); }));
-        return new InlineUIContainer(chip) { BaselineAlignment = BaselineAlignment.Center, Tag = p.Text };
+        return new InlineUIContainer(chip) { BaselineAlignment = BaselineAlignment.Baseline, Tag = p.Text };
     }
 
     /// <summary>C: a chip in the row under the text - what it is, its value, a copy mark.</summary>

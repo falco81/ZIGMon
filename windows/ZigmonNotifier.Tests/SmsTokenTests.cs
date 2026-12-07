@@ -133,6 +133,36 @@ public class SmsTokenTests
         Assert.Contains("Height = SmsHighlight.ChipHeight(fontSize)", view);
     }
 
+    [Fact]
+    public void APillHoldsItsWordsInTheMiddleOnTheSentencesLineAndCopiesWhereverClicked()
+    {
+        // 1.8.3: the words sat high in the chip and the copy mark low; a click had to hit the words or the mark
+        foreach (var (msg, baseline, caps) in new[] { (14.0, 0.95, 0.7), (15.0, 1.02, 0.66), (13.0, 0.9, 0.72), (14.0, double.NaN, 0) })
+        {
+            double size = msg - 1;
+            var (h, top, bl) = SmsHighlight.PillLayout(msg, size, baseline, caps);
+            double b = double.IsNaN(baseline) ? 0.95 : baseline, c = caps > 0 ? caps : 0.7;
+            Assert.Equal(SmsHighlight.ChipHeight(msg), h);
+            double inkTop = bl - c * size, inkBottom = bl;
+            Assert.True(Math.Abs(inkTop - (h - inkBottom)) <= 0.21, $"{inkTop} above, {h - inkBottom} below at {msg}");
+            Assert.True(inkTop > 2 && inkBottom < h - 2, "the words stay inside the frame");
+            Assert.Equal(top + b * size, bl, 6);
+        }
+        string view = File.ReadAllText(Path.Combine(Views, "SmsTextView.cs"));
+        int at = view.IndexOf("private static Inline InlineChip(", StringComparison.Ordinal);
+        string chip = view[at..view.IndexOf("private static UIElement RowChip(", at, StringComparison.Ordinal)];
+        Assert.Contains("TextBlock.SetBaselineOffset(chip, baseline)", chip);
+        Assert.Contains("BaselineAlignment = BaselineAlignment.Baseline", chip);
+        Assert.DoesNotContain("BaselineAlignment.Center", chip);
+        Assert.Contains("CornerRadius = new CornerRadius(height / 2)", chip);   // D: a pill
+        // the whole pill takes the press and copies on the release over it; its words and mark never take the mouse
+        Assert.Contains("chip.PreviewMouseLeftButtonDown", chip);
+        Assert.Contains("chip.CaptureMouse()", chip);
+        Assert.Contains("if (inside) copy(p);", chip);
+        Assert.Equal(3, System.Text.RegularExpressions.Regex.Matches(chip, @"IsHitTestVisible = false").Count);
+        Assert.Contains("Width = SmsHighlight.PillExtraWidth", view);
+    }
+
     private static string Views => Path.Combine(ReleaseKeyTests.RepoRoot(), "windows", "ZigmonNotifier", "Views");
 
     [Fact]

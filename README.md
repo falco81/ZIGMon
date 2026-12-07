@@ -2387,7 +2387,11 @@ H&T Gen3 and a Plug M Gen3 over `shellies/`:
 * a polled sensor, GET and POST webhook pushes, and a push carrying nothing usable
 * the installer's dry run
 
-Current version: **5.71.0**
+Current version: **5.71.1**
+
+5.71.1 — ZIGMon Notifier 1.8.3: the *Chip* style is a pill with its words in the middle, copied with a click anywhere on it.
+
+- **ZIGMon Notifier 1.8.3**: a code, number or link in the *Chip* style is a pill (rounded ends) whose words sit on the line of the sentence and in the middle of the pill, the copy mark beside them in the middle too - before, the words sat high in the frame and the mark low. A click anywhere on the pill copies it, not only on its words or mark; pressing it never starts a selection of the text.
 
 5.71.0 — a heating button can go through presets you pick, in your order; ZIGMon Notifier 1.8.2.
 

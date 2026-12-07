@@ -238,4 +238,24 @@ public static class SmsHighlight
     /// gap between two lines of them, so the chip of one line never covers the chip of the next.</summary>
     public static double LineFor(string? style, double fontSize, double lineHeight) =>
         Clean(style) == Chip ? Math.Max(lineHeight, ChipHeight(fontSize) + 7) : lineHeight;
+
+    /// <summary>(1.8.3) What a pill takes in width besides its words: the padding (10 + 9), the copy mark (11) and
+    /// the gap to it (6), the frame (2) and the margin either side (2 + 2).</summary>
+    public const double PillExtraWidth = 10 + 9 + 11 + 6 + 2 + 4;
+
+    /// <summary>(1.8.3) Where the words sit in a pill of <see cref="ChipHeight"/>: the middle of their capitals and
+    /// digits on the pill's middle, so there is as much room above them as below, and the pill's baseline (from its
+    /// top) on the words' own, so the words in the pill sit on the same line as the words of the sentence.</summary>
+    /// <param name="fontSize">The size of the pill's words.</param>
+    /// <param name="baseline">The face's baseline, a fraction of the size (FontFamily.Baseline).</param>
+    /// <param name="capsHeight">The face's capital height, a fraction of the size (GlyphTypeface.CapsHeight).</param>
+    public static (double Height, double TextTop, double Baseline) PillLayout(double messageSize, double fontSize, double baseline, double capsHeight)
+    {
+        double height = ChipHeight(messageSize);
+        if (!(baseline > 0 && baseline < 2)) baseline = 0.95;
+        if (!(capsHeight > 0.3 && capsHeight < 1.2)) capsHeight = 0.7;
+        double inkMiddle = baseline * fontSize - capsHeight * fontSize / 2;   // from the top of the words' line
+        double top = Math.Round(height / 2 - inkMiddle, 1);
+        return (height, top, top + baseline * fontSize);
+    }
 }
