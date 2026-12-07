@@ -116,6 +116,23 @@ public class SmsTokenTests
         }
     }
 
+    [Fact]
+    public void ChipsInTheTextHaveRoomAndNeverCoverTheNextLine()
+    {
+        // 1.8.2: the chips of two lines overlapped - a line was as tall as the words, a chip taller
+        foreach (var (size, line) in new[] { (14.0, 20.0), (15.0, 22.0), (13.0, 18.0) })
+        {
+            double chip = SmsHighlight.ChipHeight(size), got = SmsHighlight.LineFor("chip", size, line);
+            Assert.True(chip >= size * 1.4, $"a chip holds its words at {size}");
+            Assert.True(got >= chip + 6, $"{got} leaves a gap under a {chip} chip");
+            foreach (var other in new[] { "link", "marker", "code", "rubbish" })
+                Assert.Equal(line, SmsHighlight.LineFor(other, size, line));
+        }
+        string view = File.ReadAllText(Path.Combine(Views, "SmsTextView.cs"));
+        Assert.Contains("LineHeight = SmsHighlight.LineFor(style, fontSize, lineHeight)", view);
+        Assert.Contains("Height = SmsHighlight.ChipHeight(fontSize)", view);
+    }
+
     private static string Views => Path.Combine(ReleaseKeyTests.RepoRoot(), "windows", "ZigmonNotifier", "Views");
 
     [Fact]

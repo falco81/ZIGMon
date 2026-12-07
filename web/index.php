@@ -3204,6 +3204,37 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .boxdd-all:disabled{color:var(--tx-mut);cursor:default;text-decoration:none}
   .boxdd-how{color:var(--tx-mut);text-align:right}
   .bind-row .ms .boxdd span{color:inherit;font-size:inherit}
+  /* (5.71) a room's presets in turn: the loop in its order on top, the others as chips to add */
+  .hcy-pop{min-width:300px}
+  .hcy-row{display:flex;align-items:center;gap:9px;padding:6px 6px 6px 9px;border-radius:7px;transition:background .12s}
+  .hcy-row:hover{background:#252c37}
+  .hcy-row.moved{animation:hcymove .35s ease-out}
+  @keyframes hcymove{from{background:rgba(88,166,255,.18)}to{background:transparent}}
+  .hcy-num{display:grid;place-items:center;flex:0 0 auto;width:20px;height:20px;border-radius:6px;background:rgba(88,166,255,.15);color:var(--info);font-size:11.5px;font-weight:700}
+  .hcy-dot{flex:0 0 auto;width:9px;height:9px;border-radius:50%;background:#8b94a3}
+  .hcy-dot.comfort{background:#f0883e}.hcy-dot.eco{background:#3fb950}.hcy-dot.night{background:#a371f7}
+  .hcy-dot.max{background:#f85149}.hcy-dot.off{background:#5b6472}.hcy-dot.manual{background:#58a6ff}
+  .hcy-n{flex:1 1 auto;min-width:0;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .hcy-tag{flex:0 0 auto;font-size:11px;padding:1px 7px;border-radius:999px;font-weight:600}
+  .hcy-tag.now{background:rgba(63,185,80,.14);color:var(--ok)}
+  .hcy-tag.next{background:rgba(88,166,255,.13);color:var(--info)}
+  .hcy-mv{display:inline-flex;gap:3px;flex:0 0 auto}
+  .hcy-b{display:grid;place-items:center;width:22px;height:20px;min-height:0;margin:0;padding:0;border-radius:6px;border:1px solid #39424f;
+    background:#202732;color:#aeb6c2;font:inherit;font-size:10px;line-height:1;cursor:pointer;transition:border-color .12s,color .12s,background .12s}
+  .hcy-b:hover:not(:disabled),.hcy-b:focus-visible{border-color:var(--info);color:var(--info);background:rgba(88,166,255,.12);outline:none}
+  .hcy-b:disabled{opacity:.3;cursor:default}
+  .hcy-x{width:20px;border-color:transparent;background:transparent;color:var(--tx-mut);font-size:12px}
+  .hcy-x:hover:not(:disabled),.hcy-x:focus-visible{border-color:rgba(248,81,73,.5);color:var(--crit);background:rgba(248,81,73,.1)}
+  .hcy-x.nudge{animation:boxnudge .32s ease}
+  .hcy-hint{padding:3px 9px 6px;color:var(--tx-mut);font-size:11.5px}
+  .hcy-sec{margin-top:2px;padding:8px 9px 4px;border-top:1px solid var(--line);font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--tx-mut)}
+  .hcy-chips{display:flex;flex-wrap:wrap;gap:6px;padding:4px 9px 8px}
+  .hcy-chip{display:inline-flex;align-items:center;gap:6px;height:auto;min-height:0;margin:0;padding:4px 10px 4px 8px;border-radius:999px;border:1px dashed #3d4756;
+    background:transparent;color:var(--tx-dim);font:inherit;font-size:12px;cursor:pointer;transition:border-color .12s,color .12s,background .12s}
+  .hcy-chip b{color:var(--info);font-weight:700}
+  .hcy-chip:hover,.hcy-chip:focus-visible{border-style:solid;border-color:var(--info);color:var(--tx);background:rgba(88,166,255,.08);outline:none}
+  .hcy-none{padding:2px 0 4px;color:var(--tx-mut);font-size:12px}
+  @media (prefers-reduced-motion: reduce){.hcy-row.moved,.hcy-x.nudge{animation:none}}
   .bind-row .ms .boxdd .boxdd-names{flex:1 1 auto}
   .bind-row .ms .boxdd .boxdd-cnt{color:var(--info);font-size:11.5px;flex:0 0 auto}
   @media (prefers-reduced-motion: reduce){.boxdd-pop{animation:none}.boxdd-opt.nudge .boxdd-cb{animation:none}.boxdd-cb,.boxdd-cb svg{transition:none}}
@@ -13596,6 +13627,7 @@ function doLabel(a, long) {
   var am = /^set:([a-z][a-z0-9_]*)=(.+)$/.exec(String(a));
   if (am) return 'set its ' + am[1].replace(/_/g, ' ') + ' to ' + am[2];        // (5.60) a climate's mode, fan, swing
   if (String(a).indexOf('set:') === 0) return 'set to ' + a.slice(4);
+  if (isCycleDo(a)) return '\u21bb in turn ' + heatCycleWords(a).join(' \u2192 ');
   if (String(a).indexOf('for:') === 0) return '\u23f1\ufe0f on for ' + a.slice(4);
   if (String(a).indexOf('off-for:') === 0) return '\u23f1\ufe0f off for ' + a.slice(8);
   if (String(a).indexOf('step:') === 0) return (a[5] === '-' ? '\u2b07\ufe0f ' : '\u2b06\ufe0f ') + a.slice(5) + ' from where it is';
@@ -13749,6 +13781,7 @@ function doOptionsFor(st, target, current) {
   var t = settableTarget(st, target);
   if (t) {
     opts = [['set:', 'set to \u2026']].concat(t.kind === 'enum' ? [] : opts);
+    if (isHeatRoom(target)) opts.push(['cycle:', '\u21bb presets in turn \u2026']);   // (5.71)
     if (t.kind !== 'enum')                        // a nudge from wherever it is now
       opts = opts.concat([['step:+1', '\u2b06\ufe0f one more than it is now'], ['step:-1', '\u2b07\ufe0f one less'],
                           ['step:+0.5', '\u2b06\ufe0f half a degree more'], ['step:-0.5', '\u2b07\ufe0f half a degree less']]);
@@ -13762,6 +13795,7 @@ function fillDoSelect(sel, st, target, keep) {
   var opts = doOptionsFor(st, target, keep);
   var bx = boxDoParts(keep);
   if (bx && bx.pick) keep = 'box:' + bx.what + ':';         // (5.70) the picked sockets are the box beside it
+  if (isCycleDo(keep)) keep = isHeatRoom(target) ? 'cycle:' : '';   // (5.71) the presets are the box beside it
   var own = keep && keep !== 'set:' && opts.some(function (o) { return o[0] === keep; });
   return fillSelect(sel, opts, own ? keep : (String(keep).indexOf('set:') === 0 ? 'set:' : keep));
 }
@@ -13771,9 +13805,163 @@ function noPickDo(o) { return !/^box:(on|off|toggle):$/.test(o[0]); }
 function keptDo(st, target, keep, sel, dflt) {
   var bx = boxDoParts(keep);
   if (bx && bx.pick) return boxOf(st, target) ? keep : (sel.value || dflt);
+  if (isCycleDo(keep)) return isHeatRoom(target) ? keep : (sel.value || dflt);
   return String(keep).indexOf('set:') === 0 ? keep : (sel.value || dflt);
 }
-function keepsOwnDo(v) { v = String(v || ''); return v.indexOf('set:') === 0 || /^box:(on|off|toggle):/.test(v); }
+function keepsOwnDo(v) { v = String(v || ''); return v.indexOf('set:') === 0 || /^box:(on|off|toggle):/.test(v) || isCycleDo(v); }
+/* (5.71) a room's presets in turn: cycle:comfort.eco.night - each press the next one, after the last the first */
+var HEAT_CYCLE = ['plan', 'comfort', 'eco', 'night', 'max', 'off', 'manual'];
+var HEAT_CYCLE_FIRST = ['comfort', 'eco', 'night'];
+function isHeatRoom(target) { return String(target || '').indexOf('heat:room:') === 0; }
+function isCycleDo(v) { return /^cycle:/.test(String(v || '')); }
+function heatCycleWords(v) {
+  var out = [];
+  String(v || '').replace(/^cycle:/, '').toLowerCase().split(/[.,;\s]+/).forEach(function (w) {
+    if (HEAT_CYCLE.indexOf(w) >= 0 && out.indexOf(w) < 0) out.push(w);
+  });
+  return out;
+}
+function heatCyclePicker(st, target, current, put) {
+  var rid = String(target).slice(10);
+  var ring = heatCycleWords(current);
+  if (!ring.length) { ring = HEAT_CYCLE_FIRST.slice(); put('cycle:' + ring.join('.')); }
+  function room() { return ((((STATE || {}).status || st || {}).heating || {}).rooms || []).filter(function (r) { return r.id === rid; })[0] || null; }
+  var wrap = el('span', 'boxdd');
+  var btn = el('button', 'boxdd-btn');
+  btn.type = 'button';
+  btn.setAttribute('aria-haspopup', 'true');
+  btn.setAttribute('aria-expanded', 'false');
+  var names = el('span', 'boxdd-names'), cnt = el('span', 'boxdd-cnt');
+  btn.appendChild(names); btn.appendChild(cnt);
+  wrap.appendChild(btn);
+  function paint() {
+    names.textContent = ring.join(' \u2192 ');
+    cnt.textContent = String(ring.length);
+    btn.title = 'Each press: the next of ' + ring.join(', ') + ' - after ' + ring[ring.length - 1] + ' back to ' + ring[0] + '\nClick to choose';
+  }
+  function save() { put('cycle:' + ring.join('.')); paint(); }
+  paint();
+  function open(focusKey) {
+    boxDdClose(false);
+    var r0 = room();
+    var pop = el('div', 'boxdd-pop hcy-pop');
+    pop.setAttribute('role', 'dialog');
+    pop.setAttribute('aria-label', 'The presets in turn');
+    pop.appendChild(el('div', 'boxdd-head', ((r0 && r0.name) || 'the room') + ' \u00b7 in this order'));
+    var list = el('div'), hint = el('div', 'hcy-hint'), sec = el('div', 'hcy-sec', 'Add'), chips = el('div', 'hcy-chips');
+    pop.appendChild(list); pop.appendChild(hint); pop.appendChild(sec); pop.appendChild(chips);
+    var foot = el('div', 'boxdd-foot');
+    var usual = el('button', 'boxdd-all', 'the usual three');
+    usual.type = 'button';
+    usual.title = 'comfort \u2192 eco \u2192 night';
+    var count = el('span', 'boxdd-how');
+    foot.appendChild(usual); foot.appendChild(count);
+    pop.appendChild(foot);
+    function tool(cls, text, label, fn) {
+      var b = el('button', 'hcy-b' + (cls ? ' ' + cls : ''), text);
+      b.type = 'button';
+      b.setAttribute('aria-label', label);
+      b.title = label;
+      b.onclick = function (e) { e.preventDefault(); fn(b); };
+      return b;
+    }
+    function render(focus, moved) {
+      var mode = ((room() || {}).mode) || 'plan';
+      var at = ring.indexOf(mode), nxt = at >= 0 ? ring[(at + 1) % ring.length] : ring[0];
+      list.innerHTML = ''; chips.innerHTML = '';
+      ring.forEach(function (w, i) {
+        var row = el('div', 'hcy-row' + (w === moved ? ' moved' : ''));
+        row.appendChild(el('span', 'hcy-num', String(i + 1)));
+        row.appendChild(el('span', 'hcy-dot ' + w));
+        row.appendChild(el('span', 'hcy-n', w));
+        if (w === mode) row.appendChild(el('span', 'hcy-tag now', 'now'));
+        else if (w === nxt) row.appendChild(el('span', 'hcy-tag next', 'next'));
+        var mv = el('span', 'hcy-mv');
+        var up = tool('', '\u25b2', 'Move ' + w + ' up', function () { move(i, -1, 'up'); });
+        var dn = tool('', '\u25bc', 'Move ' + w + ' down', function () { move(i, 1, 'dn'); });
+        up.disabled = i === 0; dn.disabled = i === ring.length - 1;
+        up._k = w + ':up'; dn._k = w + ':dn';
+        mv.appendChild(up); mv.appendChild(dn);
+        row.appendChild(mv);
+        var x = tool('hcy-x', '\u2715', 'Take ' + w + ' out', function (b) {
+          if (ring.length <= 2) { b.classList.remove('nudge'); void b.offsetWidth; b.classList.add('nudge'); return; }   // two at least
+          ring.splice(i, 1); save(); render(w + ':add');
+        });
+        x._k = w + ':x';
+        if (ring.length <= 2) x.title = 'Two at least - a loop of one would be "set to"';
+        row.appendChild(x);
+        list.appendChild(row);
+      });
+      hint.textContent = '\u21bb after ' + ring[ring.length - 1] + ' back to 1 \u00b7 from anything else to 1';
+      var rest = HEAT_CYCLE.filter(function (w) { return ring.indexOf(w) < 0; });
+      rest.forEach(function (w) {
+        var c = el('button', 'hcy-chip');
+        c.type = 'button';
+        c.title = 'Add ' + w + ' at the end';
+        c.appendChild(el('b', '', '+'));
+        c.appendChild(el('span', 'hcy-dot ' + w));
+        c.appendChild(document.createTextNode(w));
+        c._k = w + ':add';
+        c.onclick = function (e) { e.preventDefault(); ring.push(w); save(); render(w + ':x', w); };
+        chips.appendChild(c);
+      });
+      if (!rest.length) chips.appendChild(el('span', 'hcy-none', 'all seven are in the loop'));
+      usual.disabled = ring.join('.') === HEAT_CYCLE_FIRST.join('.');
+      count.textContent = ring.length + ' of ' + HEAT_CYCLE.length + ' presets';
+      var all = items(), want = focus && all.filter(function (b) { return b._k === focus; })[0];
+      if (focus) (want || all[0] || btn).focus({preventScroll: true});
+    }
+    function move(i, by, how) {
+      var j = i + by;
+      if (j < 0 || j >= ring.length) return;
+      var w = ring[i]; ring[i] = ring[j]; ring[j] = w;
+      save();
+      // at the top or the bottom its own arrow is gone: the other one keeps the keys
+      if ((how === 'up' && j === 0) || (how === 'dn' && j === ring.length - 1)) how = how === 'up' ? 'dn' : 'up';
+      render(w + ':' + how, w);
+    }
+    usual.onclick = function (e) { e.preventDefault(); ring = HEAT_CYCLE_FIRST.slice(); save(); render('comfort:up'); };
+    function items() { return Array.prototype.slice.call(pop.querySelectorAll('button')).filter(function (b) { return !b.disabled; }); }
+    document.body.appendChild(pop);
+    render(focusKey || null);
+    var up = null;
+    function place() {
+      var rb = btn.getBoundingClientRect(), ph = pop.offsetHeight, pw = pop.offsetWidth;
+      var vw = document.documentElement.clientWidth, vh = window.innerHeight;
+      if (!btn.isConnected || rb.bottom < 0 || rb.top > vh) return false;
+      if (up === null) up = rb.bottom + 6 + ph > vh - 8 && rb.top - 6 - ph > 8;
+      pop.style.left = Math.max(8, Math.min(rb.left, vw - pw - 8)) + 'px';
+      pop.style.top = (up ? rb.top - 6 - ph : rb.bottom + 6) + 'px';
+      return true;
+    }
+    place();
+    if (up) pop.setAttribute('data-up', '');
+    btn.setAttribute('aria-expanded', 'true');
+    var o = {pop: pop, btn: btn};
+    o.away = function (e) { if (!pop.contains(e.target) && !btn.contains(e.target)) boxDdClose(false); };
+    o.shut = function () { boxDdClose(false); };
+    o.scroll = function (e) { if (!pop.contains(e.target) && !place()) boxDdClose(false); };
+    o.key = function (e) {
+      var all = items(), at = all.indexOf(document.activeElement);
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); boxDdClose(true); }
+      else if (e.key === 'ArrowDown' || e.key === 'ArrowRight') { e.preventDefault(); all[(at + 1) % all.length].focus(); }
+      else if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') { e.preventDefault(); all[(at - 1 + all.length) % all.length].focus(); }
+      else if (e.key === 'Tab') { boxDdClose(false); }
+    };
+    document.addEventListener('pointerdown', o.away, true);
+    document.addEventListener('keydown', o.key, true);
+    window.addEventListener('scroll', o.scroll, true);
+    window.addEventListener('resize', o.shut);
+    BOXDD.open = o;
+    if (!focusKey) (items()[0] || btn).focus({preventScroll: true});
+  }
+  btn.onclick = function (e) {
+    e.preventDefault();
+    if (BOXDD.open && BOXDD.open.btn === btn) boxDdClose(true); else open();
+  };
+  btn.onkeydown = function (e) { if (e.key === 'ArrowDown' && !BOXDD.open) { e.preventDefault(); open(); } };
+  return wrap;
+}
 /* (5.70.1) the sockets of a strip to pick, by their names: one line in the row ("AppleTV, PS5 3/4") that opens a
    list with a tick for each, how each stands now, and "all" */
 var BOXDD = {open: null};
@@ -13944,6 +14132,12 @@ function setValueBox(st, get, put) {
       box.classList.add('show');
       input = null;
       box.appendChild(boxPicker(st, strip, target, current, put));
+      return;
+    }
+    if (isCycleDo(current) && isHeatRoom(target)) {          // (5.71) a room's presets in turn
+      box.classList.add('show', 'boxed');
+      input = null;
+      box.appendChild(heatCyclePicker(st, target, current, put));
       return;
     }
     // (5.60) set:<attr>=<word> is a choice of its own in the list, with nothing to type
@@ -20628,7 +20822,7 @@ function renderPtrig(st) {
     attachTargetReadings(target, function () { return t.plug; });
     target.onchange = function () {
       t.plug = target.value;
-      if (settableTarget(STATE.status, t.plug) && String(t.do).indexOf('set:') !== 0) t.do = 'set:';
+      if (settableTarget(STATE.status, t.plug) && String(t.do).indexOf('set:') !== 0 && !(isCycleDo(t.do) && isHeatRoom(t.plug))) t.do = 'set:';
       if (!settableTarget(STATE.status, t.plug) && String(t.do).indexOf('set:') === 0) t.do = 'off';
       refillDoP(); markPtrig(); syncDo();
     };
@@ -25264,7 +25458,7 @@ function renderBindings(st) {
     attachTargetReadings(plug, function () { return b.plug; });
     plug.onchange = function () {
       b.plug = plug.value; BINDINGS.dirty = true; $('binding-note').textContent = 'Unsaved changes';
-      if (settableTarget(st, b.plug) && String(b.do).indexOf('set:') !== 0) b.do = 'set:';
+      if (settableTarget(st, b.plug) && String(b.do).indexOf('set:') !== 0 && !(isCycleDo(b.do) && isHeatRoom(b.plug))) b.do = 'set:';
       if (!settableTarget(st, b.plug) && String(b.do).indexOf('set:') === 0) b.do = 'toggle';
       refillDo(); syncSceneTarget();
     };
@@ -25618,7 +25812,7 @@ function renderRules(st) {
     attachTargetReadings(plug, function () { return r.plug; });
     plug.onchange = function () {
       r.plug = plug.value; markRules();
-      if (settableTarget(st, r.plug) && String(r.do).indexOf('set:') !== 0) r.do = 'set:';
+      if (settableTarget(st, r.plug) && String(r.do).indexOf('set:') !== 0 && !(isCycleDo(r.do) && isHeatRoom(r.plug))) r.do = 'set:';
       if (!settableTarget(st, r.plug) && String(r.do).indexOf('set:') === 0) r.do = 'on';
       refillDoR(); syncSceneTargetR();
     };

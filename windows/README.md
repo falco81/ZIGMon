@@ -665,7 +665,7 @@ rows of the tray menu do.
   colour, a dashed line under it), **Chip**, **Highlighter + chips** (a row of chips
   under the message) or **Big code** (the code large under the message), with a
   made-up message there to try. Found here only, nothing is sent or kept; a link is
-  copied, never opened.
+  copied, never opened. (1.8.2: chips on two lines no longer overlap.)
 * **HTTPS only.** Plain `http://` is refused except for `localhost`,
   `127.0.0.1` and `::1`. TLS 1.2/1.3, Windows' own certificate validation.
 * **Self-made certificates** are not accepted silently. The app shows the

@@ -74,7 +74,8 @@ internal static class SmsTextView
             if (rtb.Selection.IsEmpty) Copy(p);
         }
 
-        var para = new Paragraph { Margin = new Thickness(0), LineHeight = lineHeight, LineStackingStrategy = LineStackingStrategy.BlockLineHeight };
+        // (1.8.2) chips are taller than a line of words: their lines get the room, or they cover each other
+        var para = new Paragraph { Margin = new Thickness(0), LineHeight = SmsHighlight.LineFor(style, fontSize, lineHeight), LineStackingStrategy = LineStackingStrategy.BlockLineHeight };
         foreach (var p in pieces)
         {
             if (!p.IsToken) { AddPlain(para, p.Text); continue; }
@@ -264,14 +265,15 @@ internal static class SmsTextView
         var glyph = Glyph("", 10);
         glyph.Margin = new Thickness(5, 1, 0, 0);
         glyph.Opacity = 0.6;
-        var row = new StackPanel { Orientation = Orientation.Horizontal };
+        var row = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         row.Children.Add(words);
         row.Children.Add(glyph);
         var chip = new Border
         {
             CornerRadius = new CornerRadius(6),
-            Padding = new Thickness(6, 0, 6, 1),
+            Padding = new Thickness(6, 0, 6, 0),
             Margin = new Thickness(1, 0, 1, 0),
+            Height = SmsHighlight.ChipHeight(fontSize),
             BorderThickness = new Thickness(1),
             Child = row,
             Cursor = Cursors.Hand,

@@ -31,7 +31,7 @@ command line for testing:
 """
 
 # Bumped by hand with every change to this file.
-__version__ = '5.70.3'
+__version__ = '5.71.0'
 # (5.44) the level of the system parts this version needs install.sh to have
 # put in - the same number as SYSTEM_LEVEL in install.sh, which writes it to
 # /etc/zigmon-system.json. Raised by a release whose system parts must be put
@@ -3317,6 +3317,8 @@ def action_words(do):
     do = str(do or '')
     if do.startswith('set:'):
         return 'set to ' + do[4:]
+    if do.startswith('cycle:'):
+        return 'in turn ' + ' \u2192 '.join(heat_cycle_words(do[6:]))
     if do.startswith('for:'):
         return 'on for ' + do[4:]
     if do.startswith('off-for:'):
@@ -4520,6 +4522,19 @@ def untouched_row(item, keys):
     return not any(str(item.get(k) or '').strip() for k in keys if k != 'group')
 
 
+HEAT_CYCLE_WORDS = ('plan', 'comfort', 'eco', 'night', 'max', 'off', 'manual')
+
+
+def heat_cycle_words(text):
+    """(5.71) The presets a room's "in turn" goes through, in their order: "comfort.eco.night" ->
+    ['comfort', 'eco', 'night']. Only the room's own presets, each once; [] when there is none."""
+    out = []
+    for w in re.split(r'[.,;\s]+', str(text or '').strip().lower()):
+        if w in HEAT_CYCLE_WORDS and w not in out:
+            out.append(w)
+    return out
+
+
 def valid_action(do):
     """'on', 'off', 'toggle', 'pulse', 'set:<value>' (a number, or a mode a
     device names), 'for:<time>' (on now, off again after) and 'step:<+/-n>'
@@ -4535,6 +4550,9 @@ def valid_action(do):
     tv_do = SamsungTVs.tv_valid_do(do)          # a Samsung TV: power:, key:, app:, volume:, channel:
     if tv_do:
         return tv_do
+    if do.lower().startswith('cycle:'):         # (5.71) a room's presets in turn, one a press
+        ring = heat_cycle_words(do[6:])
+        return 'cycle:' + '.'.join(ring) if ring else None
     if do.lower().startswith('set:') and 1 <= len(do[4:].strip()) <= 40:
         return 'set:' + do[4:].strip()
     for word in ('for:', 'off-for:'):
@@ -62808,6 +62826,12 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                 level = low[4:].strip()
             else:
                 level = ''
+            if low.startswith('cycle:'):
+                # (5.71) one button going through the presets picked, in their order; after the last the first
+                # again, and from anything not among them the first
+                ring = heat_cycle_words(low[6:])
+                now_mode = (cfg['rooms'].get(rid) or {}).get('mode') or 'plan'
+                level = (ring[(ring.index(now_mode) + 1) % len(ring)] if now_mode in ring else ring[0]) if ring else ''
             if level == 'next':
                 # one button cycling the presets: plan -> comfort -> eco -> night -> plan
                 ring = ['plan', 'comfort', 'eco', 'night']

@@ -230,4 +230,12 @@ public static class SmsHighlight
     };
 
     public static string Clean(string? id) => All.Any(x => x.Id == id) ? id! : Default;
+
+    /// <summary>(1.8.2) How tall a chip in the text is, for a message in this size of letters.</summary>
+    public static double ChipHeight(double fontSize) => Math.Ceiling(fontSize * 1.5) + 2;
+
+    /// <summary>(1.8.2) The height of a line of the message in this style: chips get the room they take and a
+    /// gap between two lines of them, so the chip of one line never covers the chip of the next.</summary>
+    public static double LineFor(string? style, double fontSize, double lineHeight) =>
+        Clean(style) == Chip ? Math.Max(lineHeight, ChipHeight(fontSize) + 7) : lineHeight;
 }

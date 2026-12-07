@@ -2387,7 +2387,12 @@ H&T Gen3 and a Plug M Gen3 over `shellies/`:
 * a polled sensor, GET and POST webhook pushes, and a push carrying nothing usable
 * the installer's dry run
 
-Current version: **5.70.3**
+Current version: **5.71.0**
+
+5.71.0 — a heating button can go through presets you pick, in your order; ZIGMon Notifier 1.8.2.
+
+- **New action for a room's heating: *presets in turn …*** (beside *set to …* wherever a room is a target: button bindings, rules, scenes, schedules, sequences, presence). Each press moves the room to the next preset of the ones picked, in their order; after the last one the first again, and from a preset not among them the first. Beside it a list in the look of a strip's socket picker: the loop in its order with ▲▼ to move one and ✕ to take it out (two at least), where the room is now and where the next press takes it, and the other presets as chips to add at the end. Saved as `cycle:comfort.eco.night`. The old *next* (plan → comfort → eco → night) stays as it was.
+- **ZIGMon Notifier 1.8.2**: in the *Chip* style, the chips of two lines of an SMS no longer cover each other - a line with chips is as tall as they are, with a gap.
 
 5.70.3 — ZIGMon Notifier 1.8.1: an SMS's text can be selected, and its codes, numbers and links are copied with a click.
 
