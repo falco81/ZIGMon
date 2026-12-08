@@ -163,6 +163,23 @@ public class SmsTokenTests
         Assert.Contains("Width = SmsHighlight.PillExtraWidth", view);
     }
 
+    [Fact]
+    public void APillsWordsDoNotTakeTheMessagesTallLine()
+    {
+        // 1.8.4: the paragraph's tall line (LineFor, room for the pills) is inherited by the TextBlocks inside a pill;
+        // in it the words and the copy mark sank to the pill's bottom and were cut off
+        string view = File.ReadAllText(Path.Combine(Views, "SmsTextView.cs"));
+        int at = view.IndexOf("private static Inline InlineChip(", StringComparison.Ordinal);
+        string chip = view[at..view.IndexOf("private static UIElement RowChip(", at, StringComparison.Ordinal)];
+        Assert.Contains("OwnLine(words);", chip);
+        Assert.Contains("OwnLine(glyph);", chip);
+        int own = view.IndexOf("private static void OwnLine(TextBlock t)", StringComparison.Ordinal);
+        Assert.True(own > 0);
+        string body = view[own..view.IndexOf('}', own)];
+        Assert.Contains("t.LineHeight = double.NaN;", body);
+        Assert.Contains("t.LineStackingStrategy = LineStackingStrategy.MaxHeight;", body);
+    }
+
     private static string Views => Path.Combine(ReleaseKeyTests.RepoRoot(), "windows", "ZigmonNotifier", "Views");
 
     [Fact]

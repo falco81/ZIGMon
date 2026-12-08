@@ -270,6 +270,8 @@ internal static class SmsTextView
         var (height, top, baseline) = SmsHighlight.PillLayout(fontSize, size, words.FontFamily.Baseline, caps);
         words.Margin = new Thickness(0, top - 1, 0, 0);    // inside the frame's 1 px
         var glyph = Glyph("\uE8C8", 10);
+        OwnLine(words);
+        OwnLine(glyph);
         glyph.Margin = new Thickness(6, 0, 0, 0);
         glyph.IsHitTestVisible = false;
         glyph.VerticalAlignment = VerticalAlignment.Center;
@@ -320,6 +322,14 @@ internal static class SmsTextView
         chip.LostMouseCapture += (_, _) => pressed = false;
         marks.Add((p.Copy, d => { done = d; Paint(); }));
         return new InlineUIContainer(chip) { BaselineAlignment = BaselineAlignment.Baseline, Tag = p.Text };
+    }
+
+    /// <summary>(1.8.4) A text inside a pill lays out its own line: the paragraph's tall line (room for the pills,
+    /// <see cref="SmsHighlight.LineFor"/>) is inherited, and in it the words sank to the pill's bottom and were cut.</summary>
+    private static void OwnLine(TextBlock t)
+    {
+        t.LineHeight = double.NaN;
+        t.LineStackingStrategy = LineStackingStrategy.MaxHeight;
     }
 
     /// <summary>C: a chip in the row under the text - what it is, its value, a copy mark.</summary>

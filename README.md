@@ -2387,7 +2387,11 @@ H&T Gen3 and a Plug M Gen3 over `shellies/`:
 * a polled sensor, GET and POST webhook pushes, and a push carrying nothing usable
 * the installer's dry run
 
-Current version: **5.71.2**
+Current version: **5.71.3**
+
+5.71.3 — ZIGMon Notifier 1.8.4: the words in a *Chip* pill no longer sink to its bottom and get cut.
+
+- **ZIGMon Notifier 1.8.4**: in the *Chip* style the words and copy mark of a pill took the message's tall line (the room the pills need between lines) and sank to the pill's bottom, half cut off - in Messages, the SMS pop-up and the preview in Settings. They lay out their own line again and sit in the middle of the pill.
 
 5.71.2 — ZIGMon for Stream Deck 1.4.2: a heating key picks a mode with presses and sets it with a hold; the mode may be drawn bigger.
 
