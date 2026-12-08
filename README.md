@@ -2387,7 +2387,13 @@ H&T Gen3 and a Plug M Gen3 over `shellies/`:
 * a polled sensor, GET and POST webhook pushes, and a push carrying nothing usable
 * the installer's dry run
 
-Current version: **5.71.1**
+Current version: **5.71.2**
+
+5.71.2 — ZIGMon for Stream Deck 1.4.2: a heating key picks a mode with presses and sets it with a hold; the mode may be drawn bigger.
+
+- **ZIGMon for Stream Deck 1.4.2 - Pick, hold to set** (Thermostat, *Push the dial / press the key*): a press shows the next mode over the whole key - its name big in its own colour, the room, a dot for each mode in the round and a bar draining the seconds left; each press the one after. Hold the key (about a second; 1.5 s where ZIGMon asks for a hold) and the mode shown is set - the bar fills, the key says *set* and shows what it showed before. Left alone, it goes back after *The mode offered stays* (3, 5 - the default -, 8, 12 or 20 s) and nothing is sent. *Go round only these* picks the modes it offers. On a dial: push to offer, turn to go round, hold the push to set.
+- **ZIGMon for Stream Deck 1.4.2 - The key shows**: *Dial* (as before) or *Mode, big* - the room's mode as a Reading of it shows it ("max", "eco"), in the mode's colour, with the temperature small.
+- **ZIGMon for Stream Deck 1.4.2 - Mode / preset text past 150 %**: the mode under the dial grows on (200 % → about 30 px, white) and the dial above shrinks a little to make room; up to 150 % the key is drawn as before.
 
 5.71.1 — ZIGMon Notifier 1.8.3: the *Chip* style is a pill with its words in the middle, copied with a click anywhere on it.
 

@@ -1,6 +1,6 @@
 {
   "name": "zigmon-streamdeck",
-  "version": "1.4.1",
+  "version": "1.4.2",
   "private": true,
   "description": "ZIGMon for Stream Deck - control and watch a ZIGMon home from a Stream Deck XL or Stream Deck +",
   "license": "SEE LICENSE IN ../LICENSE.md",

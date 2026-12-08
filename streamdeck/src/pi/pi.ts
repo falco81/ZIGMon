@@ -1042,7 +1042,12 @@ function optionsCard(): HTMLElement | null {
       break;
     }
     case "thermostat": {
-      card.append(...chips("Push the dial / press the key", [["mode", "Next mode", "refresh"], ["preset", "Next preset", "layers"], ["boost", "Boost", "flame"], ["details", "Show details (3 s)", "info"]], press ?? "mode", "press"));
+      card.append(...chips("Push the dial / press the key", [["mode", "Next mode", "refresh"], ["preset", "Next preset", "layers"], ["pick", "Pick, hold to set", "hand"], ["boost", "Boost", "flame"], ["details", "Show details (3 s)", "info"]], press ?? "mode", "press"));
+      // (1.4.2) Pick, hold to set: a press offers the next mode over the key, more presses the ones after, a hold sets it
+      if (press === "pick") {
+        card.append(...chips("The mode offered stays", [["3", "3 s"], ["5", "5 s"], ["8", "8 s"], ["12", "12 s"], ["20", "20 s"]], String(settings.pickSeconds ?? 5), "pickSeconds"));
+        card.append(h("div", "note", [ic("info", "sm"), "A press shows the next mode over the whole key, each press the one after. Hold the key (about a second) to set the one shown; let it be and the key goes back after the seconds above, nothing changed. On a dial: turn it to go round, hold the push to set."]));
+      }
       const modes = it?.attrs.find((a) => a.type === "enum" && /mode/i.test(a.key))?.values ?? [];
       const words: Record<string, [string, string]> = {
         plan: ["Plan", "calendar"], comfort: ["Comfort", "sun"], eco: ["Eco", "leaf"], night: ["Night", "moon"], max: ["Max", "flame"], off: ["Off", "power"], manual: ["By hand", "hand"],
@@ -1053,7 +1058,9 @@ function optionsCard(): HTMLElement | null {
       const ringOf = (press ?? "mode") === "preset"
         ? it?.attrs.find((a) => a.type === "enum" && /preset/i.test(a.key))?.values ?? modes
         : modes.length ? modes : it?.attrs.find((a) => a.type === "enum" && /preset/i.test(a.key))?.values ?? [];
-      if ((press ?? "mode") === "mode" || press === "preset") card.append(...ringChooser(ringOf, words));
+      if ((press ?? "mode") === "mode" || press === "preset" || press === "pick") card.append(...ringChooser(ringOf, words));
+      // (1.4.2) on a key: the dial, or the room's mode big as a Reading of it shows it
+      card.append(...chips("The key shows", [["dial", "Dial", "gauge"], ["mode", "Mode, big", "thermo"]], settings.thermoShow === "mode" ? "mode" : "dial", "thermoShow"));
       if (set.length) card.append(h("div", "note", [ic("info", "sm"), settings.cycleOnly ? "Next mode goes round only the ones ticked above, in this order. Turning the dial sets the room by hand, as the dashboard's slider does." : "Next mode goes round all of them, Plan and By hand included - or tick a few above to go round only those. Turning the dial sets the room by hand, as the dashboard's slider does."]));
       card.append(...chips("Setpoint per click", [["0.1", "0.1°"], ["0.5", "0.5°"], ["1", "1°"]], String(settings.step ?? "0.5"), "step"));
       card.append(h("div", "note", [ic("info", "sm"), "Touch the strip for boost (when the thermostat has one)."]));

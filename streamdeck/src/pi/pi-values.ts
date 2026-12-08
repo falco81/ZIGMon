@@ -6,7 +6,7 @@
  */
 
 /** The settings a chip saves as a number. */
-export const NUMERIC = new Set(["span", "step", "decimals", "minutes", "muteMinutes", "lightBright", "lightKelvin", "longMinutes"]);
+export const NUMERIC = new Set(["pickSeconds", "span", "step", "decimals", "minutes", "muteMinutes", "lightBright", "lightKelvin", "longMinutes"]);
 
 /** The value a chip saves under `key`. */
 export function chipValue(key: string, v: string): string | number {

@@ -12,12 +12,13 @@ import { LAYOUTS } from "./layouts.js";
 import { colourOf, P, X } from "./palette.js";
 import type { Attr, Item, ItemAction, ItemState } from "./protocol.js";
 import {
-  BUSY_COLOUR, fmtTemp, lookFor, onOffWord, readingAccent, renderBlinds, renderControl, renderDimmer, renderHold, renderNotice, renderPair, renderReading, renderScene,
+  BUSY_COLOUR, fmtTemp, lookFor, modeColour, onOffWord, readingAccent, renderBlinds, renderControl, renderDimmer, renderHold, renderNotice, renderPair, renderPick, renderReading, renderScene,
   renderStatus, renderThermostat, renderToast, type BlindsModel, type ClassicOpts, type ControlModel, type DimmerModel, type NoticeModel, type ReadingModel,
-  type StatusModel, type ThermoModel,
+  type PickModel, type StatusModel, type ThermoModel,
 } from "./render.js";
 import { levelIn, quantityOf, readingLevel, seriesScale } from "./scale.js";
-import { debounceOf, elemScaleOf, normalizeAction, ROOM_MODES, textScaleOf, type ActionSettings } from "./settings.js";
+import { debounceOf, elemScaleOf, normalizeAction, PICK_HOLD_MS, PICK_SECONDS, ROOM_MODES, textScaleOf, type ActionSettings } from "./settings.js";
+import { HOLD_MS } from "./hold.js";
 import { ALL_INFO, renderDetails, renderLook, THEMES, type Face, type Info } from "./themes.js";
 import { elemsDrawn, elemsUnscaled, unscaled, withElems, withFactors, type ElemRole, type ElemScale, type NameFit, type TextScale } from "./svg.js";
 import {
@@ -245,6 +246,12 @@ export class ActionView implements HubView {
    * the presses stop - going round to Max no longer switches the room through Off on the way. */
   private cycle: { attr: string; value: string; id: string } | null = null;
   private cycleTimer: ReturnType<typeof setTimeout> | null = null;
+  /** (1.4.2) Pick, hold to set: the mode offered on the key, until when, and a press of the key held to set it. */
+  private pick: { id: string; attr: string; values: string[]; value: string; until: number } | null = null;
+  private pickTimer: ReturnType<typeof setTimeout> | null = null;
+  private pickHold: { at: number; timer: ReturnType<typeof setInterval>; ms: number; needs: boolean } | null = null;
+  /** The press that put the mode on the key: let go, it does nothing more. */
+  private pickOpening = false;
   /** (1.3) House power's span as the dial set it (until the key is set up again). */
   private spanTurned: number | null = null;
   /** (1.3) The Timer's minutes as the dial set them. */
@@ -372,6 +379,7 @@ export class ActionView implements HubView {
     if (this.flashTimer) clearTimeout(this.flashTimer);
     if (this.detailsTimer) clearTimeout(this.detailsTimer);
     if (this.cycleTimer) clearTimeout(this.cycleTimer);
+    this.closePick();
     this.unlockGate?.reset();
     if (this.busyTimer) clearTimeout(this.busyTimer);
     this.busyTimer = null;
@@ -558,6 +566,11 @@ export class ActionView implements HubView {
         fb = { ...fb, value: { value: d[0]![1], color: P.text } };
         if ("name" in fb) fb.name = { value: d.slice(1, 3).map((r) => r[1]).filter((v) => v && v !== "—").join(" · ") };
       }
+      const pk = n ? null : this.pickModel();
+      if (pk) {
+        fb = { ...fb, value: { value: pk.word, color: modeColour(pk.value) } };
+        if ("name" in fb) fb.name = { value: pk.held !== null && pk.held > 0 ? (pk.held >= 1 ? "Set ✓" : "Keep holding…") : "Hold to set · " + Math.ceil(pk.left * this.pickSeconds()) + " s" };
+      }
       if (this.toast && this.toast.until > Date.now()) {
         fb = { ...fb, value: { value: this.toast.title, color: this.toast.tone === "ok" ? P.ok : this.toast.tone === "warn" ? P.warn : P.crit } };
         if ("name" in fb) fb.name = { value: this.toast.line };
@@ -582,7 +595,9 @@ export class ActionView implements HubView {
     else if (n) svg = renderNotice(n);
     else svg = this.countdownOver(this.keyImage());
     if (!n && this.detailsUntil > Date.now() && this.kind === "thermostat") svg = renderDetails(this.item?.name ?? "", this.detailRows(), this.accent());
-    if (this.holdProgress !== null) svg = renderHold(svg, this.holdProgress, this.accent());
+    const pm = n ? null : this.pickModel();
+    if (pm) svg = renderPick(pm);
+    if (this.holdProgress !== null && !pm) svg = renderHold(svg, this.holdProgress, this.accent());
     else if (this.toast && this.toast.until > Date.now()) svg = renderToast(svg, this.toast.title, this.toast.line, this.toast.tone, this.toast.icon);
     // (1.3.6) its window open in the desktop app: a small mark in the corner
     if (!n && this.opensAppWindow() && appOpenNow(this.kind, this.settings, this.itemId(), openWindows())) svg = openMark(svg);
@@ -875,6 +890,24 @@ export class ActionView implements HubView {
     return m;
   }
 
+  /** (1.4.2) A thermostat key set to show its mode (on a key; a dial's strip keeps its own). */
+  showsMode(): boolean {
+    return this.kind === "thermostat" && this.settings.thermoShow === "mode" && this.surface.controller !== "Encoder";
+  }
+
+  /** (1.4.2) The thermostat's mode as a Reading of it shows it: the word big ("max", "eco"), in the mode's colour. */
+  modeReading(): ReadingModel {
+    const it = this.item!, st = this.st ?? it.state;
+    const m = this.thermoModel();
+    const raw = this.isRoom() ? strOf(st.attrs.mode) : "";
+    const word = this.isRoom() ? (st.attrs.by_hand === true ? "by hand" : raw === "manual" ? "by hand" : raw) : (m.mode.split(" · ")[0] ?? "").toLowerCase();
+    const accent = this.accentOverride() ?? (m.heating ? P.orange : modeColour(raw));
+    return {
+      label: this.label(it), value: word || "—", unit: "", colour: this.forced === "off" ? P.dim : accent, accent, icon: m.heating ? "flame" : "thermo",
+      trend: null, history: [], online: this.forced ? true : st.online, lit: this.forced ? this.forced === "on" : m.heating,
+    };
+  }
+
   /** A heated room of ZIGMon's (heat:room / heat:temp), which says why it holds what it holds. */
   private isRoom(): boolean {
     const st = this.st;
@@ -1035,6 +1068,8 @@ export class ActionView implements HubView {
       case "computed":
         return renderReading(this.readingModel(), o);
       case "thermostat":
+        // (1.4.2) set to show the mode: the room's mode big, as a Reading of it draws it
+        if (this.showsMode()) return renderReading(this.modeReading(), o);
         return renderThermostat(this.thermoModel(), o);
       case "dimmer":
         return renderDimmer(this.dimmerModel(), o);
@@ -1442,6 +1477,11 @@ export class ActionView implements HubView {
       case "thermostat": {
         const m = this.thermoModel();
         const u = m.unit ? " " + m.unit : "";
+        if (this.showsMode()) {
+          const r = this.modeReading();
+          return { ...base, name: r.label, icon: r.icon, accent: acc ?? r.accent, active: m.heating || !!m.cooling, online: m.online, state: r.value, stateColour: r.colour,
+            detail: m.current !== null ? fmtTemp(m.current) + u : "", mode: "" };
+        }
         // (1.3) the level is the temperature the key shows big, within the set point's range; the target is
         // marked on it (it was the target, under the current temperature); no temperature, no graph
         return {
@@ -1913,6 +1953,7 @@ export class ActionView implements HubView {
       this.showDetails();
       return;
     }
+    if (this.kind === "thermostat" && this.settings.press === "pick") return this.pickDown();
     if (this.ignored()) return;
     const it = this.guard();
     if (!it) return;
@@ -2108,6 +2149,7 @@ export class ActionView implements HubView {
   }
 
   private pressEnd(): void {
+    if (this.kind === "thermostat" && this.settings.press === "pick") return this.pickUp();
     // (1.3.6) let go before LONG_PRESS_MS: the key's own press, as it always was
     if (this.longWait) {
       clearTimeout(this.longWait);
@@ -2168,6 +2210,135 @@ export class ActionView implements HubView {
     } finally {
       this.volBusy = false;
     }
+  }
+
+  // ------------------------------------------------------------------ (1.4.2) Pick, hold to set
+
+  /** The seconds the mode offered stays on the key: this key's choice, else PICK_SECONDS. */
+  pickSeconds(): number {
+    return this.settings.pickSeconds ?? PICK_SECONDS;
+  }
+
+  /** What the key shows while a mode is offered; null when none is. */
+  pickModel(): PickModel | null {
+    const p = this.pick;
+    if (!p || this.kind !== "thermostat") return null;
+    const ring = this.pickRing(p.values);
+    const held = this.pickHold ? Math.min(1, (Date.now() - this.pickHold.at) / this.pickHold.ms) : null;
+    return {
+      name: this.item ? this.item.room || this.label(this.item) : "", value: p.value, word: MODE_WORDS[p.value] ?? p.value.charAt(0).toUpperCase() + p.value.slice(1),
+      index: Math.max(0, ring.indexOf(p.value)), count: ring.length, left: Math.max(0, (p.until - Date.now()) / (this.pickSeconds() * 1000)), held,
+      k: this.textScale()?.mode ?? 1,
+    };
+  }
+
+  /** The modes a press goes round: the ticked ones (in the item's order), else all of them. */
+  private pickRing(values: readonly string[]): string[] {
+    const chosen = (this.settings.cycleOnly ?? "").split(",").filter((w) => w && values.includes(w));
+    return chosen.length ? values.filter((v) => chosen.includes(v)) : [...values];
+  }
+
+  /** The key goes down: the first press offers the mode after the room's; one while a mode is offered may be held to set it. */
+  private pickDown(): void {
+    if (this.pick && !this.notice()) {
+      if (this.pickTimer) clearTimeout(this.pickTimer);
+      this.pickTimer = null;
+      const it = this.item;
+      const needs = !!it && this.needsHold(it);
+      if (this.pickHold) clearInterval(this.pickHold.timer);
+      const hold = { at: Date.now(), ms: needs ? Math.max(PICK_HOLD_MS, HOLD_MS) : PICK_HOLD_MS, needs, timer: setInterval(() => this.pickTick(), 60) };
+      this.pickHold = hold;
+      return;
+    }
+    const it = this.guard();
+    if (!it) return;
+    const e = enumAttr(it, /mode/i) ?? enumAttr(it, /preset/i);
+    if (!e || !e.values.length || !it.actions.includes("set")) {
+      this.showToast("Nothing to pick", "this thermostat has no modes", "warn");
+      return;
+    }
+    const cur = strOf((this.st ?? it.state).attrs[e.key]);
+    this.pick = { id: it.id, attr: e.key, values: [...e.values], value: nextInRing(e.values, cur, this.settings.cycleOnly), until: 0 };
+    this.pickOpening = true;
+    this.armPick();
+  }
+
+  /** Let go: a short press while a mode is offered offers the next one; the press that opened it, nothing more. */
+  private pickUp(): void {
+    if (this.pickOpening) {
+      this.pickOpening = false;
+      return;
+    }
+    const h = this.pickHold;
+    if (!h || !this.pick) return;
+    clearInterval(h.timer);
+    this.pickHold = null;
+    if (Date.now() - h.at >= h.ms) return this.pickSet(Date.now() - h.at);
+    this.pick.value = nextInRing(this.pick.values, this.pick.value, this.settings.cycleOnly);
+    this.armPick();
+  }
+
+  /** Held: the bar fills; full, the mode is set (no need to let go). */
+  private pickTick(): void {
+    const h = this.pickHold;
+    if (!h || this.disposed) return;
+    const held = Date.now() - h.at;
+    if (held >= h.ms) {
+      clearInterval(h.timer);
+      this.pickHold = null;
+      this.pickSet(held);
+      return;
+    }
+    this.draw();
+  }
+
+  /** The mode offered, sent; the key says so and shows what it showed before. */
+  private pickSet(held: number): void {
+    const p = this.pick;
+    if (!p) return;
+    const needs = !!this.item && this.needsHold(this.item);
+    const word = MODE_WORDS[p.value] ?? p.value;
+    this.closePick();
+    // a press let go after the set: nothing more (the next press offers the next mode again)
+    this.pickOpening = true;
+    void this.run({ id: p.id, action: "set", attr: p.attr, value: p.value, ...(needs ? { held_ms: Math.round(held) } : {}) }).then((r) => {
+      if (r.ok) this.showToast(word, "set", "ok", 1400);
+    });
+    this.draw();
+  }
+
+  /** The mode stays offered for the key's seconds from now; then the key shows what it showed before. */
+  private armPick(): void {
+    if (!this.pick) return;
+    const ms = this.pickSeconds() * 1000;
+    this.pick.until = Date.now() + ms;
+    if (this.pickTimer) clearTimeout(this.pickTimer);
+    this.pickTimer = setTimeout(() => {
+      this.pickTimer = null;
+      if (this.pickHold) return;
+      this.closePick();
+      this.draw();
+    }, ms);
+    // the bar drains: redrawn a few times a second while the mode is offered
+    if (!this.pickDrain) {
+      this.pickDrain = setInterval(() => {
+        if (!this.pick || this.disposed) return;
+        this.draw();
+      }, 250);
+    }
+    this.draw();
+  }
+
+  private pickDrain: ReturnType<typeof setInterval> | null = null;
+
+  private closePick(): void {
+    this.pick = null;
+    if (this.pickTimer) clearTimeout(this.pickTimer);
+    this.pickTimer = null;
+    if (this.pickHold) clearInterval(this.pickHold.timer);
+    this.pickHold = null;
+    if (this.pickDrain) clearInterval(this.pickDrain);
+    this.pickDrain = null;
   }
 
   /** A thermostat's mode, target, measured temperature and thermometer, on the key for DETAILS_MS. */
@@ -2347,6 +2518,14 @@ export class ActionView implements HubView {
   rotate(ticks: number): void {
     if (readsLike(this.kind) || this.kind === "status" || this.kind === "scene") return;
     if (isExtraKind(this.kind)) return this.rotateNew(ticks);
+    // (1.4.2) a mode offered: the dial goes round the modes (it is set by holding the push)
+    if (this.kind === "thermostat" && this.pick && ticks) {
+      const ring = this.pickRing(this.pick.values);
+      const i = Math.max(0, ring.indexOf(this.pick.value));
+      this.pick.value = ring[(((i + ticks) % ring.length) + ring.length) % ring.length]!;
+      this.armPick();
+      return;
+    }
     const it = this.guard();
     if (!it) return;
     if (it.hold) {

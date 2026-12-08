@@ -146,6 +146,10 @@ export interface ActionSettings {
   showTarget?: boolean;
   /** (1.1) Hold the key / dial 1.5 s before it acts, even where ZIGMon does not ask for it. */
   hold?: boolean;
+  /** (1.4.2) Thermostat, Pick, hold to set: how long the mode offered stays on the key, 2-30 s (none = PICK_SECONDS). */
+  pickSeconds?: number;
+  /** (1.4.2) Thermostat on a key: "mode" = the room's mode big, as a Reading of it shows; none = the dial. */
+  thermoShow?: string;
   /** (1.3) Next mode / Next preset goes round only these (a comma list of the item's own values); none = all. */
   cycleOnly?: string;
   /** (1.2) "By hand", as ZIGMon's buttons have it: a press that leaves it on takes it over - rules and
@@ -247,9 +251,17 @@ export function debounceOf(s: ActionSettings): number | null {
 export const SMS_TO_MOST = 20;
 
 
+/** (1.4.2) Pick, hold to set: the seconds the mode offered stays (default, bounds), and how long a hold sets it. */
+export const PICK_SECONDS = 5;
+export const PICK_SECONDS_MIN = 2;
+export const PICK_SECONDS_MAX = 30;
+export const PICK_HOLD_MS = 900;
+
 /** The modes of a heated room, as the dashboard names them; a press may set one outright. */
 export const ROOM_MODES = ["plan", "comfort", "eco", "night", "max", "off", "manual"] as const;
 const PRESS = ["toggle", "on", "off", "run", "open", "close", "stop", "unlock", "lock", "refresh", "press", "cycle", "mode", "preset", "boost", "openclose", "details",
+  // (1.4.2) Thermostat: a press offers the next mode over the key, a hold sets it
+  "pick",
   ...ROOM_MODES.map((m) => "set:" + m),
   // (1.3) a Control key on a switch: on for `minutes`, a press again cancels it
   "timer",
@@ -306,6 +318,9 @@ export function normalizeAction(raw: unknown): ActionSettings {
   if (typeof o.press === "string" && PRESS.includes(o.press)) s.press = o.press;
   const step = finiteOrNull(o.step);
   if (step !== null && step > 0 && step <= 1000) s.step = step;
+  const ps = finiteOrNull(o.pickSeconds);
+  if (ps !== null && Number.isInteger(ps) && ps >= PICK_SECONDS_MIN && ps <= PICK_SECONDS_MAX) s.pickSeconds = ps;
+  if (o.thermoShow === "mode") s.thermoShow = "mode";
   const only = cleanCycleOnly(o.cycleOnly);
   if (only) s.cycleOnly = only;
   const label = cleanLabel(o.label);

@@ -438,10 +438,75 @@ export function renderThermostat(m: ThermoModel, o: ClassicOpts = {}): string {
     // too little left for the name: the mode alone ("By hand until 14:30")
     bottom = room < 48 ? [[m.mode, "mode"]] : [[fit(m.name, nz, room, 600), "name"], [" · " + m.mode, "mode"]];
   }
-  if (bottom.length) body += mixLine(cx, 134, bottom, [13], 124, { weight: 600, fill: P.dim, anchor: "middle" }, T, (z) => z * CAPF.name).svg;
+  // (1.4.2) the mode asked bigger than the line's own limit: it grows on (a third more than asked, so 200 % reads from
+  // across the room) and the dial above it shrinks a little, from the top, to make the room
+  const modeBig = md && bottom.some((b) => b[1] === "mode") ? thermoModeSize(T.mode) : 0;
+  if (modeBig) body = `<g transform="translate(72 4) scale(${n(thermoShrink(modeBig))}) translate(-72 -4)">${body}</g>`;
+  const capOf = modeBig ? (z: number) => z * Math.max(CAPF.name, modeBig / 13) : (z: number) => z * CAPF.name;
+  if (bottom.length) body += mixLine(cx, 134, bottom, [13], 124, { weight: modeBig ? 700 : 600, fill: modeBig ? P.text : P.dim, anchor: "middle" }, modeBig ? { ...T, mode: modeBig / 13 } : T, capOf).svg;
   body += badges({ hold: m.hold, allowed: m.allowed });
   const defs = `<linearGradient id="arc" x1="0" y1="1" x2="1" y2="0"><stop offset="0" stop-color="${off ?? P.info}"/><stop offset="1" stop-color="${m.heating ? heat : off ?? P.water}"/></linearGradient>` + gdefs;
   return keySvg(body, m.heating && m.online ? heat : cool && m.online ? P.info : undefined, defs, off);
+}
+
+/** (1.4.2) A heated room's mode, in a colour of its own (Pick, hold to set; the key showing its mode). */
+export function modeColour(mode: string): string {
+  return ({ plan: P.info, comfort: P.warn, eco: P.ok, night: P.purple, max: P.orange, off: P.dim, manual: P.water } as Record<string, string>)[mode] ?? P.info;
+}
+
+const MODE_GLYPH: Record<string, string> = { plan: "calendar", comfort: "sun", eco: "leaf", night: "moon", max: "flame", off: "power", manual: "hand" };
+
+/** (1.4.2) Pick, hold to set: the mode the key offers, over the whole key - its name as big as it fits, the room,
+ * where it is in the round, the seconds left as a draining bar, and (held) the bar filling to set it. */
+export interface PickModel {
+  name: string;
+  value: string;
+  word: string;
+  index: number;
+  count: number;
+  /** 1..0: the time left before the key goes back. */
+  left: number;
+  /** null, or 0..1 while it is held. */
+  held: number | null;
+  /** The size of the word, a factor (the key's Mode / preset text size). */
+  k?: number;
+}
+
+export function renderPick(m: PickModel): string {
+  const c = modeColour(m.value);
+  let o = `<rect width="144" height="144" fill="${P.bg}"/>`;
+  o += `<rect x="3" y="3" width="138" height="138" rx="20" fill="${P.panel}" stroke="${c}" stroke-width="2.5"/>`;
+  o += icon(MODE_GLYPH[m.value] ?? "thermo", 14, 13, 18, c, 2);
+  if (m.name) o += text(132, 27, fit(m.name, 12, 92, 600), { size: 12, weight: 600, fill: P.dim, anchor: "end" });
+  const k = Math.max(0.6, Math.min(2, m.k ?? 1));
+  const f = fitSize(m.word, [44, 38, 32, 27, 22, 18].map((z) => Math.round(z * Math.min(k, 1.25))), 116, 800);
+  o += text(72, 84 + (f.size - 38) * 0.3, f.text, { size: f.size, weight: 800, fill: c, anchor: "middle", spacing: -0.5 });
+  // where it is in the round: a dot per mode, this one long
+  const n0 = Math.max(1, Math.min(9, m.count)), w = 8, gap = 6, wide = 20;
+  let x = 72 - (n0 * w + (n0 - 1) * gap + (wide - w)) / 2;
+  for (let i = 0; i < n0; i++) {
+    const on = i === m.index;
+    o += `<rect x="${n(x)}" y="104" width="${on ? wide : w}" height="6" rx="3" fill="${on ? c : P.line}"/>`;
+    x += (on ? wide : w) + gap;
+  }
+  const held = m.held !== null && m.held > 0;
+  o += text(72, 125, held ? (m.held! >= 1 ? "Set ✓" : "Keep holding…") : "Hold to set", { size: 12, weight: 700, fill: held ? P.text : P.dim, anchor: "middle" });
+  o += `<rect x="22" y="131" width="100" height="5" rx="2.5" fill="${P.line}"/>`;
+  const frac = held ? Math.min(1, m.held!) : Math.max(0, Math.min(1, m.left));
+  if (frac > 0) o += `<rect x="22" y="131" width="${n(100 * frac)}" height="5" rx="2.5" fill="${held ? c : P.muted}"/>`;
+  return svgDoc(KEY, KEY, o);
+}
+
+/** (1.4.2) A thermostat's mode asked past its line's limit (13 px × 1.5): its size then, a third more than asked
+ * (200 % → 30 px); 0 while the limit holds it (as before). */
+export function thermoModeSize(k: number): number {
+  return 13 * k > 13 * CAPF.mode ? Math.round(13 * k * 1.15 * 10) / 10 : 0;
+}
+
+/** (1.4.2) How much the dial above a mode of `size` px shrinks (from the key's top), so the two never touch. */
+export function thermoShrink(size: number): number {
+  const top = 134 - 0.74 * size - 3;
+  return Math.max(0.6, Math.min(1, (top - 4) / (124 - 4)));
 }
 
 // ------------------------------------------------------------------ Dimmer / light
