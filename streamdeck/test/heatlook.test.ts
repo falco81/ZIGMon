@@ -9,6 +9,7 @@ import { readFileSync } from "node:fs";
 import type { Hub } from "../src/core/hub.js";
 import { parseItem, type Item } from "../src/core/protocol.js";
 import { HEAT_LOOKS, HEAT_LOOK_MAX, heatLookOf, heatWords, renderHeatLook, type HeatModel } from "../src/core/heat-render.js";
+import { ONE, EONE } from "../src/core/svg.js";
 import { normalizeAction } from "../src/core/settings.js";
 import { ActionView, type ActionKind } from "../src/core/views.js";
 import { MockSurface } from "./fake-zigmon.js";
@@ -139,4 +140,88 @@ describe("Heating looks", () => {
     const pi = readFileSync(new URL("../../src/pi/pi.ts", import.meta.url), "utf8");
     assert.ok(pi.includes('"Heating look"') && pi.includes("saveSettings({ heatLook: p.id })") && pi.includes('set("heat:" + t.id, t.image)'));
   });
+
 });
+
+/** The font size a word is drawn at (the first text that says it), else 0. */
+function sizeOf(svg: string, word: string): number {
+  const m = [...svg.matchAll(/<text [^>]*font-size="([\d.]+)"[^>]*>([^<]*)<\/text>/g)].find((x) => x[2] === word);
+  return m ? Number(m[1]) : 0;
+}
+
+describe("Heating looks take every setting a key has (1.4.4)", () => {
+  it("the Sizes: the mode as the Value, the name, the valve as the Detail, the small words as the Unit", () => {
+    for (let k = 1; k <= 20; k++) {
+      const base = renderHeatLook(k, MODEL);
+      const big = renderHeatLook(k, MODEL, { ts: { ...ONE, value: 2, name: 1.5 } });
+      const small = renderHeatLook(k, MODEL, { ts: { ...ONE, value: 0.5, name: 0.5, detail: 0.5, unit: 0.5 } });
+      const word = heatWords(base).find((w) => /^eco$/i.test(w))!;
+      assert.ok(sizeOf(big, word) > sizeOf(base, word), `look ${k}: the mode grows at Value 200 %`);
+      assert.ok(sizeOf(small, word) < sizeOf(base, word), `look ${k}: the mode shrinks at 50 %`);
+      assert.ok(sizeOf(small, "Loznice") < sizeOf(base, "Loznice"), `look ${k}: the name shrinks`);
+      if (k !== 2) assert.ok(sizeOf(big, "Loznice") > sizeOf(base, "Loznice"), `look ${k}: the name grows`);
+      const v = heatWords(base).find((w) => /37/.test(w))!;
+      assert.ok(sizeOf(small, v) < sizeOf(base, v), `look ${k}: the valve shrinks at Detail 50 %`);
+      assert.ok(!/NaN|undefined|Infinity/.test(big + small), `look ${k}`);
+    }
+    // the mode is the key's Value: a bigger room (its own row) leaves the name as it was
+    assert.equal(sizeOf(renderHeatLook(1, MODEL, { ts: { ...ONE, room: 0.5 } }), "Loznice"), sizeOf(renderHeatLook(1, MODEL), "Loznice"));
+    assert.ok(sizeOf(renderHeatLook(7, MODEL, { ts: { ...ONE, unit: 1.5 } }), "valve") > sizeOf(renderHeatLook(7, MODEL), "valve"), "Unit: the word beside the valve");
+  });
+
+  it("the element sizes: the graph, the icon, the gauge and the bar", () => {
+    // the top of the graph: the least y of its first path
+    const h = (svg: string) => { const d = svg.match(/<path d="(M[^"]+)"/)![1]!.match(/[\d.]+/g)!.map(Number); return Math.min(...d.filter((_, i) => i % 2 === 1)); };
+    // the graph taller: it reaches higher
+    assert.ok(h(renderHeatLook(1, MODEL, { es: { ...EONE, graph: 1.5 } })) < h(renderHeatLook(1, MODEL)));
+    assert.match(renderHeatLook(1, MODEL, { es: { ...EONE, icon: 1.3 } }), /scale\(0\.97\d*\)/, "the icon 30 % bigger");
+    assert.match(renderHeatLook(4, MODEL, { es: { ...EONE, meter: 2 } }), /stroke-width="10"/, "the ring thicker");
+    assert.match(renderHeatLook(3, MODEL, { es: { ...EONE, bar: 1.5 } }), /width="12" height="112"/, "the bar wider");
+  });
+
+  it("what the key shows: the name, the mode, the valve, the icon, the graph and the wanted line can each be left out", () => {
+    const info = { icon: true, name: true, room: true, state: true, detail: true, mode: true, graph: true, battery: true, scale: false, target: true };
+    for (let k = 1; k <= 20; k++) {
+      const w = (o: Partial<typeof info>) => heatWords(renderHeatLook(k, MODEL, { info: { ...info, ...o } })).join(" | ");
+      assert.ok(!w({ name: false }).includes("Loznice"), `look ${k} without its name`);
+      assert.ok(!/\beco\b/i.test(w({ state: false })), `look ${k} without the mode`);
+      assert.ok(!/37/.test(w({ detail: false })), `look ${k} without the valve`);
+      const noGraph = renderHeatLook(k, MODEL, { info: { ...info, graph: false } });
+      assert.ok(!/ C[\d.]+ [\d.]+ [\d.]+ [\d.]+ [\d.]+ [\d.]+/.test(noGraph) && !/rx="1.5"/.test(noGraph), `look ${k} without the graph`);
+    }
+    assert.ok(!renderHeatLook(1, MODEL, { info: { ...info, icon: false } }).includes("<g transform=\"translate(12 12)"), "no icon");
+    assert.ok(!renderHeatLook(15, MODEL, { info: { ...info, target: false } }).includes("stroke-dasharray=\"4 4\""), "no wanted line");
+  });
+
+  it("its colours, its name laid out as set, and the badges every key draws", () => {
+    assert.ok(renderHeatLook(1, MODEL, { accent: "#B392F0" }).includes('fill="#B392F0"'), "the key's own colour");
+    assert.ok(renderHeatLook(1, { ...MODEL, mode: "off" }, { offAccent: "#D29922", accent: "#B392F0" }).includes('fill="#D29922"'), "its Off colour");
+    const long = { ...MODEL, name: "Detsky pokoj velky" };
+    const wrap = heatWords(renderHeatLook(1, long, { fit: "wrap" }));
+    assert.ok(wrap.includes("Detsky pokoj") || wrap.includes("Detsky") , "two lines: " + wrap.join(" | "));
+    assert.ok(!wrap.some((x) => x.endsWith("…")) || wrap.filter((x) => /Detsky|pokoj|velky/.test(x)).length === 2, wrap.join(" | "));
+    const fitted = heatWords(renderHeatLook(1, long, { fit: "fit" }));
+    assert.ok(fitted.includes("Detsky pokoj velky"), "shrunk to fit, whole: " + fitted.join(" | "));
+    const locked = renderHeatLook(1, { ...MODEL, allowed: false, hold: true });
+    assert.ok(locked.includes('stroke="#F85149"') && /<rect x="[\d.]+" y="4" [^>]*rx=/.test(locked), "the lock and hold in a chip");
+    // a long name keeps clear of the chip
+    const n0 = heatWords(renderHeatLook(1, long)).find((x) => x.startsWith("Det"))!, n1 = heatWords(renderHeatLook(1, { ...long, allowed: false, hold: true })).find((x) => x.startsWith("Det"))!;
+    assert.ok(n1.length < n0.length, `${n1} shorter than ${n0}`);
+  });
+
+  it("a key passes all of it: its sizes, Show switches, colour and icon; the inspector offers the element rows", () => {
+    const base = key("reading", room("plan", "eco", 42), { heatLook: 1 });
+    const set = key("reading", room("plan", "eco", 42), { heatLook: 1, textValue: 200, showDetail: false, accent: "#B392F0", glyph: "moon" });
+    assert.ok(sizeOf(set.s.svg, "eco") > sizeOf(base.s.svg, "eco"), "Value 200 %");
+    assert.ok(!heatWords(set.s.svg).join(" ").includes("42"), "Show the second value: off");
+    assert.ok(set.s.svg.includes("#B392F0"), "its colour");
+    assert.notEqual(set.s.svg.match(/<g transform="translate\(12 12\)[^]*?<\/g>/)?.[0], base.s.svg.match(/<g transform="translate\(12 12\)[^]*?<\/g>/)?.[0], "its own icon");
+    assert.deepEqual(base.v.elems(), ["icon", "badges", "graph"]);
+    assert.deepEqual(key("reading", room("plan", "eco", 42), { heatLook: 4 }).v.elems(), ["badges", "graph", "meter"]);
+    assert.deepEqual(key("reading", room("plan", "eco", 42), { heatLook: 5 }).v.elems(), ["badges", "graph", "bar"]);
+    // a Thermostat key keeps the look's graph (its usual look leaves it out) and says it is held to act
+    const t = key("thermostat", room("plan", "eco", 42), { heatLook: 1 });
+    assert.ok(/ C[\d.]+ /.test(t.s.svg), "the graph on a Thermostat key");
+  });
+});
+

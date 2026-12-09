@@ -954,6 +954,7 @@ export class ActionView implements HubView {
     return {
       name: this.settings.label || it.room || it.name, mode, valve, wanted,
       history: this.historyOf(it.id), online: this.forced ? true : st.online,
+      allowed: it.allowed, hold: this.kind === "thermostat" && this.needsHold(it), battery: st.battery ?? null, taken: st.held === true,
     };
   }
 
@@ -1108,7 +1109,15 @@ export class ActionView implements HubView {
   private drawKey(): string {
     // (1.4.3) a heating look: the whole key, in every look the key is set to
     const hl = this.heatLook();
-    if (hl) return renderHeatLook(hl, this.heatModel());
+    // (1.4.4) with everything the key is set to: its sizes, what it shows, its colours, how its name is laid
+    if (hl) {
+      const ts = this.textScale(), es = this.elemScale(), acc = this.accentOverride(), off = this.offOverride();
+      return renderHeatLook(hl, this.heatModel(), {
+        // the graph is the look's: shown unless the key turns it off (a Thermostat's usual look leaves it out)
+        info: { ...this.info(), graph: this.settings.showGraph ?? true }, fit: (this.settings.nameFit as NameFit | undefined) ?? "cut",
+        ...(ts ? { ts } : {}), ...(es ? { es } : {}), ...(acc ? { accent: acc } : {}), ...(off ? { offAccent: off } : {}),
+      });
+    }
     if (this.theme !== "classic") return renderLook(this.theme, this.face(), { info: this.info(), fit: this.nameFit(), ts: this.textScale() });
     const o = this.classicOpts();
     if (isHouseKind(this.kind)) return renderHouse(this.summary(), o);

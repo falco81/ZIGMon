@@ -26,7 +26,7 @@ and the administrator grants the functions one by one.
 
 1. In ZIGMon, as the administrator: **Settings → Messages → Stream Deck**.
 2. Switch on **Allow Stream Deck control**.
-3. Click **Download ZIGMon for Stream Deck 1.4.3**. Compare the SHA-256 shown there with the
+3. Click **Download ZIGMon for Stream Deck 1.4.4**. Compare the SHA-256 shown there with the
    file if you like (`Get-FileHash ZIGMon.streamDeckPlugin` in PowerShell).
 4. Double-click the downloaded `.streamDeckPlugin`. Stream Deck asks to install it; say yes.
    A **ZIGMon for Stream Deck** category appears in the actions list.
@@ -134,6 +134,15 @@ around, Radiator, Colour header, Minimal, Glass card, Half dial, Wanted line, Gl
 size, Edge frame, Two halves, Neon. Off by default (the key keeps its look); on a dial the strip
 keeps its own. The valve is the mean of the room's heads that say how far they are open and are
 online (ZIGMon 5.72 and later sends it; before, the looks say "—").
+
+Since 1.4.4 a heating look takes everything else the key is set to, as every other look does:
+**Sizes** (the mode is sized as the key's *Value*, the room's name as *Name*, the valve as the
+second value - *Detail* - and the small words beside it as *Unit*; the icon, graph, gauge, level
+bar and badges by their element rows), the **Show** switches (name, the state or mode, the second
+value, icon, graph, the target as the dashed line in *Wanted line*), the **On / Off colours**,
+**Icon**, and how a long name is laid (**cut**, **fit** or **wrap**). A locked key, one that needs a
+hold, a low battery or a head taken by hand show their badges in a small chip at the top right,
+and the name keeps clear of it. A Thermostat key keeps the look's graph unless it is turned off.
 
 ### Graphs (1.1)
 

@@ -2387,7 +2387,16 @@ H&T Gen3 and a Plug M Gen3 over `shellies/`:
 * a polled sensor, GET and POST webhook pushes, and a push carrying nothing usable
 * the installer's dry run
 
-Current version: **5.72.0**
+Current version: **5.72.1**
+
+5.72.1 — ZIGMon for Stream Deck 1.4.4: the heating looks take every setting a key has.
+
+- **ZIGMon for Stream Deck 1.4.4**: a key drawn in a heating look now follows its **Sizes** (mode = Value,
+  name = Name, valve = Detail, the small words = Unit; icon, graph, gauge, bar and badges by their rows),
+  its **Show** switches, its **On / Off colours**, its **Icon** and how a long name is laid (cut / fit / wrap),
+  and shows the lock, hold, low battery and taken badges in a small chip that the name keeps clear of.
+  The inspector offers the element size rows the chosen look draws. A Thermostat key keeps the look's
+  graph unless it is turned off. In *Flame size* a big flame no longer runs into the mode.
 
 5.72.0 — ZIGMon for Stream Deck 1.4.3: twenty heating looks for a room's Reading or Thermostat key; a room says how far its valves are open.
 

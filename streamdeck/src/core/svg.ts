@@ -527,6 +527,11 @@ export function withFactors<R>(e: ElemScale | undefined, draw: () => R): R {
 }
 
 /** Which elements a drawing puts on the key (for the inspector's rows). */
+/** (1.4.4) An element drawn by a look that sizes it itself (the heating looks): its size row is offered. */
+export function elemHeard(role: ElemRole): void {
+  heard?.add(role);
+}
+
 export function elemsDrawn(draw: () => unknown): ElemRole[] {
   const was = heard;
   heard = new Set();

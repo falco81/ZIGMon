@@ -371,7 +371,7 @@ describe("updates", () => {
     bad[6] = 0;
     assert.throws(() => checkPackage(bad, v), /checksum/);
     assert.throws(() => checkPackage(pkg.subarray(1), v), /size/);
-    assert.ok(isNewer("1.4.4") && !isNewer("1.4.3") && !isNewer("1.4.2") && !isNewer("1.4.1") && !isNewer("1.4.0") && !isNewer("1.3.10") && !isNewer("1.0") && !isNewer("x"));
+    assert.ok(isNewer("1.4.5") && !isNewer("1.4.4") && !isNewer("1.4.3") && !isNewer("1.4.2") && !isNewer("1.4.1") && !isNewer("1.4.0") && !isNewer("1.3.10") && !isNewer("1.0") && !isNewer("x"));
   });
 
   it("the embedded release keys are the ones in deploy/release-keys", async () => {
