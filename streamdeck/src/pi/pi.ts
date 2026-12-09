@@ -12,6 +12,7 @@ import { BUSY_COLOUR, lookFor, readingAccent } from "../core/render.js";
 import { glyphSection, sceneShowSection, type GlyphPickerState } from "./icon-picker.js";
 import { chipValue, longMinutesOf } from "./pi-values.js";
 import { THEMES } from "../core/themes.js";
+import { HEAT_LOOKS } from "../core/heat-render.js";
 import { APP_TOPIC_CHOOSABLE, APP_TOPIC_WORDS, APP_TV_KINDS, opensApp, topicChoices, topicFor, type AppTopic } from "../core/deckapp.js";
 import { cleanRecipient, FIXED_ITEM, isExtraKind, isHouseKind, itemFor, NEEDS_ZIGMON, NEW_TITLES, needs, type ExtraKind, type NewKind } from "../core/kinds.js";
 import { dialPushesFor, isTvKind, KEY_COLOUR, PAD_KEY, padPlacesFor, searchKeys, TV_GROUP_WORDS, TV_TITLES, tvKeyFor, type TvInfo, type TvKey, type TvKind } from "../core/tv.js";
@@ -68,7 +69,7 @@ let items: PiItem[] = [];
 let catalogLoaded = false;
 let preview = "";
 /** (1.1) The Look section's pictures, drawn by the plugin from the item's real state. */
-interface Looks { themes: { id: string; name: string; image: string }[]; on: string; off: string; words: [string, string] }
+interface Looks { themes: { id: string; name: string; image: string }[]; on: string; off: string; words: [string, string]; heat: { id: number; image: string }[] }
 let looks: Looks | null = null;
 /** (1.3) What the item says now beyond the key (the plugin's words, shown as text). */
 let facts: [string, string][] = [];
@@ -270,7 +271,14 @@ function cleanLooks(v: unknown): Looks | null {
     })
     : [];
   const w = Array.isArray(o.words) ? o.words.map((x) => (typeof x === "string" ? x.slice(0, 20) : "")) : [];
-  return { themes, on: pic(o.on), off: pic(o.off), words: [w[0] || "On", w[1] || "Off"] };
+  // (1.4.3) a heated room's twenty heating looks, by their numbers
+  const heat = Array.isArray(o.heat)
+    ? o.heat.flatMap((t) => {
+      const r = t as Record<string, unknown>;
+      return typeof r.id === "number" && Number.isInteger(r.id) && r.id >= 1 && r.id <= HEAT_LOOKS.length && pic(r.image) ? [{ id: r.id, image: pic(r.image) }] : [];
+    })
+    : [];
+  return { themes, on: pic(o.on), off: pic(o.off), words: [w[0] || "On", w[1] || "Off"], heat };
 }
 
 // ------------------------------------------------------------------ words
@@ -962,6 +970,27 @@ function colourChips(current: string): HTMLElement[] {
   return [h("label", "f", ["Colour"]), wrap];
 }
 
+/** (1.4.3) Heating look: the key's own look, or one of the twenty, each drawn with the room as it is now. */
+function heatLookSection(pics: { id: number; image: string }[]): HTMLElement[] {
+  const cur = typeof settings.heatLook === "number" ? settings.heatLook : 0;
+  const grid = h("div", "looks");
+  const own = h("button", "look" + (cur === 0 ? " sel" : ""), [picture(preview || pics[0]!.image, "", cur === 0 ? "preview" : undefined), h("span", "", ["As the look above"])]);
+  own.type = "button";
+  own.title = "The key's own look, chosen above";
+  own.addEventListener("click", () => saveSettings({ heatLook: undefined }));
+  grid.append(own);
+  for (const p of pics) {
+    const name = HEAT_LOOKS[p.id - 1] ?? String(p.id);
+    const b = h("button", "look" + (p.id === cur ? " sel" : ""), [picture(p.image, "", "heat:" + p.id), h("span", "", [`${p.id}. ${name}`])]);
+    b.type = "button";
+    b.title = `${p.id}. ${name} - the room, its mode now, how far its valves are open, its temperature behind`;
+    b.addEventListener("click", () => saveSettings({ heatLook: p.id }));
+    grid.append(b);
+  }
+  return [h("h2", "", [ic("flame", "sm"), "Heating look", h("span", "count", [cur ? HEAT_LOOKS[cur - 1] ?? "" : "Off"])]), grid,
+    h("div", "note", [ic("info", "sm"), h("span", "", ["For a heated room: its name, the mode on now (eco, max...), how far its valves are open and its temperature behind. Off by default."])])];
+}
+
 function chips(label: string, options: [string, string, string?][], current: string | undefined, key: string): HTMLElement[] {
   const wrap = h("div", "chips");
   for (const [v, word, iconName] of options) {
@@ -1640,6 +1669,8 @@ function lookCard(): HTMLElement {
     grid.append(b);
   }
   card.append(grid);
+  // (1.4.3) a heated room: the twenty heating looks - its name, the mode on now, the valves, its temperature behind
+  if (looks && looks.heat.length) card.append(h("div", "sep"), ...heatLookSection(looks.heat));
   // (1.3.5) the icon, apart from the look: Automatic (the key's own) or one of ours
   card.append(h("div", "sep"));
   card.append(glyphSection({
@@ -1983,6 +2014,7 @@ function patchPictures(): void {
   set("on", looks?.on);
   set("off", looks?.off);
   for (const t of looks?.themes ?? []) set("look:" + t.id, t.image);
+  for (const t of looks?.heat ?? []) set("heat:" + t.id, t.image);
 }
 
 /** Brings the chip, the tab's dot, the swatches and the picker up to date with the colour now set. */

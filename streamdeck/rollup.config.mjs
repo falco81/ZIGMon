@@ -35,7 +35,7 @@ export default [
   {
     input: "src/pi/pi.ts",
     output: { file: `${sdPlugin}/ui/pi.js`, format: "iife", name: "ZigmonPI", sourcemap: false },
-    plugins: [typescript({ tsconfig: "./tsconfig.json", include: ["src/pi/**/*.ts", "src/core/icons.ts", "src/core/colour.ts", "src/core/palette.ts", "src/core/svg.ts", "src/core/render.ts", "src/core/scale.ts", "src/core/themes.ts", "src/core/kinds.ts", "src/core/smsbook.ts", "src/core/calc.ts", "src/core/textsizes.ts", "src/core/tv.ts", "src/core/hold.ts", "src/core/glyphs.ts", "src/core/size-rows.ts", "src/core/deckapp.ts"] }), nodeResolve({ browser: true })],
+    plugins: [typescript({ tsconfig: "./tsconfig.json", include: ["src/pi/**/*.ts", "src/core/icons.ts", "src/core/colour.ts", "src/core/palette.ts", "src/core/svg.ts", "src/core/render.ts", "src/core/scale.ts", "src/core/themes.ts", "src/core/kinds.ts", "src/core/smsbook.ts", "src/core/calc.ts", "src/core/textsizes.ts", "src/core/tv.ts", "src/core/hold.ts", "src/core/glyphs.ts", "src/core/size-rows.ts", "src/core/deckapp.ts", "src/core/heat-render.ts"] }), nodeResolve({ browser: true })],
   },
   {
     // (1.3.6) the Light dial's and the Room page's inspectors

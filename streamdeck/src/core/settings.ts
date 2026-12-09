@@ -6,6 +6,7 @@ import { isAppTopic } from "./deckapp.js";
 import { cleanRecipient, NEW_KINDS } from "./kinds.js";
 import { KELVIN_MAX, KELVIN_MIN, LIGHT_DIALS, LIGHT_PRESSES, LIGHT_PUSHES } from "./light.js";
 import { sizesOf } from "./textsizes.js";
+import { heatLookOf } from "./heat-render.js";
 import { cleanPowerStyle, POWER_DECIMALS, POWER_KWS, POWER_UNITS } from "./power-format.js";
 import { normalizePin, type Pins } from "./tls.js";
 import { DIAL_PUSH, isAppId, isKeyCode, PAD_PLACES, TV_KINDS, TV_POWERS } from "./tv.js";
@@ -150,6 +151,8 @@ export interface ActionSettings {
   pickSeconds?: number;
   /** (1.4.2) Thermostat on a key: "mode" = the room's mode big, as a Reading of it shows; none = the dial. */
   thermoShow?: string;
+  /** (1.4.3) Reading / Thermostat of a heated room or head, on a key: one of the twenty heating looks (1..20); none = the key's own. */
+  heatLook?: number;
   /** (1.3) Next mode / Next preset goes round only these (a comma list of the item's own values); none = all. */
   cycleOnly?: string;
   /** (1.2) "By hand", as ZIGMon's buttons have it: a press that leaves it on takes it over - rules and
@@ -321,6 +324,7 @@ export function normalizeAction(raw: unknown): ActionSettings {
   const ps = finiteOrNull(o.pickSeconds);
   if (ps !== null && Number.isInteger(ps) && ps >= PICK_SECONDS_MIN && ps <= PICK_SECONDS_MAX) s.pickSeconds = ps;
   if (o.thermoShow === "mode") s.thermoShow = "mode";
+  { const k = heatLookOf(o.heatLook); if (k) s.heatLook = k; }
   const only = cleanCycleOnly(o.cycleOnly);
   if (only) s.cycleOnly = only;
   const label = cleanLabel(o.label);

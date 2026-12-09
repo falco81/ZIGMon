@@ -2387,7 +2387,12 @@ H&T Gen3 and a Plug M Gen3 over `shellies/`:
 * a polled sensor, GET and POST webhook pushes, and a push carrying nothing usable
 * the installer's dry run
 
-Current version: **5.71.3**
+Current version: **5.72.0**
+
+5.72.0 — ZIGMon for Stream Deck 1.4.3: twenty heating looks for a room's Reading or Thermostat key; a room says how far its valves are open.
+
+- **ZIGMon for Stream Deck 1.4.3**: **Look → Heating look** on a Reading or Thermostat key of a heated room (or a radiator head) draws it in one of twenty looks - the room's name readable at the top, the mode on now (Plan's step: eco, comfort, night; max, by hand) in its colour, how far its valves are open in % and its temperature drawn behind. Each is shown there drawn with the room as it is now. Off by default; a dial's strip keeps its own.
+- **Stream Deck**: a heated room's items (*Heating in …*, *Temperature in …*) carry `valve` - how far its heads are open, 0-100, the mean of the online heads that say it (position, heating demand or valve position); additive.
 
 5.71.3 — ZIGMon Notifier 1.8.4: the words in a *Chip* pill no longer sink to its bottom and get cut.
 

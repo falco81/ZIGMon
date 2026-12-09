@@ -31,7 +31,7 @@ command line for testing:
 """
 
 # Bumped by hand with every change to this file.
-__version__ = '5.71.3'
+__version__ = '5.72.0'
 # (5.44) the level of the system parts this version needs install.sh to have
 # put in - the same number as SYSTEM_LEVEL in install.sh, which writes it to
 # /etc/zigmon-system.json. Raised by a release whose system parts must be put
@@ -29351,6 +29351,19 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                 out.append([iid, w])
         return out[:200]
 
+    @staticmethod
+    def deck_room_valve(valves):
+        """How far a room's heads are open, 0-100: the mean of the ones that say (position, heating demand,
+        valve position) and are online; None when none says."""
+        got = []
+        for v in valves or []:
+            if not isinstance(v, dict) or v.get('online') is False:
+                continue
+            p = v.get('position')
+            if isinstance(p, (int, float)) and not isinstance(p, bool) and math.isfinite(p):
+                got.append(max(0.0, min(100.0, float(p))))
+        return int(round(sum(got) / len(got))) if got else None
+
     def _deck_house_items(self, rooms):
         """Everything but the Zigbee targets and the readings: sockets, heating, scenes and the rest."""
         out = []
@@ -29405,6 +29418,8 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
             extra['hold_until'] = (int(r['hold_until']) if r.get('why') == 'by hand'
                                    and isinstance(r.get('hold_until'), (int, float)) else None)
             extra['thermometer'] = self._deck_room_thermometer(r)[1]
+            # (for Stream Deck 1.4.3) how far its heads are open, 0-100 - additive, the plugin may ignore it
+            extra['valve'] = self.deck_room_valve(r.get('valves'))
             measured = extra.get('temperature')
             modes = ['plan', 'comfort', 'eco', 'night', 'max', 'off', 'manual']
             # (5.59) a room as a thermostat: the temperature it measures as its value, the one it

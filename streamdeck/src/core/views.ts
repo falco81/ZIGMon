@@ -35,6 +35,7 @@ import { CALC_NEEDS, calcFacts, calcLook } from "./calc.js";
 import { answerWords, appOpenNow, appPressUri, launchApp, listenOpen, openMark, openWindows, opensApp, type AppAnswer } from "./deckapp.js";
 import { ALERT_MUTE_MINUTES, gatewayShowMs, GW_STEP_MS, houseFacts, houseSummary } from "./house-status.js";
 import { renderHouse } from "./house-render.js";
+import { HEAT_LOOK_MAX, heatLookOf, renderHeatLook, type HeatModel } from "./heat-render.js";
 import { isHouseKind, type HouseKind } from "./kinds.js";
 import { dialLevel, dialTarget, dialWords, hexOfHue, isAssumed, LIGHT_PRESSES, lightPressCommand, nextDial, type LightDial, type LightPress } from "./light.js";
 import { DoublePress, isUnlock, lockFace, unlockGranted } from "./lockkey.js";
@@ -234,6 +235,8 @@ export class ActionView implements HubView {
   private detailsTimer: ReturnType<typeof setTimeout> | null = null;
   /** The previews draw the key as another look, or lit / unlit. */
   private themeOverride: string | null = null;
+  /** (1.4.3) A heating look drawn for the property inspector's previews, whatever the key is set to. */
+  private heatOverride: number | null = null;
   private forced: "on" | "off" | null = null;
   /** (1.3.3) A Light's dial: what it turns now (a push set to "cycle" moves it on), and the attribute a turn went to. */
   private lightDialNow: LightDial | null = null;
@@ -399,7 +402,8 @@ export class ActionView implements HubView {
   series(): { id: string; span: number }[] {
     const id = this.itemId();
     if (!id || (!readsLike(this.kind) && this.kind !== "thermostat" && this.kind !== "power" && this.kind !== "energy")) return [];
-    return this.info().graph ? [{ id, span: this.span() }] : [];
+    // (1.4.3) a heating look draws the temperature behind, whatever the key's own Graph says
+    return this.info().graph || this.heatLook() ? [{ id, span: this.span() }] : [];
   }
 
   span(): number {
@@ -667,7 +671,7 @@ export class ActionView implements HubView {
    * (1.1) The property inspector's Look section: this key drawn now in every look, and lit and
    * unlit in its own - all from the item's real state, by the same code that draws the key.
    */
-  previewSet(): { themes: { id: string; name: string; image: string }[]; on: string; off: string; words: [string, string] } | null {
+  previewSet(): { themes: { id: string; name: string; image: string }[]; on: string; off: string; words: [string, string]; heat?: { id: number; image: string }[] } | null {
     if (this.notice()) return null;
     const keep = [this.themeOverride, this.forced] as const;
     try {
@@ -680,10 +684,20 @@ export class ActionView implements HubView {
       const on = dataUri(this.keyImage());
       this.forced = "off";
       const off = dataUri(this.keyImage());
-      return { themes, on, off, words: this.kind === "sms" ? SMS_WORDS[this.smsMode()] : ON_OFF_WORDS[this.kind] };
+      this.forced = keep[1];
+      // (1.4.3) a heated room's key: the twenty heating looks too, drawn with it as it is now
+      const heat: { id: number; image: string }[] = [];
+      if (this.heatable()) {
+        for (let k = 1; k <= HEAT_LOOK_MAX; k++) {
+          this.heatOverride = k;
+          heat.push({ id: k, image: dataUri(this.drawKey()) });
+        }
+      }
+      return { themes, on, off, words: this.kind === "sms" ? SMS_WORDS[this.smsMode()] : ON_OFF_WORDS[this.kind], ...(heat.length ? { heat } : {}) };
     } finally {
       this.themeOverride = keep[0];
       this.forced = keep[1];
+      this.heatOverride = null;
     }
   }
 
@@ -908,6 +922,41 @@ export class ActionView implements HubView {
     };
   }
 
+  /** (1.4.3) A key a heating look can draw: a Reading or Thermostat key on a key (not a dial), of a heating item. */
+  private heatable(): boolean {
+    const it = this.item;
+    return !!it && it.kind === "thermostat" && (this.kind === "reading" || this.kind === "thermostat") && this.surface.controller !== "Encoder";
+  }
+
+  /** (1.4.3) The heating look this key draws (1..20), 0 for its usual one. */
+  heatLook(): number {
+    if (!this.heatable()) return 0;
+    return this.heatOverride ?? heatLookOf(this.settings.heatLook);
+  }
+
+  /** (1.4.3) What a heating look draws: the room, the mode on now, how far its valves are open, its temperature. */
+  heatModel(): HeatModel {
+    const it = this.item!, st = this.st ?? it.state;
+    let mode: string, wanted: number | null, valve: number | null;
+    if (this.isRoom()) {
+      const raw = strOf(st.attrs.mode), level = strOf(st.attrs.level);
+      // what holds now: plan's step ("eco"), by hand, or the mode itself
+      mode = st.attrs.by_hand === true || raw === "manual" ? "by hand" : raw === "plan" && level ? level : raw;
+      wanted = numOf(st.attrs.target);
+      valve = numOf(st.attrs.valve);
+    } else {
+      const m = this.thermoModel();
+      mode = (m.mode.split(" · ").pop() ?? "").toLowerCase();
+      wanted = m.target;
+      const vk = ["position", "pi_heating_demand", "valve_position"].find((k) => numOf(st.attrs[k]) !== null);
+      valve = vk ? numOf(st.attrs[vk]) : null;
+    }
+    return {
+      name: this.settings.label || it.room || it.name, mode, valve, wanted,
+      history: this.historyOf(it.id), online: this.forced ? true : st.online,
+    };
+  }
+
   /** A heated room of ZIGMon's (heat:room / heat:temp), which says why it holds what it holds. */
   private isRoom(): boolean {
     const st = this.st;
@@ -1057,6 +1106,9 @@ export class ActionView implements HubView {
   }
 
   private drawKey(): string {
+    // (1.4.3) a heating look: the whole key, in every look the key is set to
+    const hl = this.heatLook();
+    if (hl) return renderHeatLook(hl, this.heatModel());
     if (this.theme !== "classic") return renderLook(this.theme, this.face(), { info: this.info(), fit: this.nameFit(), ts: this.textScale() });
     const o = this.classicOpts();
     if (isHouseKind(this.kind)) return renderHouse(this.summary(), o);

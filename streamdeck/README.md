@@ -26,7 +26,7 @@ and the administrator grants the functions one by one.
 
 1. In ZIGMon, as the administrator: **Settings → Messages → Stream Deck**.
 2. Switch on **Allow Stream Deck control**.
-3. Click **Download ZIGMon for Stream Deck 1.4.2**. Compare the SHA-256 shown there with the
+3. Click **Download ZIGMon for Stream Deck 1.4.3**. Compare the SHA-256 shown there with the
    file if you like (`Get-FileHash ZIGMon.streamDeckPlugin` in PowerShell).
 4. Double-click the downloaded `.streamDeckPlugin`. Stream Deck asks to install it; say yes.
    A **ZIGMon for Stream Deck** category appears in the actions list.
@@ -121,6 +121,19 @@ confirm still sends each confirmed press.
 Since 1.3, **Go round only these** lets Next mode (and Next preset, and the heating-everywhere key)
 go round a chosen few - say Comfort, Max and Off - in their usual order; with none ticked it goes
 round all of them as before. The dial of the heating-everywhere key steps through the same few.
+
+### Heating looks (1.4.3, ZIGMon 5.72)
+
+A **Reading** or **Thermostat** key of a heated room (*Heating in …*, *Temperature in …*) or of a
+radiator head can be drawn in one of twenty **heating looks** - the room's name readable at the
+top, the mode on now (Plan's step: *eco*, *comfort*, *night*; *max*, *by hand*...) in its colour,
+how far its valves are open in % and its temperature over the key's span drawn behind. Pick
+one under **Look → Heating look**; each is drawn there with your room as it is now. The twenty:
+Classic plus, Valve pill, Side bar, Valve ring, Header & footer, Big valve, Tinted, Columns, Arc
+around, Radiator, Colour header, Minimal, Glass card, Half dial, Wanted line, Glyph tile, Flame
+size, Edge frame, Two halves, Neon. Off by default (the key keeps its look); on a dial the strip
+keeps its own. The valve is the mean of the room's heads that say how far they are open and are
+online (ZIGMon 5.72 and later sends it; before, the looks say "—").
 
 ### Graphs (1.1)
 
