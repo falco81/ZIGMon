@@ -246,7 +246,11 @@ try:
     pool = ['37.27.%d.%d' % (40 + n, 11 + n) for n in range(3)]   # three different networks
     for n, ip in enumerate(pool[:2]):
         d.proxy_weigh([access(ip, 50 - n * 7, 'GET /xmlrpc.php HTTP/1.1', 444)])
-    check(not any(blocked(ip) for ip in pool[:2]), 'two addresses - are already a round (they are not)')
+    # (5.73) each of these is a block of its own now - a break-in at the bare
+    # address says two things - so what is checked is that two are not yet
+    # counted as a round
+    check(not any('proxy-swarm' in kinds_of(ip) for ip in pool[:2]),
+          'two addresses - are already a round (they are not)')
     d.proxy_weigh([access(pool[2], 30, 'GET /xmlrpc.php HTTP/1.1', 444)])
     check(all(blocked(ip) for ip in pool),
           'a round from three addresses - one request each, so none of them was ever kept out: %r'
@@ -262,7 +266,9 @@ try:
           'one .env at the one-tap name - the name is written down nowhere but the house\'s phones, and '
           'one ask there weighed the same as one ask at an address being walked')
     d.proxy_weigh([access(walker, 20, 'GET /.env HTTP/1.1', 444)])
-    check(not blocked(walker), 'one .env at an address being walked - is still not a block on its own')
+    # (5.73) ...and at an address being walked it is two things - the break-in
+    # and the bare address - which is a block too, as of the logs of December
+    check(blocked(walker), 'one .env at an address being walked - let go at 12 of 15')
     fresh()
     d.full_weigh([full(aimer, 20, path='/.git/config', status=404, host=NTFY, which='ntfy')])
     check(blocked(aimer), 'one .git/config at the notification server\'s name - was not a block')
@@ -364,7 +370,7 @@ try:
     finally:
         d.proxy_read_named = real_named
     want = {house_watch: False, house_phone: False, house_lan: False,
-            '45.148.10.90': True, '45.148.10.91': False, '193.32.162.50': True, '193.32.163.51': False,
+            '45.148.10.90': True, '45.148.10.91': False, '193.32.162.50': True, '193.32.163.51': True,
             '204.76.203.30': False, '64.226.80.10': False}
     want.update({ip: True for ip in swarm})
     for ip, should in sorted(want.items()):

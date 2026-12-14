@@ -31,7 +31,7 @@ command line for testing:
 """
 
 # Bumped by hand with every change to this file.
-__version__ = '5.72.1'
+__version__ = '5.73.0'
 # (5.44) the level of the system parts this version needs install.sh to have
 # put in - the same number as SYSTEM_LEVEL in install.sh, which writes it to
 # /etc/zigmon-system.json. Raised by a release whose system parts must be put
@@ -49811,6 +49811,17 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
         # the first thing it does weighs as much as several, because the
         # benefit of the doubt was used up elsewhere.
         score += self.strong_earlier(ip, recent, now)[1]
+        # (5.73) A break-in asked for by name, and something else said about
+        # the same caller in the window - the bare address, plain HTTP at the
+        # TLS port, a tool's own name, a length that is no length. Either on
+        # its own is somebody's odd request; the two together are somebody
+        # trying, and are the one block one request should be able to earn.
+        # Not for a caller of the house: the light kinds are passed over for
+        # one of those before they are written down, so this needs two real
+        # ones.
+        kinds = {k for _t, k, _d in recent}
+        if kinds & set(self.BREAK_IN_KINDS) and len(kinds) >= 2:
+            score += self.TWO_SIGNS
         # (5.45) ...or one of the lists Suricata carries named it this week.
         # The same three times as a fetched list, and never both: one address
         # on two lists has still used up the one benefit of the doubt.
@@ -49849,6 +49860,11 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
     # in these logs, always one tool - the WordPress round of 3 November 2026
     # came from six addresses at once, twice in a day.
     SWARM_BAR = 3
+    # (5.73) the break-ins asked for by name, and what they add to a window
+    # that also holds something else (see weigh_recent)
+    BREAK_IN_KINDS = ('proxy-secret-hunt', 'proxy-exploit', 'proxy-payload', 'proxy-open-proxy',
+                      'proxy-header-trick', 'proxy-forged-token', 'proxy-default-login')
+    TWO_SIGNS = 3
     SWARM_KINDS = ('proxy-secret-hunt', 'proxy-exploit', 'proxy-payload')
 
     def _swarm_join(self, ip, kind, detail, now):
@@ -52393,7 +52409,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                 # both counts once
                 if self._after_secrets(where):
                     found.append(('proxy-secret-hunt', '%s %s' % (method, where)))
-                elif self._known_way_in(where) and not self._wordpress_ping(where, one.get('ua')):
+                elif self._known_way_in(where) and not self._wordpress_ping(where, one.get('ua'), one.get('ip')):
                     found.append(('proxy-exploit', '%s %s' % (method, where)))
                 elif self._climbing(where):
                     found.append(('proxy-payload', '%s %s' % (method, where)))
@@ -52667,12 +52683,30 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
     # borrowed, but what it buys is not being blocked for asking a machine
     # with no WordPress for its WordPress.
     WORDPRESS_SERVICES = ('jetpack', 'wordpress.com')
+    # (5.73) ...and the agent was borrowed. Of the fourteen posts to
+    # xmlrpc.php in the logs of 4-14 December 2026 that said "Jetpack" or
+    # "WordPress.com", not one came from Automattic's own networks: they were
+    # the WordPress round wearing the one agent it is let off for. So the
+    # agent is believed only from where Automattic's servers are (its AS2635,
+    # as Jetpack's own documentation lists it). One of theirs from anywhere
+    # else is weighed like any other caller - which costs a house with no
+    # WordPress nothing at all.
+    WORDPRESS_NETS = tuple(ipaddress.ip_network(n) for n in (
+        '192.0.64.0/18', '195.234.108.0/22', '198.181.116.0/22', '2a04:fa80::/29'))
 
     @classmethod
-    def _wordpress_ping(cls, path, agent):
+    def _wordpress_ping(cls, path, agent, ip=''):
         low = str(agent or '').strip().lower()[:200]
-        return ('xmlrpc.php' in str(path or '').lower() and bool(low)
-                and any(word in low for word in cls.WORDPRESS_SERVICES))
+        if not ('xmlrpc.php' in str(path or '').lower() and bool(low)
+                and any(word in low for word in cls.WORDPRESS_SERVICES)):
+            return False
+        try:
+            one = ipaddress.ip_address(str(ip or '').strip())
+        except ValueError:
+            return False
+        if one.version == 6 and one.ipv4_mapped:
+            one = one.ipv4_mapped
+        return any(one in net for net in cls.WORDPRESS_NETS if net.version == one.version)
 
     @classmethod
     def _link_preview(cls, agent):
@@ -54391,7 +54425,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                 # to these, so nothing finds them by following links: asking
                 # is the intent, whatever the answer was.
                 kind = 'proxy-secret-hunt'
-            elif self._known_way_in(path) and not self._wordpress_ping(path, agent):
+            elif self._known_way_in(path) and not self._wordpress_ping(path, agent, ip):
                 # a published break-in against some product, asked for by name
                 # - not WordPress.com's own servers knocking at the xmlrpc.php
                 # of a blog that used to live at this address (5.58)
@@ -54494,6 +54528,21 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
             # the request line's secrets masked, as the full logs' are
             kept.append((when, 'tap', ip, method, mask_detail(path[:200], 200), status, kind))
             self.note_anomaly(ip, kind, '%s %s' % (method, path), source='proxy', at=when)
+            # (5.73) ...and what else the same request says about itself. A
+            # break-in asked for by name is read before the 444 and before the
+            # tool's own name, and only the first of those was ever written
+            # down: in the logs of 4-14 December 2026 thirty-odd addresses
+            # asked once for /.git/config, Exchange's ProxyShell, SAP's
+            # metadatauploader or a router's ;stok= - at the bare address,
+            # half of them as zgrab - and each weighed 8 of 15 and was let go.
+            # Three things one request said are three things, not one.
+            if kind in self.BREAK_IN_KINDS:
+                if status == 444:
+                    self.note_anomaly(ip, 'proxy-wrong-name', '%s %s' % (method, path),
+                                      source='proxy', at=when)
+                if self._scanning_tool(agent):
+                    self.note_anomaly(ip, 'proxy-scanner', '%s %s' % (method, path),
+                                      source='proxy', at=when)
             if kind in self.SWARM_KINDS and status not in (400, 444):
                 # (5.45) Not closed with a 444, so it was asked for at the
                 # house's own name; a 400 is left out because nginx writes

@@ -2387,7 +2387,23 @@ H&T Gen3 and a Plug M Gen3 over `shellies/`:
 * a polled sensor, GET and POST webhook pushes, and a push carrying nothing usable
 * the installer's dry run
 
-Current version: **5.72.1**
+Current version: **5.73.0**
+
+5.73.0 — the server in front: one break-in that says two things is a block.
+
+- A break-in asked for by name (`.env`, `.git/config`, a published exploit, a traversal) now also writes
+  down what else the same request says: the bare address (a 444) and a scanning tool's own name. Asked
+  for once at the bare address it is two things, not one, and a block at the standing bar; at
+  **forgiving** it still needs more. In the front server's logs of 4-14 December 2026 this kept out 31
+  addresses that asked once for Exchange's ProxyShell, SAP's metadatauploader, a router's `;stok=`,
+  `.git/config` or `.env` and were let go at 8 of 15.
+- A break-in together with anything else said about the same caller in the window (plain HTTP at the
+  TLS port, a length that is no length) adds 3, so Tomcat's manager in plain HTTP or an SSTP probe with
+  an impossible length is a block too. The house's own callers are untouched: the light kinds are passed
+  over for them before they are written down.
+- "Jetpack" and "WordPress.com" in the agent of a post to `xmlrpc.php` are believed only from
+  Automattic's own networks. In those logs not one of fourteen came from there: it was the WordPress
+  round borrowing the one agent it was let off for.
 
 5.72.1 — ZIGMon for Stream Deck 1.4.4: the heating looks take every setting a key has.
 

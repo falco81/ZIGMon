@@ -254,6 +254,10 @@ try:
 
     # 5. A street that does not hurry.
     print('5. the same named thing from one street, a day apart')
+    # (5.73) one break-in at the bare address is a block at the standing bar
+    # now, so what a street adds is shown where one address alone is not:
+    # at "forgiving", whose bar is half as high again
+    zigmon.CONFIG['block_sensitivity'] = 'forgiving'
     fresh()
     first, second = '198.51.100.30', '198.51.100.77'
     d.proxy_weigh([access(first, 22 * 3600, 'GET /developmentserver/metadatauploader HTTP/1.1', 444,
@@ -263,6 +267,7 @@ try:
                           'Mozilla/5.0 zgrab/0.x')])
     check(blocked(second), '(new) the second address of a /24 sending the SAP upload a day later - was one '
                            'request and nothing, as in these logs')
+    zigmon.CONFIG['block_sensitivity'] = 'normal'
     fresh()
     pool = ['203.0.113.%d' % n for n in (5, 77, 140)]
     for n, ip in enumerate(pool):
@@ -281,17 +286,20 @@ try:
     d.proxy_weigh([access('192.0.2.13', 60, 'GET /redfish/v1/ HTTP/1.1', 444)])
     check(not blocked('192.0.2.13'), 'a different thing in the street - counted as the same round')
     fresh()
+    zigmon.CONFIG['block_sensitivity'] = 'forgiving'     # (5.73) as above
     d.proxy_weigh([access('192.0.2.200', 9 * 86400, 'GET /.env HTTP/1.1', 444)])
     d.proxy_weigh([access('192.0.2.201', 60, 'GET /.env HTTP/1.1', 444)])
     check(not blocked('192.0.2.201'), 'a neighbour of nine days ago - still counted')
+    zigmon.CONFIG['block_sensitivity'] = 'normal'
     d.proxy_weigh([access('2001:db8:5:1::10', 20 * 3600, 'GET /.git/config HTTP/1.1', 444)])
     d.proxy_weigh([access('2001:db8:5:1::99', 60, 'GET /.git/config HTTP/1.1', 444)])
     check(blocked('2001:db8:5:1::99'), '(new) the same in one IPv6 /64 - never kept out')
+    zigmon.CONFIG['block_sensitivity'] = 'normal'
 
     # 6. WordPress.com is not a WordPress round.
     print('6. WordPress.com knocking at the xmlrpc.php of a blog that used to live here')
     fresh()
-    wpcom = '192.0.2.60'
+    wpcom = '192.0.80.60'                    # (5.73) one of Automattic's own: the agent is believed from there only
     d.proxy_weigh([access(wpcom, 20 * 3600, 'POST /xmlrpc.php HTTP/1.1', 444, 'WordPress.com; https://wordpress.com')])
     d.proxy_weigh([access(wpcom, 60, 'POST /xmlrpc.php HTTP/1.1', 444,
                           'Jetpack by WordPress.com (Jetpack 12.0; WordPress 6.4)')])
