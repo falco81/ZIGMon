@@ -38,6 +38,11 @@ uint8_t classify(const char* ns, const char* key) {
     if ((key[0] == 'v' || key[0] == 'a') && slot) return C_STATE;   // its last state, its BLE address
     return C_NORMAL;
   }
+  if (eq(ns, "m_tuyalock")) {   // (1.4.0) a Tuya lock's record holds its local_key and device id: sealed, as a Yeelock's key
+    bool slot = key[1] >= '0' && key[1] <= '9' && !key[2];
+    if (key[0] == 'l' && slot) return C_SECRET;
+    return C_NORMAL;
+  }
   // what the modules keep while running
   if ((eq(ns, "m_rf433") && eq(key, "sw")) || (eq(ns, "m_ir") && eq(key, "cst")) || (eq(ns, "m_lightremote") && eq(key, "st")) ||
       (eq(ns, "m_gpio") && (eq(key, "out") || eq(key, "cnt"))) || (eq(ns, "m_localrules") && eq(key, "st")))

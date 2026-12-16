@@ -2387,7 +2387,15 @@ H&T Gen3 and a Plug M Gen3 over `shellies/`:
 * a polled sensor, GET and POST webhook pushes, and a push carrying nothing usable
 * the installer's dry run
 
-Current version: **5.73.0**
+Current version: **5.74.0**
+
+5.74.0 — Tuya Bluetooth locks through the ESP32 gateway. ESP32 gateway firmware 1.4.0.
+
+- **New: the gateway's module Tuya locks** (`tuyalock`, off until switched on) opens the Bluetooth furniture and cabinet locks sold for the Smart Life / Tuya Smart app - locally, with no Tuya cloud and no Tuya gateway. It is a module of its own beside Yeelock; to ZIGMon both are locks: the same lock card, the same **Control** key on the Stream Deck with the same rules (unlock needs its own grant and two presses), never a fallback rule's target.
+- **What a lock needs**: its uuid (the gateway's *Scan* reads it from the lock and fills it in), its local_key and its device id (from the Tuya cloud once: a project at iot.tuya.com linked to the Smart Life account). The lock stays paired in Smart Life; the firmware has no unbind, reset or update command for it at all. The key is shown as its last two characters at most, never logged, and goes into a gateway backup only in its sealed part.
+- **Opens with**: *Auto* (the first check reads what the lock reports and picks), *ble_unlock_check* (DP 71: the furniture locks that lock themselves - Open and Unlock, no Lock), *automatic_lock* (DP 33, state DP 47: Open unlocks, waits 5 s and locks again) or *Custom* datapoints. Every new lock or key is checked at once: the gateway logs in with the keys and lists the datapoints the lock reported - it never unlocks as a test.
+- The Tuya BLE protocol follows ha_tuya_ble (MIT); the firmware was tested against byte vectors of that implementation (keys, frames, encryption, a whole connection, the advertisement), not yet against a real lock of every product.
+- **ESP32 gateway firmware 1.4.0**: the module; AES-CBC decryption in the gateway's own AES; room for 24 modules (17 now); the web UI's lock card names a Tuya lock's uuid, key and what opens it, and a scan's result can fill in any field.
 
 5.73.0 — the server in front: one break-in that says two things is a block.
 

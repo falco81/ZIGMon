@@ -245,6 +245,39 @@ check(code == 200 and fired, 'held: it unlocks (the arm was kept): %s %r' % (cod
 check(d.deck_item_out(hold, lock, True)['act']['unlock']['hold'] is True, 'and says it is held')
 time.sleep(0.05)
 
+print('(5.74) a Tuya lock (firmware 1.4.0, module tuyalock) is a lock like a Yeelock: the same Control key')
+TENT = {'id': 'tuyalock.fake_box', 'module': 'tuyalock', 'type': 'lock', 'name': 'Fake box',
+        'actions': ['open', 'unlock', 'refresh'], 'attrs': [{'key': 'battery', 'label': 'Battery', 'type': 'number'}],
+        'confirm': ['open', 'unlock']}
+saved = (d.esp_used, d._esp_rt_of)
+d.esp_used = lambda r: [ENT, TENT]
+d._esp_rt_of = lambda gid: {'online': True, 'states': {
+    'yeelock.fake': {'available': True, 'value': 'locked', 'attrs': {'battery': 64}},
+    'tuyalock.fake_box': {'available': True, 'value': 'locked', 'attrs': {'battery': 88}}}}
+tl = [x for x in d._deck_esp_items({}) if x['name'] == 'Fake box']
+check(len(tl) == 1 and tl[0]['kind'] == 'lock', 'it is listed as a lock: %r' % [(x.get('name'), x.get('kind')) for x in tl])
+tl = tl[0]
+check(tl['state']['attrs'].get('lock_state') == 'locked' and tl['state']['battery'] == 88, 'locked, its battery: %r' % tl['state'])
+check(tl['_act_caps'] == {'open': 'unlock', 'unlock': 'unlock'}, 'open and unlock under "unlock", as a Yeelock: %r' % tl['_act_caps'])
+ITEMS.append(tl)
+fired[:] = []
+d._deck_arms = {}
+code, ans = deck(locks, {'id': tl['id'], 'action': 'unlock'})
+check(code == 403 and ans.get('cap') == 'unlock' and not fired, '"locks" alone does not open it: %s %r' % (code, ans))
+tboth = dict(locks, unlock={'on': True, 'all': True, 'targets': [], 'hold': False})
+code, ans = deck(tboth, {'id': tl['id'], 'action': 'open'})
+check(code == 409 and ans.get('again') and not fired, 'the first press only arms it: %s %r' % (code, ans))
+code, ans = deck(tboth, {'id': tl['id'], 'action': 'open'})
+check(code == 200 and fired == [(tl['id'], 'open', "Stream Deck 'FAKE DESK'")], 'the second opens it: %s %r' % (code, fired))
+fired[:] = []
+code, ans = deck(tboth, {'id': tl['id'], 'action': 'lock'})
+check(code != 200 and not fired, 'a lock that locks itself has no "lock" to press: %s %r' % (code, ans))
+ITEMS.remove(tl)
+d.esp_used, d._esp_rt_of = saved
+d._deck_arms = {}
+fired[:] = []
+time.sleep(0.05)
+
 print('(5.65) one press unlocks, where an administrator chose it for this deck')
 check(d._deck_clean_caps(both)['unlock']['once'] is False, 'off as it comes: %r' % d._deck_clean_caps(both)['unlock'])
 try:

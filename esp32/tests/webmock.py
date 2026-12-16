@@ -247,6 +247,52 @@ CLOUD = [
     {'sn': 'TEST0006', 'name': 'Office desk', 'key': 'set (..e2)', 'has_key': True, 'known': False, 'in_range': False},
     {'sn': 'TEST0001', 'name': 'Front drawer', 'key': 'set (..3f)', 'has_key': True, 'known': True, 'in_range': True, 'rssi': -61},
 ]
+# (firmware 1.4.0) the Tuya locks module (MODE "tuya"): its schema as mod_tuyalock.cpp gives it; made-up uuids
+TUYA_MOD = {'id': 'tuyalock', 'name': 'Tuya locks', 'version': '1.0.0', 'icon': 'lock'}
+TUYA_SCHEMA = {
+    'settings': [
+        {'key': 'scan_s', 'label': 'Scan time', 'type': 'number', 'help': 'How long to look for a lock whose address is not known yet.', 'min': 3, 'max': 30, 'unit': 's'},
+        {'key': 'conn_s', 'label': 'Connect timeout', 'type': 'number', 'help': 'Give up connecting after this long.', 'min': 3, 'max': 30, 'unit': 's'},
+        {'key': 'battery_h', 'label': 'Battery check', 'type': 'number', 'help': "Read every lock's battery this often when idle (0 = never).", 'min': 0, 'max': 168, 'unit': 'h'}],
+    'collection': {
+        'key': 'locks', 'title': 'Locks', 'item': 'lock', 'max': 10, 'entity_prefix': 'tuyalock.',
+        'fields': [
+            {'key': 'name', 'label': 'Name', 'type': 'text', 'max': 40, 'required': True, 'placeholder': 'Bedroom drawer'},
+            {'key': 'id', 'label': 'ID', 'type': 'slug', 'max': 20, 'create_only': True, 'help': 'Part of the entity id tuyalock.<id>. Leave empty to derive it from the name.'},
+            {'key': 'uuid', 'label': 'UUID', 'type': 'text', 'max': 32, 'required': True, 'placeholder': 'tuya...', 'help': "The lock's uuid. Scan fills it in from the lock's advertisement; the Tuya cloud lists it too."},
+            {'key': 'local_key', 'label': 'Local key', 'type': 'secret', 'max': 32, 'required': True, 'help': 'local_key from the Tuya cloud (iot.tuya.com: a cloud project linked to your Smart Life account). Leave empty to keep the stored key.'},
+            {'key': 'device_id', 'label': 'Device ID', 'type': 'secret', 'max': 32, 'required': True, 'help': 'The lock\'s device id ("id" in the Tuya cloud, "Virtual ID" in Smart Life). Leave empty to keep it.'},
+            {'key': 'preset', 'label': 'Opens with', 'type': 'select', 'help': 'Which datapoint opens the lock. Auto picks by what the lock reports when it is checked; a check shows the datapoints it heard.',
+             'options': [{'value': 'auto', 'label': 'Auto (by what the lock reports)'},
+                         {'value': 'unlock_check', 'label': 'ble_unlock_check, DP 71 - furniture locks that lock themselves'},
+                         {'value': 'automatic_lock', 'label': 'automatic_lock, DP 33 (state DP 47) - locks that lock and unlock'},
+                         {'value': 'custom', 'label': 'Custom (the datapoints below)'}]},
+            {'key': 'unlock_dp', 'label': 'Custom: unlock DP', 'type': 'number', 'min': 0, 'max': 255, 'help': 'Only with Custom: the datapoint that opens the lock.'},
+            {'key': 'battery_dp', 'label': 'Battery DP', 'type': 'number', 'min': 0, 'max': 255, 'help': 'residual_electricity, usually 8; 0 = none.'}],
+        'discover': {'label': 'Scan for locks', 'hint': 'Nearby Tuya Bluetooth devices appear here with their uuid; pick one to fill it in. Touch the lock first to wake it.'},
+        'check': {'call': 'check', 'label': 'Check', 'hint': 'Connects, logs in with the keys and reads the battery and the datapoints: never unlocks.'}},
+}
+TUYA_LOCKS = [{'id': 'box', 'name': 'Bedroom box', 'uuid': 'tuyafake0001box', 'local_key': 'set (..9f)', 'device_id': 'set (..x1)',
+               'preset': 'auto', 'decided': 'unlock_check', 'heard': '8=95 21=0', 'version': 'device 1.2, protocol 3.1',
+               'unlock_dp': 0, 'battery_dp': 8, 'entity': 'tuyalock.box', 'problem': '', 'in_range': True}]
+TUYA_FOUND = [
+    {'sn': 'tuyafake0001box', 'label': 'tuyafake0001box', 'detail': '-60 dBm, protocol 3, paired', 'rssi': -60, 'known': True,
+     'known_as': 'Bedroom box', 'fill': {'uuid': 'tuyafake0001box'}},
+    {'sn': 'tuyafake0002new', 'label': 'tuyafake0002new', 'detail': '-66 dBm, protocol 3, paired', 'rssi': -66, 'known': False,
+     'fill': {'uuid': 'tuyafake0002new'}},
+]
+TUYA_STATES = {'tuyalock.box': {'available': True, 'value': 'locked', 'busy': False, 'attrs': {'battery': 95, 'rssi': -60},
+                                'last': {'action': 'check', 'ok': True, 'at': NOW() - 90,
+                                         'msg': 'reachable, keys OK, battery 95 %; reports 8=95 21=0; opens with unlock_check (3.1 s)'}}}
+
+
+def tuya_entity(l):
+    return {'id': l['entity'], 'module': 'tuyalock', 'type': 'lock', 'name': l['name'], 'actions': ['open', 'unlock', 'refresh'],
+            'attrs': [{'key': 'battery', 'label': 'Battery', 'type': 'number', 'unit': '%', 'min': 0, 'max': 100},
+                      {'key': 'rssi', 'label': 'Signal', 'type': 'number', 'unit': 'dBm'}],
+            'confirm': ['open', 'unlock']}
+
+
 LOG = ['     2.1 I boot: ZIGMon Gateway 1.0.3 on esp32s3 (PSRAM found)', '     2.4 I cert: certificate loaded',
        '     2.9 I modules: yeelock 1.0.0 started', '     3.0 I ble: NimBLE ready', '     4.8 I wifi: connected to "Home Wi-Fi", IP 192.168.1.50, RSSI -58 dBm',
        '     4.9 I mdns: zigmon-gw-d4e5f6.local', '    12.3 I auth: web login', '   340.2 I job: j5d6e7f8 yeelock.front open: ok - opened, locked again',
@@ -1686,7 +1732,7 @@ def pend():
 
 
 # (1.1.0) the module switch (PROTOCOL.md 11.1): Yeelock and the LED on, as before
-ENABLED = {'yeelock': True, 'led': True, 'demo': True, 'blesense': MODE in ('ble', 'ble-empty', 'ble-known') or MAX,
+ENABLED = {'tuyalock': MODE == 'tuya', 'yeelock': True, 'led': True, 'demo': True, 'blesense': MODE in ('ble', 'ble-empty', 'ble-known') or MAX,
            'blepresence': MODE in ('ble', 'ble-empty', 'ble-known') or MODE.startswith('ble-phones'),
            'button': MAX, 'health': MAX}
 ENABLED_FIELD = {'key': 'enabled', 'label': 'Module on', 'type': 'bool',
@@ -2155,6 +2201,7 @@ def ble_api(p, body):
 def all_modules():
     mods = [{'id': 'yeelock', 'name': 'Yeelock locks', 'version': '1.0.0', 'icon': 'lock', 'overview': overview()}, LED_MOD]
     mods += [DEMO_MOD] if MODE == 'generic' else []
+    mods += [dict(TUYA_MOD, overview={'text': '1 lock', 'level': 'ok', 'count': 1})] if MODE == 'tuya' else []
     mods += [dict(BS_MOD, overview=bs_overview()), dict(BP_MOD, overview=bp_overview())]
     mods += [dict(BTN_MOD, overview=btn_overview()), dict(HEALTH_MOD, overview={'text': 'Chip 47.3 \u00b0C' + (', diagnostics on' if HEALTH_SET['diagnostics'] else ''), 'level': 'ok'})]
     return [with_switch(m) for m in mods] + irrf_modules() + gen.modules() + ([EFR.module_entry()] if SLZB else []) + [WS.module_entry(), HID.module_entry()]
@@ -2369,6 +2416,13 @@ class H(BaseHTTPRequestHandler):
             return self.send(200, {'ok': True, **find_state()})
         if p == '/m/led/x/test2':
             return self.send(200, {'ok': True, 'seconds': 3})
+        if p == '/m/tuyalock':
+            return self.send(200, module_answer({'ok': True, 'module': dict(TUYA_MOD), 'schema': TUYA_SCHEMA,
+                                                 'settings': {'scan_s': 8, 'conn_s': 10, 'battery_h': 12}, 'items': TUYA_LOCKS,
+                                                 'entities': [tuya_entity(l) for l in TUYA_LOCKS], 'states': TUYA_STATES,
+                                                 'discover': {'running': False, 'at': 0, 'results': []}}))
+        if p == '/m/tuyalock/discover':
+            return self.send(200, {'ok': True, 'running': False, 'at': NOW(), 'results': TUYA_FOUND})
         if p == '/m/yeelock':
             return self.send(200, module_answer({'ok': True, 'module': {'id': 'yeelock', 'name': 'Yeelock locks', 'version': '1.0.0', 'icon': 'lock'},
                                                  'schema': SCHEMA, 'settings': {'scan_s': 5, 'conn_s': 10, 'battery_h': 12}, 'items': LOCKS,

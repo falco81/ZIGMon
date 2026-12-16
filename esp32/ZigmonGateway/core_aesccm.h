@@ -19,6 +19,11 @@ struct Key128 {
 };
 void expand(const uint8_t key[16], Key128* out);
 void encryptBlock(const Key128& k, const uint8_t in[16], uint8_t out[16]);
+// (1.4.0) The inverse cipher (FIPS-197 5.3), for AES-CBC decryption (Tuya BLE locks, tuyalock_proto.h).
+void decryptBlock(const Key128& k, const uint8_t in[16], uint8_t out[16]);
+// (1.4.0) AES-128-CBC without padding: n a multiple of 16; in place is fine (out == in).
+bool cbcEncrypt(const uint8_t key[16], const uint8_t iv[16], const uint8_t* in, size_t n, uint8_t* out);
+bool cbcDecrypt(const uint8_t key[16], const uint8_t iv[16], const uint8_t* in, size_t n, uint8_t* out);
 
 // AES-CCM decryption and verification. nonce: 7-13 bytes; aad may be nullptr with aadLen 0;
 // tagLen 4, 6, 8, 10, 12, 14 or 16. Writes ctLen bytes of plaintext to out (which may be ct itself).

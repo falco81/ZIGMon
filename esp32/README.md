@@ -232,6 +232,49 @@ and Unlock ask for confirmation. Settings: scan time, connect timeout, battery c
 The clock must be set for Yeelock commands: NTP sets it when there is internet; otherwise ZIGMon
 sets it with its first signed request, or *Use this browser's time* on the Overview page.
 
+### Tuya locks (`tuyalock`, firmware 1.4.0)
+
+A module of its own beside Yeelock, **off until you switch it on** (Modules). It drives the Bluetooth furniture
+and cabinet locks sold for the **Smart Life / Tuya Smart** app, up to 10 per gateway, **locally**: no Tuya
+cloud, no Tuya gateway. To ZIGMon and the Stream Deck each is a lock like a Yeelock (`tuyalock.<id>`, type
+`lock`): the same lock card, the same **Control** key, the same confirmation for Open and Unlock.
+
+Each lock needs three things:
+
+- its **uuid** - *Scan* on the Tuya locks page reads it from the lock's advertisement (touch the lock to wake it
+  first) and fills it in;
+- its **local_key** and its **device id** - from the Tuya cloud, once: at [iot.tuya.com](https://iot.tuya.com)
+  make a cloud project (data centre Central Europe), link your Smart Life account to it (*Devices → Link App
+  Account*, scan the QR code in Smart Life), then read the lock's `local_key` and `id` (the Tuya lock kit's
+  `cloud_dump.py`, or the API Explorer's *Get device details*). The lock stays paired in Smart Life; the
+  gateway never unbinds, resets or updates it - those commands are not in the firmware at all.
+
+Whoever has the local_key and is in Bluetooth range can open the lock: treat it like a physical key. It is kept
+in the gateway's NVS, shown as its last two characters at most, never logged, and goes into a backup only in its
+sealed part.
+
+**Opens with.** Which datapoint opens a lock differs per product:
+
+- **Auto** (as it comes): the first check reads what the lock reports and picks one of the two below;
+- **ble_unlock_check** (DP 71 = true): the furniture locks that lock themselves again - *Open* and *Unlock* do
+  the same, there is no *Lock*;
+- **automatic_lock** (DP 33, its state in DP 47 `lock_motor_state`): locks that are locked and unlocked by
+  command; *Open* unlocks, waits 5 s and locks again;
+- **Custom**: the unlock and lock datapoints, their type and values, a state datapoint, set by hand.
+
+**Every new lock (or new key) is checked right away:** the gateway connects, logs in with the keys, asks for the
+lock's status and lists the datapoints it reported (`8=95 47=1 ...`) - it never unlocks as a test. A wrong
+local_key shows as *Wrong key*; the check's message also says what Auto chose. The battery comes from DP 8
+(`residual_electricity`; another one can be set).
+
+CLI: `tuyalock add "Bedroom drawer" <uuid> <device_id> <local_key>`, `tuyalock list`, `tuyalock scan`,
+`tuyalock check <id>`, `tuyalock do <id> open|unlock|lock|battery`, `tuyalock del <id>`.
+
+> The Tuya BLE protocol is not published as such: the module follows
+> [PlusPlus-ua/ha_tuya_ble](https://github.com/PlusPlus-ua/ha_tuya_ble) and its forks (MIT). It was tested
+> against byte vectors of that implementation, not against a lock of every product: when a lock refuses
+> the command, *Check* shows the datapoints it has, and **Custom** sets the right one.
+
 ## 8. Pair with ZIGMon
 
 1. Web UI > **ZIGMon** > **Pair with ZIGMon** (or the CLI `pair`): a **6-digit code**, valid

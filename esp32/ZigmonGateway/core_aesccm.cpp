@@ -137,6 +137,86 @@ void encryptBlock(const Key128& k, const uint8_t in[16], uint8_t out[16]) {
   wipe(s, sizeof s);
 }
 
+namespace {
+uint8_t gmul(uint8_t a, uint8_t b) {
+  uint8_t p = 0;
+  while (b) {
+    if (b & 1) p ^= a;
+    a = xtime(a);
+    b >>= 1;
+  }
+  return p;
+}
+const uint8_t* invSbox() {
+  static uint8_t inv[256];
+  static bool made = false;
+  if (!made) {
+    for (int i = 0; i < 256; i++) inv[kSbox[i]] = (uint8_t)i;
+    made = true;
+  }
+  return inv;
+}
+}  // namespace
+
+void decryptBlock(const Key128& k, const uint8_t in[16], uint8_t out[16]) {
+  const uint8_t* inv = invSbox();
+  uint8_t s[16];
+  memcpy(s, in, 16);
+  for (int round = 10; round >= 1; round--) {
+    for (int i = 0; i < 16; i++) s[i] ^= k.rk[round * 16 + i];
+    if (round != 10) {
+      for (int c = 0; c < 4; c++) {   // InvMixColumns
+        uint8_t* col = s + c * 4;
+        uint8_t a0 = col[0], a1 = col[1], a2 = col[2], a3 = col[3];
+        col[0] = (uint8_t)(gmul(a0, 14) ^ gmul(a1, 11) ^ gmul(a2, 13) ^ gmul(a3, 9));
+        col[1] = (uint8_t)(gmul(a0, 9) ^ gmul(a1, 14) ^ gmul(a2, 11) ^ gmul(a3, 13));
+        col[2] = (uint8_t)(gmul(a0, 13) ^ gmul(a1, 9) ^ gmul(a2, 14) ^ gmul(a3, 11));
+        col[3] = (uint8_t)(gmul(a0, 11) ^ gmul(a1, 13) ^ gmul(a2, 9) ^ gmul(a3, 14));
+      }
+    }
+    uint8_t t[16];   // InvShiftRows + InvSubBytes
+    for (int c = 0; c < 4; c++)
+      for (int r = 0; r < 4; r++) t[c * 4 + r] = inv[s[((c - r + 4) % 4) * 4 + r]];
+    memcpy(s, t, 16);
+    wipe(t, sizeof t);
+  }
+  for (int i = 0; i < 16; i++) out[i] = s[i] ^ k.rk[i];
+  wipe(s, sizeof s);
+}
+
+bool cbcEncrypt(const uint8_t key[16], const uint8_t iv[16], const uint8_t* in, size_t n, uint8_t* out) {
+  if (n % 16) return false;
+  Key128 k;
+  expand(key, &k);
+  uint8_t x[16];
+  memcpy(x, iv, 16);
+  for (size_t i = 0; i < n; i += 16) {
+    for (int j = 0; j < 16; j++) x[j] ^= in[i + j];
+    encryptBlock(k, x, x);
+    memcpy(out + i, x, 16);
+  }
+  wipe(&k, sizeof k);
+  wipe(x, sizeof x);
+  return true;
+}
+
+bool cbcDecrypt(const uint8_t key[16], const uint8_t iv[16], const uint8_t* in, size_t n, uint8_t* out) {
+  if (n % 16) return false;
+  Key128 k;
+  expand(key, &k);
+  uint8_t prev[16], cur[16], p[16];
+  memcpy(prev, iv, 16);
+  for (size_t i = 0; i < n; i += 16) {
+    memcpy(cur, in + i, 16);
+    decryptBlock(k, cur, p);
+    for (int j = 0; j < 16; j++) out[i + j] = p[j] ^ prev[j];
+    memcpy(prev, cur, 16);
+  }
+  wipe(&k, sizeof k);
+  wipe(p, sizeof p);
+  return true;
+}
+
 bool ccmDecrypt(const uint8_t key[16], const uint8_t* nonce, size_t nonceLen, const uint8_t* aad, size_t aadLen,
                 const uint8_t* ct, size_t ctLen, const uint8_t* tag, size_t tagLen, uint8_t* out) {
   if (!paramsOk(nonceLen, tagLen, ctLen) || aadLen >= 0xFF00) return false;

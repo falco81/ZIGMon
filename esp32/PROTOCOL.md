@@ -2009,7 +2009,8 @@ last_reset, early_crashes, watchdog_streak, watchdog_missing_s, watchdog_wait_s}
 - An **entry**: `k` the key, `t` its type (`u8` `i8` `u16` `i16` `u32` `i32` `u64` `i64` - 64-bit ones as decimal
   text - `str`, `blob` - Base64), `v` its value: exactly what the gateway reads at a start.
 - **Secrets** (`w_pass`, `pw_salt`, `pw_dk`, `pw_rounds`, `z_key`, `z_name` of `zgw`; `p2`-`p5` of `zgw_wifi`;
-  `l0`-`l7` of `m_yeelock`, the locks with their sign keys) are never in `sections`: with `secrets` true they are
+  `l0`-`l7` of `m_yeelock`, the locks with their sign keys; `l0`-`l9` of `m_tuyalock`, the Tuya locks with their
+  local_key and device id) are never in `sections`: with `secrets` true they are
   in `sealed.data`, a JSON array `[{"ns","k","t","v"}]` sealed with AES-256-GCM, the key PBKDF2-HMAC-SHA256
   (`rounds`, `salt`) of the passphrase, the additional data `zgw-backup-1|<gateway.id>|<created>`.
 - `pins` of a module's section: the GPIOs its settings use (number fields of -1/0..48 and each item's GPIO), for
@@ -2411,3 +2412,20 @@ says `"zigbee_names": 1` (and `radio_modes`) gets them:
 - The router's `GET router` (14.8) adds `"name"` to a child or neighbour ZIGMon named; the page's "Around it"
   map (the router, its parent above, its neighbours by link quality, its children below) shows them by name and says
   how many ZIGMon named.
+
+## 22. Tuya locks (module `tuyalock`, firmware 1.4.0, ZIGMon 5.74, additive)
+
+A module of its own, off by default. Each lock is one ENTITY `tuyalock.<id>`, `"type": "lock"`, the same shape as a
+Yeelock's: `actions` `open`, `unlock`, `refresh` and - only when the lock can be locked by command (the preset
+`automatic_lock`, or a custom lock datapoint) - `lock`; `confirm` `["open", "unlock"]`; `attrs` `battery` (%) and
+`rssi` (dBm). STATE `value` is `locked`, `unlocked` or `unknown`; `problem` `not_found`, `connect`, `wrong_key`,
+`protocol` or `refused`. A `lock` command to a lock without it is refused with 409. ZIGMon needs nothing new: a
+lock is a lock, whichever module it comes from (the lock card, the deck's Control key and its unlock rules, never a
+fallback rule's target).
+
+On the air (tuyalock_proto.h): the Tuya BLE protocol as ha_tuya_ble speaks it - service `0x1910`, write
+`0x2B11`, notify `0x2B10`; DEVICE_INFO with md5(local_key[0:6]), then PAIR, DEVICE_STATUS and the datapoints with
+md5(local_key[0:6] + srand); AES-128-CBC, CRC-16/MODBUS, 20-byte fragments. The firmware builds no unbind, reset or
+OTA frame. The module's settings and items use the module schema of section 10 (`uuid`, `local_key` and
+`device_id` secret, `preset` `auto|unlock_check|automatic_lock|custom` and the custom datapoints).
+

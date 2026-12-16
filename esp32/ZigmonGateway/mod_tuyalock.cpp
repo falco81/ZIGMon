@@ -1,0 +1,1289 @@
+// ZIGMon ESP32 Gateway - the Tuya locks module (firmware 1.4.0).
+//
+// Drives Tuya BLE locks - the furniture and cabinet locks sold for the Smart Life / Tuya Smart app - up to MAX_LOCKS
+// per gateway, locally: no Tuya cloud, no Tuya gateway. Each lock is one entity "tuyalock.<id>" of type "lock",
+// like a Yeelock: ZIGMon and the Stream Deck's Control key treat both the same.
+//
+// What a lock needs: its uuid (the gateway reads it from the lock's advertisement), its local_key and its device id.
+// The last two come from the Tuya cloud once (iot.tuya.com, a cloud project linked to the Smart Life account); the
+// lock must stay paired in Smart Life. The protocol (tuyalock_proto.h) follows ha_tuya_ble; which datapoint opens a
+// lock differs per product (the preset: ble_unlock_check, automatic_lock, or one set by hand).
+//
+// Never sent: unbind, reset, firmware updates (tuyalock::frameAllowed). The keys never leave the gateway and are
+// never logged; the web UI shows a key's last two characters at most.
+#include "mod_tuyalock.h"
+
+#include <NimBLEDevice.h>
+#include "core_nimble.h"
+#include <Preferences.h>
+#include <time.h>
+
+#include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
+#include "freertos/task.h"
+
+#include "core_ble.h"
+#include "core_crypto.h"
+#include "core_events.h"
+#include "core_jobs.h"
+#include "core_json.h"
+#include "core_log.h"
+#include "core_mem.h"
+#include "core_memdiag.h"
+#include "core_sys.h"
+#include "core_cli.h"
+#include "core_util.h"
+#include "tuyalock_proto.h"
+
+namespace gw {
+namespace {
+
+using namespace tuyalock;
+
+const char* const MOD_ID = "tuyalock";
+const uint16_t kSvc = 0x1910;
+const uint16_t kChrWrite = 0x2B11;
+const uint16_t kChrNotify = 0x2B10;
+const size_t MAX_LOCKS = 10;
+const size_t MAX_FOUND = 16;
+const uint32_t ANSWER_MS = 5000;     // each request's answer
+const uint32_t REPORT_MS = 1500;     // the status the lock reports after DEVICE_STATUS
+const uint32_t OPEN_HOLD_MS = 5000;  // "open" on a lock that does not lock itself: unlocked this long, then locked
+
+enum Value : uint8_t { V_UNKNOWN = 0, V_LOCKED = 1, V_UNLOCKED = 2 };
+enum Act : uint8_t { A_OPEN = 0, A_UNLOCK = 1, A_LOCK = 2, A_REFRESH = 3, A_CHECK = 4 };
+const char* const kActNames[] = {"open", "unlock", "lock", "refresh", "check"};
+
+enum Problem : uint8_t { P_NONE = 0, P_NOT_FOUND, P_CONNECT, P_WRONG_KEY, P_PROTOCOL, P_REFUSED };
+const char* const kProblemNames[] = {"", "not_found", "connect", "wrong_key", "protocol", "refused"};
+
+struct Custom {
+  uint8_t unlockDp, lockDp, stateDp, batteryDp;
+  uint8_t dpType;        // DT_BOOL, DT_VALUE or DT_ENUM, for both unlock and lock
+  int32_t unlockVal, lockVal;
+  bool stateReverse;
+};
+
+struct Lock {
+  bool used;
+  char id[24];
+  char name[41];
+  char uuid[33];
+  char dev[33];
+  char key[33];
+  uint8_t preset;
+  Custom custom;
+  // runtime
+  uint8_t decided;     // P_AUTO: what the lock's reports decided (0 = not yet)
+  uint8_t proto;       // from its advertisement (0 unknown)
+  char addr[18];
+  uint8_t addrType;
+  int battery;
+  int rssi;
+  Value value;
+  bool available;
+  uint8_t pending;
+  bool haveLast;
+  uint8_t lastAct;
+  bool lastOk;
+  uint32_t lastAt;
+  char lastMsg[120];
+  Problem lastProblem;
+  Problem problem;
+  uint32_t lastBatteryMs;
+  char heard[64];      // the datapoints it reported last ("8=95 47=1")
+  char version[24];    // "device 1.2, protocol 3.1"
+};
+
+struct Persist {   // NVS, version 1
+  uint8_t ver;
+  char id[24];
+  char name[41];
+  char uuid[33];
+  char dev[33];
+  char key[33];
+  uint8_t preset;
+  Custom custom;
+  uint8_t decided;
+  uint8_t proto;
+  char addr[18];
+  uint8_t addrType;
+};
+
+struct Settings {
+  uint8_t ver;
+  uint8_t scanS;
+  uint8_t connS;
+  uint8_t batteryH;
+};
+
+struct Found {
+  char uuid[20];
+  int rssi;
+  char addr[18];
+  uint8_t addrType;
+  uint8_t proto;
+  bool bound;
+};
+
+struct Notif {
+  uint8_t len;
+  uint8_t data[24];
+};
+
+QueueHandle_t g_ntf = nullptr;
+
+void onNotify(NimBLERemoteCharacteristic*, uint8_t* data, size_t len, bool) {
+  Notif n;
+  n.len = (uint8_t)(len > sizeof n.data ? sizeof n.data : len);
+  memcpy(n.data, data, n.len);
+  if (g_ntf) xQueueSend(g_ntf, &n, 0);
+}
+
+void randomIv(void* out, size_t n) { crypto::randomBytes(out, n); }
+
+LocalTime localNow() {
+  LocalTime t;
+  memset(&t, 0, sizeof t);
+  time_t now = (time_t)nowUnix();
+  struct tm lt, ut;
+  localtime_r(&now, &lt);
+  gmtime_r(&now, &ut);
+  lt.tm_isdst = 0;
+  time_t a = mktime(&lt), b = mktime(&ut);
+  localtime_r(&now, &lt);
+  t.y = (uint8_t)(lt.tm_year % 100);
+  t.mon = (uint8_t)(lt.tm_mon + 1);
+  t.day = (uint8_t)lt.tm_mday;
+  t.h = (uint8_t)lt.tm_hour;
+  t.mi = (uint8_t)lt.tm_min;
+  t.s = (uint8_t)lt.tm_sec;
+  t.wday = (uint8_t)lt.tm_wday;
+  t.tzHundredths = (int16_t)((long)(a - b) / 36);
+  t.unixMs = (uint64_t)now * 1000ULL;
+  return t;
+}
+
+class TuyaLock;
+TuyaLock* g_self = nullptr;
+
+class TuyaLock : public Module {
+ public:
+  const char* id() const override { return MOD_ID; }
+  const char* name() const override { return "Tuya locks"; }
+  const char* version() const override { return "1.0.0"; }
+  const char* icon() const override { return "lock"; }
+  const char* description() const override {
+    return "Tuya BLE furniture and cabinet locks (Smart Life): open, unlock, lock, battery - locally, without the cloud.";
+  }
+
+  void begin() override {
+    g_self = this;
+    memset(locks_, 0, sizeof locks_);
+    set_ = Settings{1, 8, 10, 12};
+    load();
+  }
+
+  bool enabledByDefault() const override { return false; }   // a new module: off until switched on
+  bool fitsToStart(char* why, size_t cap) override { return ble::up() || mem::fits(memwatch::C_NIMBLE, 0, why, cap); }
+  bool start() override {
+    if (!g_ntf) g_ntf = xQueueCreate(24, sizeof(Notif));
+    if (!ble::begin()) LOGE(MOD_ID, "BLE is not available: locks can't be reached");
+    return true;
+  }
+
+  void loop() override;
+
+  // ---- entities ------------------------------------------------------------------------------
+  void describe(JsonArray out) override {
+    for (auto& l : locks_) {
+      if (!l.used) continue;
+      JsonObject e = out.add<JsonObject>();
+      e["id"] = entityId(l);
+      e["module"] = MOD_ID;
+      e["type"] = "lock";
+      e["name"] = l.name;
+      JsonArray a = e["actions"].to<JsonArray>();
+      a.add("open");
+      a.add("unlock");
+      if (mapping(l).lockDp) a.add("lock");   // a lock that locks itself has no "lock"
+      a.add("refresh");
+      JsonArray at = e["attrs"].to<JsonArray>();
+      JsonObject b = at.add<JsonObject>();
+      b["key"] = "battery"; b["label"] = "Battery"; b["type"] = "number"; b["unit"] = "%"; b["min"] = 0; b["max"] = 100;
+      JsonObject r = at.add<JsonObject>();
+      r["key"] = "rssi"; r["label"] = "Signal"; r["type"] = "number"; r["unit"] = "dBm";
+      JsonArray c = e["confirm"].to<JsonArray>();
+      c.add("open");
+      c.add("unlock");
+    }
+  }
+
+  void state(JsonObject out) override {
+    for (auto& l : locks_)
+      if (l.used) fillState(l, out[entityId(l)].to<JsonObject>());
+  }
+
+  bool stateOf(const char* eid, JsonObject out) override {
+    Lock* l = byEntity(eid);
+    if (!l) return false;
+    fillState(*l, out);
+    return true;
+  }
+
+  CommandResult command(const char* eid, const char* action, JsonObjectConst) override {
+    Lock* l = byEntity(eid);
+    if (!l) return CommandResult::fail(404, "unknown entity");
+    int act = parseAction(action);
+    if (act < 0) return CommandResult::fail(400, "unknown action (open, unlock, lock, refresh)");
+    if (!l->key[0] || !l->dev[0]) return CommandResult::fail(409, "this lock has no local_key or device id");
+    if (act == A_LOCK && !mapping(*l).lockDp)
+      return CommandResult::fail(409, "this lock locks itself: it has no lock command (use open or unlock)");
+    if (!ble::available()) return CommandResult::fail(409, "BLE is not available");
+    char job[12];
+    jobs::create(eid, kActNames[act], job);
+    if (!submitAction(*l, (Act)act, job)) {
+      jobs::finish(job, false, "busy");
+      return CommandResult::fail(409, "busy: too many BLE jobs waiting");
+    }
+    return CommandResult::accepted(job);
+  }
+
+  void overview(JsonObject out) override {
+    size_t n = 0, low = 0, off = 0, bad = 0;
+    for (auto& l : locks_) {
+      if (!l.used) continue;
+      n++;
+      if (l.battery >= 0 && l.battery < 20) low++;
+      if (!l.available) off++;
+      if (l.problem == P_WRONG_KEY) bad++;
+    }
+    char t[64];
+    if (!n) snprintf(t, sizeof t, "No locks yet");
+    else snprintf(t, sizeof t, "%u lock%s%s", (unsigned)n, n == 1 ? "" : "s",
+                  bad ? ", wrong local_key" : off ? ", some unreachable" : low ? ", battery low" : "");
+    out["text"] = t;
+    out["level"] = !n ? "info" : (off || bad) ? "crit" : low ? "warn" : "ok";
+    out["count"] = n;
+  }
+
+  // ---- settings ------------------------------------------------------------------------------
+  void settingsSchema(JsonObject s) override {
+    JsonArray f = s["settings"].to<JsonArray>();
+    field(f, "scan_s", "Scan time", "How long to look for a lock whose address is not known yet.", 3, 30, "s");
+    field(f, "conn_s", "Connect timeout", "Give up connecting after this long.", 3, 30, "s");
+    field(f, "battery_h", "Battery check", "Read every lock's battery this often when idle (0 = never).", 0, 168, "h");
+
+    JsonObject c = s["collection"].to<JsonObject>();
+    c["key"] = "locks";
+    c["title"] = "Locks";
+    c["item"] = "lock";
+    c["max"] = MAX_LOCKS;
+    c["entity_prefix"] = "tuyalock.";
+    JsonArray it = c["fields"].to<JsonArray>();
+    text(it, "name", "Name", 40, true, "Bedroom drawer", nullptr);
+    JsonObject i = text(it, "id", "ID", 20, false, nullptr, "Part of the entity id tuyalock.<id>. Leave empty to derive it from the name.");
+    i["type"] = "slug";
+    i["create_only"] = true;
+    text(it, "uuid", "UUID", 32, true, "tuya...",
+         "The lock's uuid. Scan fills it in from the lock's advertisement; the Tuya cloud lists it too.");
+    JsonObject k = text(it, "local_key", "Local key", 32, true, nullptr,
+                        "local_key from the Tuya cloud (iot.tuya.com: a cloud project linked to your Smart Life account). "
+                        "Leave empty to keep the stored key.");
+    k["type"] = "secret";
+    JsonObject d = text(it, "device_id", "Device ID", 32, true, nullptr,
+                        "The lock's device id (\"id\" in the Tuya cloud, \"Virtual ID\" in Smart Life). Leave empty to keep it.");
+    d["type"] = "secret";
+    JsonObject p = it.add<JsonObject>();
+    p["key"] = "preset"; p["label"] = "Opens with"; p["type"] = "select";
+    p["help"] = "Which datapoint opens the lock. Auto picks by what the lock reports when it is checked; a check shows "
+                "the datapoints it heard.";
+    JsonArray o = p["options"].to<JsonArray>();
+    opt(o, "auto", "Auto (by what the lock reports)");
+    opt(o, "unlock_check", "ble_unlock_check, DP 71 - furniture locks that lock themselves");
+    opt(o, "automatic_lock", "automatic_lock, DP 33 (state DP 47) - locks that lock and unlock");
+    opt(o, "custom", "Custom (the datapoints below)");
+    num(it, "unlock_dp", "Custom: unlock DP", 0, 255, "Only with Custom: the datapoint that opens the lock.");
+    num(it, "unlock_value", "Custom: unlock value", -100000, 100000, "The value that opens it (bool: 1 true, 0 false).");
+    num(it, "lock_dp", "Custom: lock DP", 0, 255, "The datapoint that locks it; 0 when it locks itself.");
+    num(it, "lock_value", "Custom: lock value", -100000, 100000, nullptr);
+    JsonObject ty = it.add<JsonObject>();
+    ty["key"] = "dp_type"; ty["label"] = "Custom: DP type"; ty["type"] = "select";
+    JsonArray to = ty["options"].to<JsonArray>();
+    opt(to, "bool", "bool");
+    opt(to, "value", "value");
+    opt(to, "enum", "enum");
+    num(it, "state_dp", "Custom: state DP", 0, 255, "A datapoint that says locked (true) or unlocked; 0 = none.");
+    JsonObject rv = it.add<JsonObject>();
+    rv["key"] = "state_reverse"; rv["label"] = "Custom: state reversed"; rv["type"] = "bool";
+    rv["help"] = "The state datapoint is true when the lock is unlocked (as lock_motor_state).";
+    num(it, "battery_dp", "Battery DP", 0, 255, "residual_electricity, usually 8; 0 = none.");
+
+    JsonObject dsc = c["discover"].to<JsonObject>();
+    dsc["label"] = "Scan for locks";
+    dsc["hint"] = "Nearby Tuya Bluetooth devices appear here with their uuid; pick one to fill it in. Touch the lock first "
+                  "to wake it.";
+    JsonObject ck = c["check"].to<JsonObject>();
+    ck["call"] = "check";
+    ck["label"] = "Check";
+    ck["hint"] = "Connects, logs in with the keys and reads the battery and the datapoints: never unlocks.";
+  }
+
+  void settingsGet(JsonObject v) override {
+    v["scan_s"] = set_.scanS;
+    v["conn_s"] = set_.connS;
+    v["battery_h"] = set_.batteryH;
+  }
+
+  bool settingsSet(JsonObjectConst in, String& err) override {
+    Settings s = set_;
+    if (!num8(in, "scan_s", 3, 30, &s.scanS, err) || !num8(in, "conn_s", 3, 30, &s.connS, err) ||
+        !num8(in, "battery_h", 0, 168, &s.batteryH, err))
+      return false;
+    set_ = s;
+    save();
+    return true;
+  }
+
+  // ---- items ---------------------------------------------------------------------------------
+  void itemsGet(JsonArray out) override {
+    for (auto& l : locks_) {
+      if (!l.used) continue;
+      JsonObject o = out.add<JsonObject>();
+      o["id"] = l.id;
+      o["name"] = l.name;
+      o["uuid"] = l.uuid;
+      char m[16];
+      o["local_key"] = l.key[0] ? maskSecret(l.key, m, sizeof m) : "not set";
+      char m2[16];
+      o["device_id"] = l.dev[0] ? maskSecret(l.dev, m2, sizeof m2) : "not set";
+      o["preset"] = presetName(l.preset);
+      o["unlock_dp"] = l.custom.unlockDp;
+      o["unlock_value"] = l.custom.unlockVal;
+      o["lock_dp"] = l.custom.lockDp;
+      o["lock_value"] = l.custom.lockVal;
+      o["dp_type"] = l.custom.dpType == DT_VALUE ? "value" : l.custom.dpType == DT_ENUM ? "enum" : "bool";
+      o["state_dp"] = l.custom.stateDp;
+      o["state_reverse"] = l.custom.stateReverse;
+      o["battery_dp"] = l.custom.batteryDp;
+      o["entity"] = entityId(l);
+      o["problem"] = kProblemNames[l.problem];
+      o["in_range"] = foundUuid(l.uuid) != nullptr;
+      if (l.preset == P_AUTO && l.decided) o["decided"] = presetName(l.decided);
+      if (l.heard[0]) o["heard"] = l.heard;
+      if (l.version[0]) o["version"] = l.version;
+    }
+  }
+
+  bool itemSave(const char* itemId, JsonObjectConst in, String& savedId, String& err) override {
+    bool okN, okU, okK, okD, okI;
+    const char* nm = jstr(in, "name", 40, &okN);
+    const char* uuid = jstr(in, "uuid", 32, &okU);
+    const char* key = jstr(in, "local_key", 32, &okK);
+    const char* dev = jstr(in, "device_id", 32, &okD);
+    const char* wantId = jstr(in, "id", 20, &okI);
+    if (!okN || !*nm || !isCleanText(nm, 40)) { err = "name: 1 to 40 characters"; return false; }
+    if (!okU || !validUuid(uuid)) { err = "uuid: 4 to 32 characters, no spaces"; return false; }
+    if (!okK || (*key && !validLocalKey(key))) { err = "local_key: 6 to 32 characters, no spaces"; return false; }
+    if (!okD || (*dev && !validDevId(dev))) { err = "device id: 4 to 32 characters, no spaces"; return false; }
+    int preset = P_AUTO;
+    const char* ps = jstr(in, "preset", 20);
+    if (*ps && (preset = presetFrom(ps)) < 0) { err = "preset: auto, unlock_check, automatic_lock or custom"; return false; }
+    Lock* l;
+    if (itemId) {
+      l = byId(itemId);
+      if (!l) { err = "no such lock"; return false; }
+      if (in["preset"].isNull()) preset = l->preset;
+    } else {
+      if (!*key) { err = "local_key: required"; return false; }
+      if (!*dev) { err = "device id: required"; return false; }
+      l = freeSlot();
+      if (!l) { err = "at most 10 locks per gateway"; return false; }
+    }
+    const char* useDev = *dev ? dev : l->dev;
+    if (strlen(uuid) + 6 + strlen(useDev) > PAIR_LEN) { err = "uuid and device id: at most 38 characters together"; return false; }
+    Custom c = itemId ? l->custom : Custom{0, 0, 0, 8, DT_BOOL, 1, 0, false};
+    if (!cnum(in, "unlock_dp", 0, 255, &c.unlockDp, err) || !cnum(in, "lock_dp", 0, 255, &c.lockDp, err) ||
+        !cnum(in, "state_dp", 0, 255, &c.stateDp, err) || !cnum(in, "battery_dp", 0, 255, &c.batteryDp, err) ||
+        !cval(in, "unlock_value", &c.unlockVal, err) || !cval(in, "lock_value", &c.lockVal, err))
+      return false;
+    const char* ty = jstr(in, "dp_type", 8);
+    if (*ty) c.dpType = strcmp(ty, "value") == 0 ? DT_VALUE : strcmp(ty, "enum") == 0 ? DT_ENUM : DT_BOOL;
+    if (!in["state_reverse"].isNull()) c.stateReverse = in["state_reverse"].as<bool>();
+    if (preset == P_CUSTOM && !c.unlockDp) { err = "custom: the unlock DP is required"; return false; }
+    for (auto& o : locks_)
+      if (o.used && &o != l && strcmp(o.uuid, uuid) == 0) { err = String("uuid already used by ") + o.name; return false; }
+    if (!itemId) {
+      char id[24];
+      if (*wantId) {
+        if (!okI || !isSlug(wantId, 20)) { err = "id: a-z, 0-9, _ and -, up to 20"; return false; }
+        if (byId(wantId)) { err = "id already used"; return false; }
+        copyStr(id, sizeof id, wantId);
+      } else {
+        makeId(nm, id, sizeof id);
+      }
+      memset(l, 0, sizeof *l);
+      l->used = true;
+      copyStr(l->id, sizeof l->id, id);
+      l->battery = -1;
+      l->available = true;
+      l->value = V_UNKNOWN;
+    }
+    bool keyChanged = *key || *dev || strcmp(l->uuid, uuid) != 0;
+    if (strcmp(l->uuid, uuid) != 0) { l->addr[0] = 0; l->proto = 0; }
+    copyStr(l->name, sizeof l->name, nm);
+    copyStr(l->uuid, sizeof l->uuid, uuid);
+    if (*key) copyStr(l->key, sizeof l->key, key);
+    if (*dev) copyStr(l->dev, sizeof l->dev, dev);
+    if (l->preset != preset) l->decided = 0;
+    l->preset = (uint8_t)preset;
+    l->custom = c;
+    if (keyChanged) l->problem = P_NONE;
+    save();
+    savedId = l->id;
+    LOGI(MOD_ID, "lock %s %s (uuid %s)", l->id, itemId ? "updated" : "added", l->uuid);   // never the keys
+    events::emitEntity(entityId(*l).c_str(), itemId ? "state" : "added");
+    if (!itemId || keyChanged) startCheck(*l, nullptr);
+    return true;
+  }
+
+  bool startCheck(Lock& l, String* jobOut) {
+    if (!ble::available() || !l.key[0] || !l.dev[0]) return false;
+    char job[12];
+    String eid = entityId(l);
+    jobs::create(eid.c_str(), "check", job);
+    if (!submitAction(l, A_CHECK, job)) {
+      jobs::finish(job, false, "busy");
+      return false;
+    }
+    if (jobOut) *jobOut = job;
+    return true;
+  }
+
+  bool itemDelete(const char* itemId, String& err) override {
+    Lock* l = byId(itemId);
+    if (!l) { err = "no such lock"; return false; }
+    String eid = entityId(*l);
+    LOGI(MOD_ID, "lock %s deleted", l->id);
+    secureZero(l, sizeof *l);
+    save();
+    events::emitEntity(eid.c_str(), "removed");
+    return true;
+  }
+
+  bool discoverStart(String& err) override;
+
+  void discoverGet(JsonObject out) override {
+    out["running"] = scanning_;
+    out["at"] = scanAt_;
+    JsonArray r = out["results"].to<JsonArray>();
+    for (size_t i = 0; i < nFound_; i++) {
+      const Found& f = found_[i];
+      JsonObject o = r.add<JsonObject>();
+      o["sn"] = f.uuid[0] ? f.uuid : f.addr;
+      o["label"] = f.uuid[0] ? f.uuid : "Tuya device (uuid not readable)";
+      char d[48];
+      snprintf(d, sizeof d, "%d dBm, protocol %u%s", f.rssi, f.proto, f.bound ? ", paired" : ", not paired");
+      o["detail"] = d;
+      o["rssi"] = f.rssi;
+      Lock* l = f.uuid[0] ? byUuid(f.uuid) : nullptr;
+      o["known"] = l != nullptr;
+      if (l) o["known_as"] = l->name;
+      if (f.uuid[0]) o["fill"].to<JsonObject>()["uuid"] = f.uuid;
+    }
+  }
+
+  int webCall(const char* name, bool post, JsonObjectConst in, JsonObject out, String& err) override {
+    if (strcmp(name, "check") == 0 && post) {
+      Lock* l = byId(jstr(in, "id", 23));
+      if (!l) { err = "no such lock"; return 404; }
+      String job;
+      if (!startCheck(*l, &job)) { err = "not possible now (no keys, no BLE, or busy)"; return 409; }
+      out["job"] = job;
+      return 202;
+    }
+    err = "not found";
+    return 404;
+  }
+
+  // ---- CLI -----------------------------------------------------------------------------------
+  void cliHelp(Print& p) override {
+    p.println("tuyalock list                                       the locks, with battery and last result");
+    p.println("tuyalock add <name> <uuid> <device_id> <local_key>  add a lock (quote a name with spaces)");
+    p.println("tuyalock del <id>                                   delete a lock");
+    p.println("tuyalock scan                                       look for nearby Tuya devices (their uuids)");
+    p.println("tuyalock do <id> open|unlock|lock|battery           run an action now");
+    p.println("tuyalock check <id>                                 test reach + keys (reads, never unlocks)");
+  }
+
+  bool cliCommand(Print& p, int argc, char** argv) override;
+
+  const cli::SecretRule* cliSecrets(size_t* n) override {
+    static const cli::SecretRule r[] = {{"tuyalock", "add", 4}, {"tuyalock", "add", 5}};
+    *n = 2;
+    return r;
+  }
+
+  // ---- called from the BLE jobs ----------------------------------------------------------------
+  void runAction(const char* lockId, Act act, const char* job);
+  void runScan(uint32_t seconds);
+  void scanDone(const Found* f, size_t n);
+  void emitValue(const char* lockId, Value v);
+
+ private:
+  Lock locks_[MAX_LOCKS];
+  Settings set_;
+  Found found_[MAX_FOUND];
+  size_t nFound_ = 0;
+  bool scanning_ = false;
+  uint32_t scanAt_ = 0;
+  uint32_t lastTick_ = 0;
+
+  static String entityId(const Lock& l) { return String(MOD_ID) + "." + l.id; }
+
+ public:
+  static Mapping mapping(const Lock& l) {
+    uint8_t p = l.preset == P_AUTO ? (l.decided ? l.decided : (uint8_t)P_UNLOCK_CHECK) : l.preset;
+    if (p != P_CUSTOM) {
+      Mapping m = presetMapping(p);
+      m.batteryDp = l.custom.batteryDp;
+      return m;
+    }
+    Mapping m;
+    memset(&m, 0, sizeof m);
+    m.unlockDp = l.custom.unlockDp;
+    m.unlockType = l.custom.dpType;
+    m.unlockVal = l.custom.unlockVal;
+    m.lockDp = l.custom.lockDp;
+    m.lockType = l.custom.dpType;
+    m.lockVal = l.custom.lockVal;
+    m.stateDp = l.custom.stateDp;
+    m.stateReverse = l.custom.stateReverse;
+    m.batteryDp = l.custom.batteryDp;
+    return m;
+  }
+
+ private:
+  const Found* foundUuid(const char* u) const {
+    for (size_t i = 0; i < nFound_; i++)
+      if (found_[i].uuid[0] && strcmp(found_[i].uuid, u) == 0) return &found_[i];
+    return nullptr;
+  }
+
+  static int parseAction(const char* a) {
+    for (int i = 0; i < 4; i++)
+      if (strcmp(a, kActNames[i]) == 0) return i;
+    if (strcmp(a, "battery") == 0) return A_REFRESH;
+    return -1;
+  }
+
+ public:
+  Lock* byId(const char* id) {
+    if (!id) return nullptr;
+    for (auto& l : locks_)
+      if (l.used && strcmp(l.id, id) == 0) return &l;
+    return nullptr;
+  }
+  Lock* byUuid(const char* u) {
+    for (auto& l : locks_)
+      if (l.used && strcmp(l.uuid, u) == 0) return &l;
+    return nullptr;
+  }
+
+ private:
+  Lock* byEntity(const char* eid) {
+    size_t n = strlen(MOD_ID);
+    if (!eid || strncmp(eid, MOD_ID, n) != 0 || eid[n] != '.') return nullptr;
+    return byId(eid + n + 1);
+  }
+  Lock* freeSlot() {
+    for (auto& l : locks_)
+      if (!l.used) return &l;
+    return nullptr;
+  }
+
+  void makeId(const char* name, char* out, size_t cap) {
+    char base[21];
+    size_t n = 0;
+    bool us = false;
+    for (const char* p = name; *p && n < 16; p++) {
+      char c = *p;
+      if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+      bool ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9');
+      if (ok) { base[n++] = c; us = false; }
+      else if (n && !us) { base[n++] = '_'; us = true; }
+    }
+    while (n && base[n - 1] == '_') n--;
+    base[n] = 0;
+    if (!n) copyStr(base, sizeof base, "lock");
+    copyStr(out, cap, base);
+    for (int i = 2; byId(out) && i < 100; i++) snprintf(out, cap, "%s_%d", base, i);
+  }
+
+  void fillState(const Lock& l, JsonObject st) {
+    st["available"] = l.available;
+    st["value"] = l.value == V_LOCKED ? "locked" : l.value == V_UNLOCKED ? "unlocked" : "unknown";
+    st["busy"] = l.pending > 0;
+    if (l.problem) st["problem"] = kProblemNames[l.problem];
+    JsonObject a = st["attrs"].to<JsonObject>();
+    if (l.battery >= 0) a["battery"] = l.battery; else a["battery"] = nullptr;
+    if (l.rssi) a["rssi"] = l.rssi;
+    if (l.haveLast) {
+      JsonObject last = st["last"].to<JsonObject>();
+      last["action"] = kActNames[l.lastAct];
+      last["ok"] = l.lastOk;
+      last["at"] = l.lastAt;
+      last["msg"] = l.lastMsg;
+      if (l.lastProblem) last["problem"] = kProblemNames[l.lastProblem];
+    } else {
+      st["last"] = nullptr;
+    }
+  }
+
+  static void field(JsonArray f, const char* key, const char* label, const char* help, int mn, int mx, const char* unit) {
+    JsonObject o = f.add<JsonObject>();
+    o["key"] = key; o["label"] = label; o["type"] = "number"; o["help"] = help; o["min"] = mn; o["max"] = mx; o["unit"] = unit;
+  }
+  static JsonObject text(JsonArray f, const char* key, const char* label, int mx, bool req, const char* ph, const char* help) {
+    JsonObject o = f.add<JsonObject>();
+    o["key"] = key; o["label"] = label; o["type"] = "text"; o["max"] = mx;
+    if (req) o["required"] = true;
+    if (ph) o["placeholder"] = ph;
+    if (help) o["help"] = help;
+    return o;
+  }
+  static void num(JsonArray f, const char* key, const char* label, long mn, long mx, const char* help) {
+    JsonObject o = f.add<JsonObject>();
+    o["key"] = key; o["label"] = label; o["type"] = "number"; o["min"] = mn; o["max"] = mx;
+    if (help) o["help"] = help;
+  }
+  static void opt(JsonArray o, const char* v, const char* label) {
+    JsonObject x = o.add<JsonObject>();
+    x["value"] = v;
+    x["label"] = label;
+  }
+
+  static bool num8(JsonObjectConst in, const char* key, int mn, int mx, uint8_t* out, String& err) {
+    JsonVariantConst v = in[key];
+    if (v.isNull()) return true;
+    if (!v.is<int>()) { err = String(key) + ": a number"; return false; }
+    int x = v.as<int>();
+    if (x < mn || x > mx) { err = String(key) + ": " + mn + " to " + mx; return false; }
+    *out = (uint8_t)x;
+    return true;
+  }
+  static bool cnum(JsonObjectConst in, const char* key, int mn, int mx, uint8_t* out, String& err) {
+    return num8(in, key, mn, mx, out, err);
+  }
+  static bool cval(JsonObjectConst in, const char* key, int32_t* out, String& err) {
+    JsonVariantConst v = in[key];
+    if (v.isNull()) return true;
+    if (!v.is<long>()) { err = String(key) + ": a number"; return false; }
+    long x = v.as<long>();
+    if (x < -100000 || x > 100000) { err = String(key) + ": -100000 to 100000"; return false; }
+    *out = (int32_t)x;
+    return true;
+  }
+
+  bool submitAction(Lock& l, Act act, const char* job);
+
+  // ---- NVS -----------------------------------------------------------------------------------
+  void load() {
+    Preferences p;
+    String ns = nvsNamespace();
+    if (!p.begin(ns.c_str(), false)) return;
+    if (p.getBytesLength("cfg") == sizeof(Settings)) {
+      Settings s;
+      p.getBytes("cfg", &s, sizeof s);
+      if (s.ver == 1) set_ = s;
+    }
+    size_t n = 0;
+    for (size_t i = 0; i < MAX_LOCKS; i++) {
+      char k[4] = {'l', (char)('0' + i), 0};
+      if (p.getBytesLength(k) != sizeof(Persist)) continue;
+      Persist r;
+      p.getBytes(k, &r, sizeof r);
+      r.id[sizeof r.id - 1] = r.name[sizeof r.name - 1] = r.uuid[sizeof r.uuid - 1] = 0;
+      r.dev[sizeof r.dev - 1] = r.key[sizeof r.key - 1] = r.addr[sizeof r.addr - 1] = 0;
+      if (r.ver != 1 || !isSlug(r.id, 20) || r.preset > P_CUSTOM) { secureZero(&r, sizeof r); continue; }
+      Lock& l = locks_[n++];
+      l.used = true;
+      copyStr(l.id, sizeof l.id, r.id);
+      copyStr(l.name, sizeof l.name, r.name);
+      copyStr(l.uuid, sizeof l.uuid, r.uuid);
+      copyStr(l.dev, sizeof l.dev, r.dev);
+      copyStr(l.key, sizeof l.key, r.key);
+      l.preset = r.preset;
+      l.custom = r.custom;
+      l.decided = r.decided <= P_AUTO_LOCK ? r.decided : 0;
+      l.proto = r.proto;
+      copyStr(l.addr, sizeof l.addr, r.addr);
+      l.addrType = r.addrType;
+      l.battery = -1;
+      l.available = true;
+      secureZero(&r, sizeof r);
+    }
+    p.end();
+    LOGI(MOD_ID, "%u lock(s) configured", (unsigned)n);
+  }
+
+ public:
+  void save() {
+    Preferences p;
+    String ns = nvsNamespace();
+    if (!p.begin(ns.c_str(), false)) { LOGE(MOD_ID, "NVS open failed"); return; }
+    p.putBytes("cfg", &set_, sizeof set_);
+    size_t n = 0;
+    for (auto& l : locks_) {
+      if (!l.used) continue;
+      Persist r;
+      memset(&r, 0, sizeof r);
+      r.ver = 1;
+      copyStr(r.id, sizeof r.id, l.id);
+      copyStr(r.name, sizeof r.name, l.name);
+      copyStr(r.uuid, sizeof r.uuid, l.uuid);
+      copyStr(r.dev, sizeof r.dev, l.dev);
+      copyStr(r.key, sizeof r.key, l.key);
+      r.preset = l.preset;
+      r.custom = l.custom;
+      r.decided = l.decided;
+      r.proto = l.proto;
+      copyStr(r.addr, sizeof r.addr, l.addr);
+      r.addrType = l.addrType;
+      char k[4] = {'l', (char)('0' + n), 0};
+      p.putBytes(k, &r, sizeof r);
+      secureZero(&r, sizeof r);
+      n++;
+    }
+    for (size_t i = n; i < MAX_LOCKS; i++) {
+      char k[4] = {'l', (char)('0' + i), 0};
+      if (p.isKey(k)) p.remove(k);
+    }
+    p.end();
+  }
+};
+
+// ---- BLE jobs ---------------------------------------------------------------------------------
+
+class ActionJob : public ble::Job {
+ public:
+  ActionJob(const char* lockId, Act act, const char* job) : act_(act) {
+    copyStr(lock_, sizeof lock_, lockId);
+    copyStr(job_, sizeof job_, job);
+  }
+  void run() override { g_self->runAction(lock_, act_, job_); }
+
+ private:
+  char lock_[24];
+  char job_[12];
+  Act act_;
+};
+
+class ScanJob : public ble::Job {
+ public:
+  explicit ScanJob(uint32_t s) : s_(s) {}
+  void run() override { g_self->runScan(s_); }
+
+ private:
+  uint32_t s_;
+};
+
+bool TuyaLock::submitAction(Lock& l, Act act, const char* job) {
+  if (!ble::submit(new ActionJob(l.id, act, job))) return false;
+  l.pending++;
+  if (job && *job) events::emitEntity(entityId(l).c_str(), "busy", job);
+  return true;
+}
+
+bool TuyaLock::discoverStart(String& err) {
+  if (scanning_) return true;
+  if (!ble::available()) { err = "BLE is not available"; return false; }
+  uint32_t s = set_.scanS < 6 ? 6 : set_.scanS;
+  if (!ble::submit(new ScanJob(s * 2))) { err = "busy: too many BLE jobs waiting"; return false; }
+  scanning_ = true;
+  return true;
+}
+
+void TuyaLock::loop() {
+  if (millis() - lastTick_ < 60000) return;
+  lastTick_ = millis();
+  Guard g;
+  if (!set_.batteryH || ble::busy() || ble::queued()) return;
+  uint32_t every = (uint32_t)set_.batteryH * 3600UL * 1000UL;
+  for (auto& l : locks_) {
+    if (!l.used || !l.key[0] || !l.dev[0] || l.pending || l.problem == P_WRONG_KEY) continue;
+    bool due = l.lastBatteryMs == 0 ? millis() > 180000 : millis() - l.lastBatteryMs > every;
+    if (!due) continue;
+    l.lastBatteryMs = millis();
+    submitAction(l, A_REFRESH, "");
+    return;
+  }
+}
+
+void TuyaLock::emitValue(const char* lockId, Value v) {
+  Guard g;
+  Lock* l = byId(lockId);
+  if (!l || l->value == v) return;
+  l->value = v;
+  events::emitEntity(entityId(*l).c_str(), "state");
+}
+
+// Scans for Tuya advertisements; returns true when the lock with `wantUuid` (or at `knownAddr`) was heard.
+static bool bleScan(TuyaLock* self, uint32_t seconds, const char* wantUuid, const char* knownAddr, Found* hit,
+                    size_t* heard) {
+  NimBLEScan* scan = NimBLEDevice::getScan();
+  scan->setActiveScan(true);
+  scan->setInterval(45);
+  scan->setWindow(30);
+  NimBLEScanResults res = nb::scanFor(scan, seconds);
+  Found tmp[MAX_FOUND];
+  size_t nt = 0;
+  bool got = false;
+  if (heard) *heard = (size_t)res.getCount();
+  for (int i = 0; i < (int)res.getCount(); i++) {
+    auto&& dev = res.getDevice(i);
+    auto& d = nb::deref(dev);
+    const uint8_t* p = nullptr;
+    size_t n = 0;
+    nb::payload(d, &p, &n, 0);
+    Adv a = readAdvPayload(p, n);
+    std::string ad = d.getAddress().toString();
+    bool byAddr = knownAddr && knownAddr[0] && strcasecmp(ad.c_str(), knownAddr) == 0;
+    if (!a.tuya && !byAddr) continue;
+    Found f;
+    memset(&f, 0, sizeof f);
+    copyStr(f.uuid, sizeof f.uuid, a.uuid);
+    f.rssi = d.getRSSI();
+    copyStr(f.addr, sizeof f.addr, ad.c_str());
+    f.addrType = d.getAddress().getType();
+    f.proto = a.proto;
+    f.bound = a.bound;
+    if (wantUuid && !got && ((a.uuid[0] && strcmp(a.uuid, wantUuid) == 0) || byAddr)) {
+      got = true;
+      if (hit) *hit = f;
+    }
+    if (a.tuya && nt < MAX_FOUND) tmp[nt++] = f;
+  }
+  scan->clearResults();
+  self->scanDone(tmp, nt);
+  return got;
+}
+
+void TuyaLock::scanDone(const Found* f, size_t n) {
+  Guard g;
+  for (size_t i = 0; i < n; i++) {
+    Lock* l = f[i].uuid[0] ? byUuid(f[i].uuid) : nullptr;
+    if (l) {
+      copyStr(l->addr, sizeof l->addr, f[i].addr);
+      l->addrType = f[i].addrType;
+      l->rssi = f[i].rssi;
+      if (f[i].proto) l->proto = f[i].proto;
+    }
+    size_t k = 0;
+    while (k < nFound_ && strcmp(found_[k].addr, f[i].addr) != 0) k++;
+    if (k == nFound_) {
+      if (nFound_ >= MAX_FOUND) continue;
+      nFound_++;
+    }
+    found_[k] = f[i];
+  }
+}
+
+void TuyaLock::runScan(uint32_t seconds) {
+  {
+    Guard g;
+    nFound_ = 0;
+  }
+  LOGI(MOD_ID, "scanning %lu s for Tuya devices...", (unsigned long)seconds);
+  bleScan(this, seconds, nullptr, nullptr, nullptr, nullptr);
+  Guard g;
+  scanning_ = false;
+  scanAt_ = nowUnix();
+  LOGI(MOD_ID, "scan done: %u Tuya device(s) nearby", (unsigned)nFound_);
+}
+
+struct LockCopy {
+  char name[41];
+  char uuid[33], dev[33], key[33];
+  char addr[18], known[18];
+  uint8_t addrType, knownType, proto, preset;
+  Mapping map;
+  uint8_t scanS, connS;
+};
+
+// One job's connection: writes requests, waits for their answers, answers the lock, gathers its reports.
+struct Talk {
+  NimBLERemoteCharacteristic* w;
+  bool resp;
+  Session s;
+  uint8_t ids[24];
+  size_t nIds;
+  int state;        // 1 locked, 0 unlocked, -1 not said
+  int battery;
+  Dp heard[12];
+  size_t nHeard;
+  const Mapping* map;
+  const char* lockId;
+  bool bad;         // a message that did not open (a wrong key)
+  // (the BLE task's stack is 8 KB: the buffers of a connection live here, on the heap)
+  Packets out, reply;
+  Got got, ans, ans2;
+
+  bool write(const Packets& p) {
+    for (size_t i = 0; i < p.n; i++)
+      if (!w->writeValue(p.pk[i], p.len[i], resp)) return false;
+    return true;
+  }
+  void note(const Got& g) {
+    for (int i = 0; i < g.nDps; i++) {
+      const Dp& d = g.dps[i];
+      bool seen = false;
+      for (size_t k = 0; k < nIds; k++) seen |= ids[k] == d.id;
+      if (!seen && nIds < sizeof ids) ids[nIds++] = d.id;
+      size_t k = 0;
+      while (k < nHeard && heard[k].id != d.id) k++;
+      if (k < sizeof heard / sizeof heard[0]) {
+        heard[k] = d;
+        if (k == nHeard) nHeard++;
+      }
+      int st = stateFrom(*map, d);
+      if (st >= 0) {
+        state = st;
+        g_self->emitValue(lockId, st ? V_LOCKED : V_UNLOCKED);
+      }
+      int b = batteryFrom(*map, d);
+      if (b >= 0) battery = b;
+    }
+  }
+  // Writes `p` (when given) and waits up to `ms` for the answer to `seq` (0: just gathers reports for `ms`).
+  bool exchange(const Packets* p, uint32_t seq, uint32_t ms, Got* ans) {
+    if (p && !write(*p)) return false;
+    uint32_t until = (uint32_t)millis() + ms;
+    Notif n;
+    while ((int32_t)(until - (uint32_t)millis()) > 0) {
+      if (xQueueReceive(g_ntf, &n, pdMS_TO_TICKS(until - (uint32_t)millis())) != pdTRUE) break;
+      got = s.feed(n.data, n.len, localNow(), &reply);
+      const Got& g = got;
+      if (reply.n) write(reply);
+      if (g.kind == Got::BAD) bad = true;
+      if (g.kind == Got::REPORT) note(g);
+      if (g.kind == Got::ANSWER && seq && g.respTo == seq) {
+        if (ans) *ans = g;
+        return true;
+      }
+    }
+    return seq == 0;
+  }
+};
+
+void TuyaLock::runAction(const char* lockId, Act act, const char* job) {
+  LockCopy lc;
+  memset(&lc, 0, sizeof lc);
+  {
+    Guard g;
+    Lock* l = byId(lockId);
+    if (!l) {
+      if (*job) jobs::finish(job, false, "the lock was deleted");
+      return;
+    }
+    copyStr(lc.name, sizeof lc.name, l->name);
+    copyStr(lc.uuid, sizeof lc.uuid, l->uuid);
+    copyStr(lc.dev, sizeof lc.dev, l->dev);
+    copyStr(lc.key, sizeof lc.key, l->key);
+    copyStr(lc.addr, sizeof lc.addr, l->addr);
+    copyStr(lc.known, sizeof lc.known, l->addr);
+    lc.addrType = lc.knownType = l->addrType;
+    lc.proto = l->proto;
+    lc.preset = l->preset;
+    lc.map = mapping(*l);
+    lc.scanS = set_.scanS;
+    lc.connS = set_.connS;
+  }
+  if (*job) jobs::started(job);
+  const uint32_t t0 = (uint32_t)millis();
+  bool ok = false, reached = false;
+  String msg;
+  Problem problem = P_NONE;
+  int rssi = 0;
+  uint8_t decided = 0;
+  Talk* t = new Talk;
+  memset((void*)t, 0, sizeof *t);
+  t->state = -1;
+  t->battery = -1;
+  t->lockId = lockId;
+  NimBLEClient* cl = nullptr;
+  char version[24] = {0}, heard[64] = {0};
+
+  do {
+    for (int attempt = 0; attempt < 2 && !cl; attempt++) {
+      if (!lc.addr[0]) {
+        Found f;
+        size_t heardN = 0;
+        if (!bleScan(this, lc.scanS, lc.uuid, lc.known, &f, &heardN)) {
+          msg = String("lock not found (heard ") + String((unsigned)heardN) +
+                " Bluetooth devices, not this lock: in range? awake - touch it? right uuid?)";
+          problem = P_NOT_FOUND;
+          break;
+        }
+        copyStr(lc.addr, sizeof lc.addr, f.addr);
+        lc.addrType = f.addrType;
+        if (f.proto) lc.proto = f.proto;
+        rssi = f.rssi;
+      }
+      NimBLEClient* c = NimBLEDevice::createClient();
+      nb::connectTimeout(c, lc.connS);
+      NimBLEAddress addr(std::string(lc.addr), lc.addrType);
+      if (!c->connect(addr)) {
+        NimBLEDevice::deleteClient(c);
+        msg = "could not connect (out of range, asleep, or the Smart Life app is connected)";
+        problem = P_CONNECT;
+        lc.addr[0] = 0;
+        continue;
+      }
+      cl = c;
+      reached = true;
+      problem = P_NONE;
+      if (!rssi) rssi = cl->getRssi();
+    }
+    if (!cl) break;
+
+    NimBLERemoteCharacteristic *w = nullptr, *nt = nullptr;
+    NimBLERemoteService* svc = cl->getService(NimBLEUUID(kSvc));
+    if (svc) {
+      w = svc->getCharacteristic(NimBLEUUID(kChrWrite));
+      nt = svc->getCharacteristic(NimBLEUUID(kChrNotify));
+    }
+    if (!w || !nt) {
+      std::string sv;
+      nb::findChars(cl, NimBLEUUID(kChrWrite), NimBLEUUID(kChrNotify), &w, &nt, &sv);
+    }
+    if (!w || !nt) { msg = "not a Tuya BLE device (its characteristics are missing)"; problem = P_PROTOCOL; break; }
+    xQueueReset(g_ntf);
+    if (!nt->subscribe(true, onNotify)) { msg = "could not subscribe to notifications"; problem = P_PROTOCOL; break; }
+    t->w = w;
+    t->resp = !w->canWriteNoResponse();
+    t->map = &lc.map;
+    if (!t->s.begin(lc.uuid, lc.key, lc.dev, lc.proto ? lc.proto : 2, randomIv)) {
+      msg = "the uuid, device id or local_key can't be used";
+      problem = P_WRONG_KEY;
+      break;
+    }
+    Packets& p = t->out;
+    uint32_t seq;
+    Got& ans = t->ans;
+    // 1. device info: the lock's random, the session key
+    if (!t->s.info(&p, &seq) || !t->exchange(&p, seq, ANSWER_MS, &ans) || !t->s.haveSession()) {
+      msg = t->bad ? "the lock answered, but not to this local_key (WRONG local_key?)" : "no answer to the device info request";
+      problem = t->bad ? P_WRONG_KEY : P_PROTOCOL;
+      break;
+    }
+    const DeviceInfo& di = t->s.deviceInfo();
+    snprintf(version, sizeof version, "device %u.%u, protocol %u.%u", di.devMajor, di.devMinor, di.protoMajor, di.protoMinor);
+    // 2. pairing: uuid, the key's start and the device id prove who we are
+    if (!t->s.pair(&p, &seq) || !t->exchange(&p, seq, ANSWER_MS, &ans)) {
+      msg = t->bad ? "the lock rejected the keys (WRONG local_key?)" : "no answer to the pairing request";
+      problem = t->bad ? P_WRONG_KEY : P_PROTOCOL;
+      break;
+    }
+    if (ans.result != 0) {
+      msg = String("the lock refused the pairing (") + ans.result + "): wrong device id or uuid, or it was unbound from Smart Life";
+      problem = P_WRONG_KEY;
+      break;
+    }
+    // 3. its status: the lock reports its datapoints (battery, state, ...)
+    if (t->s.status(&p, &seq)) t->exchange(&p, seq, ANSWER_MS, &ans);
+    t->exchange(nullptr, 0, REPORT_MS, nullptr);
+    if (lc.preset == P_AUTO) {
+      decided = decideAuto(t->ids, t->nIds);
+      lc.map = presetMapping(decided);
+      Guard g;
+      Lock* l = byId(lockId);
+      if (l) lc.map.batteryDp = l->custom.batteryDp;
+    }
+    dpsText(t->heard, t->nHeard, heard, sizeof heard);
+
+    if (act == A_CHECK || act == A_REFRESH) {
+      ok = true;
+      msg = String("reachable, keys OK") + (t->battery >= 0 ? String(", battery ") + t->battery + " %" : String("")) +
+            (heard[0] ? String("; reports ") + heard : String("; no datapoints reported")) +
+            (lc.preset == P_AUTO ? String("; opens with ") + presetName(decided) : String(""));
+      break;
+    }
+    // 4. the command
+    auto send = [&](uint8_t dp, uint8_t type, int32_t v) -> bool {
+      Dp d = makeDp(dp, type, v);
+      Got& a = t->ans2;
+      memset(&a, 0, sizeof a);
+      if (!t->s.setDps(&d, 1, &p, &seq) || !t->exchange(&p, seq, ANSWER_MS, &a)) {
+        msg = "no answer to the command";
+        problem = P_PROTOCOL;
+        return false;
+      }
+      if (a.result != 0) {
+        msg = String("the lock refused the command (") + a.result + "): another datapoint may open it - see Check";
+        problem = P_REFUSED;
+        return false;
+      }
+      return true;
+    };
+    if (act == A_LOCK) {
+      if (!lc.map.lockDp) { msg = "this lock locks itself: it has no lock command"; problem = P_REFUSED; break; }
+      if (!send(lc.map.lockDp, lc.map.lockType, lc.map.lockVal)) break;
+      t->exchange(nullptr, 0, 2000, nullptr);
+      ok = true;
+      msg = "locked";
+      if (t->state < 0) emitValue(lockId, V_LOCKED);
+      break;
+    }
+    if (!send(lc.map.unlockDp, lc.map.unlockType, lc.map.unlockVal)) break;
+    if (t->state < 0) emitValue(lockId, V_UNLOCKED);
+    if (act == A_OPEN && lc.map.lockDp) {
+      t->exchange(nullptr, 0, OPEN_HOLD_MS, nullptr);
+      if (!send(lc.map.lockDp, lc.map.lockType, lc.map.lockVal)) { msg = "opened, but locking again failed: " + msg; break; }
+      t->exchange(nullptr, 0, 1500, nullptr);
+      if (t->state != 0) emitValue(lockId, V_LOCKED);
+      ok = true;
+      msg = "opened and locked again";
+    } else {
+      t->exchange(nullptr, 0, 2000, nullptr);
+      ok = true;
+      msg = lc.map.lockDp ? "unlocked" : "opened (it locks itself again)";
+    }
+  } while (false);
+
+  secureZero(lc.key, sizeof lc.key);
+  secureZero(lc.dev, sizeof lc.dev);
+  if (cl) {
+    if (cl->isConnected()) cl->disconnect();
+    NimBLEDevice::deleteClient(cl);
+  }
+  int battery = t->battery, state = t->state;
+  t->s.end();
+  secureZero(t, sizeof *t);
+  delete t;
+  char took[24];
+  snprintf(took, sizeof took, " (%.1f s)", ((uint32_t)millis() - t0) / 1000.0);
+  msg += took;
+  LOGI(MOD_ID, "%s %s: %s", lc.name, kActNames[act], msg.c_str());
+
+  {
+    Guard g;
+    Lock* l = byId(lockId);
+    if (l) {
+      if (l->pending) l->pending--;
+      l->available = reached;
+      bool save1 = false;
+      if (reached && strcmp(l->addr, lc.addr) != 0) {
+        copyStr(l->addr, sizeof l->addr, lc.addr);
+        l->addrType = lc.addrType;
+        save1 = true;
+      }
+      if (lc.proto && l->proto != lc.proto) { l->proto = lc.proto; save1 = true; }
+      if (decided && l->preset == P_AUTO && l->decided != decided) { l->decided = decided; save1 = true; }
+      if (rssi) l->rssi = rssi;
+      if (battery >= 0) {
+        l->battery = battery;
+        l->lastBatteryMs = millis() ? millis() : 1;
+      }
+      if (state >= 0) l->value = state ? V_LOCKED : V_UNLOCKED;
+      else if (ok && (act == A_LOCK || act == A_OPEN || (act == A_UNLOCK && !lc.map.lockDp))) l->value = V_LOCKED;
+      else if (ok && act == A_UNLOCK) l->value = V_UNLOCKED;
+      if (heard[0]) copyStr(l->heard, sizeof l->heard, heard);
+      if (version[0]) copyStr(l->version, sizeof l->version, version);
+      if (problem == P_WRONG_KEY || act == A_CHECK) l->problem = problem;
+      else if (ok) l->problem = P_NONE;
+      if (*job) {
+        l->haveLast = true;
+        l->lastAct = act;
+        l->lastOk = ok;
+        l->lastAt = nowUnix();
+        l->lastProblem = problem;
+        copyStr(l->lastMsg, sizeof l->lastMsg, msg.c_str());
+      }
+      if (save1) save();
+    }
+  }
+  if (*job) jobs::finish(job, ok, msg.c_str());
+  else {
+    Guard g;
+    Lock* l = byId(lockId);
+    if (l) events::emitEntity(entityId(*l).c_str(), "state");
+  }
+}
+
+bool TuyaLock::cliCommand(Print& p, int argc, char** argv) {
+  const char* sub = argv[1];
+  if (strcmp(sub, "list") == 0) {
+    size_t n = 0;
+    for (auto& l : locks_) {
+      if (!l.used) continue;
+      n++;
+      char bat[12], m[16];
+      if (l.battery >= 0) snprintf(bat, sizeof bat, "%d%%", l.battery);
+      else copyStr(bat, sizeof bat, "?");
+      p.printf("  %-16s %-22s uuid %-20s key %-10s %s battery %-4s %s\n", l.id, l.name, l.uuid,
+               l.key[0] ? maskSecret(l.key, m, sizeof m) : "not set", presetName(l.preset), bat,
+               l.value == V_LOCKED ? "locked" : l.value == V_UNLOCKED ? "unlocked" : "");
+      if (l.heard[0]) p.printf("  %-16s reports: %s%s%s\n", "", l.heard, l.version[0] ? "; " : "", l.version);
+      if (l.haveLast)
+        p.printf("  %-16s last: %s %s - %s\n", "", kActNames[l.lastAct], l.lastOk ? "ok" : "FAILED", l.lastMsg);
+    }
+    if (!n) p.println("  no locks yet: tuyalock add <name> <uuid> <device_id> <local_key>");
+    return true;
+  }
+  if (strcmp(sub, "add") == 0) {
+    if (argc != 6) { p.println("usage: tuyalock add <name> <uuid> <device_id> <local_key>"); return true; }
+    JsonDocument d(jsonAlloc());
+    d["name"] = argv[2];
+    d["uuid"] = argv[3];
+    d["device_id"] = argv[4];
+    d["local_key"] = argv[5];
+    String id, err;
+    bool ok = itemSave(nullptr, d.as<JsonObjectConst>(), id, err);
+    secureZero(argv[4], strlen(argv[4]));
+    secureZero(argv[5], strlen(argv[5]));
+    d.clear();
+    if (ok) p.printf("added: %s (entity tuyalock.%s); checking it now\n", id.c_str(), id.c_str());
+    else p.println(err);
+    return true;
+  }
+  if (strcmp(sub, "del") == 0) {
+    if (argc != 3) { p.println("usage: tuyalock del <id>"); return true; }
+    String err;
+    if (itemDelete(argv[2], err)) p.println("deleted");
+    else p.println(err);
+    return true;
+  }
+  if (strcmp(sub, "scan") == 0) {
+    String err;
+    if (!discoverStart(err)) p.println(err);
+    else p.println("scanning; the results follow in the log (and on the web UI)");
+    return true;
+  }
+  if (strcmp(sub, "check") == 0) {
+    if (argc != 3) { p.println("usage: tuyalock check <id>"); return true; }
+    Lock* l = byId(argv[2]);
+    if (!l) { p.println("no such lock (tuyalock list)"); return true; }
+    String job;
+    if (!startCheck(*l, &job)) p.println("not possible now (no keys, no BLE, or busy)");
+    else p.printf("checking (job %s); the result follows in the log\n", job.c_str());
+    return true;
+  }
+  if (strcmp(sub, "do") == 0) {
+    if (argc != 4) { p.println("usage: tuyalock do <id> open|unlock|lock|battery"); return true; }
+    String eid = String(MOD_ID) + "." + argv[2];
+    CommandResult r = command(eid.c_str(), argv[3], JsonObjectConst());
+    if (r.status == 202) p.printf("queued as job %s; the result follows in the log\n", r.job.c_str());
+    else p.printf("refused (%d): %s\n", r.status, r.error.c_str());
+    return true;
+  }
+  return false;
+}
+
+}  // namespace
+
+Module* tuyalockModule() {
+  return bigStatic<TuyaLock>();
+}
+
+}  // namespace gw

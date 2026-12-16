@@ -1,0 +1,260 @@
+// Native unit tests of the Tuya BLE lock protocol (tuyalock_proto) and AES-CBC (core_aesccm).
+// Run with esp32/tests/run.sh. The byte vectors (vectors_tuya.h) were made with the Python implementation of the
+// Tuya lock kit, which follows ha_tuya_ble; the keys, uuid and device id in them are made up.
+#include <stdio.h>
+#include <string.h>
+
+#include "../ZigmonGateway/core_aesccm.h"
+#include "../ZigmonGateway/tuyalock_proto.h"
+#include "vectors_tuya.h"
+
+using namespace gw;
+using namespace gw::tuyalock;
+
+static int g_fail = 0, g_pass = 0;
+#define CHECK(cond)                                                                  \
+  do {                                                                               \
+    if (cond) g_pass++;                                                              \
+    else { g_fail++; printf("  FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); }     \
+  } while (0)
+
+static const char* LK = "0123456789abcdef";
+static const char* UUID = "tuyafake1234abcd";
+static const char* DID = "bf0000fake0000test00x";
+
+// The IVs the vectors were made with: 0..15 for the first request, 16..31 for the second, and so on alternately.
+static int g_ivTurn = 0;
+static void fixedIv(void* out, size_t n) {
+  uint8_t* p = (uint8_t*)out;
+  for (size_t i = 0; i < n; i++) p[i] = (uint8_t)(i + (g_ivTurn % 2) * 16);
+  g_ivTurn++;
+}
+
+static bool samePackets(const Packets& p, const uint8_t* want, size_t wantLen) {
+  size_t pos = 0;
+  for (size_t i = 0; i < p.n; i++) {
+    if (pos + p.len[i] > wantLen || memcmp(p.pk[i], want + pos, p.len[i]) != 0) return false;
+    pos += p.len[i];
+  }
+  return pos == wantLen;
+}
+
+static void testPrimitives() {
+  printf("md5, crc16, varint, AES-CBC\n");
+  uint8_t h[16];
+  md5("abc", 3, h);
+  CHECK(memcmp(h, kMd5Abc, 16) == 0);
+  md5("", 0, h);
+  CHECK(memcmp(h, kMd5Empty, 16) == 0);
+  uint8_t b[100];
+  for (int i = 0; i < 100; i++) b[i] = (uint8_t)i;
+  md5(b, 100, h);
+  CHECK(memcmp(h, kMd5Long, 16) == 0);
+  CHECK(crc16((const uint8_t*)"123456789", 9) == 0x4B37);   // CRC-16/MODBUS check value
+  uint8_t v[5];
+  size_t vl = putVarint(300, v);
+  CHECK(vl == 2 && v[0] == 0xAC && v[1] == 0x02);
+  size_t pos = 0;
+  uint32_t got = 0;
+  CHECK(getVarint(v, vl, &pos, &got) && got == 300 && pos == 2);
+  // FIPS-197 appendix C.1 and a CBC round trip
+  uint8_t key[16], pt[16], ct[16];
+  for (int i = 0; i < 16; i++) { key[i] = (uint8_t)i; pt[i] = (uint8_t)(i * 0x11); }
+  const uint8_t want[16] = {0x69, 0xc4, 0xe0, 0xd8, 0x6a, 0x7b, 0x04, 0x30, 0xd8, 0xcd, 0xb7, 0x80, 0x70, 0xb4, 0xc5, 0x5a};
+  aes::Key128 k;
+  aes::expand(key, &k);
+  aes::encryptBlock(k, pt, ct);
+  CHECK(memcmp(ct, want, 16) == 0);
+  uint8_t back[16];
+  aes::decryptBlock(k, ct, back);
+  CHECK(memcmp(back, pt, 16) == 0);
+  uint8_t big[48], enc[48], dec[48], iv[16];
+  for (int i = 0; i < 48; i++) big[i] = (uint8_t)(i * 7);
+  for (int i = 0; i < 16; i++) iv[i] = (uint8_t)(0xA0 + i);
+  CHECK(aes::cbcEncrypt(key, iv, big, 48, enc));
+  CHECK(aes::cbcDecrypt(key, iv, enc, 48, dec));
+  CHECK(memcmp(dec, big, 48) == 0);
+  CHECK(!aes::cbcEncrypt(key, iv, big, 47, enc));
+}
+
+// Plays the lock: the vectors' answers, cut into notifications.
+static Got feedAll(Session& s, const uint8_t* pkts, const size_t* lens, size_t n, Packets* reply) {
+  LocalTime now;
+  memset(&now, 0, sizeof now);
+  Got g;
+  memset(&g, 0, sizeof g);
+  size_t pos = 0;
+  for (size_t i = 0; i < n; i++) {
+    g = s.feed(pkts + pos, lens[i], now, reply);
+    pos += lens[i];
+    if (i + 1 < n) CHECK(g.kind == Got::NONE);
+  }
+  return g;
+}
+
+static void testSession() {
+  printf("a connection: device info, pairing, a datapoint, the lock's report\n");
+  Session s;
+  CHECK(!s.begin(UUID, "12345", DID, 3, fixedIv));              // local_key too short
+  CHECK(!s.begin(UUID, LK, "bf000000000000000000000000000000x", 3, fixedIv));   // more than 44 bytes in all
+  g_ivTurn = 0;
+  CHECK(s.begin(UUID, LK, DID, 3, fixedIv));
+  Packets p;
+  uint32_t seq = 0;
+  CHECK(s.info(&p, &seq) && seq == 1);
+  CHECK(p.n == 2 && p.len[0] == 20 && p.len[1] == 17);
+  CHECK(samePackets(p, kInfoMsgPkts, sizeof kInfoMsgPkts));
+  CHECK(!s.haveSession());
+  CHECK(!s.pair(&p, &seq));   // no session key before the device info's answer
+
+  // the answer: device 1.2, protocol 3.1, bound, srand 11..66
+  const size_t ansLens[] = {20, 20, 20, 20, 8};
+  Packets reply;
+  Got g = feedAll(s, kInfoAnsPkts, ansLens, 5, &reply);
+  CHECK(g.kind == Got::ANSWER && g.code == DEVICE_INFO && g.respTo == 1 && g.result == 0);
+  CHECK(s.haveSession() && s.protocol() == 3);
+  CHECK(s.deviceInfo().devMajor == 1 && s.deviceInfo().devMinor == 2 && s.deviceInfo().bound);
+  CHECK(reply.n == 0);
+
+  // the pairing request, with the session key (the vector's IV 16..31)
+  g_ivTurn = 1;
+  CHECK(s.pair(&p, &seq) && seq == 2);
+  CHECK(p.n == 5 && samePackets(p, kPairPkts, sizeof kPairPkts));
+
+  // DP 71 = true (ble_unlock_check), IV 0..15
+  g_ivTurn = 0;
+  Dp d = makeDp(71, DT_BOOL, 1);
+  CHECK(s.setDps(&d, 1, &p, &seq) && seq == 3);
+  CHECK(samePackets(p, kDpsPkts, sizeof kDpsPkts));
+
+  // the lock reports battery 95 % (DP 8) and lock_motor_state true (DP 47), signed: it gets an acknowledgement
+  const size_t repLens[] = {20, 20, 14};
+  g_ivTurn = 0;
+  g = feedAll(s, kReportPkts, repLens, 3, &reply);
+  CHECK(g.kind == Got::REPORT && g.nDps == 2);
+  CHECK(g.dps[0].id == 8 && g.dps[0].type == DT_VALUE && g.dps[0].num() == 95);
+  CHECK(g.dps[1].id == 47 && g.dps[1].type == DT_BOOL && g.dps[1].num() == 1);
+  CHECK(reply.n > 0);
+  // ... the acknowledgement decrypts to RECEIVE_SIGN_DP, in answer to #7, dp_seq 0102, flags 0, state 0
+  {
+    Keys k;
+    loginKey(LK, &k);
+    const uint8_t srand[6] = {0x11, 0x22, 0x33, 0x44, 0x55, 0x66};
+    sessionKey(LK, srand, &k);
+    CHECK(memcmp(k.session, kSession, 16) == 0 && memcmp(k.login, kLogin, 16) == 0);
+    Reassembler r;
+    int done = 0;
+    for (size_t i = 0; i < reply.n; i++) done = r.feed(reply.pk[i], reply.len[i]);
+    CHECK(done == 1);
+    Frame f;
+    CHECK(openMessage(k, r.message(), r.length(), &f) && f.crcOk);
+    CHECK(f.code == RECEIVE_SIGN_DP && f.respTo == 7 && f.len == 4);
+    CHECK(f.data[0] == 1 && f.data[1] == 2 && f.data[2] == 0 && f.data[3] == 0);
+  }
+
+  // a wrong local_key: the answer does not open
+  Session bad;
+  CHECK(bad.begin(UUID, "zzzzzz6789abcdef", DID, 3, fixedIv));
+  Packets q;
+  CHECK(bad.info(&q, &seq));
+  g = feedAll(bad, kInfoAnsPkts, ansLens, 5, &reply);
+  CHECK(g.kind == Got::BAD && !bad.haveSession());
+
+  // a fragment out of order is dropped
+  Session s2;
+  CHECK(s2.begin(UUID, LK, DID, 3, fixedIv));
+  LocalTime now;
+  memset(&now, 0, sizeof now);
+  CHECK(s2.feed(kInfoAnsPkts + 20, 20, now, &reply).kind == Got::BAD);
+  s.end();
+}
+
+static void testFrames() {
+  printf("frames: what is never sent, protocol 4, the time\n");
+  Keys k;
+  loginKey(LK, &k);
+  uint8_t iv[16] = {0}, out[MAX_MSG];
+  CHECK(buildMessage(k, 1, 0, UNBIND, nullptr, 0, iv, out, sizeof out) == 0);
+  CHECK(buildMessage(k, 1, 0, DEVICE_RESET, nullptr, 0, iv, out, sizeof out) == 0);
+  CHECK(buildMessage(k, 1, 0, 0x000C, nullptr, 0, iv, out, sizeof out) == 0);   // OTA start
+  CHECK(buildMessage(k, 1, 0, DPS, nullptr, 0, iv, out, sizeof out) == 0);      // no session key yet
+  CHECK(!frameAllowed(UNBIND) && !frameAllowed(DEVICE_RESET) && frameAllowed(PAIR));
+  Dp d = makeDp(71, DT_BOOL, 1);
+  uint8_t b[32];
+  size_t l = encodeDpsV3(&d, 1, b, sizeof b);
+  CHECK(l == sizeof kDp71 && memcmp(b, kDp71, l) == 0);
+  l = encodeDpsV4(&d, 1, 5, b, sizeof b);
+  CHECK(l == sizeof kDp71v4 && memcmp(b, kDp71v4, l) == 0);
+  uint8_t t[24];
+  size_t tl = time1Answer(1700000000123ULL, 100, t, sizeof t);
+  CHECK(tl == 15 && memcmp(t, "1700000000123", 13) == 0 && t[13] == 0x00 && t[14] == 0x64);
+  tl = time2Answer(26, 12, 16, 9, 30, 5, 3, -50, t, sizeof t);
+  CHECK(tl == 9 && t[0] == 26 && t[6] == 3 && t[7] == 0xFF && t[8] == 0xCE);
+  CHECK(makeDp(8, DT_VALUE, -3).num() == -3 && makeDp(9, DT_ENUM, 2).num() == 2);
+}
+
+static void testAdvAndMapping() {
+  printf("advertisement, what opens a lock\n");
+  Adv a = readAdv(kAdvSvc, sizeof kAdvSvc, kAdvMfr, sizeof kAdvMfr);
+  CHECK(a.tuya && a.bound && a.proto == 3 && strcmp(a.uuid, UUID) == 0);
+  {
+    uint8_t pl[64];
+    size_t n = 0;
+    const uint8_t flags[] = {0x02, 0x01, 0x06};
+    memcpy(pl, flags, 3);
+    n = 3;
+    pl[n++] = (uint8_t)(1 + 2 + sizeof kAdvSvc);
+    pl[n++] = 0x16;
+    pl[n++] = 0x01;
+    pl[n++] = 0xA2;
+    memcpy(pl + n, kAdvSvc, sizeof kAdvSvc);
+    n += sizeof kAdvSvc;
+    pl[n++] = (uint8_t)(1 + 2 + sizeof kAdvMfr);
+    pl[n++] = 0xFF;
+    pl[n++] = 0xD0;
+    pl[n++] = 0x07;
+    memcpy(pl + n, kAdvMfr, sizeof kAdvMfr);
+    n += sizeof kAdvMfr;
+    Adv b = readAdvPayload(pl, n);
+    CHECK(b.tuya && strcmp(b.uuid, UUID) == 0 && b.proto == 3);
+    CHECK(!readAdvPayload(flags, 3).tuya);
+    pl[3] = 60;   // a length past the end
+    CHECK(!readAdvPayload(pl, n).tuya);
+  }
+  Adv none = readAdv(kAdvSvc, sizeof kAdvSvc, kAdvMfr, 6);
+  CHECK(!none.tuya);
+
+  CHECK(presetFrom("unlock_check") == P_UNLOCK_CHECK && presetFrom("automatic_lock") == P_AUTO_LOCK &&
+        presetFrom("auto") == P_AUTO && presetFrom("nope") == -1);
+  Mapping u = presetMapping(P_UNLOCK_CHECK);
+  CHECK(u.unlockDp == 71 && u.unlockType == DT_BOOL && u.unlockVal == 1 && u.lockDp == 0 && u.batteryDp == 8);
+  Mapping m = presetMapping(P_AUTO_LOCK);
+  CHECK(m.unlockDp == 33 && m.lockDp == 33 && m.unlockVal == 1 && m.lockVal == 0 && m.stateDp == 47);
+  CHECK(stateFrom(m, makeDp(47, DT_BOOL, 1)) == 0);   // lock_motor_state true: unlocked (reversed)
+  CHECK(stateFrom(m, makeDp(47, DT_BOOL, 0)) == 1);
+  CHECK(stateFrom(m, makeDp(8, DT_VALUE, 1)) == -1);
+  CHECK(stateFrom(u, makeDp(47, DT_BOOL, 1)) == -1);
+  CHECK(batteryFrom(u, makeDp(8, DT_VALUE, 95)) == 95);
+  CHECK(batteryFrom(u, makeDp(8, DT_VALUE, 300)) == -1);
+  CHECK(batteryFrom(u, makeDp(8, DT_ENUM, 0)) == 10);
+  const uint8_t ids1[] = {8, 21, 47};
+  const uint8_t ids2[] = {8, 21};
+  CHECK(decideAuto(ids1, 3) == P_AUTO_LOCK && decideAuto(ids2, 2) == P_UNLOCK_CHECK);
+  Dp ds[3] = {makeDp(8, DT_VALUE, 95), makeDp(47, DT_BOOL, 1), makeDp(12, DT_RAW, 0)};
+  char txt[64];
+  dpsText(ds, 3, txt, sizeof txt);
+  CHECK(strcmp(txt, "8=95 47=1 12=(1 B)") == 0);
+  dpsText(ds, 3, txt, 10);
+  CHECK(strlen(txt) < 10);
+  CHECK(validUuid(UUID) && !validUuid("a b c d") && !validUuid("abc"));
+  CHECK(validLocalKey(LK) && !validLocalKey("short") && validDevId(DID) && !validDevId(""));
+}
+
+int main() {
+  testPrimitives();
+  testFrames();
+  testSession();
+  testAdvAndMapping();
+  printf("\nTuya locks: %d checks passed, %d failed\n", g_pass, g_fail);
+  return g_fail ? 1 : 0;
+}

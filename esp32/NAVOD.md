@@ -206,6 +206,45 @@ poslední akci a výsledek a tlačítka **Open** (odemkne a zámek se sám znovu
 Pro příkazy Yeelocku musí brána znát čas: nastaví ho NTP (s internetem), jinak ZIGMon prvním
 podepsaným požadavkem, nebo tlačítko *Use this browser's time* na Přehledu.
 
+### Zámky Tuya (`tuyalock`, firmware 1.4.0)
+
+Samostatný modul vedle Yeelocku, **vypnutý, dokud ho nezapnete** (Moduly). Ovládá bluetoothové zámky nábytku a
+skříněk prodávané pro aplikaci **Smart Life / Tuya Smart**, až 10 na jedno ESP, **místně**: bez cloudu Tuya
+a bez brány Tuya. Pro ZIGMon i Stream Deck je každý z nich zámek jako Yeelock (`tuyalock.<id>`, typ `lock`):
+stejná karta zámku, stejná klávesa **Control**, stejné potvrzení u Otevřít a Odemknout.
+
+Každý zámek potřebuje tři údaje:
+
+- **uuid** – *Scan* na stránce Tuya locks ho přečte z reklamy zámku (zámek nejdřív probuďte dotykem) a vyplní;
+- **local_key** a **device id** – jednou z cloudu Tuya: na [iot.tuya.com](https://iot.tuya.com) založte cloudový
+  projekt (datové centrum Central Europe), propojte s ním účet Smart Life (*Devices → Link App Account*,
+  naskenovat QR kód v aplikaci Smart Life) a přečtěte `local_key` a `id` zámku (skript `cloud_dump.py` ze sady
+  pro zámky Tuya, nebo *Get device details* v API Exploreru). Zámek zůstává spárovaný ve Smart Life; brána ho
+  nikdy neodpáruje, neresetuje ani neaktualizuje – tyto příkazy ve firmwaru vůbec nejsou.
+
+Kdo má local_key a je v dosahu Bluetooth, zámek otevře: zacházejte s ním jako s fyzickým klíčem. Je uložený
+v NVS brány, ukazují se z něj nejvýš poslední dva znaky, nikdy se nezapisuje do logu a do zálohy jde jen
+v zapečetěné části.
+
+**Otevírá se (Opens with).** Který datapoint zámek otevírá, záleží na výrobku:
+
+- **Auto** (výchozí): první kontrola přečte, co zámek hlásí, a vybere jednu z následujících dvou;
+- **ble_unlock_check** (DP 71 = true): zámky nábytku, které se samy zase zamknou – *Otevřít* a *Odemknout*
+  dělají totéž, *Zamknout* není;
+- **automatic_lock** (DP 33, stav v DP 47 `lock_motor_state`): zámky zamykané i odemykané příkazem;
+  *Otevřít* odemkne, počká 5 s a zase zamkne;
+- **Custom**: datapointy pro odemčení a zamčení, jejich typ a hodnoty a datapoint stavu, ručně.
+
+**Každý nový zámek (nebo nový klíč) se hned zkontroluje:** brána se připojí, přihlásí se klíči, zeptá se na stav
+a vypíše datapointy, které zámek nahlásil (`8=95 47=1 ...`) – na zkoušku nikdy neodemyká. Špatný local_key
+se ukáže jako *Wrong key*; zpráva kontroly také říká, co vybralo Auto. Baterie je z DP 8
+(`residual_electricity`; jde nastavit jiný).
+
+> Protokol Tuya BLE není jako takový zveřejněný: modul vychází z
+> [PlusPlus-ua/ha_tuya_ble](https://github.com/PlusPlus-ua/ha_tuya_ble) a jeho forků (MIT). Je ověřený proti
+> bajtovým vektorům té implementace, ne proti zámku každého výrobku: když zámek příkaz odmítne, *Check* ukáže,
+> jaké datapointy má, a **Custom** nastaví ten správný.
+
 ## 8. Spárování se ZIGMonem
 
 1. Web > **ZIGMon** > **Pair with ZIGMon** (nebo v konzoli `pair`): **6místný kód**, platí

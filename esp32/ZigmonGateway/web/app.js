@@ -6690,7 +6690,7 @@
     const problem = st.problem || (last && !last.ok && last.problem);
     const card = h('div.card.ent',
       h('div.ent-head', h('div.ent-icon.' + (iconClass || (e.type === 'switch' && value === 'on' ? 'on' : 'none')), icon(isLock ? (value === 'unlocked' ? 'unlock' : 'lock') : e.type === 'sensor' ? 'sensor' : e.type === 'switch' ? 'switch' : e.type === 'number' ? 'gauge' : e.type === 'select' ? 'cog' : 'box')),
-        h('div', { style: 'min-width:0' }, h('div.ent-name', e.name), h('div.ent-sub', item ? 'S/N ' + item.sn + ' · key ' + keyShort(item.key) : e.id)),
+        h('div', { style: 'min-width:0' }, h('div.ent-name', e.name), h('div.ent-sub', item ? lockSub(item) : e.id)),
         h('div.spacer'), ctl && ctl.toggle ? (st.available === false ? valueBadge : ctl.toggle) : ctl ? (st.available === false || busy ? valueBadge : null) : valueBadge),
       meta.childNodes.length ? meta : null,
       ctl && ctl.el ? ctl.el : null,
@@ -6796,6 +6796,16 @@
   }
 
   // Add / edit sheet: by hand, from a scan, or imported from the cloud.
+  // a lock card's second line: a Yeelock's S/N and key; (1.4.0) a Tuya lock's uuid, key and what opens it
+  function lockSub(item) {
+    if (item.sn !== undefined) return 'S/N ' + item.sn + ' · key ' + keyShort(item.key);
+    if (item.uuid !== undefined) {
+      const opens = item.preset === 'auto' ? (item.decided ? 'auto: ' + item.decided : 'auto') : item.preset;
+      return item.uuid + ' · key ' + keyShort(item.local_key) + (opens ? ' · ' + opens : '');
+    }
+    return item.entity || item.id;
+  }
+
   function itemSheet(ctx, item, tab) {
     const col = ctx.col, id = ctx.id;
     const editing = !!item;
@@ -6866,7 +6876,7 @@
           list.hidden = false;
           if (!res.length) list.appendChild(h('div.item', h('span.dim', 'Nothing found. Wake the lock (touch it) and scan again.')));
           for (const x of res) {
-            add(list, h('div.item' + (x.known ? '' : '.pick'), { onclick: x.known ? null : () => { prefill = { sn: x.sn, name: x.in_account || '' }; show('hand'); } },
+            add(list, h('div.item' + (x.known ? '' : '.pick'), { onclick: x.known ? null : () => { prefill = Object.assign({ sn: x.sn, name: x.in_account || '' }, x.fill || {}); show('hand'); } },
               bars(x.rssi), h('div', h('div.t', x.label), h('div.s', x.detail + (x.in_account ? ' · "' + x.in_account + '" in your account' : ''))),
               h('div.spacer'), x.known ? badge('added: ' + x.known_as, 'ok') : badge('Add', 'info')));
           }

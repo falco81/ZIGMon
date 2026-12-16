@@ -66,9 +66,11 @@
 #include "mod_wifisniff.h"
 #include "mod_blehid.h"
 #include "mod_yeelock.h"
+#include "mod_tuyalock.h"
 
 static void registerModules() {
   gw::registry::add(gw::yeelockModule());
+  gw::registry::add(gw::tuyalockModule());     // (1.4.0) Tuya BLE locks, off by default
   gw::registry::add(gw::ledModule());
   gw::registry::add(gw::blesenseModule());     // (1.1.0) off by default
   gw::registry::add(gw::blepresenceModule());  // (1.1.0) off by default

@@ -9,7 +9,7 @@
 namespace gw {
 namespace registry {
 
-static const size_t MAX_MODULES = 16;   // (1.3) four more modules, and room for others
+static const size_t MAX_MODULES = 24;   // (1.3) four more modules; (1.4.0) Tuya locks made 17 - room for more
 
 // Registers a module (call in setup() before registry::beginAll()). False if the id is
 // invalid, taken, or the registry is full.
