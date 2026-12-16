@@ -92,7 +92,7 @@ struct Lock {
   Problem problem;
   uint32_t lastBatteryMs;
   char heard[64];      // the datapoints it reported last ("8=95 47=1")
-  char version[24];    // "device 1.2, protocol 3.1"
+  char version[40];    // "device 1.2, protocol 3.1"
 };
 
 struct Persist {   // NVS, version 1
@@ -1012,7 +1012,7 @@ void TuyaLock::runAction(const char* lockId, Act act, const char* job) {
   t->battery = -1;
   t->lockId = lockId;
   NimBLEClient* cl = nullptr;
-  char version[24] = {0}, heard[64] = {0};
+  char version[40] = {0}, heard[64] = {0};
 
   do {
     for (int attempt = 0; attempt < 2 && !cl; attempt++) {
