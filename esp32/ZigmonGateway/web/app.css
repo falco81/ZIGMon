@@ -637,6 +637,11 @@ input.toggle:disabled { opacity: .45; cursor: default; }
   transition: border-color .15s, background .15s; }
 .fw-drop:hover, .fw-drop.over { border-color: var(--info); background: rgba(88, 166, 255, .06); }
 .fw-drop.off { opacity: .45; pointer-events: none; }
+.fw-drop.kf-drop { padding: 18px 14px; }
+.fw-drop.kf-drop svg { width: 26px; height: 26px; margin-bottom: 2px; }
+.kf-drop.has { border-style: solid; border-color: rgba(63, 185, 80, .55); background: rgba(63, 185, 80, .06); }
+.kf-drop.has svg { color: var(--ok); }
+.kf-drop.has .t { font-family: var(--mono); font-size: 13px; word-break: break-all; }
 .fw-drop svg { width: 34px; height: 34px; color: var(--info); margin-bottom: 6px; }
 .fw-drop .t { font-weight: 600; }
 .fw-drop .s { font-size: 13px; color: var(--dim); }

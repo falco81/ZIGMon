@@ -6940,22 +6940,33 @@
       }
       // (1.4.1) A key file: read here, in the browser; only each device's name, id, local_key, uuid and category go on.
       function fileTab(el, im) {
-        const file = h('input', { type: 'file', accept: '.json,application/json,text/plain' });
+        const file = h('input', { type: 'file', accept: '.json,application/json,text/plain', hidden: true });
         const text = h('textarea.mono', { rows: 6, placeholder: 'or paste the file here', spellcheck: 'false', autocomplete: 'off' });
         text.dataset.key = 'keyfile';
-        file.addEventListener('change', () => {
-          const f = file.files && file.files[0];
+        const zt = h('div.t', 'Drop the key file here'), zs = h('div.s', 'or click to choose it · .json');
+        const zone = h('label.fw-drop.kf-drop', icon('upload'), zt, zs, file);
+        const show = (name) => {
+          zone.classList.toggle('has', !!name);
+          zt.textContent = name || 'Drop the key file here';
+          zs.textContent = name ? 'read · click to choose another' : 'or click to choose it · .json';
+        };
+        const take = (f) => {
           if (!f) return;
           if (f.size > 4 * 1024 * 1024) { toast('That file is too big for a key file', 'crit'); return; }
-          f.text().then((t) => { text.value = t; }).catch(() => toast('The file could not be read', 'crit'));
-        });
+          f.text().then((t) => { text.value = t; show(f.name); }).catch(() => toast('The file could not be read', 'crit'));
+        };
+        file.addEventListener('change', () => take(file.files && file.files[0]));
+        zone.addEventListener('dragover', (e) => { e.preventDefault(); zone.classList.add('over'); });
+        zone.addEventListener('dragleave', () => zone.classList.remove('over'));
+        zone.addEventListener('drop', (e) => { e.preventDefault(); zone.classList.remove('over'); take(e.dataTransfer.files && e.dataTransfer.files[0]); });
+        text.addEventListener('input', () => { if (zone.classList.contains('has')) { file.value = ''; show(''); } });
         const go = h('button.primary', { type: 'button' }, icon('upload'), im.button || 'Read the file');
         add(el, [h('div.help', { style: 'margin:-4px 0 14px' }, im.help),
-          h('label.field', h('span', 'File'), file), h('label.field', h('span', 'Contents'), text),
+          zone, h('label.field', { style: 'margin-top:14px' }, h('span', 'Contents'), text),
           h('div.actions', h('button', { type: 'button', onclick: close }, 'Cancel'), go)]);
         go.addEventListener('click', () => withBusy(go, async () => {
           let devices;
-          try { devices = tuyaKeyFile(text.value); } finally { text.value = ''; file.value = ''; }   // never kept in the page
+          try { devices = tuyaKeyFile(text.value); } finally { text.value = ''; file.value = ''; show(''); }   // never kept in the page
           const r = await api('/m/' + id + '/x/' + im.call, { devices });
           if (r.error) throw new Error(r.error);
           pick(el, r.results || []);

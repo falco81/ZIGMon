@@ -255,7 +255,8 @@ Each lock needs three things:
     add are saved. At most 5 fetches per 10 minutes.
   - **Key file** - a file made on a computer: `devices.json` from `python -m tinytuya wizard`, the JSON the API
     Explorer shows (*Device Management → Query device details*), or the Tuya lock kit's cloud dump. The page reads
-    it in the browser and sends only each device's name, id, local_key, uuid and category.
+    it in the browser and sends only each device's name, id, local_key, uuid and category. Drop the file on the
+    tab's drop zone, click it to choose the file, or paste the file's text (firmware 1.4.2).
   - **Scan** fills in the uuid, **By hand** takes the rest.
   - Not a way: listening to the lock over Bluetooth. The local_key never crosses the air - the app and the lock
     only send what it encrypts - so a capture can't give it. (The Tuya lock kit's capture tools decrypt a capture

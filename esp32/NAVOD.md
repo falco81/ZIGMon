@@ -227,7 +227,8 @@ Každý zámek potřebuje tři údaje:
     10 minut.
   - **Key file** – soubor vytvořený na počítači: `devices.json` z `python -m tinytuya wizard`, JSON z API
     Exploreru (*Device Management → Query device details*), nebo výpis z cloudu ze sady pro zámky Tuya. Stránka
-    ho přečte v prohlížeči a bráně pošle jen jméno, id, local_key, uuid a kategorii každého zařízení.
+    ho přečte v prohlížeči a bráně pošle jen jméno, id, local_key, uuid a kategorii každého zařízení. Soubor
+    přetáhněte na plochu v záložce, klikněte na ni a vyberte ho, nebo vložte jeho text (firmware 1.4.2).
   - **Scan** vyplní uuid, **By hand** zbytek.
   - Cesta to není: odposlech zámku přes Bluetooth. local_key vzduchem nikdy neletí – aplikace a zámek posílají
     jen to, co se jím zašifruje – takže ho záznam nedá. (Nástroje sady pro zámky Tuya záznam dešifrují, když

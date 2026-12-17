@@ -88,6 +88,16 @@ const click = (p, t) => p.evaluate((t) => {
     ok(await click(p, 'Key file'), W + 'the Key file tab');
     await wait(200);
     ok(await p.evaluate(() => !!document.querySelector('#sheet input[type=file]') && !!document.querySelector('#sheet textarea')), W + 'a file picker and a paste box');
+    // (1.4.2) no bare browser file button: a drop zone styled like the page's, which names the file once it is read
+    ok(await p.evaluate(() => { const i = document.querySelector('#sheet input[type=file]'); const z = document.querySelector('#sheet .kf-drop');
+      return !!z && i.hidden && i.offsetWidth === 0 && z.contains(i) && /Drop the key file here/.test(z.textContent); }), W + 'a styled drop zone, no bare file button');
+    await p.setInputFiles('#sheet input[type=file]', {name: 'devices.json', mimeType: 'application/json', buffer: Buffer.from('[{"name":"Picked","id":"bf00fakefile0009","key":"fakefilekey00009","uuid":"tuyafakefile009","category":"ms"}]')});
+    await p.waitForFunction(() => /devices\.json/.test((document.querySelector('#sheet .kf-drop') || {}).textContent || ''), null, {timeout: 5000}).catch(() => {});
+    ok(await p.evaluate(() => { const z = document.querySelector('#sheet .kf-drop'); return z.classList.contains('has') && /devices\.json/.test(z.textContent) && /Picked/.test(document.querySelector('#sheet textarea').value); }),
+       W + 'a chosen file is named in the zone and read into the box');
+    await p.screenshot({path: cfg.shots + '/tuyalock-filepicked-' + vw[2] + '.png'});
+    await p.evaluate(() => { const t = document.querySelector('#sheet textarea'); t.value = ''; t.dispatchEvent(new Event('input')); });
+    ok(await p.evaluate(() => !document.querySelector('#sheet .kf-drop').classList.contains('has')), W + 'editing the box forgets the file name');
     const devicesJson = JSON.stringify([
       {name: 'Garage box', id: 'bf00fakefile0001', key: 'fakefilekey00001', mac: 'aa:bb', uuid: 'tuyafakefile001', category: 'ms', product_id: 'p',
        icon: 'https://x/y.png', mapping: {'1': {code: 'x'}}, ip: '10.0.0.9', version: '3.3'},

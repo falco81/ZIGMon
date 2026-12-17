@@ -2387,7 +2387,11 @@ H&T Gen3 and a Plug M Gen3 over `shellies/`:
 * a polled sensor, GET and POST webhook pushes, and a push carrying nothing usable
 * the installer's dry run
 
-Current version: **5.75.0**
+Current version: **5.75.1**
+
+5.75.1 — the Tuya *Key file* tab's file picker. ESP32 gateway firmware 1.4.2.
+
+- The browser's bare "Choose file" button is gone: the tab has a drop zone like the firmware upload's - drop the key file on it or click it to choose one; once read it turns green and names the file. Editing the pasted text forgets the name. The file is still read in the browser only, and cleared from the page once read.
 
 5.75.0 — importing Tuya locks: from the Tuya cloud project or a key file. ESP32 gateway firmware 1.4.1.
 
