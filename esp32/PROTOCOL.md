@@ -2413,7 +2413,7 @@ says `"zigbee_names": 1` (and `radio_modes`) gets them:
   map (the router, its parent above, its neighbours by link quality, its children below) shows them by name and says
   how many ZIGMon named.
 
-## 22. Tuya locks (module `tuyalock`, firmware 1.4.0, ZIGMon 5.74, additive)
+## 22. Tuya locks (module `tuyalock`, firmware 1.4.0, imports 1.4.1, additive)
 
 A module of its own, off by default. Each lock is one ENTITY `tuyalock.<id>`, `"type": "lock"`, the same shape as a
 Yeelock's: `actions` `open`, `unlock`, `refresh` and - only when the lock can be locked by command (the preset
@@ -2428,4 +2428,20 @@ On the air (tuyalock_proto.h): the Tuya BLE protocol as ha_tuya_ble speaks it - 
 md5(local_key[0:6] + srand); AES-128-CBC, CRC-16/MODBUS, 20-byte fragments. The firmware builds no unbind, reset or
 OTA frame. The module's settings and items use the module schema of section 10 (`uuid`, `local_key` and
 `device_id` secret, `preset` `auto|unlock_check|automatic_lock|custom` and the custom datapoints).
+
+**Imports (firmware 1.4.1).** The collection lists `imports` (section 10; older modules' single `import` still
+works): `{"call": "cloud", "tab": "Tuya cloud", "fields": [region, access_id, access_secret]}` and
+`{"call": "keys", "tab": "Key file", "kind": "file"}`. The module's calls (`/m/tuyalock/x/<call>`):
+
+- `cloud` POST `{region, access_id, access_secret}` starts a fetch (202; 429 after 5 in 10 minutes), GET polls it:
+  `{running, error?, from, age, keep, results}`. The gateway signs Tuya's OpenAPI requests (HMAC-SHA256 of
+  client_id + [access_token] + t + METHOD\n sha256(body)\n \n path) and reads `GET /v1.0/token?grant_type=1`,
+  `GET /v1.0/iot-01/associated-users/devices` (20 a page, up to 4 pages) and, for locks the list gives no uuid,
+  `GET /v1.0/devices/factory-infos`. The secret and the token are never stored or logged.
+- `keys` POST `{devices: [{name, id, local_key, uuid, category}]}` (at most 30; the page reads the file and sends
+  only these) takes a key file's devices.
+- each result: `{sn: "<gen>.<i>", name, key (masked), uuid, category, lock, has_key, why?, sub, known, known_as?,
+  in_range, rssi?}`, locks first. `sn` names the row of that fetch, never the device id.
+- `cloud_import` POST `{sns: [...]}` adds or updates the chosen locks (`{added, warning?}`; 409 when the list
+  expired or changed); `cloud_clear` POST wipes the fetched keys. Fetched keys live in RAM for 600 s at most.
 

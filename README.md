@@ -2387,7 +2387,16 @@ H&T Gen3 and a Plug M Gen3 over `shellies/`:
 * a polled sensor, GET and POST webhook pushes, and a push carrying nothing usable
 * the installer's dry run
 
-Current version: **5.74.0**
+Current version: **5.75.0**
+
+5.75.0 — importing Tuya locks: from the Tuya cloud project or a key file. ESP32 gateway firmware 1.4.1.
+
+- **Tuya cloud** (a new tab in the gateway's *Add lock*): put the Access ID and Access Secret of a cloud project at iot.tuya.com - the Smart Life account is linked to it once by scanning the project's QR code in the app - and the gateway fetches the account's devices with their keys from Tuya's documented OpenAPI (verified HTTPS), the locks first; tick the ones to add. The secret is used for those requests only and never stored, the fetched keys stay in RAM 10 minutes at most, 5 fetches per 10 minutes. A refusal says what Tuya said and the usual cause (a wrong secret, another data centre, the project lacking the IoT Core API, the clock).
+- **Key file**: devices.json from tinytuya's wizard, the API Explorer's JSON or the Tuya lock kit's dump - read in the browser; only each device's name, id, local_key, uuid and category go to the gateway, never the file's addresses or MACs.
+- A device without a uuid can't be ticked and says so (Scan finds it); the pick list names rows, never a device id. Locks already added are marked and get their new key when imported again (after the lock was re-added in Smart Life).
+- Listening to a lock over Bluetooth is not offered: the local_key never crosses the air, so a capture can't give it.
+- The lock stays paired in Smart Life and works from the app and the gateway alike, one Bluetooth connection at a time.
+- **ESP32 gateway firmware 1.4.1**: the imports; the web UI's collections can offer several import tabs (a file one among them).
 
 5.74.0 — Tuya Bluetooth locks through the ESP32 gateway. ESP32 gateway firmware 1.4.0.
 

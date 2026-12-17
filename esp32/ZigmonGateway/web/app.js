@@ -751,6 +751,33 @@
   }
   // "AB:CD:..." as four lines of eight bytes, so two screens are easy to compare.
   function fpLines(fp) { return String(fp || '').split(':').reduce((a, x, i) => a + (i ? (i % 8 ? ':' : '\n') : '') + x, ''); }
+  // (1.4.1) a collection's import forms: `imports` (several tabs), or the older single `import`
+  function importsOf(col) { return col.imports && col.imports.length ? col.imports : col.import ? [col.import] : []; }
+  // (1.4.1) The Tuya devices in a key file: tinytuya's devices.json / snapshot.json, the Tuya API's answers
+  // ({result: [...]}, {result: {devices|list: [...]}}), the lock kit's dump - any object with an id and a key.
+  function tuyaKeyFile(t) {
+    t = String(t || '').trim();
+    if (!t) throw new Error('Choose the file, or paste it');
+    let j;
+    try { j = JSON.parse(t); } catch (e) { throw new Error('That is not JSON: choose devices.json or the API Explorer\'s answer'); }
+    const out = [], seen = new Set();
+    const str = (v) => (typeof v === 'string' || typeof v === 'number' ? String(v).trim() : '');
+    const walk = (v, depth) => {
+      if (!v || typeof v !== 'object' || depth > 8 || out.length >= 30) return;
+      if (Array.isArray(v)) { for (const x of v) walk(x, depth + 1); return; }
+      const did = str(v.id || v.device_id || v.devId || v.dev_id || v.deviceId);
+      const key = str(v.local_key || v.localKey || v.key);
+      if (did && key && !seen.has(did)) {
+        seen.add(did);
+        out.push({ name: str(v.name || v.device_name || '').slice(0, 40), id: did.slice(0, 32), local_key: key.slice(0, 32),
+          uuid: str(v.uuid || '').slice(0, 32), category: str(v.category || '').slice(0, 16) });
+      }
+      for (const k of Object.keys(v)) if (v[k] && typeof v[k] === 'object') walk(v[k], depth + 1);
+    };
+    walk(j, 0);
+    if (!out.length) throw new Error('No device with an id and a local_key in it');
+    return out;
+  }
   function keyShort(k) { const m = /\(\.\.(\w+)\)/.exec(k || ''); return m ? '..' + m[1] : k; }
   function cap(s) { s = String(s || ''); return s.charAt(0).toUpperCase() + s.slice(1); }
 
@@ -6525,7 +6552,7 @@
     } else if (col) {
       const addBtn = h('button.primary', { onclick: () => itemSheet(ctx, null, 'hand') }, icon('plus'), 'Add ' + (col.item || 'item'));
       const right = [addBtn];
-      if (col.import) right.unshift(h('button.hide-phone', { onclick: () => itemSheet(ctx, null, 'import') }, icon('cloud'), 'Import'));
+      if (importsOf(col).length) right.unshift(h('button.hide-phone', { onclick: () => itemSheet(ctx, null, 'import0') }, icon('cloud'), 'Import'));
       add(page, section(col.title || 'Items', right));
       page.appendChild(ctx.cards);
       drawItems(ctx);
@@ -6636,10 +6663,11 @@
     clear(ctx.cards);
     if (!d.items.length) {
       ctx.cards.appendChild(h('div.empty', { style: 'grid-column:1/-1' }, icon(d.module.icon), h('div', { style: 'font-weight:600;color:var(--text);margin-bottom:4px' }, 'No ' + (col.item || 'item') + 's yet'),
-        h('div', col.import ? 'Add one by hand, pick it from a BLE scan, or import your locks from your Yeelock account.' : 'Add the first one.'),
+        h('div', col.import ? 'Add one by hand, pick it from a BLE scan, or import your locks from your Yeelock account.'
+          : importsOf(col).length ? 'Add one by hand, pick it from a BLE scan, or import your locks with their keys.' : 'Add the first one.'),
         h('div', { style: 'height:16px' }),
         h('div.row', { style: 'justify-content:center' }, h('button.primary', { onclick: () => itemSheet(ctx, null, 'hand') }, icon('plus'), 'Add ' + (col.item || 'item')),
-          col.import ? h('button', { onclick: () => itemSheet(ctx, null, 'import') }, icon('cloud'), 'Import from account') : null)));
+          importsOf(col).length ? h('button', { onclick: () => itemSheet(ctx, null, 'import0') }, icon('cloud'), col.import ? 'Import from account' : 'Import') : null)));
       return;
     }
     for (const it of d.items) {
@@ -6812,7 +6840,8 @@
     openSheet((p, close) => {
       const tabs = [['hand', editing ? 'Details' : 'By hand']];
       if (!editing && col.discover) tabs.push(['scan', 'Scan']);
-      if (!editing && col.import) tabs.push(['import', 'Account']);
+      const ims = importsOf(col);
+      if (!editing) ims.forEach((im, i) => tabs.push(['import' + i, im.tab || 'Account']));
       const tabBar = h('div.tabs');
       const body = h('div');
       const show = (t) => {
@@ -6820,7 +6849,7 @@
         clear(body);
         if (t === 'hand') handTab(body, prefill);
         else if (t === 'scan') scanTab(body);
-        else importTab(body);
+        else importTab(body, ims[Number(t.slice(6)) || 0]);
       };
       let prefill = item ? Object.assign({}, item) : {};
       for (const [t, label] of tabs) {
@@ -6884,11 +6913,11 @@
         if (ctx.d.discover && ctx.d.discover.results && ctx.d.discover.results.length) draw(ctx.d.discover.results);
       }
 
-      function importTab(el) {
-        const im = col.import;
+      function importTab(el, im) {
+        if (im.kind === 'file') return fileTab(el, im);
         const form = h('form');
         for (const f of im.fields) form.appendChild(fieldEl(f, '', 'new'));
-        const go = h('button.primary', { type: 'submit' }, icon('cloud'), 'Fetch my locks');
+        const go = h('button.primary', { type: 'submit' }, icon('cloud'), im.button || 'Fetch my locks');
         add(form, [h('div.help', { style: 'margin:-4px 0 14px' }, im.help), h('div.actions', h('button', { type: 'button', onclick: close }, 'Cancel'), go)]);
         el.appendChild(form);
         form.addEventListener('submit', (e) => {
@@ -6909,16 +6938,40 @@
           });
         });
       }
+      // (1.4.1) A key file: read here, in the browser; only each device's name, id, local_key, uuid and category go on.
+      function fileTab(el, im) {
+        const file = h('input', { type: 'file', accept: '.json,application/json,text/plain' });
+        const text = h('textarea.mono', { rows: 6, placeholder: 'or paste the file here', spellcheck: 'false', autocomplete: 'off' });
+        text.dataset.key = 'keyfile';
+        file.addEventListener('change', () => {
+          const f = file.files && file.files[0];
+          if (!f) return;
+          if (f.size > 4 * 1024 * 1024) { toast('That file is too big for a key file', 'crit'); return; }
+          f.text().then((t) => { text.value = t; }).catch(() => toast('The file could not be read', 'crit'));
+        });
+        const go = h('button.primary', { type: 'button' }, icon('upload'), im.button || 'Read the file');
+        add(el, [h('div.help', { style: 'margin:-4px 0 14px' }, im.help),
+          h('label.field', h('span', 'File'), file), h('label.field', h('span', 'Contents'), text),
+          h('div.actions', h('button', { type: 'button', onclick: close }, 'Cancel'), go)]);
+        go.addEventListener('click', () => withBusy(go, async () => {
+          let devices;
+          try { devices = tuyaKeyFile(text.value); } finally { text.value = ''; file.value = ''; }   // never kept in the page
+          const r = await api('/m/' + id + '/x/' + im.call, { devices });
+          if (r.error) throw new Error(r.error);
+          pick(el, r.results || []);
+        }));
+      }
       function pick(el, res) {
         clear(el);
-        if (!res.length) { el.appendChild(banner('warn', 'info', 'The account has no locks.')); return; }
+        if (!res.length) { el.appendChild(banner('warn', 'info', col.import ? 'The account has no locks.' : 'No devices found.')); return; }
         const list = h('div.list');
         const boxes = [];
         for (const x of res) {
-          const cb = h('input', { type: 'checkbox', checked: x.has_key && !x.known, disabled: !x.has_key });
+          const cb = h('input', { type: 'checkbox', checked: x.has_key && !x.known && x.lock !== false, disabled: !x.has_key });
           cb.dataset.sn = x.sn;
           boxes.push(cb);
-          add(list, h('label.item.pick', cb, h('div', h('div.t', x.name), h('div.s', 'S/N ' + x.sn + ' · key ' + keyShort(x.key))), h('div.spacer'),
+          add(list, h('label.item.pick', cb, h('div', h('div.t', x.name), h('div.s', x.sub || ('S/N ' + x.sn + ' · key ' + keyShort(x.key))),
+            x.why ? h('div.s', { style: 'color:var(--warn)' }, x.why) : null), h('div.spacer'),
             h('div.row', { style: 'gap:6px;justify-content:flex-end' },
               x.in_range ? badge('in range', 'ok') : badge('not in range', 'plain'), x.known ? badge('added', 'info') : null)));
         }
@@ -6931,7 +6984,7 @@
           toast(r.added + ' lock' + (r.added === 1 ? '' : 's') + ' added; checking them now' + (r.warning ? ' (' + r.warning + ')' : ''), r.warning ? 'crit' : 'ok');
           render();
         }));
-        add(el, [h('div.help', { style: 'margin-bottom:12px' }, 'Tick the locks to add. Their sign keys stay in the gateway\'s memory for 10 minutes at most; only the ones you add are saved.'),
+        add(el, [h('div.help', { style: 'margin-bottom:12px' }, 'Tick the locks to add. Their ' + (col.import ? 'sign keys' : 'keys') + ' stay in the gateway\'s memory for 10 minutes at most; only the ones you add are saved.'),
           list, h('div.actions', h('button', { type: 'button', onclick: () => { api('/m/' + id + '/x/cloud_clear', {}).catch(() => {}); close(); } }, 'Cancel'), go)]);
       }
     });

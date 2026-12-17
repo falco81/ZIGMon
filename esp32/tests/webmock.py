@@ -248,7 +248,7 @@ CLOUD = [
     {'sn': 'TEST0001', 'name': 'Front drawer', 'key': 'set (..3f)', 'has_key': True, 'known': True, 'in_range': True, 'rssi': -61},
 ]
 # (firmware 1.4.0) the Tuya locks module (MODE "tuya"): its schema as mod_tuyalock.cpp gives it; made-up uuids
-TUYA_MOD = {'id': 'tuyalock', 'name': 'Tuya locks', 'version': '1.0.0', 'icon': 'lock'}
+TUYA_MOD = {'id': 'tuyalock', 'name': 'Tuya locks', 'version': '1.1.0', 'icon': 'lock'}
 TUYA_SCHEMA = {
     'settings': [
         {'key': 'scan_s', 'label': 'Scan time', 'type': 'number', 'help': 'How long to look for a lock whose address is not known yet.', 'min': 3, 'max': 30, 'unit': 's'},
@@ -270,8 +270,58 @@ TUYA_SCHEMA = {
             {'key': 'unlock_dp', 'label': 'Custom: unlock DP', 'type': 'number', 'min': 0, 'max': 255, 'help': 'Only with Custom: the datapoint that opens the lock.'},
             {'key': 'battery_dp', 'label': 'Battery DP', 'type': 'number', 'min': 0, 'max': 255, 'help': 'residual_electricity, usually 8; 0 = none.'}],
         'discover': {'label': 'Scan for locks', 'hint': 'Nearby Tuya Bluetooth devices appear here with their uuid; pick one to fill it in. Touch the lock first to wake it.'},
-        'check': {'call': 'check', 'label': 'Check', 'hint': 'Connects, logs in with the keys and reads the battery and the datapoints: never unlocks.'}},
+        'check': {'call': 'check', 'label': 'Check', 'hint': 'Connects, logs in with the keys and reads the battery and the datapoints: never unlocks.'},
+        # (firmware 1.4.1) the imports: the Tuya cloud project, a key file
+        'imports': [
+            {'call': 'cloud', 'tab': 'Tuya cloud', 'label': 'Import from my Tuya cloud project', 'button': 'Fetch my locks',
+             'help': 'Make a cloud project at iot.tuya.com once (Cloud > Development, data centre as your Smart Life account), link your '
+                     'account to it by scanning the QR code under Devices > Link App Account with the Smart Life app, then copy the '
+                     "project's Access ID and Access Secret here.",
+             'fields': [{'key': 'region', 'label': 'Data centre', 'type': 'select',
+                         'options': [{'value': v, 'label': l} for v, l in (('eu', 'Central Europe'), ('we', 'Western Europe'), ('us', 'Western America'),
+                                                                           ('ue', 'Eastern America'), ('in', 'India'), ('sg', 'Singapore'), ('cn', 'China'))]},
+                        {'key': 'access_id', 'label': 'Access ID', 'type': 'text', 'required': True, 'max': 64, 'pattern': '^[A-Za-z0-9]{10,64}$',
+                         'help': 'Cloud project > Overview > Authorization Key.'},
+                        {'key': 'access_secret', 'label': 'Access Secret', 'type': 'password', 'required': True, 'max': 64}]},
+            {'call': 'keys', 'tab': 'Key file', 'kind': 'file', 'label': 'Import a key file', 'button': 'Read the file',
+             'help': 'A file with the locks\' keys made on a computer: devices.json from `python -m tinytuya wizard`, the JSON the Tuya API '
+                     'Explorer shows for your devices, or the Tuya lock kit\'s cloud dump.'}]},
 }
+TUYA_POSTS = []    # what the page sent to the import calls (the test reads it back at /test/tuya_posts)
+TUYA_LOCK_CATS = {'ms', 'jtmspro', 'jtmsbh', 'gyms', 'bxx', 'mk', 'videolock', 'hotelms', 'ms_category', 'dlq_lock', 'jtms'}
+TUYA_GEN = [0]
+TUYA_PICK = []
+
+
+def tuya_results(devs):
+    """The import results as mod_tuyalock's cloudJson gives them: the locks first, keys masked, never a device id."""
+    TUYA_GEN[0] += 1
+    TUYA_PICK[:] = devs
+    out = []
+    for lock_pass in (True, False):
+        for i, d in enumerate(devs):
+            lock = d.get('category', '') in TUYA_LOCK_CATS
+            if lock != lock_pass:
+                continue
+            key, uuid = d.get('local_key', ''), d.get('uuid', '')
+            m = 'set (..%s)' % key[-2:] if key else 'not set'
+            r = {'sn': '%d.%d' % (TUYA_GEN[0], i), 'name': d.get('name') or 'Tuya ' + d['id'][-4:], 'key': m, 'uuid': uuid,
+                 'category': d.get('category', ''), 'lock': lock, 'has_key': bool(key and uuid),
+                 'sub': '%s%s · %s · key %s' % (d.get('category') or '?', ' (lock)' if lock else '', uuid or 'no uuid', m),
+                 'known': uuid == 'tuyafake0001box', 'in_range': uuid in ('tuyafake0001box', 'tuyafake0002new')}
+            if r['known']:
+                r['known_as'] = 'Bedroom box'
+            if not key:
+                r['why'] = 'no local_key'
+            elif not uuid:
+                r['why'] = 'no uuid: scan for it, then add by hand'
+            out.append(r)
+    return out
+
+
+TUYA_CLOUD = [{'name': 'Kitchen drawer', 'id': 'bf00fakecloud0001', 'local_key': 'fakecloudkey0001', 'uuid': 'tuyafake0002new', 'category': 'ms'},
+              {'name': 'Office cabinet', 'id': 'bf00fakecloud0002', 'local_key': 'fakecloudkey0002', 'uuid': '', 'category': 'jtmspro'},
+              {'name': 'Desk plug', 'id': 'bf00fakecloud0003', 'local_key': 'fakecloudkey0003', 'uuid': 'tuyafakeplug003', 'category': 'cz'}]
 TUYA_LOCKS = [{'id': 'box', 'name': 'Bedroom box', 'uuid': 'tuyafake0001box', 'local_key': 'set (..9f)', 'device_id': 'set (..x1)',
                'preset': 'auto', 'decided': 'unlock_check', 'heard': '8=95 21=0', 'version': 'device 1.2, protocol 3.1',
                'unlock_dp': 0, 'battery_dp': 8, 'entity': 'tuyalock.box', 'problem': '', 'in_range': True}]
@@ -2423,6 +2473,33 @@ class H(BaseHTTPRequestHandler):
                                                  'discover': {'running': False, 'at': 0, 'results': []}}))
         if p == '/m/tuyalock/discover':
             return self.send(200, {'ok': True, 'running': False, 'at': NOW(), 'results': TUYA_FOUND})
+        if p == '/test/tuya_posts':
+            return self.send(200, {'ok': True, 'posts': TUYA_POSTS})
+        if p == '/m/tuyalock/x/cloud':
+            if body is not None:
+                TUYA_POSTS.append({'call': 'cloud', 'body': body})
+                if body.get('region') not in ('eu', 'we', 'us', 'ue', 'in', 'cn', 'sg'):
+                    return self.send(400, {'ok': False, 'error': 'data centre: eu, we, us, ue, in, cn or sg'})
+                if body.get('access_secret') == 'wrongsecret00000000':
+                    return self.send(202, {'ok': True, 'running': False, 'results': [],
+                                           'error': 'the Tuya cloud said: "sign invalid" (code 1004) - the Access Secret is wrong'})
+                return self.send(202, {'ok': True, 'running': False, 'from': 'cloud', 'age': 0, 'keep': 600, 'results': tuya_results(TUYA_CLOUD)})
+            return self.send(200, {'ok': True, 'running': False, 'from': 'cloud', 'age': 2, 'keep': 600, 'results': tuya_results(TUYA_PICK)})
+        if p == '/m/tuyalock/x/keys' and body is not None:
+            TUYA_POSTS.append({'call': 'keys', 'body': body})
+            devs = [d for d in (body.get('devices') or []) if isinstance(d, dict) and d.get('id')][:30]
+            if not devs:
+                return self.send(400, {'ok': False, 'error': 'no device with an id in the file'})
+            return self.send(200, {'ok': True, 'running': False, 'from': 'file', 'age': 0, 'keep': 600, 'results': tuya_results(devs)})
+        if p == '/m/tuyalock/x/cloud_import' and body is not None:
+            TUYA_POSTS.append({'call': 'cloud_import', 'body': body})
+            sns = body.get('sns') or []
+            if not sns:
+                return self.send(400, {'ok': False, 'error': 'choose at least one lock'})
+            return self.send(200, {'ok': True, 'added': len(sns)})
+        if p == '/m/tuyalock/x/cloud_clear' and body is not None:
+            TUYA_POSTS.append({'call': 'cloud_clear', 'body': body})
+            return self.send(200, {'ok': True})
         if p == '/m/yeelock':
             return self.send(200, module_answer({'ok': True, 'module': {'id': 'yeelock', 'name': 'Yeelock locks', 'version': '1.0.0', 'icon': 'lock'},
                                                  'schema': SCHEMA, 'settings': {'scan_s': 5, 'conn_s': 10, 'battery_h': 12}, 'items': LOCKS,

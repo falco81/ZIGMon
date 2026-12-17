@@ -34,6 +34,8 @@
 #include "core_cli.h"
 #include "core_util.h"
 #include "tuyalock_proto.h"
+#include "tuyalock_cloud.h"
+#include "core_worker.h"
 
 namespace gw {
 namespace {
@@ -48,6 +50,9 @@ const size_t MAX_LOCKS = 10;
 const size_t MAX_FOUND = 16;
 const uint32_t ANSWER_MS = 5000;     // each request's answer
 const uint32_t REPORT_MS = 1500;     // the status the lock reports after DEVICE_STATUS
+const uint32_t CLOUD_TRIES = 5;       // cloud fetches per 10 minutes
+const uint32_t CLOUD_WINDOW_S = 600;
+const uint32_t CLOUD_KEEP_S = 600;    // fetched or pasted keys are wiped from RAM after 10 min
 const uint32_t OPEN_HOLD_MS = 5000;  // "open" on a lock that does not lock itself: unlocked this long, then locked
 
 enum Value : uint8_t { V_UNKNOWN = 0, V_LOCKED = 1, V_UNLOCKED = 2 };
@@ -171,7 +176,7 @@ class TuyaLock : public Module {
  public:
   const char* id() const override { return MOD_ID; }
   const char* name() const override { return "Tuya locks"; }
-  const char* version() const override { return "1.0.0"; }
+  const char* version() const override { return "1.1.0"; }
   const char* icon() const override { return "lock"; }
   const char* description() const override {
     return "Tuya BLE furniture and cabinet locks (Smart Life): open, unlock, lock, battery - locally, without the cloud.";
@@ -327,6 +332,48 @@ class TuyaLock : public Module {
     ck["call"] = "check";
     ck["label"] = "Check";
     ck["hint"] = "Connects, logs in with the keys and reads the battery and the datapoints: never unlocks.";
+
+    // (1.4.1) The ways to get a lock's keys besides typing them: the Tuya cloud project, or a key file.
+    JsonArray ims = c["imports"].to<JsonArray>();
+#if GW_TUYALOCK_CLOUD
+    JsonObject im = ims.add<JsonObject>();
+    im["call"] = "cloud";
+    im["tab"] = "Tuya cloud";
+    im["label"] = "Import from my Tuya cloud project";
+    im["button"] = "Fetch my locks";
+    im["help"] = "Make a cloud project at iot.tuya.com once (Cloud > Development, data centre as your Smart Life "
+                 "account), link your account to it by scanning the QR code under Devices > Link App Account with "
+                 "the Smart Life app, then copy the project's Access ID and Access Secret here. The gateway asks the "
+                 "Tuya cloud (verified HTTPS) once for the locks and their keys; the secret is used for these "
+                 "requests and never stored. The locks stay paired with Smart Life.";
+    JsonArray imf = im["fields"].to<JsonArray>();
+    JsonObject rg = imf.add<JsonObject>();
+    rg["key"] = "region"; rg["label"] = "Data centre"; rg["type"] = "select";
+    JsonArray ro = rg["options"].to<JsonArray>();
+    opt(ro, "eu", "Central Europe");
+    opt(ro, "we", "Western Europe");
+    opt(ro, "us", "Western America");
+    opt(ro, "ue", "Eastern America");
+    opt(ro, "in", "India");
+    opt(ro, "sg", "Singapore");
+    opt(ro, "cn", "China");
+    JsonObject ai = imf.add<JsonObject>();
+    ai["key"] = "access_id"; ai["label"] = "Access ID"; ai["type"] = "text"; ai["required"] = true;
+    ai["max"] = 64; ai["pattern"] = "^[A-Za-z0-9]{10,64}$";
+    ai["help"] = "Cloud project > Overview > Authorization Key.";
+    JsonObject as = imf.add<JsonObject>();
+    as["key"] = "access_secret"; as["label"] = "Access Secret"; as["type"] = "password"; as["required"] = true;
+    as["max"] = 64;
+#endif
+    JsonObject fi = ims.add<JsonObject>();
+    fi["call"] = "keys";
+    fi["tab"] = "Key file";
+    fi["kind"] = "file";
+    fi["label"] = "Import a key file";
+    fi["button"] = "Read the file";
+    fi["help"] = "A file with the locks' keys made on a computer: devices.json from `python -m tinytuya wizard`, the "
+                 "JSON the Tuya API Explorer shows for your devices, or the Tuya lock kit's cloud dump. It is read in "
+                 "this browser; only each device's name, id, local_key, uuid and category go to the gateway.";
   }
 
   void settingsGet(JsonObject v) override {
@@ -502,6 +549,44 @@ class TuyaLock : public Module {
       out["job"] = job;
       return 202;
     }
+    if (strcmp(name, "cloud") == 0) {
+      if (post) {
+        bool okS;
+        const char* sec = jstr(in, "access_secret", 64, &okS);
+        if (!okS) { err = "Access Secret: too long"; return 400; }
+        if (!cloudStart(jstr(in, "region", 4), jstr(in, "access_id", 64), sec, err)) return err.startsWith("too many") ? 429 : 400;
+        cloudJson(out);
+        return 202;
+      }
+      cloudJson(out);
+      return 200;
+    }
+    if (strcmp(name, "keys") == 0 && post) {
+      if (cloudRunning_) { err = "a cloud import is running"; return 409; }
+      if (cloudTake(in["devices"].as<JsonArrayConst>(), err) < 0) return 400;
+      cloudJson(out);
+      return 200;
+    }
+    if (strcmp(name, "cloud_import") == 0 && post) {
+      const char* ids[CLOUD_MAX];
+      size_t n = 0;
+      for (JsonVariantConst v : in["sns"].as<JsonArrayConst>()) {
+        const char* s = v.as<const char*>();
+        if (s && n < CLOUD_MAX) ids[n++] = s;
+      }
+      if (!n) { err = "choose at least one lock"; return 400; }
+      int added = cloudImport(ids, n, err);
+      if (added < 0) return 409;
+      out["added"] = added;
+      if (err.length()) out["warning"] = err;
+      err = "";
+      return 200;
+    }
+    if (strcmp(name, "cloud_clear") == 0 && post) {
+      Guard g;
+      cloudWipe();
+      return 200;
+    }
     err = "not found";
     return 404;
   }
@@ -539,6 +624,33 @@ class TuyaLock : public Module {
   uint32_t scanAt_ = 0;
   uint32_t lastTick_ = 0;
 
+  // (1.4.1) Imported devices (with their keys) live in RAM only, CLOUD_KEEP_S at most, then wiped.
+  CloudDevice* cloud_ = nullptr;
+  int nCloud_ = 0;            // -1 = the last fetch failed
+  bool cloudRunning_ = false;
+  uint32_t cloudAt_ = 0;
+  String cloudErr_;
+  const char* cloudFrom_ = "";
+  uint16_t cloudGen_ = 0;     // the pick keys ("<gen>.<i>") name a device of one fetch, never its id
+  uint32_t cloudTries_[CLOUD_TRIES] = {0};
+
+ public:
+  void cloudWipe() {
+    if (cloud_) {
+      secureZero(cloud_, sizeof(CloudDevice) * CLOUD_MAX);
+      bigFree(cloud_);
+      cloud_ = nullptr;
+    }
+    nCloud_ = 0;
+    cloudErr_ = "";
+  }
+  void cloudFinished(CloudDevice* got, int n, const String& err);
+  bool cloudStart(const char* region, const char* id, const char* secret, String& err);
+  int cloudTake(JsonArrayConst devs, String& err);
+  void cloudJson(JsonObject out);
+  int cloudImport(const char* const* ids, size_t n, String& err);
+
+ private:
   static String entityId(const Lock& l) { return String(MOD_ID) + "." + l.id; }
 
  public:
@@ -805,6 +917,10 @@ bool TuyaLock::discoverStart(String& err) {
 }
 
 void TuyaLock::loop() {
+  if (nCloud_ && !cloudRunning_ && monoS() - cloudAt_ > CLOUD_KEEP_S) {
+    Guard g;
+    cloudWipe();
+  }
   if (millis() - lastTick_ < 60000) return;
   lastTick_ = millis();
   Guard g;
@@ -1209,6 +1325,188 @@ void TuyaLock::runAction(const char* lockId, Act act, const char* job) {
     Lock* l = byId(lockId);
     if (l) events::emitEntity(entityId(*l).c_str(), "state");
   }
+}
+
+// ---- (1.4.1) imports: the Tuya cloud project, a key file ------------------------------------------------
+
+struct CloudReq {
+  char region[8];
+  char id[72];
+  char secret[72];
+};
+
+static void cloudTask(void* arg) {
+  CloudReq* r = (CloudReq*)arg;
+  CloudDevice* got = (CloudDevice*)bigAlloc(sizeof(CloudDevice) * CLOUD_MAX);
+  String err;
+  int n = -1;
+  if (got) n = tuyalock::cloudFetch(r->region, r->id, r->secret, got, CLOUD_MAX, err);
+  else err = "out of memory";
+  secureZero(r, sizeof *r);
+  free(r);
+  g_self->cloudFinished(got, n, err);   // takes got
+}
+
+bool TuyaLock::cloudStart(const char* region, const char* id, const char* secret, String& err) {
+#if GW_TUYALOCK_CLOUD
+  Guard g;
+  if (cloudRunning_) { err = "an import is already running"; return false; }
+  if (!cloudHost(region)) { err = "data centre: eu, we, us, ue, in, cn or sg"; return false; }
+  if (!validAccessId(id)) { err = "Access ID: 10 to 64 letters and digits (cloud project > Overview)"; return false; }
+  if (!validAccessSecret(secret)) { err = "Access Secret: 16 to 64 letters and digits (cloud project > Overview)"; return false; }
+  uint32_t now = monoS();
+  size_t recent = 0, oldest = 0;
+  for (size_t i = 0; i < CLOUD_TRIES; i++) {
+    if (cloudTries_[i] && now - cloudTries_[i] < CLOUD_WINDOW_S) recent++;
+    if (cloudTries_[i] < cloudTries_[oldest]) oldest = i;
+  }
+  if (recent >= CLOUD_TRIES) {
+    uint32_t left = CLOUD_WINDOW_S - (now - cloudTries_[oldest]);
+    err = String("too many tries: wait ") + (left / 60 + 1) + " min";
+    return false;
+  }
+  cloudTries_[oldest] = now;
+  CloudReq* r = (CloudReq*)calloc(1, sizeof(CloudReq));
+  if (!r) { err = "out of memory"; return false; }
+  copyStr(r->region, sizeof r->region, region);
+  copyStr(r->id, sizeof r->id, id);
+  copyStr(r->secret, sizeof r->secret, secret);
+  cloudWipe();
+  cloudRunning_ = true;
+  if (!worker::submit(cloudTask, r)) {
+    secureZero(r, sizeof *r);
+    free(r);
+    cloudRunning_ = false;
+    err = "could not start the import";
+    return false;
+  }
+  LOGI(MOD_ID, "cloud import started (data centre %s)", region);   // never the ID or the secret
+  return true;
+#else
+  err = "this firmware was built without the cloud import";
+  return false;
+#endif
+}
+
+void TuyaLock::cloudFinished(CloudDevice* got, int n, const String& err) {
+  Guard g;
+  cloudRunning_ = false;
+  cloudWipe();
+  cloudAt_ = monoS();
+  cloudFrom_ = "cloud";
+  if (n < 0 || !got) {
+    if (got) { secureZero(got, sizeof(CloudDevice) * CLOUD_MAX); bigFree(got); }
+    nCloud_ = -1;
+    cloudErr_ = err.length() ? err : String("the import failed");
+    return;
+  }
+  cloud_ = got;
+  nCloud_ = n;
+  cloudGen_++;
+  int locks = 0;
+  for (int i = 0; i < n; i++) locks += cloud_[i].lock;
+  LOGI(MOD_ID, "cloud import: %d device(s), %d lock(s); keys kept in RAM %lu s", n, locks, (unsigned long)CLOUD_KEEP_S);
+}
+
+int TuyaLock::cloudTake(JsonArrayConst devs, String& err) {
+  Guard g;
+  CloudDevice* got = (CloudDevice*)bigAlloc(sizeof(CloudDevice) * CLOUD_MAX);
+  if (!got) { err = "out of memory"; return -1; }
+  int n = 0;
+  for (JsonObjectConst o : devs) {
+    if ((size_t)n >= CLOUD_MAX) break;
+    if (cloudDevice(o["name"] | "", o["id"] | "", o["local_key"] | "", o["uuid"] | "", o["category"] | "", &got[n])) n++;
+  }
+  if (!n) {
+    bigFree(got);
+    err = "no device with an id in the file";
+    return -1;
+  }
+  cloudWipe();
+  cloud_ = got;
+  nCloud_ = n;
+  cloudGen_++;
+  cloudAt_ = monoS();
+  cloudFrom_ = "file";
+  LOGI(MOD_ID, "key file: %d device(s); keys kept in RAM %lu s", n, (unsigned long)CLOUD_KEEP_S);
+  return n;
+}
+
+void TuyaLock::cloudJson(JsonObject out) {
+  Guard g;
+  out["running"] = cloudRunning_;
+  if (nCloud_ < 0) out["error"] = cloudErr_;
+  out["from"] = cloudFrom_;
+  out["age"] = cloudAt_ ? monoS() - cloudAt_ : 0;
+  out["keep"] = CLOUD_KEEP_S;
+  JsonArray r = out["results"].to<JsonArray>();
+  // the locks first, then the rest
+  for (int pass = 0; pass < 2; pass++) {
+    for (int i = 0; i < nCloud_ && cloud_; i++) {
+      const CloudDevice& c = cloud_[i];
+      if (c.lock != (pass == 0)) continue;
+      JsonObject o = r.add<JsonObject>();
+      char pk[16];
+      snprintf(pk, sizeof pk, "%u.%d", (unsigned)cloudGen_, i);
+      o["sn"] = pk;   // the pick key: never the device id (a secret, like the key)
+      o["name"] = c.name;
+      char m[16];
+      o["key"] = maskSecret(c.key, m, sizeof m);
+      o["uuid"] = c.uuid;
+      o["category"] = c.category;
+      o["lock"] = c.lock;
+      o["has_key"] = c.key[0] && c.uuid[0];
+      if (!c.key[0]) o["why"] = "no local_key";
+      else if (!c.uuid[0]) o["why"] = "no uuid: scan for it, then add by hand";
+      String sub = String(c.category[0] ? c.category : "?") + (c.lock ? " (lock)" : "") + " · " +
+                   (c.uuid[0] ? c.uuid : "no uuid") + " · key " + m;
+      o["sub"] = sub;
+      Lock* l = c.uuid[0] ? byUuid(c.uuid) : nullptr;
+      for (auto& x : locks_)
+        if (!l && x.used && strcmp(x.dev, c.id) == 0) l = &x;
+      o["known"] = l != nullptr;
+      if (l) o["known_as"] = l->name;
+      const Found* f = c.uuid[0] ? foundUuid(c.uuid) : nullptr;
+      o["in_range"] = f != nullptr;
+      if (f) o["rssi"] = f->rssi;
+    }
+  }
+}
+
+int TuyaLock::cloudImport(const char* const* ids, size_t n, String& err) {
+  Guard g;
+  if (nCloud_ <= 0 || !cloud_) { err = "nothing fetched (or it expired): fetch again"; return -1; }
+  bool any = false;
+  for (size_t k = 0; k < n && !any; k++) any = ids[k] && (unsigned)atoi(ids[k]) == cloudGen_;
+  if (!any) { err = "the list changed (a newer fetch): choose again"; return -1; }
+  int added = 0;
+  for (int i = 0; i < nCloud_; i++) {
+    CloudDevice& c = cloud_[i];
+    char pk[16];
+    snprintf(pk, sizeof pk, "%u.%d", (unsigned)cloudGen_, i);
+    bool want = false;
+    for (size_t k = 0; !want && k < n; k++) want = ids[k] && strcmp(ids[k], pk) == 0;
+    if (!want) continue;
+    if (!c.key[0] || !c.uuid[0]) {
+      if (!err.length()) err = String(c.name) + ": " + (c.key[0] ? "no uuid (scan for it)" : "no local_key");
+      continue;
+    }
+    Lock* l = byUuid(c.uuid);
+    for (auto& x : locks_)
+      if (!l && x.used && strcmp(x.dev, c.id) == 0) l = &x;
+    JsonDocument d(jsonAlloc());
+    d["name"] = l ? l->name : c.name;
+    d["uuid"] = c.uuid;
+    d["local_key"] = c.key;
+    d["device_id"] = c.id;
+    String id, e;
+    bool ok = itemSave(l ? l->id : nullptr, d.as<JsonObjectConst>(), id, e);
+    d.clear();
+    if (ok) added++;
+    else if (!err.length()) err = String(c.name) + ": " + e;
+  }
+  if (added) cloudWipe();   // the ones we keep are in NVS now
+  return added;
 }
 
 bool TuyaLock::cliCommand(Print& p, int argc, char** argv) {

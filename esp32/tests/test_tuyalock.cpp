@@ -6,6 +6,7 @@
 
 #include "../ZigmonGateway/core_aesccm.h"
 #include "../ZigmonGateway/tuyalock_proto.h"
+#include "../ZigmonGateway/tuyalock_cloudlogic.h"
 #include "vectors_tuya.h"
 
 using namespace gw;
@@ -250,11 +251,63 @@ static void testAdvAndMapping() {
   CHECK(validLocalKey(LK) && !validLocalKey("short") && validDevId(DID) && !validDevId(""));
 }
 
+// (1.4.1) The imports: the cloud request signature (vectors from Python's hmac, made as Tuya's documented
+// algorithm and tinytuya sign it), the data centres, the device records from the cloud or a key file.
+static void testCloud() {
+  const char* ID = "fakeaccessid0000";
+  const char* SEC = "fakeaccesssecret00000000000000ab";
+  char sig[65];
+  cloudSign(ID, SEC, nullptr, "1700000000123", "GET", "", "/v1.0/token?grant_type=1", sig);
+  CHECK(strcmp(sig, "544F341F3E1F4E0AB808D7C07B7A632FA9DE8A6D98256F10CD992E0926F57414") == 0);
+  cloudSign(ID, SEC, "", "1700000000123", "GET", nullptr, "/v1.0/token?grant_type=1", sig);
+  CHECK(strcmp(sig, "544F341F3E1F4E0AB808D7C07B7A632FA9DE8A6D98256F10CD992E0926F57414") == 0);
+  cloudSign(ID, SEC, "faketoken123", "1700000000456", "GET", "", "/v1.0/iot-01/associated-users/devices?size=50", sig);
+  CHECK(strcmp(sig, "F198384F8970A5695F6B5B904B101C679941EF6CA5BD94052B69F04FB605D81B") == 0);
+  cloudSign(ID, SEC, "faketoken123", "1700000000789", "POST", "{\"a\":1}", "/v1.0/x", sig);
+  CHECK(strcmp(sig, "39827B831CBDCDDD7F2E8CCA3823370536554B346E0437706FBA1F4F9193296E") == 0);
+  CHECK(strlen(sig) == 64);
+
+  CHECK(strcmp(cloudHost("eu"), "openapi.tuyaeu.com") == 0);
+  CHECK(strcmp(cloudHost("we"), "openapi-weaz.tuyaeu.com") == 0);
+  CHECK(strcmp(cloudHost("us"), "openapi.tuyaus.com") == 0);
+  CHECK(cloudHost("xx") == nullptr && cloudHost("") == nullptr && cloudHost(nullptr) == nullptr);
+  CHECK(cloudHost("eu.evil.com") == nullptr);
+  CHECK(validAccessId("fakeaccessid0000") && !validAccessId("short") && !validAccessId("has space00000"));
+  CHECK(!validAccessId("abc/../evil0000") && !validAccessId(nullptr));
+  CHECK(validAccessSecret(SEC) && !validAccessSecret("tooshort0000") && !validAccessSecret("x\nyyyyyyyyyyyyyyyyy"));
+
+  char path[128];
+  CHECK(devicesPath(nullptr, path, sizeof path) && strcmp(path, "/v1.0/iot-01/associated-users/devices?size=20") == 0);
+  CHECK(devicesPath("ABC123_x-y", path, sizeof path) &&
+        strcmp(path, "/v1.0/iot-01/associated-users/devices?last_row_key=ABC123_x-y&size=20") == 0);
+  CHECK(!devicesPath("a&size=1", path, sizeof path));   // a row key can't add to the query
+  CHECK(!devicesPath(nullptr, path, 10));
+
+  CHECK(isLockCategory("ms") && isLockCategory("jtmspro") && isLockCategory("gyms"));
+  CHECK(!isLockCategory("cz") && !isLockCategory("") && !isLockCategory(nullptr) && !isLockCategory("msx"));
+
+  CloudDevice d;
+  CHECK(cloudDevice("Šuplík", DID, LK, UUID, "ms", &d));
+  CHECK(strcmp(d.name, "Šuplík") == 0 && strcmp(d.id, DID) == 0 && strcmp(d.key, LK) == 0);
+  CHECK(strcmp(d.uuid, UUID) == 0 && strcmp(d.category, "ms") == 0 && d.lock);
+  CHECK(cloudDevice("", "bf00000000001234", "", nullptr, "cz", &d));
+  CHECK(strcmp(d.name, "Tuya 1234") == 0 && !d.key[0] && !d.uuid[0] && !d.lock);
+  CHECK(cloudDevice("bad\x01name", DID, "short", "a b", "MS", &d));   // bad bits dropped, the device kept
+  CHECK(strcmp(d.name, "Tuya t00x") == 0 && !d.key[0] && !d.uuid[0] && !d.category[0]);
+  CHECK(cloudDevice("A name that is far too long to fit into forty bytes, really", DID, LK, UUID, "ms", &d));
+  CHECK(strcmp(d.name, "Tuya t00x") == 0);
+  CHECK(!cloudDevice("x", "", LK, UUID, "ms", &d));
+  CHECK(!cloudDevice("x", "id with space", LK, UUID, "ms", &d));
+  CHECK(!cloudDevice("x", nullptr, LK, UUID, "ms", &d));
+  CHECK(!cloudDevice("x", "0123456789012345678901234567890123", LK, UUID, "ms", &d));
+}
+
 int main() {
   testPrimitives();
   testFrames();
   testSession();
   testAdvAndMapping();
+  testCloud();
   printf("\nTuya locks: %d checks passed, %d failed\n", g_pass, g_fail);
   return g_fail ? 1 : 0;
 }

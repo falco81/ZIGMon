@@ -47,6 +47,78 @@ const click = (p, t) => p.evaluate((t) => {
     const uuid = await p.evaluate(() => (document.querySelector('#sheet input[data-key="uuid"]') || {}).value);
     ok(uuid === 'tuyafake0002new', W + 'picking a scanned lock fills in its uuid: ' + JSON.stringify(uuid));
     await p.screenshot({path: cfg.shots + '/tuyalock-add-' + vw[2] + '.png', fullPage: true});
+    // (1.4.1) the imports: the Tuya cloud project, a key file
+    ok(await click(p, 'Tuya cloud'), W + 'the Tuya cloud tab');
+    await wait(200);
+    const cf = await p.evaluate(() => ['region', 'access_id', 'access_secret'].map((k) => {
+      const e = document.querySelector('#sheet [data-key="' + k + '"]');
+      return e ? e.tagName + ':' + (e.type || '') : null;
+    }));
+    ok(cf[0] === 'SELECT:select-one' && cf[1] === 'INPUT:text' && cf[2] === 'INPUT:password', W + 'the cloud form: ' + cf);
+    ok(/iot\.tuya\.com/.test(await p.evaluate(() => document.querySelector('#sheet').textContent)) &&
+       /QR code/.test(await p.evaluate(() => document.querySelector('#sheet').textContent)), W + 'the cloud form says how (iot.tuya.com, the QR code)');
+    const fill = (k, v) => p.evaluate(([k, v]) => { document.querySelector('#sheet [data-key="' + k + '"]').value = v; }, [k, v]);
+    await fill('access_id', 'fakeaccessid0000');
+    await fill('access_secret', 'wrongsecret00000000');
+    ok(await click(p, 'Fetch my locks'), W + 'Fetch my locks');
+    await p.waitForFunction(() => /sign invalid/.test(document.body.textContent), null, {timeout: 5000}).catch(() => {});
+    ok(/sign invalid/.test(await p.evaluate(() => document.body.textContent)), W + 'a wrong secret says what the cloud said');
+    ok(await p.evaluate(() => document.querySelector('#sheet [data-key="access_secret"]').value) === '', W + 'the secret is cleared after a fetch');
+    await fill('access_secret', 'fakesecret0000000000000000000000');
+    await click(p, 'Fetch my locks');
+    await p.waitForFunction(() => /Kitchen drawer/.test((document.querySelector('#sheet') || {}).textContent || ''), null, {timeout: 5000});
+    const picks = await p.evaluate(() => Array.from(document.querySelectorAll('#sheet .list label.item')).map((r) => {
+      const cb = r.querySelector('input[type=checkbox]');
+      return {t: r.textContent, on: cb.checked, off: cb.disabled};
+    }));
+    ok(picks.length === 3 && /Kitchen drawer/.test(picks[0].t) && picks[0].on && !picks[0].off, W + 'a lock with its keys is ticked: ' + JSON.stringify(picks[0]));
+    ok(picks.length === 3 && /Office cabinet/.test(picks[1].t) && picks[1].off && /no uuid/.test(picks[1].t), W + 'a lock without a uuid can not be ticked, and says why');
+    ok(picks.length === 3 && /Desk plug/.test(picks[2].t) && !picks[2].on && !picks[2].off, W + 'a device that is not a lock comes last, not ticked');
+    const sheet = await p.evaluate(() => document.querySelector('#sheet').textContent);
+    ok(!/fakecloudkey/.test(sheet) && !/bf00fakecloud/.test(sheet), W + 'no key and no device id on the page');
+    await p.screenshot({path: cfg.shots + '/tuyalock-cloud-' + vw[2] + '.png'});
+    ok(await click(p, 'Add selected'), W + 'Add selected');
+    await wait(500);
+    let posts = (await (await p.request.get(cfg.base + '/api/test/tuya_posts')).json()).posts;
+    const imp = posts.filter((x) => x.call === 'cloud_import').pop();
+    ok(imp && imp.body.sns.length === 1 && /^\d+\.0$/.test(imp.body.sns[0]), W + 'the import names the pick, not the device: ' + JSON.stringify(imp && imp.body));
+
+    ok(await click(p, 'Add lock'), W + 'Add lock again');
+    await p.waitForFunction(() => document.querySelector('#sheet form'), null, {timeout: 5000});
+    ok(await click(p, 'Key file'), W + 'the Key file tab');
+    await wait(200);
+    ok(await p.evaluate(() => !!document.querySelector('#sheet input[type=file]') && !!document.querySelector('#sheet textarea')), W + 'a file picker and a paste box');
+    const devicesJson = JSON.stringify([
+      {name: 'Garage box', id: 'bf00fakefile0001', key: 'fakefilekey00001', mac: 'aa:bb', uuid: 'tuyafakefile001', category: 'ms', product_id: 'p',
+       icon: 'https://x/y.png', mapping: {'1': {code: 'x'}}, ip: '10.0.0.9', version: '3.3'},
+      {name: 'Lamp', id: 'bf00fakefile0002', key: 'fakefilekey00002', category: 'dj'},
+      {result: {devices: [{name: 'Shed lock', id: 'bf00fakefile0003', local_key: 'fakefilekey00003', uuid: 'tuyafakefile003', category: 'jtmspro'}]}}]);
+    await p.evaluate((t) => { document.querySelector('#sheet textarea').value = t; }, devicesJson);
+    ok(await click(p, 'Read the file'), W + 'Read the file');
+    await p.waitForFunction(() => /Shed lock/.test((document.querySelector('#sheet') || {}).textContent || ''), null, {timeout: 5000});
+    posts = (await (await p.request.get(cfg.base + '/api/test/tuya_posts')).json()).posts;
+    const kf = posts.filter((x) => x.call === 'keys').pop();
+    const keysSent = kf ? kf.body.devices.map((d) => Object.keys(d).sort().join(',')) : [];
+    ok(kf && kf.body.devices.length === 3 && keysSent.every((k) => k === 'category,id,local_key,name,uuid'),
+       W + 'only name, id, local_key, uuid and category go to the gateway: ' + JSON.stringify(keysSent));
+    ok(kf && !JSON.stringify(kf.body).includes('10.0.0.9') && !JSON.stringify(kf.body).includes('aa:bb'), W + 'no address or MAC from the file goes on');
+    const fileRows = await p.evaluate(() => Array.from(document.querySelectorAll('#sheet .list label.item')).map((r) => r.textContent));
+    ok(fileRows.length === 3 && /Garage box/.test(fileRows[0]) && /Shed lock/.test(fileRows[1]) && /Lamp/.test(fileRows[2]), W + 'the file\'s locks first: ' + JSON.stringify(fileRows));
+    await p.screenshot({path: cfg.shots + '/tuyalock-file-' + vw[2] + '.png'});
+    ok(await click(p, 'Cancel'), W + 'Cancel the file import');
+    await wait(300);
+    ok(await click(p, 'Add lock'), W + 'Add lock a third time');
+    await p.waitForFunction(() => document.querySelector('#sheet form'), null, {timeout: 5000});
+    await click(p, 'Key file');
+    await wait(200);
+    await p.evaluate(() => { document.querySelector('#sheet textarea').value = 'not json {'; });
+    await click(p, 'Read the file');
+    await p.waitForFunction(() => /not JSON/.test(document.body.textContent), null, {timeout: 5000}).catch(() => {});
+    ok(/not JSON/.test(await p.evaluate(() => document.body.textContent)), W + 'a file that is not JSON says so');
+    ok(await p.evaluate(() => document.querySelector('#sheet textarea').value) === '', W + 'the pasted file is cleared from the page');
+    await click(p, 'Cancel');
+    await wait(300);
+
     const wide = await p.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
     ok(wide <= 0, W + 'nothing wider than the window: ' + wide);
     ok(!errors.length, W + 'page errors: ' + errors.join(' | '));
@@ -54,4 +126,4 @@ const click = (p, t) => p.evaluate((t) => {
   }
   await b.close();
   console.log(JSON.stringify(out));
-})().catch((e) => { out.bad.push('script: ' + String(e).slice(0, 500)); console.log(JSON.stringify(out)); });
+})().catch((e) => { out.bad.push('script: ' + String(e).slice(0, 500)); console.log(JSON.stringify(out)); process.exit(0); });

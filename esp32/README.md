@@ -232,7 +232,7 @@ and Unlock ask for confirmation. Settings: scan time, connect timeout, battery c
 The clock must be set for Yeelock commands: NTP sets it when there is internet; otherwise ZIGMon
 sets it with its first signed request, or *Use this browser's time* on the Overview page.
 
-### Tuya locks (`tuyalock`, firmware 1.4.0)
+### Tuya locks (`tuyalock`, firmware 1.4.0, imports 1.4.1)
 
 A module of its own beside Yeelock, **off until you switch it on** (Modules). It drives the Bluetooth furniture
 and cabinet locks sold for the **Smart Life / Tuya Smart** app, up to 10 per gateway, **locally**: no Tuya
@@ -243,11 +243,29 @@ Each lock needs three things:
 
 - its **uuid** - *Scan* on the Tuya locks page reads it from the lock's advertisement (touch the lock to wake it
   first) and fills it in;
-- its **local_key** and its **device id** - from the Tuya cloud, once: at [iot.tuya.com](https://iot.tuya.com)
-  make a cloud project (data centre Central Europe), link your Smart Life account to it (*Devices → Link App
-  Account*, scan the QR code in Smart Life), then read the lock's `local_key` and `id` (the Tuya lock kit's
-  `cloud_dump.py`, or the API Explorer's *Get device details*). The lock stays paired in Smart Life; the
-  gateway never unbinds, resets or updates it - those commands are not in the firmware at all.
+- its **local_key** and its **device id** - Tuya keeps them in its cloud. *Add lock* offers four ways
+  (firmware 1.4.1):
+  - **Tuya cloud** - the import, like Yeelock's. Once, at [iot.tuya.com](https://iot.tuya.com): *Cloud →
+    Development → Create Cloud Project* (the data centre of your Smart Life account, e.g. Central Europe; the
+    API services *IoT Core* and *Authorization*), then *Devices → Link App Account → Add App Account* and scan
+    its **QR code** with the Smart Life app's scanner. Put the project's **Access ID** and **Access
+    Secret** (*Overview*) into the *Tuya cloud* tab: the gateway asks Tuya's documented OpenAPI (verified HTTPS)
+    for the linked account's devices, lists the locks first, and you tick the ones to add. The secret is used for
+    these requests only and never stored; the fetched keys stay in RAM for 10 minutes at most, only the ones you
+    add are saved. At most 5 fetches per 10 minutes.
+  - **Key file** - a file made on a computer: `devices.json` from `python -m tinytuya wizard`, the JSON the API
+    Explorer shows (*Device Management → Query device details*), or the Tuya lock kit's cloud dump. The page reads
+    it in the browser and sends only each device's name, id, local_key, uuid and category.
+  - **Scan** fills in the uuid, **By hand** takes the rest.
+  - Not a way: listening to the lock over Bluetooth. The local_key never crosses the air - the app and the lock
+    only send what it encrypts - so a capture can't give it. (The Tuya lock kit's capture tools decrypt a capture
+    when you already have the key: for diagnosis, not to get it.)
+
+  The lock stays paired in Smart Life and works from the app and from the gateway alike. Bluetooth takes one
+  connection at a time: while the gateway talks to the lock (a few seconds) the phone waits, and the other way
+  round. Removing the lock from Smart Life and adding it again gives it a new local_key: a check then says
+  *Wrong key* - import it again. The gateway never unbinds, resets or updates a lock - those commands are not in
+  the firmware at all.
 
 Whoever has the local_key and is in Bluetooth range can open the lock: treat it like a physical key. It is kept
 in the gateway's NVS, shown as its last two characters at most, never logged, and goes into a backup only in its

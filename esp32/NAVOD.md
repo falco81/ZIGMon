@@ -206,7 +206,7 @@ poslední akci a výsledek a tlačítka **Open** (odemkne a zámek se sám znovu
 Pro příkazy Yeelocku musí brána znát čas: nastaví ho NTP (s internetem), jinak ZIGMon prvním
 podepsaným požadavkem, nebo tlačítko *Use this browser's time* na Přehledu.
 
-### Zámky Tuya (`tuyalock`, firmware 1.4.0)
+### Zámky Tuya (`tuyalock`, firmware 1.4.0, importy 1.4.1)
 
 Samostatný modul vedle Yeelocku, **vypnutý, dokud ho nezapnete** (Moduly). Ovládá bluetoothové zámky nábytku a
 skříněk prodávané pro aplikaci **Smart Life / Tuya Smart**, až 10 na jedno ESP, **místně**: bez cloudu Tuya
@@ -216,10 +216,26 @@ stejná karta zámku, stejná klávesa **Control**, stejné potvrzení u Otevř�
 Každý zámek potřebuje tři údaje:
 
 - **uuid** – *Scan* na stránce Tuya locks ho přečte z reklamy zámku (zámek nejdřív probuďte dotykem) a vyplní;
-- **local_key** a **device id** – jednou z cloudu Tuya: na [iot.tuya.com](https://iot.tuya.com) založte cloudový
-  projekt (datové centrum Central Europe), propojte s ním účet Smart Life (*Devices → Link App Account*,
-  naskenovat QR kód v aplikaci Smart Life) a přečtěte `local_key` a `id` zámku (skript `cloud_dump.py` ze sady
-  pro zámky Tuya, nebo *Get device details* v API Exploreru). Zámek zůstává spárovaný ve Smart Life; brána ho
+- **local_key** a **device id** – drží je cloud Tuya. *Add lock* nabízí čtyři cesty (firmware 1.4.1):
+  - **Tuya cloud** – import jako u Yeelocku. Jednou na [iot.tuya.com](https://iot.tuya.com): *Cloud →
+    Development → Create Cloud Project* (datové centrum podle účtu Smart Life, např. Central Europe; služby API
+    *IoT Core* a *Authorization*), pak *Devices → Link App Account → Add App Account* a jeho **QR kód** naskenujte
+    skenerem v aplikaci Smart Life. **Access ID** a **Access Secret** projektu (*Overview*) zadejte
+    v záložce *Tuya cloud*: brána se zeptá zdokumentovaného OpenAPI Tuya (ověřené HTTPS) na zařízení propojeného
+    účtu, zámky ukáže nahoře a vy zaškrtnete, které přidat. Secret se použije jen na tyto dotazy a nikde se
+    neukládá; stažené klíče zůstanou v paměti nejvýš 10 minut, uloží se jen ty přidané. Nejvýš 5 stažení za
+    10 minut.
+  - **Key file** – soubor vytvořený na počítači: `devices.json` z `python -m tinytuya wizard`, JSON z API
+    Exploreru (*Device Management → Query device details*), nebo výpis z cloudu ze sady pro zámky Tuya. Stránka
+    ho přečte v prohlížeči a bráně pošle jen jméno, id, local_key, uuid a kategorii každého zařízení.
+  - **Scan** vyplní uuid, **By hand** zbytek.
+  - Cesta to není: odposlech zámku přes Bluetooth. local_key vzduchem nikdy neletí – aplikace a zámek posílají
+    jen to, co se jím zašifruje – takže ho záznam nedá. (Nástroje sady pro zámky Tuya záznam dešifrují, když
+    klíč už máte: pro diagnostiku, ne k jeho získání.)
+
+  Zámek zůstává spárovaný ve Smart Life a funguje z aplikace i z brány. Bluetooth zvládne jedno spojení
+  najednou: když brána se zámkem mluví (pár sekund), telefon počká, a naopak. Když zámek ze Smart Life smažete
+  a přidáte znovu, dostane nový local_key: kontrola pak ukáže *Wrong key* – naimportujte ho znovu. Brána zámek
   nikdy neodpáruje, neresetuje ani neaktualizuje – tyto příkazy ve firmwaru vůbec nejsou.
 
 Kdo má local_key a je v dosahu Bluetooth, zámek otevře: zacházejte s ním jako s fyzickým klíčem. Je uložený

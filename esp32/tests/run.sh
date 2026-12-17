@@ -162,7 +162,8 @@ echo
 # (1.4.0) Tuya BLE locks: MD5, AES-CBC, the frames, a connection played against vectors from the Tuya lock kit
 echo
 "$CXX" -std=gnu++17 -O1 $WARN -Werror -g $SAN \
-  "$here/test_tuyalock.cpp" "$sketch/tuyalock_proto.cpp" "$sketch/core_aesccm.cpp" -o "$out/tuyalock"
+  "$here/test_tuyalock.cpp" "$sketch/tuyalock_proto.cpp" "$sketch/core_aesccm.cpp" "$sketch/tuyalock_cloudlogic.cpp" \
+  "$here/shim_crypto.cpp" "$sketch/core_crypto_portable.cpp" "$sketch/core_util.cpp" -o "$out/tuyalock"
 "$out/tuyalock"
 # (1.3.0) the Wi-Fi mode (Off / Client / Sniffer and its safety rules) and the Wi-Fi sniffer: 802.11 frames, the
 # OUI table, air time, the tables, the hop scheduler, the alert detectors, presence by Wi-Fi, the queue, the pcap writer
