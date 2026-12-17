@@ -2387,7 +2387,7 @@ H&T Gen3 and a Plug M Gen3 over `shellies/`:
 * a polled sensor, GET and POST webhook pushes, and a push carrying nothing usable
 * the installer's dry run
 
-Current version: **5.75.1**
+Current version: **5.76.0**
 
 5.76.0 — the ZIGMon radio's submodules: the Zigbee monitor, the Interference guard, Green Power, BLE long range, radio history and the range test. ESP32 gateway firmware 1.5.0, ZIGMon radio 1.1.0, desktop app 1.9.0, Stream Deck plugin 1.5.0.
 

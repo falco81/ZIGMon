@@ -1,16 +1,16 @@
 {
  "product": "ZIGMon Gateway",
  "name": "ZigmonGateway",
- "version": "1.4.2",
+ "version": "1.5.0",
  "proto": 1,
  "builds": [
   {
-   "file": "ZigmonGateway-1.4.2-esp32s3.bin",
-   "size": 3003392,
-   "sha256": "763f482136f00bfa952504fc931f9f5a68c4737b1221f38a87577ab7d70a6264",
+   "file": "ZigmonGateway-1.5.0-esp32s3.bin",
+   "size": 3020416,
+   "sha256": "4a837e9c365baebc45c7cff76803bead2edab52e30b297870ce475bf7ac23565",
    "chip": "esp32s3",
    "board": "generic",
-   "build": 1797536105,
+   "build": 1797550170,
    "fqbn": "esp32:esp32:esp32s3:FlashMode=qio,FlashSize=16M,PartitionScheme=custom,PSRAM=opi,CDCOnBoot=default",
    "ide": {
     "board": "ESP32S3 Dev Module",
@@ -27,12 +27,12 @@
  ],
  "board_builds": [
   {
-   "file": "ZigmonGateway-1.4.2-esp32s3-slzb-06mg26u.bin",
-   "size": 3239968,
-   "sha256": "c1248c679ca7f05552507977bed2069c9bd257c2dbdcfd2a1cbf4a12ab63d3c9",
+   "file": "ZigmonGateway-1.5.0-esp32s3-slzb-06mg26u.bin",
+   "size": 3346608,
+   "sha256": "0c1b399fb888ee9f7a086fbf1ba855f5aa8c7ae6ae187635bf80a7b7fdf3660d",
    "chip": "esp32s3",
    "board": "slzb-06mg26u",
-   "build": 1797536297,
+   "build": 1797550345,
    "fqbn": "esp32:esp32:esp32s3:FlashMode=dio,FlashSize=16M,PartitionScheme=custom,PSRAM=enabled,CDCOnBoot=cdc,USBMode=hwcdc",
    "ide": {
     "board": "ESP32S3 Dev Module",
@@ -47,9 +47,9 @@
     "defines": "GW_BOARD=GW_BOARD_SLZB06MG26U (or in gw_config.h)"
    },
    "factory": {
-    "file": "ZigmonGateway-1.4.2-esp32s3-slzb-06mg26u-factory.bin",
-    "size": 3305504,
-    "sha256": "71a83657b683cb1bac5275357e54eba7e1376f2e306fe280e7e26c39936320d1",
+    "file": "ZigmonGateway-1.5.0-esp32s3-slzb-06mg26u-factory.bin",
+    "size": 3412144,
+    "sha256": "eaf99e36ba39d5bceb47feb57ecec97babcd03c281a8103088cb9b4523775434",
     "offset": 0
    }
   }
@@ -59,11 +59,11 @@
    "target": "efr32mg26",
    "board": "slzb-06mg26u",
    "product": "ZIGMon radio",
-   "file": "zigmon-radio-1.0.2.gbl",
-   "version": "1.0.2",
-   "size": 85268,
-   "sha256": "405bf29926238b4a5de2c2d7388a2ef5971820f3ef99d2658c8f54c0daed6780",
-   "sources_sha256": "aa23e139f48d76d30d6459308065d54e5840bd76451487fd256b9c42b95d36e0"
+   "file": "zigmon-radio-1.1.0.gbl",
+   "version": "1.1.0",
+   "size": 94464,
+   "sha256": "ab9e44a3899b8cc7a1ae6109933799d561aefaabdd91fdee8b061206a1b840d3",
+   "sources_sha256": "5fc8ea82c366614058dcc6d9d5990667ab9e5d3bd78019fd05499e080911fa85"
   }
  ],
  "radio_third_party": [
@@ -127,9 +127,9 @@
   }
  ],
  "source": {
-  "file": "ZigmonGateway-1.4.2.zip",
-  "size": 1475069,
-  "sha256": "f0eb22fad449f678eca1c368c4e54aee3757e09923a2954e5aec5ecfb41d7f19",
+  "file": "ZigmonGateway-1.5.0.zip",
+  "size": 1591372,
+  "sha256": "bf7271106f5d8ecfd6d613688bc634cb550146f1f3d71748fa2f10ccfa24960f",
   "download_as": "ZigmonGateway.zip"
  },
  "built_with": {
@@ -144,6 +144,6 @@
    "rc-switch": "2.6.4"
   }
  },
- "sources_sha256": "270108b14483e9cd091fe5baef17288531bfaa3f5ebe4802e93fd20e732e45af",
- "built_at": 1797536426
+ "sources_sha256": "c159b13db66fd982fb25ec0071628e43bcabf34634e0dc1c0f82250b0dfd6c02",
+ "built_at": 1797550465
 }
