@@ -301,6 +301,10 @@ DEFAULTS = {
     # --- thresholds used for the health verdict -----------------------------
     'battery_warn': 30,
     'battery_crit': 15,
+    # (5.76) an ESP32 gateway's EFR32 radio: its Zigbee monitor's alerts (a device not seen before, an open network, a
+    # device rejoining again and again, a PAN ID conflict) and its Interference guard's alarms (jamming, interference
+    # while they last) stand as alerts on the dashboard and reach the desktop apps; false keeps them to their devices
+    'radio_alerts': True,
     'lqi_warn': 40,
     'lqi_crit': 20,
     # A device that has not reported for this long is flagged, whatever the
@@ -12738,6 +12742,7 @@ class EspGateways(object):
                 modules.append({'id': m.get('id'), 'name': m.get('name'), 'version': m.get('version'),
                                 # (5.60) its switch, and what it is for
                                 'enabled': m.get('enabled', True) is not False, 'description': m.get('description') or '',
+                                'parent': m.get('parent') or '',   # (5.76) a submodule's module
                                 'restarting': (rt.get('module_reboot') or {}).get('module') == m.get('id')
                                 and time.time() < (rt.get('module_reboot') or {}).get('until', 0),
                                 'entities': [dict(e, used=(r.get('use') or {}).get(e['id'], True),
@@ -13463,7 +13468,7 @@ class EspGateways(object):
         _s, d = self._esp_call(row, 'GET', '/describe')
         modules = []
         seen = set()
-        for m in (d.get('modules') or [])[:16]:
+        for m in (d.get('modules') or [])[:32]:   # (5.76) firmware 1.5.0 has 23 with the EFR32 radio's submodules
             if not isinstance(m, dict):
                 continue
             mid = str(m.get('id') or '')
@@ -13479,9 +13484,14 @@ class EspGateways(object):
             # (5.60, PROTOCOL.md 11.1) every module the firmware has, on or off: one that is off
             # describes no entities - its devices are kept here, marked gone, until it is on again
             on = m.get('enabled') is not False
-            modules.append({'id': mid, 'name': esp_words(m.get('name') or mid, 40), 'version': esp_words(m.get('version'), 20),
-                            'enabled': on, 'description': esp_words(m.get('description') or '', 160),
-                            'entities': ents if on else []})
+            mod = {'id': mid, 'name': esp_words(m.get('name') or mid, 40), 'version': esp_words(m.get('version'), 20),
+                   'enabled': on, 'description': esp_words(m.get('description') or '', 160),
+                   'entities': ents if on else []}
+            # (5.76, firmware 1.5.0) a submodule: the module it runs on (the EFR32 radio's), drawn under it
+            par = m.get('parent')
+            if isinstance(par, str) and ESP_ENTITY_RE.match(par) and par != mid:
+                mod['parent'] = par
+            modules.append(mod)
         with self._esp_lock:
             rows = self.esp_rows()
             row = next((r for r in rows if r['id'] == gwid), None)
@@ -14007,6 +14017,37 @@ class EspGateways(object):
                                                                             '' if n == 1 else 's', span),
                                  'info', self.esp_device_id(row['id']))
         return n
+
+    # (5.76) which of the gateway's radio alerts stand on the dashboard (and reach the desktop apps): the Zigbee
+    # monitor's that need a look, the Interference guard's while they last
+    ESP_RADIO_ALERTS = {'new_device': 'A Zigbee device not seen before', 'storm': 'A Zigbee device joins again and again',
+                        'permit_join': 'The Zigbee network is open for joining', 'pan_conflict': 'A Zigbee PAN ID conflict'}
+
+    def _esp_radio_alert(self, row, one):
+        """A zbmon alert / an rfguard alarm: a standing alert said once; an alarm that ended takes its own away."""
+        if CONFIG.get('radio_alerts') is False:
+            return
+        gw = esp_words(row.get('name') or row['id'], 40)
+        kind = str(one.get('kind') or '')
+        st = one.get('state') if isinstance(one.get('state'), dict) else {}
+        attrs = st.get('attrs') if isinstance(st.get('attrs'), dict) else {}
+        if one['entity'].startswith('zbmon.'):
+            if kind not in self.ESP_RADIO_ALERTS:
+                return
+            text = esp_words(attrs.get('text'), 110) if isinstance(attrs.get('text'), str) else ''
+            self.raise_alert('%s: %s' % (gw, text or self.ESP_RADIO_ALERTS[kind]), kind='zigbee_' + kind)
+            return
+        if kind not in ('jamming', 'interference'):
+            return
+        tag = 'jamming' if kind == 'jamming' else 'interference'
+        if one.get('on') is True:
+            words = '2.4 GHz jamming: the whole band is raised at once' if tag == 'jamming' else \
+                'Interference on the Zigbee channel: its devices may miss messages'
+            self.raise_alert('%s: %s' % (gw, words), kind=tag)
+        else:
+            for a in self.active_alerts():
+                if isinstance(a, dict) and a.get('kind') == tag and str(a.get('text') or '').startswith(gw + ': '):
+                    self.clear_alerts(a['id'])
 
     def _esp_replay(self, row, one, at):
         """One kept event into the history, as it was then: the entity's numbers and its presses."""
@@ -14670,6 +14711,12 @@ class EspGateways(object):
                         self._esp_received(row, one)
                         if isinstance(one.get('entity'), str) and isinstance(one.get('state'), dict):
                             self._esp_apply(row, one['entity'], one.get('state'), one.get('what'))
+                    elif isinstance(one, dict) and one.get('what') in ('alert', 'alarm') and isinstance(one.get('entity'), str) \
+                            and one['entity'].split('.')[0] in ('zbmon', 'rfguard'):
+                        # (5.76, gateway 1.5.0) the Zigbee monitor's alerts and the Interference guard's alarms: standing
+                        # alerts (the dashboard, the desktop apps), and the entity's state as any event's
+                        self._esp_radio_alert(row, one)
+                        self._esp_apply(row, one['entity'], one.get('state'), one.get('what'))
                     elif isinstance(one, dict) and isinstance(one.get('entity'), str):
                         self._esp_apply(row, one['entity'], one.get('state'), one.get('what'),
                                         press=one.get('press') if one.get('what') == 'press' else None)
@@ -26797,6 +26844,51 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
 
     NOTIFIER_OVERVIEW_HOLD_S = 5
 
+    def notifier_radio(self):
+        """(5.76) The ESP32 gateways' EFR32 radios at a glance, for the tray (and the Stream Deck): what their Zigbee
+        monitor hears, their Interference guard's state - only the gateways that run one of them, at most 3. Numbers
+        and words only: never an address."""
+        out = []
+        for r in self.esp_rows():
+            if len(out) >= 3 or r.get('enabled') is False:
+                continue
+            one = self._ntf_radio_of(r)
+            if one:
+                out.append(dict(one, name=self.deck_scrub(r.get('name') or r['id'], 40)))
+        return out
+
+    def _ntf_radio_of(self, r):
+        """(5.76) One gateway's Zigbee monitor and Interference guard, from their entities' states; None when it runs
+        neither."""
+        st = (self._esp_rt_of(r['id']).get('states') or {})
+        used = {e['id'] for e in self.esp_used(r)}
+
+        def val(eid):
+            x = st.get(eid) if eid in used else None
+            return x if isinstance(x, dict) and x.get('available') is not False else None
+
+        dv, tr, pj = val('zbmon.devices'), val('zbmon.traffic'), val('zbmon.permit_join')
+        nz, it, jm = val('rfguard.noise'), val('rfguard.interference'), val('rfguard.jamming')
+        if not any((dv, tr, nz, it, jm)):
+            return None
+
+        def num(x, k=None):
+            v = (x or {}).get('value') if k is None else ((x or {}).get('attrs') or {}).get(k)
+            return int(round(v)) if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) else None
+
+        one = {}
+        if dv:
+            one.update(devices=num(dv), unknown=num(dv, 'unknown') or 0, channel=num(dv, 'channel'))
+        if tr:
+            one.update(per_min=num(tr), airtime=num(tr, 'airtime'), acked=num(tr, 'acked'))
+        if pj:
+            one['open'] = pj.get('value') is True
+        if nz or it or jm:
+            one.update(guard=True, noise=num(nz), baseline=num(nz, 'baseline'), best=num(nz, 'best_channel'), gain=num(nz, 'gain'),
+                       guard_channel=num(nz, 'channel'), interference=(it or {}).get('value') is True,
+                       jamming=(jm or {}).get('value') is True)
+        return {k: v for k, v in one.items() if v is not None}
+
     def _notifier_overview_build(self, now):
         most = self.NOTIFIER_OVERVIEW_MOST
         out = {'at': int(now), 'power': None}
@@ -26836,6 +26928,12 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
         offline.sort(key=lambda x: (x['at'] or 0, x['name'].lower()))
         out['batteries'] = {'count': len(low), 'below': int(round(warn)), 'devices': low[:most]}
         out['offline'] = {'count': len(offline), 'devices': offline[:most]}
+        try:
+            radio = self.notifier_radio()
+            if radio:
+                out['radio'] = radio
+        except Exception as e:                                   # noqa: BLE001
+            log('the tray overview, the radio: %s' % e, 'debug')
         alerts = [a for a in self.active_alerts() if isinstance(a, dict)]
         alerts.sort(key=lambda a: -(a.get('ts') if isinstance(a.get('ts'), (int, float)) else 0))
         # every standing alert is a critical one (raise_alert); the level is said so the app colours it
@@ -27107,7 +27205,11 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
         return self.notifier_may_see(key, e[2])
 
     NOTIFIER_ALERT_TITLES = {'evil_twin': 'Evil twin of your Wi-Fi', 'deauth': 'Wi-Fi deauthentication attack',
-                             'deauth_flood': 'Wi-Fi deauthentication attack'}
+                             'deauth_flood': 'Wi-Fi deauthentication attack',
+                             # (5.76) an ESP32 gateway's EFR32 radio
+                             'jamming': '2.4 GHz jamming', 'interference': 'Zigbee interference',
+                             'zigbee_new_device': 'New Zigbee device', 'zigbee_storm': 'Zigbee device rejoining',
+                             'zigbee_permit_join': 'Zigbee network open', 'zigbee_pan_conflict': 'Zigbee PAN ID conflict'}
 
     def notifier_alert(self, alert):
         """(5.63) A standing alert to the desktop apps whose key has the overview: a card with a Show button that
@@ -28669,6 +28771,8 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                 # ZIGMon's own words (a mode and its version - "2.5.3.0" is no address to scrub)
                 'radio_mode': esp_words(rmode, 60) or None,
                 'modules': [m for m in on_mods if m][:24],
+                # (5.76) its EFR32 radio's Zigbee monitor and Interference guard, when it runs them
+                'zradio': self._ntf_radio_of(r),
                 'reconnects_1h': len([x for x in rt.get('drops') or [] if now - x < 3600])})
         rows.sort(key=lambda g: (-order[g['level']], g['name'].lower()))
         return {'gateways': rows[:self.NOTIFIER_TOPIC_ROWS], 'ok_n': sum(1 for g in rows if g['level'] == 'ok'),
@@ -30366,6 +30470,34 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
         self._deck_gw_kept = (now, it)
         return [it]
 
+    def _deck_radio_item(self, items, heat):
+        """(5.76, Stream Deck 1.5.0) Zigbee & radio: the ESP32 gateways' EFR32 radios - their Zigbee monitor and
+        Interference guard - as one key: the worst of them (jamming red, interference / an open network / a device not
+        known orange, else green), the Zigbee devices heard, the watched channel's noise against its baseline, a
+        quieter channel. Under the Gateway health grant (the same kind of thing). None when no gateway runs them."""
+        radios = self.notifier_radio()
+        if not radios:
+            return []
+        rank = lambda r: 0 if r.get('jamming') else 1 if r.get('interference') else 2 if r.get('open') or r.get('unknown') else 3
+        radios.sort(key=rank)
+        w = radios[0]
+        level = {0: 'crit', 1: 'warn', 2: 'warn', 3: 'ok'}[rank(w)]
+        state = 'jamming' if w.get('jamming') else 'interference' if w.get('interference') else 'open' if w.get('open') \
+            else 'unknown' if w.get('unknown') else 'quiet'
+        devices = sum(int(r.get('devices') or 0) for r in radios)
+        extra = {'level': level, 'state': state, 'gateway': w.get('name'), 'gateways': len(radios), 'devices': devices,
+                 'unknown': sum(int(r.get('unknown') or 0) for r in radios)}
+        for k in ('noise', 'baseline', 'best', 'gain', 'per_min', 'airtime', 'acked'):
+            if isinstance(w.get(k), int):
+                extra[k] = w[k]
+        ch = w.get('guard_channel') or w.get('channel')
+        if isinstance(ch, int):
+            extra['channel'] = ch
+        words = {'jamming': 'Jamming', 'interference': 'Interference', 'open': 'Open to join', 'unknown': 'Unknown device',
+                 'quiet': 'Quiet'}[state]
+        return [self._deck_new_item('status:radio', 'Zigbee & radio', 'radio', 'radio', 'gateways',
+                                    value=devices, vtext=words, on=level == 'ok', extra=extra)]
+
     def _deck_more_items(self, items, rooms):
         """(5.59.4) The summaries, each part on its own: one that fails hides none of the rest."""
         heat = getattr(self, '_deck_heat_now', None) or {'rooms': []}
@@ -30374,7 +30506,8 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                      self._deck_away_item, self._deck_batteries_item, self._deck_zigbee_item,
                      self._deck_sms_item, self._deck_sms_app_items,
                      # the Security alerts, Power & cost and Gateway health keys
-                     self._deck_alerts_item, self._deck_energy_item, self._deck_gateways_item):
+                     self._deck_alerts_item, self._deck_energy_item, self._deck_gateways_item,
+                     self._deck_radio_item):   # (5.76) Zigbee & radio
             try:
                 out.extend(part(items, heat))
             except Exception as e:                           # noqa: BLE001

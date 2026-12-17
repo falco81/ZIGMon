@@ -1,5 +1,8 @@
 /* ZIGMon radio - the radio on RAIL (zr_radio.h).
  *
+ * (1.1.0) A third kind: the IEEE 802.15.4 PHY (RAIL_IEEE802154_Config2p4GHzRadio + RAIL_IEEE802154_Init, promiscuous,
+ * no auto-ack) for the Zigbee band's frames and the range test; out of it with RAIL_IEEE802154_Deinit. In BLE mode the
+ * PHY may also be the coded one (long range) or, for an AuxPtr followed from the interrupt, 2M.
  * Two kinds of PHY share the radio:
  *   - BLE: RAIL's BLE mode with the library's BLE 1 Mbps Viterbi PHY (the only 1 Mbps BLE PHY of Series 2: the legacy
  *     non-Viterbi RAIL_BLE_ConfigPhy1Mbps is not there on the xG26 and refuses). In BLE mode the channel numbers are
@@ -24,18 +27,28 @@
 
 #include "rail.h"
 #include "rail_ble.h"
+#include "rail_ieee802154.h"
 #include "rail_config.h"
 #include "pa_conversions_efr32.h"
 
+#include "zr_ext.h"
 #include "zr_proto.h"
 
 #define BLE_CRC_INIT 0x555555u
 #define BLE_ACCESS_ADDRESS 0x8E89BED6u
 
-enum { M_NONE = 0, M_BLE, M_GFSK };
+enum { M_NONE = 0, M_BLE, M_GFSK, M_154 };
 static RAIL_Handle_t g_rail;
 static uint8_t g_mode = M_NONE, g_loadedPhy = 0xFF, g_err;
 static bool g_bleOn;                 /* RAIL is in BLE mode (RAIL_BLE_Init done, no RAIL_BLE_Deinit since) */
+static bool g_154On;                 /* (1.1.0) RAIL_IEEE802154_Init done, no RAIL_IEEE802154_Deinit since */
+static uint8_t g_blePhy;             /* (1.1.0) the BLE PHY loaded: ZR_PHY_1M / 2M / CODED, 0 none */
+static bool g_extFollow;             /* (1.1.0) AuxPtrs are followed */
+static volatile uint8_t g_hop;       /* the hop the receive now is for: 0 a primary channel, 1.. an AuxPtr's */
+static volatile uint8_t g_auxCh, g_auxPhy;
+static volatile bool g_following, g_resume;
+static uint8_t g_primCh, g_primPhy;  /* the primary channel and PHY to go back to */
+static volatile uint32_t g_auxScheduled, g_auxMissed, g_zbFcsBad;
 static zr_gfsk_cfg_t g_cfg;
 static bool g_haveCfg;
 static uint8_t g_rxCh;               /* the channel listened on (BLE: 37..39) */
@@ -75,9 +88,11 @@ static void setPower(int16_t ddbm) {
 /* received packets, from RAIL's callback to the main loop */
 #define PKTQ 16
 typedef struct {
-  uint8_t mode, ch, n;
+  uint8_t mode, ch, n, phy, hop, lqi;
+  bool ok;
   int8_t rssi;
-  uint8_t d[64];
+  uint32_t time;
+  uint8_t d[2 + 255];   /* (1.1.0) a BLE PDU of up to 255 bytes of payload, an 802.15.4 PHR + MPDU */
 } pkt_t;
 static pkt_t g_pq[PKTQ];
 static volatile uint8_t g_pqHead, g_pqTail;
@@ -93,6 +108,10 @@ static uint8_t rev8(uint8_t b) {
   return (uint8_t)((b & 0xAA) >> 1 | (b & 0x55) << 1);
 }
 
+static RAIL_Status_t blePhyLoad(uint8_t phy);
+static int txWait(void);
+static void follow(const zr_ext_t* x, RAIL_RxPacketHandle_t ph, uint16_t bytes);
+
 static void railEvents(RAIL_Handle_t h, RAIL_Events_t ev) {
   g_railEvents++;
   if (ev & RAIL_EVENT_RX_PACKET_RECEIVED) {
@@ -100,7 +119,7 @@ static void railEvents(RAIL_Handle_t h, RAIL_Events_t ev) {
     RAIL_RxPacketHandle_t ph = RAIL_GetRxPacketInfo(h, RAIL_RX_PACKET_HANDLE_NEWEST, &info);
     if (ph != RAIL_RX_PACKET_HANDLE_INVALID) {
       if (info.packetStatus == RAIL_RX_PACKET_READY_SUCCESS) g_rxPackets++;
-      else if (info.packetStatus == RAIL_RX_PACKET_READY_CRC_ERROR) g_rxCrc++;
+      else if (info.packetStatus == RAIL_RX_PACKET_READY_CRC_ERROR) { g_rxCrc++; if (g_mode == M_154) g_zbFcsBad++; }
     }
     if (ph != RAIL_RX_PACKET_HANDLE_INVALID && (info.packetStatus == RAIL_RX_PACKET_READY_SUCCESS ||
                                                 info.packetStatus == RAIL_RX_PACKET_READY_CRC_ERROR)) {
@@ -110,6 +129,7 @@ static void railEvents(RAIL_Handle_t h, RAIL_Events_t ev) {
       } else {
         pkt_t* p = &g_pq[g_pqHead];
         uint16_t n = info.packetBytes > sizeof p->d ? (uint16_t)sizeof p->d : info.packetBytes;
+        uint16_t total = info.packetBytes;
         if (info.firstPortionBytes >= n) info.firstPortionBytes = n;
         info.packetBytes = n;
         RAIL_CopyRxPacket(p->d, &info);
@@ -123,14 +143,37 @@ static void railEvents(RAIL_Handle_t h, RAIL_Events_t ev) {
           int16_t r = RAIL_GetRssi(h, false);
           if (r != RAIL_RSSI_INVALID) rssi = (int8_t)(r / 4);
         }
+        bool ok = info.packetStatus == RAIL_RX_PACKET_READY_SUCCESS;
         p->mode = g_mode;
-        p->ch = g_rxCh;
-        p->n = (uint8_t)n;
+        p->ch = g_hop ? g_auxCh : g_rxCh;
+        p->phy = g_hop ? g_auxPhy : g_blePhy;
+        p->hop = g_hop;
+        p->n = (uint8_t)(n > 255 ? 255 : n);
         p->rssi = rssi;
-        /* BLE: only good CRCs (the BLE PHY checks them); GFSK has no CRC of its own here */
-        if (g_mode == M_GFSK || info.packetStatus == RAIL_RX_PACKET_READY_SUCCESS) g_pqHead = next;
+        p->lqi = det.lqi;
+        p->ok = ok;
+        p->time = det.timeReceived.packetTime;
+        /* BLE: only good CRCs (the BLE PHY checks them); GFSK has no CRC of its own here; 802.15.4 both (the app
+         * decides) */
+        if (g_mode == M_GFSK || g_mode == M_154 || ok) g_pqHead = next;
+        /* (1.1.0) an extended advertisement's AuxPtr: received where and when it points, from here (in time) */
+        if (g_mode == M_BLE && ok) {
+          zr_ext_t x;
+          bool ext = g_extFollow && n >= 3 && (p->d[0] & 0x0F) == ZR_PDU_ADV_EXT && zr_ext_parse(p->d, (uint8_t)p->n, &x);
+          if (ext && x.hasAux && g_hop < ZR_EXT_HOPS) {
+            follow(&x, ph, total);
+          } else if (g_hop) {
+            g_following = false;
+            g_resume = true;   /* the chain ended: the main loop goes back to the primary channel */
+          }
+        }
       }
     }
+  }
+  if (ev & RAIL_EVENT_RX_SCHEDULED_RX_END) {
+    if (g_following) g_auxMissed++;   /* nothing came in its window */
+    g_following = false;
+    g_resume = true;
   }
   if (ev & RAIL_EVENT_TX_PACKET_SENT) g_txDone = true;
   if (ev & (RAIL_EVENT_TX_ABORTED | RAIL_EVENT_TX_BLOCKED | RAIL_EVENT_TX_UNDERFLOW)) { g_txFail = true; g_txDone = true; }
@@ -203,16 +246,34 @@ static void idle(void) {
 }
 
 static void bleOff(void) {
+  g_blePhy = 0;
   if (!g_bleOn) return;
   RAIL_Status_t st = RAIL_BLE_Deinit(g_rail);
   railErr(ZR_STEP_BLE_DEINIT, st);
   g_bleOn = false;
 }
 
+/* (1.1.0) out of 802.15.4 mode (its address filter, auto-ack, timings), when it was on */
+static void off154(void) {
+  if (!g_154On) return;
+  RAIL_Status_t st = RAIL_IEEE802154_Deinit(g_rail);
+  railErr(ZR_STEP_154_DEINIT, st);
+  g_154On = false;
+}
+
+/* a follow under way ends (another mode, a stop): counted as missed */
+static void followOff(void) {
+  if (g_following) g_auxMissed++;
+  g_following = false;
+  g_resume = false;
+  g_hop = 0;
+}
+
 static int bleMode(void) {
   if (!g_rail) return ZR_ST_RADIO;
   if (g_mode == M_BLE) return 0;
   idle();
+  off154();
   g_mode = M_NONE;     /* whatever was loaded is about to go */
   g_loadedPhy = 0xFF;
   RAIL_ConfigRxOptions(g_rail, RAIL_RX_OPTIONS_ALL, RAIL_RX_OPTIONS_DEFAULT);
@@ -222,6 +283,7 @@ static int bleMode(void) {
     g_bleOn = true;
     step = ZR_STEP_BLE_PHY;
     st = RAIL_BLE_ConfigPhy1MbpsViterbi(g_rail);
+    if (st == RAIL_STATUS_NO_ERROR) g_blePhy = ZR_PHY_1M;
   }
   if (st == RAIL_STATUS_NO_ERROR) {
     step = ZR_STEP_STATE_TIMING;
@@ -261,7 +323,9 @@ static int gfskMode(uint8_t phy) {
   if (!g_rail || phy >= sizeof kPhys / sizeof kPhys[0]) return ZR_ST_RADIO;
   if (g_mode == M_GFSK && g_loadedPhy == phy) return 0;
   idle();
+  followOff();
   bleOff();
+  off154();
   g_mode = M_NONE;
   g_loadedPhy = 0xFF;
   /* RAIL_ConfigChannels answers the first channel of the configuration (0 for ours); a failure is a channel of
@@ -316,6 +380,102 @@ static RAIL_Status_t bleChannel(uint8_t advCh) {
   return st;
 }
 
+/* (1.1.0) a BLE PHY in BLE mode (the radio idle): 1M (Viterbi), 2M (Viterbi) or coded (125 kbps with dynamic
+ * switching: S8 and S2 both received). The pending calibrations and the PA follow in afterPhy() (not from the
+ * interrupt: a receive needs neither at once). */
+static RAIL_Status_t blePhyLoad(uint8_t phy) {
+  if (g_blePhy == phy) return RAIL_STATUS_NO_ERROR;
+  RAIL_Status_t st = phy == ZR_PHY_CODED ? RAIL_BLE_ConfigPhyCoded(g_rail, RAIL_BLE_Coding_125kbps_DSA)
+                     : phy == ZR_PHY_2M  ? RAIL_BLE_ConfigPhy2MbpsViterbi(g_rail)
+                                         : RAIL_BLE_ConfigPhy1MbpsViterbi(g_rail);
+  railErr(ZR_STEP_BLE_CODED, st);
+  g_blePhy = st == RAIL_STATUS_NO_ERROR ? phy : 0;
+  return st;
+}
+
+/* (1.1.0) an AuxPtr followed, from the interrupt that received its PDU: the secondary channel's radio parameters, its
+ * PHY, and a scheduled receive around the time it points to (Core Vol 6 Part B 4.4.2.2: the auxiliary packet starts
+ * within [offset, offset + unit] of this one's start, plus the clocks' drift, here 500 ppm on both sides). */
+static void follow(const zr_ext_t* x, RAIL_RxPacketHandle_t ph, uint16_t bytes) {
+  RAIL_RxPacketDetails_t det;
+  memset(&det, 0, sizeof det);
+  if (RAIL_GetRxPacketDetailsAlt(g_rail, ph, &det) != RAIL_STATUS_NO_ERROR) { g_auxMissed++; return; }
+  det.timeReceived.totalPacketBytes = bytes;
+  if (RAIL_GetRxTimePreambleStartAlt(g_rail, &det) != RAIL_STATUS_NO_ERROR) { g_auxMissed++; return; }
+  uint32_t widen = x->auxOffsetUs / 1000u + 32u;   /* 1000 ppm of the offset, and the radio's own settling */
+  RAIL_Time_t start = det.timeReceived.packetTime + x->auxOffsetUs - widen;
+  uint8_t phys = zr_ble_data_phys(x->auxCh);
+  RAIL_Idle(g_rail, RAIL_IDLE, true);
+  g_hop = (uint8_t)(g_hop + 1);
+  g_auxCh = x->auxCh;
+  g_auxPhy = x->auxPhy;
+  if (blePhyLoad(x->auxPhy) != RAIL_STATUS_NO_ERROR ||
+      RAIL_BLE_ConfigChannelRadioParams(g_rail, BLE_CRC_INIT, BLE_ACCESS_ADDRESS, x->auxCh, false) != RAIL_STATUS_NO_ERROR) {
+    g_auxMissed++;
+    g_following = false;
+    g_resume = true;
+    return;
+  }
+  RAIL_ScheduleRxConfig_t c;
+  memset(&c, 0, sizeof c);
+  c.start = start;
+  c.startMode = RAIL_TIME_ABSOLUTE;
+  c.end = start + 2u * widen + x->auxUnitUs + 64u;   /* a packet begun by then is received whole */
+  c.endMode = RAIL_TIME_ABSOLUTE;
+  c.rxTransitionEndSchedule = 0;
+  c.hardWindowEnd = 0;
+  RAIL_Status_t st = RAIL_ScheduleRx(g_rail, phys, &c, NULL);
+  railErr(ZR_STEP_SCHEDULE_RX, st);
+  if (st != RAIL_STATUS_NO_ERROR) {   /* its time has passed already, or the channel was refused */
+    g_auxMissed++;
+    g_following = false;
+    g_resume = true;
+    return;
+  }
+  g_auxScheduled++;
+  g_following = true;
+}
+
+/* (1.1.0) 802.15.4 on 2.4 GHz: the IEEE PHY, promiscuous (every frame of every PAN), no auto-ack, every frame kind */
+static int mode154(void) {
+  if (!g_rail) return ZR_ST_RADIO;
+  if (g_mode == M_154) return 0;
+  idle();
+  followOff();
+  bleOff();
+  g_mode = M_NONE;
+  g_loadedPhy = 0xFF;
+  RAIL_Status_t st = RAIL_IEEE802154_Config2p4GHzRadio(g_rail);
+  if (st == RAIL_STATUS_NO_ERROR) {
+    RAIL_IEEE802154_Config_t c;
+    memset(&c, 0, sizeof c);
+    c.addresses = NULL;
+    c.ackConfig.enable = false;
+    c.timings.idleToRx = 100;
+    c.timings.idleToTx = 100;
+    c.timings.rxToTx = 192;
+    c.timings.txToRx = 192;
+    c.framesMask = RAIL_IEEE802154_ACCEPT_STANDARD_FRAMES | RAIL_IEEE802154_ACCEPT_ACK_FRAMES |
+                   RAIL_IEEE802154_ACCEPT_MULTIPURPOSE_FRAMES;
+    c.promiscuousMode = true;
+    c.isPanCoordinator = false;
+    if (!g_154On) st = RAIL_IEEE802154_Init(g_rail, &c);
+    if (st == RAIL_STATUS_NO_ERROR) g_154On = true;
+  }
+  if (st != RAIL_STATUS_NO_ERROR) {
+    railErr(ZR_STEP_154_INIT, st);
+    g_err = ZR_STEP_154_INIT;
+    off154();
+    return ZR_ST_RADIO;
+  }
+  RAIL_ConfigRxOptions(g_rail, RAIL_RX_OPTIONS_ALL, RAIL_RX_OPTIONS_DEFAULT);
+  g_mode = M_154;
+  setupOk();
+  afterPhy();
+  transitions();
+  return 0;
+}
+
 /* RX began: the receiver warms up and the AGC has its first RSSI, up to 1 ms */
 static void rssiWait(void) {
   for (uint32_t w0 = cyc(), wl = perMs(); cyc() - w0 < wl && RAIL_GetRssi(g_rail, false) == RAIL_RSSI_INVALID;) {}
@@ -323,13 +483,53 @@ static void rssiWait(void) {
 
 void zh_idle(void) { idle(); }
 
-int zh_rx_ble(uint8_t advCh) {
-  if (advCh < 37 || advCh > 39) return ZR_ST_BAD_ARG;
+int zh_rx_ble(uint8_t advCh, uint8_t phy) {
+  if (advCh < 37 || advCh > 39 || (phy != ZR_PHY_1M && phy != ZR_PHY_CODED)) return ZR_ST_BAD_ARG;
+  if (g_mode == M_BLE && g_following) {   /* an AuxPtr is being followed: back to this one when it is done */
+    g_primCh = advCh;
+    g_primPhy = phy;
+    return 0;
+  }
   int st = bleMode();
   if (st) return st;
+  idle();
+  g_hop = 0;
+  g_resume = false;
+  g_primCh = advCh;
+  g_primPhy = phy;
+  if (g_blePhy != phy) {
+    if (blePhyLoad(phy) != RAIL_STATUS_NO_ERROR) return ZR_ST_RADIO;
+    afterPhy();
+  }
   if (bleChannel(advCh) != RAIL_STATUS_NO_ERROR) return ZR_ST_RADIO;
   g_rxCh = advCh;
   return startRx(blePhys(advCh)) == RAIL_STATUS_NO_ERROR ? 0 : ZR_ST_RADIO;
+}
+
+void zh_ble_ext(bool follow) { g_extFollow = follow; }
+
+int zh_rx_154(uint8_t ch, bool badFcs) {
+  if (ch < ZR_ZB_CH_MIN || ch > ZR_ZB_CH_MAX) return ZR_ST_BAD_ARG;
+  int st = mode154();
+  if (st) return st;
+  idle();
+  RAIL_ConfigRxOptions(g_rail, RAIL_RX_OPTION_IGNORE_CRC_ERRORS, badFcs ? RAIL_RX_OPTION_IGNORE_CRC_ERRORS : 0);
+  g_rxCh = ch;
+  return startRx(ch) == RAIL_STATUS_NO_ERROR ? 0 : ZR_ST_RADIO;
+}
+
+int zh_tx_154(uint8_t ch, const uint8_t* mpdu, uint8_t n) {
+  if (ch < ZR_ZB_CH_MIN || ch > ZR_ZB_CH_MAX || !n || n > ZR_MAX_ZB_FRAME) return ZR_ST_BAD_ARG;
+  int st = mode154();
+  if (st) return st;
+  idle();
+  uint8_t phr = (uint8_t)(n + 2);   /* the PHR counts the FCS the radio appends */
+  RAIL_WriteTxFifo(g_rail, &phr, 1, true);
+  RAIL_WriteTxFifo(g_rail, mpdu, n, false);
+  g_txDone = g_txFail = false;
+  RAIL_Status_t ts = RAIL_StartTx(g_rail, ch, RAIL_TX_OPTIONS_DEFAULT, NULL);
+  railErr(ZR_STEP_START_TX, ts);
+  return ts == RAIL_STATUS_NO_ERROR ? txWait() : ZR_ST_RADIO;
 }
 
 int zh_gfsk_cfg(const zr_gfsk_cfg_t* c, uint8_t* phy, uint32_t* dev) {
@@ -363,6 +563,12 @@ int zh_tx_ble(uint8_t advCh, const uint8_t* pdu, uint8_t n) {
   if (advCh < 37 || advCh > 39) return ZR_ST_BAD_ARG;
   int st = bleMode();
   if (st) return st;
+  idle();
+  followOff();
+  if (g_blePhy != ZR_PHY_1M) {   /* (1.1.0) legacy advertising is 1M */
+    if (blePhyLoad(ZR_PHY_1M) != RAIL_STATUS_NO_ERROR) return ZR_ST_RADIO;
+    afterPhy();
+  }
   if (bleChannel(advCh) != RAIL_STATUS_NO_ERROR) return ZR_ST_RADIO;
   RAIL_WriteTxFifo(g_rail, pdu, n, true);
   g_txDone = g_txFail = false;
@@ -390,8 +596,9 @@ int zh_tx_gfsk(uint8_t ch, const uint8_t* p, uint8_t n) {
   return st;
 }
 
-void zh_energy(uint8_t ch, uint16_t us, int8_t* avg, int8_t* peak) {
+void zh_energy(uint8_t ch, uint16_t us, int8_t busyDbm, int8_t* avg, int8_t* peak, uint8_t* busyPct) {
   *avg = *peak = -127;
+  *busyPct = 0;
   if (ch > ZR_CH_MAX) return;
   uint8_t phy = g_haveCfg ? pickPhy(g_cfg.rate, g_cfg.deviation) : 0;
   if (g_haveCfg && g_cfg.rate != ZR_RATE_1M) phy = 0;   /* the 1 Mbps PHY: about 1.5 MHz wide */
@@ -399,7 +606,7 @@ void zh_energy(uint8_t ch, uint16_t us, int8_t* avg, int8_t* peak) {
   idle();
   if (startRx(ch) != RAIL_STATUS_NO_ERROR) return;
   rssiWait();
-  int32_t sum = 0, n = 0, mx = -128 * 4;
+  int32_t sum = 0, n = 0, mx = -128 * 4, busy = 0, thr = (int32_t)busyDbm * 4;
   uint32_t t0 = cyc(), lim = (uint32_t)us * (zr_cpu_hz() / 1000000u);
   while (cyc() - t0 < lim) {
     int16_t r = RAIL_GetRssi(g_rail, false);   /* quarter dBm */
@@ -408,12 +615,14 @@ void zh_energy(uint8_t ch, uint16_t us, int8_t* avg, int8_t* peak) {
     sum += r;
     n++;
     if (r > mx) mx = r;
+    if (busyDbm && r >= thr) busy++;
   }
   idle();
   if (n) {
     int32_t a = sum / n / 4, p = mx / 4;
     *avg = (int8_t)(a < -127 ? -127 : a > 20 ? 20 : a);
     *peak = (int8_t)(p < -127 ? -127 : p > 20 ? 20 : p);
+    if (busyDbm) *busyPct = (uint8_t)((busy * 100 + n / 2) / n);
   }
 }
 
@@ -467,10 +676,12 @@ int zh_selftest(uint8_t ch, uint16_t ms, const uint8_t* pdu, uint8_t n, zr_selft
   o->rssiMax = o->valid ? (int8_t)(mx / 4) : -128;
   o->rssiAvg = o->valid ? (int8_t)(sum / (int32_t)o->valid / 4) : -128;
   /* one advertisement on 37, and its TX done event */
-  if (bleMode()) {
+  followOff();
+  if (bleMode() || (g_blePhy != ZR_PHY_1M && blePhyLoad(ZR_PHY_1M) != RAIL_STATUS_NO_ERROR)) {
     o->txStatus = 0xFF;
-    o->txStep = g_err ? g_err : ZR_STEP_BLE_INIT;
+    o->txStep = g_err ? g_err : g_blePhy != ZR_PHY_1M ? ZR_STEP_BLE_CODED : ZR_STEP_BLE_INIT;
   } else {
+    afterPhy();
     RAIL_Status_t ps = bleChannel(37);
     if (ps != RAIL_STATUS_NO_ERROR) {
       o->txStatus = st8(ps);
@@ -503,6 +714,10 @@ void zr_radio_init(void) {
   g_loadedPhy = 0xFF;
   g_err = 0;
   g_bleOn = g_haveCfg = false;
+  g_154On = g_extFollow = g_following = g_resume = false;
+  g_blePhy = 0;
+  g_hop = 0;
+  g_auxScheduled = g_auxMissed = g_zbFcsBad = 0;
   g_lastError = 0;
   g_rxStarts = g_rxPackets = g_rxCrc = g_railEvents = g_rssiValid = g_pqLost = 0;
   g_pqHead = g_pqTail = 0;
@@ -517,7 +732,8 @@ void zr_radio_init(void) {
   if (st != RAIL_STATUS_NO_ERROR) g_err = ZR_STEP_CONFIG_CAL;
   st = RAIL_ConfigEvents(g_rail, RAIL_EVENTS_ALL,
                          RAIL_EVENT_RX_PACKET_RECEIVED | RAIL_EVENT_TX_PACKET_SENT | RAIL_EVENT_TX_ABORTED |
-                             RAIL_EVENT_TX_BLOCKED | RAIL_EVENT_TX_UNDERFLOW | RAIL_EVENT_CAL_NEEDED);
+                             RAIL_EVENT_TX_BLOCKED | RAIL_EVENT_TX_UNDERFLOW | RAIL_EVENT_CAL_NEEDED |
+                             RAIL_EVENT_RX_SCHEDULED_RX_END);
   railErr(ZR_STEP_CONFIG_EVENTS, st);
   if (st != RAIL_STATUS_NO_ERROR && !g_err) g_err = ZR_STEP_CONFIG_EVENTS;
   rfPath(0);
@@ -548,19 +764,35 @@ void zr_radio_info(zr_hwinfo_t* o) {
   o->railEvents = g_railEvents;
   o->lastError = g_lastError;
   o->txActual = g_txActual;
+  o->zbFcsBad = g_zbFcsBad;
+  o->auxScheduled = g_auxScheduled;
+  o->auxMissed = g_auxMissed;
+  o->blePhy = g_mode == M_BLE ? g_blePhy : 0;
 }
 
 void zr_radio_drain(void) {
   while (g_pqTail != g_pqHead) {
     pkt_t* p = &g_pq[g_pqTail];
     if (p->mode == M_BLE) {
-      zr_on_ble(p->ch, p->rssi, p->d, p->n);
+      zr_on_ble(p->ch, p->phy ? p->phy : ZR_PHY_1M, p->hop, p->rssi, p->d, p->n);
+    } else if (p->mode == M_154) {
+      /* the PHR first (the MPDU's length with its FCS), then the MPDU; the FCS is not stored */
+      uint8_t k = p->n ? (uint8_t)(p->n - 1) : 0;
+      if (p->n && p->d[0] >= 2 && (uint8_t)(p->d[0] - 2) < k) k = (uint8_t)(p->d[0] - 2);
+      if (p->n) zr_on_154(p->ch, p->rssi, p->lqi, p->ok, p->time, p->d + 1, k);
     } else {
       uint8_t d[64];
-      for (uint8_t i = 0; i < p->n; i++) d[i] = (g_cfg.flags & ZR_GFSK_LSB_FIRST) ? rev8(p->d[i]) : p->d[i];
-      zr_on_gfsk(p->ch, p->rssi, d, p->n);
+      uint8_t k = p->n > 64 ? 64 : p->n;
+      for (uint8_t i = 0; i < k; i++) d[i] = (g_cfg.flags & ZR_GFSK_LSB_FIRST) ? rev8(p->d[i]) : p->d[i];
+      zr_on_gfsk(p->ch, p->rssi, d, k);
     }
     g_pqTail = (uint8_t)((g_pqTail + 1) % PKTQ);
+  }
+  /* (1.1.0) a followed chain ended (or its window passed): back to the primary channel */
+  if (g_resume && g_mode == M_BLE) {
+    g_resume = false;
+    g_hop = 0;
+    (void)zh_rx_ble(g_primCh ? g_primCh : 37, g_primPhy ? g_primPhy : ZR_PHY_1M);
   }
 }
 

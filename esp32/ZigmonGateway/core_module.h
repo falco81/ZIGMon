@@ -45,6 +45,10 @@ class Module {
   virtual const char* description() const { return nullptr; }
   // A hint for the web UI's icon: lock, switch, sensor, bolt, box; (1.1.0) thermo, presence.
   virtual const char* icon() const { return "box"; }
+  // (1.5.0) a submodule: the id of the module it runs on ("efr32radio"), nullptr for a module of its own. It has
+  // its own switch, settings and page (under its parent's in the menu); it can be switched on only while its parent
+  // is on, and it rests (no radio time, its state kept) while its parent is off.
+  virtual const char* parent() const { return nullptr; }
   String nvsNamespace() const { return String("m_") + id(); }
 
   // ---- lifecycle ---------------------------------------------------------------------------

@@ -38,6 +38,8 @@ export const KINDS = [
   "power", "security", "heatgroup", "away", "openings", "batteries", "zigbee", "room", "sms",
   // Security alerts, Power & cost, Gateway health (house-status.ts)
   "alerts", "energy", "gateways",
+  // (1.5.0, ZIGMon 5.76) Zigbee & radio: the gateways' EFR32 radios
+  "radio",
   // (1.3) an ESP32 gateway's lock
   "lock",
   // (1.3, ZIGMon 5.59.4) a value computed over the house (PROTOCOL-CALC.md)

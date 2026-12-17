@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "../src/zr_app.h"
+#include "../src/zr_ext.h"
 #include "../src/zr_frame.h"
 #include "../src/zr_pins.h"
 #include "../src/zr_proto.h"
@@ -248,33 +249,33 @@ static void testBleScan(void) {
   size_t n;
   advPdu(pdu, 0, mac, data, sizeof data, &n);
   H.outN = 0;
-  zr_on_ble(38, -60, pdu, (uint8_t)n);
+  zr_on_ble(38, ZR_PHY_1M, 0, -60, pdu, (uint8_t)n);
   collect();
   const zr_frame_t* e = find(ZR_EV_ADV);
   CHECK(e && e->len == 10 + sizeof data);
   CHECK(e->payload[0] == 38 && (int8_t)e->payload[1] == -60 && e->payload[2] == 0x40);
   CHECK(memcmp(e->payload + 3, mac, 6) == 0 && e->payload[9] == sizeof data && memcmp(e->payload + 10, data, sizeof data) == 0);
   /* the same again within 500 ms: dropped; after: passed */
-  zr_on_ble(39, -61, pdu, (uint8_t)n);
+  zr_on_ble(39, ZR_PHY_1M, 0, -61, pdu, (uint8_t)n);
   collect();
   CHECK(count(ZR_EV_ADV) == 0 && zr_stats().dupes == 1);
   H.now += 600;
-  zr_on_ble(39, -61, pdu, (uint8_t)n);
+  zr_on_ble(39, ZR_PHY_1M, 0, -61, pdu, (uint8_t)n);
   collect();
   CHECK(count(ZR_EV_ADV) == 1);
   /* the filter: another address is dropped; too weak too */
   advPdu(pdu, 0, other, data, sizeof data, &n);
-  zr_on_ble(37, -50, pdu, (uint8_t)n);
+  zr_on_ble(37, ZR_PHY_1M, 0, -50, pdu, (uint8_t)n);
   advPdu(pdu, 2, mac, data, 3, &n);
-  zr_on_ble(37, -95, pdu, (uint8_t)n);
+  zr_on_ble(37, ZR_PHY_1M, 0, -95, pdu, (uint8_t)n);
   collect();
   CHECK(count(ZR_EV_ADV) == 0 && zr_stats().filtered == 2);
   /* not an advertisement: SCAN_REQ, CONNECT_IND; a broken length */
   advPdu(pdu, 3, mac, data, 6, &n);
-  zr_on_ble(37, -50, pdu, (uint8_t)n);
+  zr_on_ble(37, ZR_PHY_1M, 0, -50, pdu, (uint8_t)n);
   advPdu(pdu, 0, mac, data, sizeof data, &n);
   pdu[1] = 60;
-  zr_on_ble(37, -50, pdu, (uint8_t)n);
+  zr_on_ble(37, ZR_PHY_1M, 0, -50, pdu, (uint8_t)n);
   collect();
   CHECK(count(ZR_EV_ADV) == 0);
   CHECK(zr_stats().notAdv == 2);   /* (1.0.1) counted: where packets go is visible */
@@ -282,7 +283,7 @@ static void testBleScan(void) {
   uint8_t req2[] = {1, 1, 20, 0, (uint8_t)-127, 0, 0, 0};
   CHECK(ask(ZR_BLE_SCAN, req2, sizeof req2) == ZR_ST_OK);
   advPdu(pdu, 4, other, data, sizeof data, &n);
-  for (int i = 0; i < 5; i++) zr_on_ble(37, -70, pdu, (uint8_t)n);
+  for (int i = 0; i < 5; i++) zr_on_ble(37, ZR_PHY_1M, 0, -70, pdu, (uint8_t)n);
   collect();
   CHECK(count(ZR_EV_ADV) == 5);
   /* bad requests */
@@ -296,7 +297,7 @@ static void testBleScan(void) {
   uint8_t off[] = {0, 0, 10, 0, 0, 0, 0, 0};
   CHECK(ask(ZR_BLE_SCAN, off, sizeof off) == ZR_ST_OK);
   run(5);
-  zr_on_ble(37, -70, pdu, (uint8_t)n);
+  zr_on_ble(37, ZR_PHY_1M, 0, -70, pdu, (uint8_t)n);
   collect();
   CHECK(count(ZR_EV_ADV) == 0 && H.mode == 0);
 }
@@ -464,9 +465,9 @@ static void testUartFull(void) {
   size_t n;
   advPdu(pdu, 0, mac, (const uint8_t*)"\x02\x01\x06", 3, &n);
   H.uartFull = true;
-  for (int i = 0; i < 4; i++) zr_on_ble(37, -40, pdu, (uint8_t)n);
+  for (int i = 0; i < 4; i++) zr_on_ble(37, ZR_PHY_1M, 0, -40, pdu, (uint8_t)n);
   H.uartFull = false;
-  zr_on_ble(37, -40, pdu, (uint8_t)n);
+  zr_on_ble(37, ZR_PHY_1M, 0, -40, pdu, (uint8_t)n);
   collect();
   CHECK(count(ZR_EV_ADV) == 1 && zr_stats().dropped == 4);
   /* the event seq tells the ESP32 four were lost */
@@ -498,6 +499,260 @@ static void testPins(void) {
   CHECK(zr_pins_role_hz(ZR_ROLE_TX) == ZR_DISC_HZ_TX && zr_pins_role_hz(9) == 0);
 }
 
+/* ---- (1.1.0) the new receivers ------------------------------------------------------------------- */
+/* an extended advertising PDU: flags of the extended header (AdvA 0x01, ADI 0x08, AuxPtr 0x10, TxPower 0x40) */
+static uint8_t extPdu(uint8_t* o, uint8_t mode, uint8_t flags, const uint8_t mac[6], uint16_t adi, uint8_t auxCh,
+                      uint16_t auxOff30, uint8_t auxPhy, int8_t tx, const uint8_t* d, uint8_t dn) {
+  uint8_t h[40], k = 0;
+  h[k++] = flags;
+  if (flags & 0x01) for (int i = 0; i < 6; i++) h[k++] = mac[5 - i];
+  if (flags & 0x08) { h[k++] = (uint8_t)adi; h[k++] = (uint8_t)(adi >> 8); }
+  if (flags & 0x10) {
+    h[k++] = auxCh;   /* CA 0, offset units 30 us */
+    uint16_t w = (uint16_t)(auxOff30 | (uint16_t)auxPhy << 13);
+    h[k++] = (uint8_t)w; h[k++] = (uint8_t)(w >> 8);
+  }
+  if (flags & 0x40) h[k++] = (uint8_t)tx;
+  o[0] = 0x47;   /* ADV_EXT_IND, TxAdd random */
+  o[2] = (uint8_t)(mode << 6 | k);
+  memcpy(o + 3, h, k);
+  memcpy(o + 3 + k, d, dn);
+  o[1] = (uint8_t)(1 + k + dn);
+  return (uint8_t)(2 + o[1]);
+}
+
+static void testExtParse(void) {
+  printf("extended advertising: the common payload, AuxPtr to a time and a channel, the data channels\n");
+  const uint8_t mac[6] = {0xC0, 0x11, 0x22, 0x33, 0x44, 0x55};
+  uint8_t pdu[64];
+  uint8_t n = extPdu(pdu, 0, 0x18, mac, 0x3123, 21, 100, 1, 0, NULL, 0);
+  zr_ext_t x;
+  CHECK(zr_ext_parse(pdu, n, &x));
+  CHECK(x.hasAdi && x.adi == 0x3123 && x.hasAux && x.auxCh == 21 && x.auxPhy == ZR_PHY_2M && x.auxOffsetUs == 3000 &&
+        x.auxUnitUs == 30 && !x.hasAdvA && x.dataLen == 0);
+  const uint8_t data[5] = {4, 0x09, 'Z', 'i', 'g'};
+  n = extPdu(pdu, 1, 0x49, mac, 0x3123, 0, 0, 0, -4, data, 5);
+  CHECK(zr_ext_parse(pdu, n, &x));
+  CHECK(x.hasAdvA && !memcmp(x.advA, mac, 6) && x.addrRandom && x.advMode == 1 && x.hasTx && x.txPower == -4 &&
+        x.dataLen == 5 && !memcmp(pdu + x.dataOff, data, 5) && !x.hasAux);
+  pdu[2] = 0xC0 | (pdu[2] & 0x3F);   /* AdvMode 3: reserved */
+  CHECK(!zr_ext_parse(pdu, n, &x));
+  n = extPdu(pdu, 0, 0x10, mac, 0, 37, 10, 0, 0, NULL, 0);   /* a secondary channel past 36 */
+  CHECK(!zr_ext_parse(pdu, n, &x));
+  n = extPdu(pdu, 0, 0x10, mac, 0, 3, 10, 3, 0, NULL, 0);    /* a reserved PHY */
+  CHECK(!zr_ext_parse(pdu, n, &x));
+  pdu[1] = 60;   /* a length past the PDU */
+  CHECK(!zr_ext_parse(pdu, n, &x));
+  CHECK(zr_ble_data_phys(0) == 1 && zr_ble_data_phys(10) == 11 && zr_ble_data_phys(11) == 13 && zr_ble_data_phys(36) == 38 &&
+        zr_ble_data_phys(37) == 0xFF);
+  /* the range test's frames */
+  zr_rt_t r = {ZR_RT_PROBE, {1, 2, 3, 4}, {9, 8, 7, 6}, 513, 127, 0, 80}, q;
+  uint8_t f[40];
+  uint8_t k = zr_rt_build(&r, 5, f, sizeof f);
+  CHECK(k == ZR_RT_LEN && f[0] == 0x41 && f[1] == 0x88 && f[3] == 0x47 && f[4] == 0x5A);
+  CHECK(zr_rt_parse(f, k, &q) && q.kind == ZR_RT_PROBE && !memcmp(q.from, r.from, 4) && !memcmp(q.to, r.to, 4) &&
+        q.n == 513 && q.txDdbm == 80);
+  f[4] = 0x12;   /* another PAN: a Zigbee network's frame, not ours */
+  CHECK(!zr_rt_parse(f, k, &q));
+  const uint8_t any[4] = {0}, one[4] = {1, 2, 3, 4}, two[4] = {1, 2, 3, 5};
+  CHECK(zr_rt_id_match(any, two) && zr_rt_id_match(one, one) && !zr_rt_id_match(one, two));
+}
+
+static void testZigbee(void) {
+  printf("802.15.4: ZB_RX checked, frames of its channels forwarded (FCS failures only when asked), BLE shares the radio\n");
+  memset(&H, 0, sizeof H);
+  zr_init();
+  collect();
+  const uint8_t bad1[5] = {1, 100, 0, 1, 10};   /* channel 10: not 802.15.4's */
+  CHECK(ask(ZR_ZB_RX, bad1, 5) == ZR_ST_BAD_ARG);
+  const uint8_t bad2[4] = {1, 100, 0, 0};          /* on with no channel */
+  CHECK(ask(ZR_ZB_RX, bad2, 4) == ZR_ST_BAD_ARG);
+  const uint8_t zb[5] = {1, 100, 0, 1, 15};
+  CHECK(ask(ZR_ZB_RX, zb, 5) == ZR_ST_OK);
+  run(5);
+  CHECK(H.mode == 3 && H.ch == 15 && !H.zbBad);
+  const uint8_t mpdu[12] = {0x41, 0x88, 0x07, 0x62, 0x1A, 0xFF, 0xFF, 0x00, 0x00, 0x09, 0x12, 0x00};
+  H.outN = 0;
+  zr_on_154(15, -71, 200, true, 123456u, mpdu, sizeof mpdu);
+  zr_on_154(15, -71, 200, false, 123457u, mpdu, sizeof mpdu);   /* FCS failed: not wanted */
+  zr_on_154(20, -71, 200, true, 123458u, mpdu, sizeof mpdu);    /* another channel */
+  collect();
+  CHECK(count(ZR_EV_ZB) == 1);
+  const zr_frame_t* e = find(ZR_EV_ZB);
+  CHECK(e && e->len == 9 + sizeof mpdu && e->payload[0] == 15 && (int8_t)e->payload[1] == -71 && e->payload[2] == 200 &&
+        e->payload[3] == 1 && zr_le32(e->payload + 4) == 123456u && e->payload[8] == sizeof mpdu &&
+        !memcmp(e->payload + 9, mpdu, sizeof mpdu));
+  const uint8_t zbBad[6] = {1, 100, 0, 1, 15, 1};
+  CHECK(ask(ZR_ZB_RX, zbBad, 6) == ZR_ST_OK);
+  run(2);
+  CHECK(H.zbBad);
+  zr_on_154(15, -71, 200, false, 1u, mpdu, sizeof mpdu);
+  collect();
+  CHECK(count(ZR_EV_ZB) == 1 && find(ZR_EV_ZB)->payload[3] == 0);
+  /* with BLE receive: turns (802.15.4 100 ms, BLE 3 x 30 ms) */
+  const uint8_t scan[8] = {1, 7, 30, 0, (uint8_t)-127, 0, 0, 0};
+  CHECK(ask(ZR_BLE_SCAN, scan, 8) == ZR_ST_OK);
+  H.nLog = 0;
+  run(800);
+  int ble = 0, zbl = 0;
+  for (int i = 0; i < H.nLog; i++) { ble += (H.log[i] & 0xF00) == 0x100; zbl += H.log[i] == (0x300 | 15); }
+  CHECK(ble >= 9 && zbl >= 3);
+  /* INFO: the second extension */
+  CHECK(ask(ZR_INFO, NULL, 0) == ZR_ST_OK);
+  const zr_frame_t* a = NULL;
+  for (int i = 0; i < g_nGot; i++) if (g_got[i].type == ZR_ANSWER(ZR_INFO)) a = &g_got[i];
+  CHECK(a && a->len == 1 + ZR_INFO_LEN);
+  if (a) {
+    const uint8_t* x = a->payload + 1 + ZR_INFO_BASE_LEN + ZR_INFO_EXT_LEN;
+    CHECK(x[0] == 2 && zr_le32(x + 1) == 2 && zr_le32(x + 5) == 3 && zr_le32(x + 21) == 2);
+    uint16_t caps = zr_le16(a->payload + 5);
+    CHECK((caps & (ZR_CAP_ZB_RX | ZR_CAP_OCCUPANCY | ZR_CAP_BLE_EXT | ZR_CAP_BLE_CODED | ZR_CAP_RANGE)) ==
+          (ZR_CAP_ZB_RX | ZR_CAP_OCCUPANCY | ZR_CAP_BLE_EXT | ZR_CAP_BLE_CODED | ZR_CAP_RANGE));
+  }
+  const uint8_t off[5] = {0, 100, 0, 0, 0};
+  CHECK(ask(ZR_ZB_RX, off, 4) == ZR_ST_OK);
+  CHECK(ask(ZR_STOP, NULL, 0) == ZR_ST_OK);
+}
+
+static void testExtended(void) {
+  printf("extended advertising: a chain put together (ADV_EXT_IND, AUX_ADV_IND, AUX_CHAIN_IND), ended early, the coded PHY\n");
+  memset(&H, 0, sizeof H);
+  zr_init();
+  collect();
+  const uint8_t scan[9] = {1, 7, 30, 0, (uint8_t)-127, 0, 0, 0, 3};   /* ext on, coded on */
+  CHECK(ask(ZR_BLE_SCAN, scan, 9) == ZR_ST_OK);
+  CHECK(H.ext);
+  const uint8_t scanBad[9] = {1, 7, 30, 0, (uint8_t)-127, 0, 0, 0, 4};
+  CHECK(ask(ZR_BLE_SCAN, scanBad, 9) == ZR_ST_BAD_ARG);
+  CHECK(ask(ZR_BLE_SCAN, scan, 9) == ZR_ST_OK);
+  H.nLog = 0;
+  run(400);
+  int coded = 0, onem = 0;
+  for (int i = 0; i < H.nLog; i++) { coded += (H.log[i] & 0x180) == 0x180; onem += (H.log[i] & 0x180) == 0x100; }
+  CHECK(coded >= 3 && onem >= 3);   /* each channel on both PHYs */
+  const uint8_t mac[6] = {0xC0, 0x11, 0x22, 0x33, 0x44, 0x55};
+  uint8_t pdu[300], n;
+  uint8_t d1[200], d2[60];
+  for (int i = 0; i < 200; i++) d1[i] = (uint8_t)i;
+  for (int i = 0; i < 60; i++) d2[i] = (uint8_t)(0xA0 + i);
+  H.outN = 0;
+  n = extPdu(pdu, 0, 0x18, mac, 0x3123, 21, 100, 0, 0, NULL, 0);
+  zr_on_ble(38, ZR_PHY_1M, 0, -70, pdu, n);
+  n = extPdu(pdu, 0, 0x59, mac, 0x3123, 4, 50, 0, -8, d1, 200);   /* AdvA, ADI, AuxPtr, TxPower + 200 bytes */
+  zr_on_ble(21, ZR_PHY_1M, 1, -68, pdu, n);
+  collect();
+  CHECK(count(ZR_EV_ADV_EXT) == 0);   /* its chain goes on */
+  n = extPdu(pdu, 0, 0x08, mac, 0x3123, 0, 0, 0, 0, d2, 60);
+  zr_on_ble(4, ZR_PHY_1M, 2, -66, pdu, n);
+  collect();
+  const zr_frame_t* e = find(ZR_EV_ADV_EXT);
+  CHECK(e != NULL);
+  if (e) {
+    CHECK(e->payload[0] == 38 && e->payload[1] == 0x11 && (int8_t)e->payload[2] == -66 && e->payload[4] == 1 &&
+          !memcmp(e->payload + 5, mac, 6) && zr_le16(e->payload + 11) == 0x3123 && (int8_t)e->payload[13] == -8);
+    CHECK(e->payload[14] == ZR_MAX_EXT_DATA && (e->payload[3] & 0x80) && !memcmp(e->payload + 15, d1, 200) &&
+          !memcmp(e->payload + 215, d2, ZR_MAX_EXT_DATA - 200));   /* cut to fit, said so */
+  }
+  /* a chain whose AUX_ADV_IND never comes: sent as far as it got, marked */
+  n = extPdu(pdu, 0, 0x19, mac, 0x0042, 9, 100, 0, 0, NULL, 0);
+  zr_on_ble(37, ZR_PHY_CODED, 0, -90, pdu, n);
+  run(40);
+  collect();
+  e = find(ZR_EV_ADV_EXT);
+  CHECK(e && (e->payload[3] & 0x40) && e->payload[1] == 0x31 && e->payload[14] == 0);
+  /* another advertiser's AUX (its ADI differs) is not this chain's */
+  n = extPdu(pdu, 0, 0x18, mac, 0x0042, 9, 100, 0, 0, NULL, 0);
+  zr_on_ble(37, ZR_PHY_1M, 0, -70, pdu, n);
+  n = extPdu(pdu, 0, 0x09, mac, 0x0043, 0, 0, 0, 0, d2, 4);
+  zr_on_ble(9, ZR_PHY_1M, 1, -70, pdu, n);
+  collect();
+  CHECK(count(ZR_EV_ADV_EXT) == 0);
+  /* off: no event for an ADV_EXT_IND */
+  const uint8_t legacy[8] = {1, 7, 30, 0, (uint8_t)-127, 0, 0, 0};
+  CHECK(ask(ZR_BLE_SCAN, legacy, 8) == ZR_ST_OK);
+  CHECK(!H.ext);
+  n = extPdu(pdu, 0, 0x09, mac, 0x0043, 0, 0, 0, 0, d2, 4);
+  zr_on_ble(37, ZR_PHY_1M, 0, -70, pdu, n);
+  run(40);
+  collect();
+  CHECK(count(ZR_EV_ADV_EXT) == 0);
+  CHECK(ask(ZR_STOP, NULL, 0) == ZR_ST_OK);
+}
+
+static void testOccupancy(void) {
+  printf("energy: the busy share per bin when a threshold is asked\n");
+  memset(&H, 0, sizeof H);
+  zr_init();
+  collect();
+  const uint8_t en[9] = {1, 20, 45, 1, 0x90, 0x01, 0, 0, (uint8_t)-80};
+  CHECK(ask(ZR_ENERGY, en, 9) == ZR_ST_OK);
+  const zr_frame_t* e = NULL;
+  for (int i = 0; i < 50 && !e; i++) { run(1); collect(); e = find(ZR_EV_ENERGY); }
+  CHECK(e && e->payload[2] == 26 && e->len == 3 + 3 * 26 && H.lastBusyDbm == -80);
+  if (e) CHECK(e->payload[3 + 52 + 17] == 62 && e->payload[3 + 52 + 0] == 1);   /* 2437 MHz busy, 2420 MHz not */
+  const uint8_t en0[8] = {1, 30, 45, 1, 0x90, 0x01, 0, 0};
+  CHECK(ask(ZR_ENERGY, en0, 8) == ZR_ST_OK);
+  e = NULL;
+  for (int i = 0; i < 50 && !e; i++) { run(1); collect(); e = find(ZR_EV_ENERGY); }
+  CHECK(e && e->len == 3 + 2 * 16);
+}
+
+static void testRange(void) {
+  printf("range test: probes sent and answered, the answerer replies at once, listening counts, the run ends\n");
+  memset(&H, 0, sizeof H);
+  zr_init();
+  collect();
+  const uint8_t badId[14] = {1, 20, 3, 0, 100, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+  CHECK(ask(ZR_RANGE, badId, 14) == ZR_ST_BAD_ARG);
+  const uint8_t badCh[14] = {1, 27, 3, 0, 100, 0, 1, 2, 3, 4, 0, 0, 0, 0};
+  CHECK(ask(ZR_RANGE, badCh, 14) == ZR_ST_BAD_ARG);
+  /* the answerer: id 9.8.7.6, any peer */
+  const uint8_t ans[14] = {2, 20, 0, 0, 0, 0, 9, 8, 7, 6, 0, 0, 0, 0};
+  CHECK(ask(ZR_RANGE, ans, 14) == ZR_ST_OK);
+  run(5);
+  CHECK(H.mode == 3 && H.ch == 20);
+  zr_rt_t p = {ZR_RT_PROBE, {1, 2, 3, 4}, {9, 8, 7, 6}, 7, 127, 0, 100};
+  uint8_t f[40];
+  uint8_t k = zr_rt_build(&p, 1, f, sizeof f);
+  H.outN = 0;
+  zr_on_154(20, -77, 180, true, 0, f, k);
+  collect();
+  zr_rt_t a;
+  CHECK(H.zbTx == 1 && H.lastZbCh == 20 && zr_rt_parse(H.lastZb, H.lastZbN, &a) && a.kind == ZR_RT_ANSWER && a.n == 7 &&
+        a.rssi == -77 && a.lqi == 180 && !memcmp(a.to, p.from, 4));
+  const zr_frame_t* e = find(ZR_EV_RANGE);
+  CHECK(e && e->payload[0] == 1 && zr_le16(e->payload + 1) == 7 && (int8_t)e->payload[3] == -77 && !memcmp(e->payload + 7, p.from, 4));
+  CHECK(count(ZR_EV_ZB) == 0);   /* ours: never passed on as Zigbee */
+  /* a probe for another answerer: nothing */
+  memcpy(p.to, (uint8_t[4]){5, 5, 5, 5}, 4);
+  k = zr_rt_build(&p, 2, f, sizeof f);
+  zr_on_154(20, -77, 180, true, 0, f, k);
+  CHECK(H.zbTx == 1);
+  /* the sender: id 1.2.3.4, 3 probes every 100 ms to 9.8.7.6 */
+  memset(&H, 0, sizeof H);
+  zr_init();
+  collect();
+  const uint8_t snd[14] = {1, 20, 3, 0, 100, 0, 1, 2, 3, 4, 9, 8, 7, 6};
+  CHECK(ask(ZR_RANGE, snd, 14) == ZR_ST_OK);
+  run(2);
+  CHECK(H.zbTx == 1 && zr_rt_parse(H.lastZb, H.lastZbN, &a) && a.kind == ZR_RT_PROBE && a.n == 0 && H.mode == 3);
+  zr_rt_t back = {ZR_RT_ANSWER, {9, 8, 7, 6}, {1, 2, 3, 4}, 0, -61, 220, 80};
+  k = zr_rt_build(&back, 3, f, sizeof f);
+  H.outN = 0;
+  zr_on_154(20, -64, 210, true, 0, f, k);
+  collect();
+  e = find(ZR_EV_RANGE);
+  CHECK(e && e->payload[0] == 2 && (int8_t)e->payload[3] == -64 && e->payload[4] == 210 && (int8_t)e->payload[5] == -61 &&
+        e->payload[6] == 220 && (int16_t)zr_le16(e->payload + 11) == 80);
+  run(400);
+  collect();
+  CHECK(H.zbTx == 3);
+  int ended = 0;
+  for (int i = 0; i < g_nGot; i++) ended += g_got[i].type == ZR_EV_RANGE && g_got[i].payload[0] == 4;
+  CHECK(ended == 1);
+  CHECK(!(zr_stats().active & ZR_ACT_RANGE));
+}
+
 int main(void) {
   testCrc();
   testCobs();
@@ -510,6 +765,11 @@ int main(void) {
   testEnergy();
   testUartFull();
   testPins();
+  testExtParse();
+  testZigbee();
+  testExtended();
+  testOccupancy();
+  testRange();
   printf("\n%d passed, %d failed\n", g_pass, g_fail);
   return g_fail ? 1 : 0;
 }

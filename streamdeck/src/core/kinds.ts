@@ -7,7 +7,9 @@ import { isTvKind, TV_NEEDS, type TvKind } from "./tv.js";
 
 export const NEW_KINDS = ["power", "security", "heatgroup", "away", "openings", "batteries", "zigbee", "timer", "room", "sms",
   // the house's own health: Security alerts, Power & cost, Gateway health (house-status.ts)
-  "alerts", "energy", "gateways"] as const;
+  "alerts", "energy", "gateways",
+  // (1.5.0, ZIGMon 5.76) the ESP32 gateways' EFR32 radios: their Zigbee monitor and Interference guard
+  "radio"] as const;
 export type NewKind = (typeof NEW_KINDS)[number];
 
 export function isNewKind(k: string): k is NewKind {
@@ -32,10 +34,11 @@ export const FIXED_ITEM: Readonly<Partial<Record<NewKind, string>>> = {
   alerts: "security:alerts",
   energy: "house:energy",
   gateways: "status:gateways",
+  radio: "status:radio",
 };
 
 /** Security alerts, Power & cost and Gateway health: hello says "house-status" on a ZIGMon that has them. */
-export const HOUSE_KINDS = ["alerts", "energy", "gateways"] as const;
+export const HOUSE_KINDS = ["alerts", "energy", "gateways", "radio"] as const;
 export type HouseKind = (typeof HOUSE_KINDS)[number];
 export function isHouseKind(k: string): k is HouseKind {
   return (HOUSE_KINDS as readonly string[]).includes(k);
@@ -82,6 +85,7 @@ export const NEW_TITLES: Readonly<Record<NewKind, { name: string; line: string; 
   alerts: { name: "Security alerts", line: "open alerts", icon: "shieldAlert" },
   energy: { name: "Power & cost", line: "now · today", icon: "bolt" },
   gateways: { name: "Gateway health", line: "ESP32 gateways", icon: "router" },
+  radio: { name: "Zigbee & radio", line: "interference · devices", icon: "radar" },
 };
 
 /** The dial's span steps on House power (seconds), as the graphs elsewhere have them. */

@@ -22,6 +22,7 @@
 
 extern "C" {
 #include "../../efr32/src/zr_app.h"
+#include "../../efr32/src/zr_ext.h"
 #include "../../efr32/src/zr_frame.h"
 #include "../../efr32/src/zr_proto.h"
 #include "../../efr32/tests/host_hal.h"
@@ -40,7 +41,7 @@ static int g_fail = 0, g_pass = 0;
 static void testConstants() {
   printf("efr_link.h and efr32/src/zr_proto.h agree\n");
   CHECK(efr::BAUD == ZR_BAUD && efr::MAX_PAYLOAD == ZR_MAX_PAYLOAD && efr::MAX_WIRE == ZR_MAX_WIRE);
-  CHECK(efr::PROTO_VERSION == ZR_PROTO_VERSION && efr::INFO_LEN == ZR_INFO_LEN && efr::TIMEOUT_MS == ZR_TIMEOUT_MS);
+  CHECK(efr::PROTO_VERSION == ZR_PROTO_VERSION && efr::INFO_LEN + efr::INFO_EXT2_LEN == ZR_INFO_LEN && efr::TIMEOUT_MS == ZR_TIMEOUT_MS);
   CHECK(efr::INFO_BASE_LEN == ZR_INFO_BASE_LEN && efr::SELFTEST == ZR_SELFTEST && efr::SELFTEST_LEN == ZR_SELFTEST_LEN &&
         efr::TX_UNSET == ZR_TX_UNSET);
   CHECK(efr::PING == ZR_PING && efr::INFO == ZR_INFO && efr::SET_RADIO == ZR_SET_RADIO && efr::STOP == ZR_STOP && efr::UART == ZR_UART);
@@ -170,7 +171,7 @@ static void testEndToEnd() {
           std::string(efr::railStep(12)) == "RAIL_BLE_ConfigChannelRadioParams" && std::string(efr::railStep(14)) == "RAIL_Init" &&
           std::string(efr::railStep(efr::STEP_LAST + 1)) == "");
     CHECK(efr::STEP_CONFIG_CHANNELS == ZR_STEP_CONFIG_CHANNELS && efr::STEP_START_RX == ZR_STEP_START_RX && efr::STEP_BLE_PHY == ZR_STEP_BLE_PHY &&
-          efr::STEP_RAIL_INIT == ZR_STEP_RAIL_INIT && efr::STEP_LAST == ZR_STEP_BLE_DEINIT && efr::SELFTEST_EXT_LEN == ZR_SELFTEST_EXT_LEN);
+          efr::STEP_RAIL_INIT == ZR_STEP_RAIL_INIT && efr::STEP_LAST == ZR_STEP_SCHEDULE_RX && efr::SELFTEST_EXT_LEN == ZR_SELFTEST_EXT_LEN);
     CHECK(std::string(efr::railStatusName(33)) == "invalid parameter" && std::string(efr::railStatusName(0x0E)) == "not available" &&
           std::string(efr::railStatusName(2)) == "invalid state" && std::string(efr::railStatusName(0x77)) == "unknown status");
     char e[80];
@@ -228,7 +229,7 @@ static void testEndToEnd() {
   CHECK(a && a->payload[0] == efr::ST_OK);
   uint8_t pdu[40] = {0x40, 6 + 3, 0x56, 0x34, 0x12, 0x38, 0xC1, 0xA4, 0x02, 0x01, 0x06};
   g_in.clear();
-  zr_on_ble(39, -48, pdu, 11);
+  zr_on_ble(39, ZR_PHY_1M, 0, -48, pdu, 11);
   pump();
   efr::Adv adv;
   CHECK(g_in.size() == 1 && efr::parseAdv(g_in[0].payload, g_in[0].len, &adv));
@@ -1109,6 +1110,105 @@ static int drive() {
   return fail ? 1 : 0;
 }
 
+// ---- (ZIGMon radio 1.1.0) the new receivers, both sides --------------------------------------------------
+static void testRadio110() {
+  printf("ZIGMon radio 1.1.0: 802.15.4, extended advertising, occupancy and the range test - both sides agree\n");
+  CHECK(efr::ZB_RX == ZR_ZB_RX && efr::RANGE == ZR_RANGE && efr::EV_ZB == ZR_EV_ZB && efr::EV_ADV_EXT == ZR_EV_ADV_EXT &&
+        efr::EV_RANGE == ZR_EV_RANGE);
+  CHECK(efr::CAP_ZB_RX == ZR_CAP_ZB_RX && efr::CAP_OCCUPANCY == ZR_CAP_OCCUPANCY && efr::CAP_BLE_EXT == ZR_CAP_BLE_EXT &&
+        efr::CAP_BLE_CODED == ZR_CAP_BLE_CODED && efr::CAP_RANGE == ZR_CAP_RANGE);
+  CHECK(efr::INFO_EXT2_LEN == ZR_INFO_EXT2_LEN && efr::MAX_ZB_FRAME == ZR_MAX_ZB_FRAME && efr::MAX_EXT_DATA == ZR_MAX_EXT_DATA &&
+        efr::MAX_ZB_CH == ZR_MAX_ZB_CH && efr::PHY_CODED == ZR_PHY_CODED);
+  memset(&H, 0, sizeof H);
+  zr_init();
+  g_in.clear();
+  pump();
+  // INFO: the second extension read
+  const efr::Frame* a = req(efr::INFO, nullptr, 0);
+  efr::Info info;
+  CHECK(a && efr::parseInfo(a->payload, a->len, &info) && info.hasExt && info.hasExt2 && info.zbFcsBad == 3 && info.auxScheduled == 40 &&
+        info.auxMissed == 2 && (info.caps & efr::CAP_ZB_RX));
+  // an INFO of 1.0.2 (no second extension) still reads
+  if (a) CHECK(efr::parseInfo(a->payload, 1 + efr::INFO_LEN, &info) && info.hasExt && !info.hasExt2);
+  // ZB_RX built here, taken there
+  uint8_t p[32];
+  const uint8_t ch[2] = {15, 25};
+  size_t n = efr::buildZbRx(true, 80, ch, 2, false, p, sizeof p);
+  CHECK(n == 7);
+  a = req(efr::ZB_RX, p, n);
+  CHECK(a && a->payload[0] == efr::ST_OK);
+  const uint8_t bad[1] = {10};
+  CHECK(efr::buildZbRx(true, 80, bad, 1, false, p, sizeof p) == 0 && efr::buildZbRx(true, 80, ch, 0, false, p, sizeof p) == 0);
+  tickMs(5);
+  CHECK(H.mode == 3 && (H.ch == 15 || H.ch == 25));
+  const uint8_t mpdu[10] = {0x41, 0x88, 0x33, 0x62, 0x1A, 0xFF, 0xFF, 0x00, 0x00, 0x08};
+  zr_on_154(15, -70, 181, true, 777u, mpdu, sizeof mpdu);
+  g_in.clear();
+  pump();
+  efr::Zb z;
+  bool got = false;
+  for (const auto& f : g_in) if (f.type == efr::EV_ZB) got = efr::parseZb(f.payload, f.len, &z);
+  CHECK(got && z.ch == 15 && z.rssi == -70 && z.lqi == 181 && z.fcsOk && z.timeUs == 777u && z.n == 10 && !memcmp(z.d, mpdu, 10));
+  // BLE_SCAN with ext, an extended advertisement back
+  efr::BleScan s = {};
+  s.on = true; s.chmask = 7; s.dwellMs = 30; s.rssiMin = -127; s.ext = 1;
+  n = efr::buildBleScan(s, p, sizeof p);
+  CHECK(n == 9);
+  a = req(efr::BLE_SCAN, p, n);
+  CHECK(a && a->payload[0] == efr::ST_OK && H.ext);
+  s.ext = 0;
+  CHECK(efr::buildBleScan(s, p, sizeof p) == 8);   // a 1.0.x radio's request, as before
+  uint8_t pdu[64] = {0x47, 0, (uint8_t)(0 << 6 | 9), 0x09};
+  const uint8_t mac[6] = {0xC0, 1, 2, 3, 4, 5};
+  for (int i = 0; i < 6; i++) pdu[4 + i] = mac[5 - i];
+  pdu[10] = 0x34; pdu[11] = 0x12;
+  const uint8_t ad[6] = {5, 0x09, 'L', 'o', 'n', 'g'};
+  memcpy(pdu + 12, ad, 6);
+  pdu[1] = (uint8_t)(1 + 9 + 6);
+  zr_on_ble(39, ZR_PHY_CODED, 0, -93, pdu, (uint8_t)(2 + pdu[1]));
+  g_in.clear();
+  pump();
+  efr::AdvExt x;
+  got = false;
+  for (const auto& f : g_in) if (f.type == efr::EV_ADV_EXT) got = efr::parseAdvExt(f.payload, f.len, &x);
+  CHECK(got && x.ch == 39 && x.primPhy == efr::PHY_CODED && x.secPhy == efr::PHY_CODED && x.rssi == -93 && x.addrType == 1 &&
+        !memcmp(x.mac, mac, 6) && x.adi == 0x1234 && x.txPower == 127 && x.n == 6 && !memcmp(x.data, ad, 6));
+  // ENERGY with a busy threshold: the busy % after the bins
+  n = efr::buildEnergy(true, 20, 45, 1, 400, 0, p, sizeof p, -80);
+  CHECK(n == 9);
+  a = req(efr::ENERGY, p, n);
+  CHECK(a && a->payload[0] == efr::ST_OK);
+  efr::Energy* e = new efr::Energy();
+  got = false;
+  for (int i = 0; i < 50 && !got; i++) {
+    g_in.clear();
+    tickMs(1);   // pumps into g_in
+    for (const auto& f : g_in) if (f.type == efr::EV_ENERGY) got = efr::parseEnergy(f.payload, f.len, e);
+  }
+  CHECK(got && e->n == 26 && e->hasBusy && e->busy[17] == 62 && e->busy[0] == 1);
+  CHECK(efr::buildEnergy(true, 0, 83, 1, 400, 0, p, sizeof p) == 8);
+  delete e;
+  // RANGE: an answerer, a probe heard, its answer and the event back
+  const uint8_t id[4] = {9, 8, 7, 6}, any[4] = {0, 0, 0, 0};
+  n = efr::buildRange(2, 20, 0, 0, id, any, p, sizeof p);
+  CHECK(n == 14);
+  a = req(efr::RANGE, p, n);
+  CHECK(a && a->payload[0] == efr::ST_OK);
+  CHECK(efr::buildRange(1, 30, 1, 100, id, any, p, sizeof p) == 0);
+  zr_rt_t pr = {ZR_RT_PROBE, {1, 2, 3, 4}, {9, 8, 7, 6}, 12, 127, 0, 50};
+  uint8_t fr[40];
+  uint8_t k = zr_rt_build(&pr, 1, fr, sizeof fr);
+  zr_on_154(20, -80, 150, true, 0, fr, k);
+  g_in.clear();
+  pump();
+  efr::RangeEv r;
+  got = false;
+  for (const auto& f : g_in) if (f.type == efr::EV_RANGE) got = efr::parseRange(f.payload, f.len, &r);
+  CHECK(got && r.kind == 1 && r.n == 12 && r.rssi == -80 && r.lqi == 150 && !memcmp(r.id, pr.from, 4) && r.txFar == 50);
+  CHECK(H.zbTx == 1);
+  req(efr::STOP, nullptr, 0);
+}
+
 int main(int argc, char** argv) {
   if (argc > 1 && !strcmp(argv[1], "--drive")) return drive();
   testConstants();
@@ -1122,6 +1222,7 @@ int main(int argc, char** argv) {
   testSpectrum();
   testQuietFloor();
   testLrBackend();
+  testRadio110();
   printf("\nEFR32: %d passed, %d failed\n", g_pass, g_fail);
   return g_fail ? 1 : 0;
 }

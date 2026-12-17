@@ -46,6 +46,13 @@ class Spectrum {
   // than 8 are measured). Wi-Fi on a few channels or a microwave oven leaves the quiet gaps quiet; only a signal
   // across the whole band (a jammer) raises it - the Wi-Fi sniffer's jamming detector compares it with its baseline.
   int8_t quietFloor() const;
+  // (ZIGMon radio 1.1.0) how busy each bin is: the share of the samples at or above the busy threshold, smoothed, %
+  // (NO_BUSY: never measured - a 1.0.x radio, or the threshold off)
+  static const uint8_t NO_BUSY = 255;
+  uint8_t busy(uint8_t bin) const;
+  uint8_t zigbeeBusy(uint8_t ch) const;   // the busiest bin within 1 MHz of the channel's centre
+  uint8_t wifiBusy(uint8_t ch) const;     // the mean over its 22 MHz
+  bool hasBusy() const { return busySweeps_ != 0; }
 
   static int zigbeeMhz(uint8_t ch) { return 2405 + 5 * (ch - 11); }
   static int wifiMhz(uint8_t ch) { return 2412 + 5 * (ch - 1); }
@@ -57,6 +64,9 @@ class Spectrum {
   uint8_t head_ = 0, nRows_ = 0;
   uint32_t sweeps_ = 0, lastS_ = 0;
   bool have_[BINS];
+  uint16_t busy_[BINS];                  // % x 8 (smoothed)
+  bool haveBusy_[BINS];
+  uint32_t busySweeps_ = 0;
 };
 
 }  // namespace efr

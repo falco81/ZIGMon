@@ -35,5 +35,23 @@ void efr32radioRecordSent(int mode, const char* product, const char* version, co
 // POST /zigmon/v1/radio-mode/reset: the EFR32's RESET pulsed. The HTTP status.
 int efr32radioReset(String& err);
 
+// (1.5.0) The submodules (Zigbee monitor, Green Power, Interference guard, ...): what each asks of the radio, merged into
+// what the module asks (the union of the 802.15.4 channels, extended advertising, the busy threshold, the spectrum).
+struct RadioNeeds {
+  uint16_t zbMask;       // 802.15.4 channels: bit k - 11 for channel k
+  uint16_t zbDwellMs;    // the longest asked wins
+  bool zbBadFcs;
+  uint8_t bleExt;        // bit 0 extended advertising, bit 1 the coded PHY
+  int8_t busyDbm;        // the busy threshold (0 none; the lowest asked wins)
+  bool spectrum;         // the sweeps must run
+};
+typedef void (*RadioNeedsFn)(RadioNeeds& n);
+void efr32radioAddUser(RadioNeedsFn fn);   // once, from a submodule's begin()
+void efr32radioRefresh();                  // its needs changed (with the gateway lock): the radio is told
+// on, in ZIGMon radio mode and answering: the submodules' radio work runs
+bool efr32radioReady();
+// "off" (the module is off), "mode" (another radio mode), "starting", "ready", "old" (a ZIGMon radio without cap), ...
+const char* efr32radioWhy(uint16_t needCap);
+
 }  // namespace gw
 #endif

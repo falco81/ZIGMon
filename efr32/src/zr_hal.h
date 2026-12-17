@@ -34,6 +34,9 @@ typedef struct {
   uint8_t bootBasepri, bootPrimask;
   uint32_t rxStarts, rxPackets, rxCrc, rxLost, rssiValid, railEvents, lastError;
   int16_t txActual;        /* ZR_TX_UNSET: no power the radio took */
+  /* (1.1.0) */
+  uint32_t zbFcsBad, auxScheduled, auxMissed;
+  uint8_t blePhy;          /* ZR_PHY_* the BLE receiver is on, 0 none */
 } zr_hwinfo_t;
 
 typedef struct {
@@ -51,8 +54,16 @@ void zh_set_flow(bool on);
 void zh_info(zr_hwinfo_t* out);
 
 void zh_idle(void);
-/* Receive BLE advertising channel 37, 38 or 39 (the BLE 1M PHY, its whitening and CRC). */
-int zh_rx_ble(uint8_t advCh);
+/* Receive BLE advertising channel 37, 38 or 39 (its whitening and CRC) on the 1M PHY or (1.1.0) the coded one
+ * (phy: ZR_PHY_1M, ZR_PHY_CODED). */
+int zh_rx_ble(uint8_t advCh, uint8_t phy);
+/* (1.1.0) follow extended advertising: an ADV_EXT_IND's AuxPtr is received where and when it points (the radio does
+ * it from its interrupt, in time), up to ZR_EXT_HOPS PDUs a chain; each PDU comes to zr_on_ble with its hop */
+void zh_ble_ext(bool follow);
+/* (1.1.0) IEEE 802.15.4 (2.4 GHz O-QPSK) receive on channel 11..26, promiscuous, nothing acknowledged; badFcs: frames
+ * whose FCS failed too. A blocking send of one MPDU (without its FCS: the radio adds it). */
+int zh_rx_154(uint8_t ch, bool badFcs);
+int zh_tx_154(uint8_t ch, const uint8_t* mpdu, uint8_t n);
 /* A raw GFSK PHY: picks the radio configuration of the rate closest to the deviation, sets the sync
  * word and the fixed length. *phy / *dev: what is used. 0 or a ZR_ST_* status. */
 int zh_gfsk_cfg(const zr_gfsk_cfg_t* c, uint8_t* phy, uint32_t* dev);
@@ -61,8 +72,9 @@ int zh_rx_gfsk(uint8_t ch);
  * address, no CRC: the radio adds them). */
 int zh_tx_ble(uint8_t advCh, const uint8_t* pdu, uint8_t n);
 int zh_tx_gfsk(uint8_t ch, const uint8_t* p, uint8_t n);
-/* The energy on a channel (0..83 = 2400 + ch MHz) for `us`: the average and the peak, dBm. */
-void zh_energy(uint8_t ch, uint16_t us, int8_t* avg, int8_t* peak);
+/* The energy on a channel (0..83 = 2400 + ch MHz) for `us`: the average and the peak, dBm; (1.1.0) busyDbm != 0: the
+ * share of the samples at or above it, % (else 0). */
+void zh_energy(uint8_t ch, uint16_t us, int8_t busyDbm, int8_t* avg, int8_t* peak, uint8_t* busyPct);
 /* antenna: the 2.4 GHz RF path (0 or 1, RAIL_ConfigAntenna's default path). *actual: what the radio took, ZR_TX_UNSET
  * when it took none (no PA curves, a PA that did not configure). */
 int zh_power(int16_t ddbm, uint8_t antenna, int16_t* actual);
@@ -71,7 +83,11 @@ int16_t zh_temp_c10(void);   /* 0x7FFF: unknown */
 int zh_selftest(uint8_t ch, uint16_t ms, const uint8_t* pdu, uint8_t n, zr_selftest_t* out);
 
 /* zr_app.c's entry points, which the HAL calls back (from the main loop, never an interrupt) */
-void zr_on_ble(uint8_t advCh, int8_t rssi, const uint8_t* pdu, uint8_t n);
+/* ch: the advertising channel (37..39) for a primary PDU (hop 0), the secondary channel's index for an extended
+ * advertisement's AUX_ADV_IND (hop 1) or AUX_CHAIN_IND (hop 2..); phy: ZR_PHY_* it came on */
+void zr_on_ble(uint8_t ch, uint8_t phy, uint8_t hop, int8_t rssi, const uint8_t* pdu, uint8_t n);
+/* (1.1.0) an 802.15.4 frame: the MPDU without its FCS */
+void zr_on_154(uint8_t ch, int8_t rssi, uint8_t lqi, bool fcsOk, uint32_t timeUs, const uint8_t* mpdu, uint8_t n);
 void zr_on_gfsk(uint8_t ch, int8_t rssi, const uint8_t* p, uint8_t n);
 
 #ifdef __cplusplus

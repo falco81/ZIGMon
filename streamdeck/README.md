@@ -26,7 +26,7 @@ and the administrator grants the functions one by one.
 
 1. In ZIGMon, as the administrator: **Settings → Messages → Stream Deck**.
 2. Switch on **Allow Stream Deck control**.
-3. Click **Download ZIGMon for Stream Deck 1.4.4**. Compare the SHA-256 shown there with the
+3. Click **Download ZIGMon for Stream Deck 1.5.0**. Compare the SHA-256 shown there with the
    file if you like (`Get-FileHash ZIGMon.streamDeckPlugin` in PowerShell).
 4. Double-click the downloaded `.streamDeckPlugin`. Stream Deck asks to install it; say yes.
    A **ZIGMon for Stream Deck** category appears in the actions list.
@@ -91,6 +91,7 @@ deck to control are shown with a lock, and a live preview shows the key.
 | **Security alerts** | The open security alerts (the IDS on the server in front and the ESP32 gateways' Wi-Fi sniffers, last 24 h), coloured by the most serious: green none, blue low, orange medium, red high. Press = open that alert in ZIGMon; hold 1.5 s = mute the alert notifications for 1 h (again = unmute). | Push = the same, touch = open. |
 | **Power & cost** | The house's power now with the last hour's graph; press = today's kWh and its cost, press again = back. | Push / touch = now / today. |
 | **Gateway health** | Green / orange / red over the ESP32 gateways and their radios, **2/3** fine; press = each problem gateway by name and reason for ~5 s. | Push / touch = which one. |
+| **Zigbee & radio** | Jammed / Noisy / Open / New / Quiet from the gateways' EFR32 radios, a noise meter and the channel; press = the quietest channel. | Push / touch = which channel. |
 | **TV Remote** *(1.3.2)* | On keys, a place of a d-pad (five keys in a cross make one; the places the TV has); on a dial the TV's remote. | Turn: volume · push: mute / OK (Select) / Home / Play / Play-Pause (1.3.3; an Apple TV, which has no mute: Play / Pause unless chosen) · touch: power. |
 
 **1.3.3 - Apple TV and LG.** ZIGMon 5.61 adds Apple TVs (tvOS 15+, paired with a PIN) and LG
@@ -503,6 +504,23 @@ counters and **what it cost** at the price per kWh and currency set in ZIGMon (S
 *1 of 2* - for about 5 seconds, then the count again (a press meanwhile goes back at once); with
 all fine it says *All fine*. Only names, never an address. Needs the **Gateway health**
 permission (`gateways`).
+
+#### Zigbee & radio (1.5.0, ZIGMon 5.76)
+
+What the ESP32 gateways' **EFR32 radios** hear, from their *Zigbee monitor* and *Interference
+guard* submodules (switch them on in the gateway, under ZIGMon radio). The worst of them, big:
+
+- **Jammed** (red) - strong noise over the whole band, what a jammer does;
+- **Noisy** (orange) - interference on the Zigbee channel, with its noise and how far above its
+  usual level it is (*-72 dBm · +21 dB*);
+- **Open** (orange) - the Zigbee network is open for joining;
+- **New** (orange) - a device the monitor does not know talks on the network;
+- **Quiet** (green) - none of these, with how many Zigbee devices are heard.
+
+Beside the icon a **noise meter** - five bars lit up to the channel's noise, the ones above its usual
+level in the state's colour - and the **channel**. **A press** shows the quietest channel and how
+many dB quieter it is, or that the one in use is the quietest; it changes nothing. Under the
+**Gateway health** permission (`gateways`). Only words and numbers, never an address.
 
 ### Computed (1.3, ZIGMon 5.59.4)
 

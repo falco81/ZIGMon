@@ -58,7 +58,7 @@ export function readsLike(kind: ActionKind): boolean {
 }
 
 /** (1.3) The summaries' kinds: they only tell, so a Control key is not offered them. */
-const SUMMARY_KINDS = new Set(["power", "security", "heatgroup", "openings", "batteries", "zigbee", "room", "sms", "alerts", "energy", "gateways"]);
+const SUMMARY_KINDS = new Set(["power", "security", "heatgroup", "openings", "batteries", "zigbee", "room", "sms", "alerts", "energy", "gateways", "radio"]);
 
 export interface Surface {
   readonly controller: "Keypad" | "Encoder";
@@ -102,6 +102,7 @@ export function fits(kind: ActionKind, it: Pick<Item, "kind" | "cap" | "actions"
     case "alerts":
     case "energy":
     case "gateways":
+    case "radio":
       return it.kind === kind;
     case "timer":
       return it.cap === "switch" && (it.actions.includes("timer") || it.actions.includes("toggle"));
@@ -125,7 +126,7 @@ const NOT_CHOSEN: Record<ActionKind, string> = {
   scene: "Pick a scene",
   status: "Pick what to watch",
   power: "", security: "", heatgroup: "", away: "", openings: "", batteries: "", zigbee: "", sms: "",
-  alerts: "", energy: "", gateways: "",
+  alerts: "", energy: "", gateways: "", radio: "",
   timer: "Pick a switch",
   room: "Pick a room",
   computed: "Pick a value",
@@ -135,7 +136,7 @@ const NOT_CHOSEN: Record<ActionKind, string> = {
 const LAYOUT_OF: Record<ActionKind, keyof typeof LAYOUTS> = {
   control: "control", reading: "reading", thermostat: "thermostat", dimmer: "dimmer", blinds: "blinds", scene: "control", status: "control",
   power: "power", security: "summary", heatgroup: "summary", away: "summary", openings: "summary", batteries: "summary", zigbee: "summary",
-  timer: "timer", room: "room", sms: "summary", computed: "reading", alerts: "summary", energy: "summary", gateways: "summary",
+  timer: "timer", room: "room", sms: "summary", computed: "reading", alerts: "summary", energy: "summary", gateways: "summary", radio: "summary",
   tvpower: "summary", tvkey: "summary", tvapp: "summary", tvremote: "summary",
 };
 
@@ -171,7 +172,7 @@ export const DETAILS_MS = 3000;
 
 /** The actions that do something - the hold switch is theirs; Reading and ZIGMon status only look. */
 export function acts(kind: ActionKind): boolean {
-  return !readsLike(kind) && kind !== "status" && kind !== "power" && kind !== "openings" && kind !== "batteries" && kind !== "zigbee" && kind !== "energy" && kind !== "gateways";
+  return !readsLike(kind) && kind !== "status" && kind !== "power" && kind !== "openings" && kind !== "batteries" && kind !== "zigbee" && kind !== "energy" && kind !== "gateways" && kind !== "radio";
 }
 
 /** (1.3) The new actions that only look: a press asks again, as a Reading's does. */
@@ -1276,6 +1277,15 @@ export class ActionView implements HubView {
     this.draw();
   }
 
+  /** (1.5.0) Zigbee & radio pressed: the channel to move to (or that the one in use is the quietest), for a moment. */
+  private showRadio(): void {
+    const a = this.st?.attrs ?? {};
+    const best = numOf(a.best), gain = numOf(a.gain), ch = numOf(a.channel);
+    if (best !== null && ch !== null && best !== ch && (gain ?? 0) >= 3) this.showToast("Channel " + best, (gain ?? 0) + " dB quieter than " + ch, "ok", 3200);
+    else if (ch !== null) this.showToast("Channel " + ch, best !== null ? "is the quietest" : "being measured", "ok", 2600);
+    else this.showToast("Zigbee", "no channel known yet", "warn");
+  }
+
   private stopGateways(): void {
     if (this.gwShow) clearInterval(this.gwShow.timer);
     this.gwShow = null;
@@ -1301,6 +1311,9 @@ export class ActionView implements HubView {
         if (this.gwShow) this.stopGateways();
         else this.showGateways();
         this.draw(true);
+        return;
+      case "radio":
+        this.showRadio();
         return;
       case "alerts":
         break;
@@ -1824,6 +1837,8 @@ export class ActionView implements HubView {
         return { push: "Now / today", touch: "Now / today" };
       case "gateways":
         return { push: "Which one", touch: "Which one" };
+      case "radio":
+        return { push: "Which channel", touch: "Which channel" };
       // (1.3.2) the TV actions
       case "tvpower": {
         const p = this.settings.tvPower ?? "toggle";
@@ -2699,7 +2714,7 @@ const ON_OFF_WORDS: Record<ActionKind, [string, string]> = {
   scene: ["Done", "Ready"], status: ["Problem", "All good"],
   power: ["Using power", "Nothing on"], security: ["Alerts", "Quiet"], heatgroup: ["Heating", "Idle"], away: ["Away", "Home"], openings: ["Open", "Closed"],
   batteries: ["Low", "All OK"], zigbee: ["Offline", "All online"], timer: ["Running", "Idle"], room: ["Heating / on", "Quiet"], sms: ["Unread", "Read"],
-  alerts: ["Alerts open", "Quiet"], energy: ["Using power", "Nothing on"], gateways: ["Problem", "All fine"],
+  alerts: ["Alerts open", "Quiet"], energy: ["Using power", "Nothing on"], gateways: ["Problem", "All fine"], radio: ["Problem", "Quiet"],
   computed: ["Alert", "Normal"],
   tvpower: ["On", "Off"], tvkey: ["TV on", "TV off"], tvapp: ["On screen", "Not shown"], tvremote: ["TV on", "TV off"],
 };

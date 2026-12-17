@@ -203,6 +203,7 @@ void zh_info(zr_hwinfo_t* o) {
   o->part = DEVINFO->PART;
   o->flashKb = (uint16_t)(DEVINFO->MSIZE & 0xFFFF);
   o->caps = ZR_CAP_BLE_RX | ZR_CAP_BLE_TX | ZR_CAP_GFSK | ZR_CAP_ENERGY | ZR_CAP_250K | ZR_CAP_2M | ZR_CAP_TEMP |
+            ZR_CAP_ZB_RX | ZR_CAP_OCCUPANCY | ZR_CAP_BLE_EXT | ZR_CAP_BLE_CODED | ZR_CAP_RANGE |
             (g_pins[2] != ZR_PIN_NONE && g_pins[3] != ZR_PIN_NONE ? ZR_CAP_FLOW : 0);
   o->hfxo = (uint8_t)(((HFXO0->STATUS & HFXO_STATUS_RDY) ? 1 : 0) | (CMU_ClockSelectGet(cmuClock_SYSCLK) == cmuSelect_HFXO ? 2 : 0) |
                       ((DCDC->CTRL & DCDC_CTRL_MODE) ? 4 : 0) | ((DCDC->STATUS & DCDC_STATUS_BYPSW) ? 8 : 0));

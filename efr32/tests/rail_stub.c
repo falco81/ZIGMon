@@ -7,6 +7,7 @@
 #include "stub/pa_conversions_efr32.h"
 #include "stub/rail_ble.h"
 #include "stub/rail_config.h"
+#include "stub/rail_ieee802154.h"
 
 rail_stub_t R;
 static int g_handle;
@@ -18,6 +19,8 @@ static const RAIL_ChannelConfig_t kOurs[4] = {
 const RAIL_ChannelConfig_t* channelConfigs[] = {&kOurs[0], &kOurs[1], &kOurs[2], &kOurs[3], NULL};
 /* BLE's 1 Mbps PHY: 2402 + 2n MHz, n 0..39 */
 static const RAIL_ChannelConfig_t kBle = {2402000000u, 2000000u, 0, 39};
+/* (1.1.0) the IEEE 802.15.4 2.4 GHz PHY: channels 11..26 at 2405 + 5 (k - 11) MHz */
+static const RAIL_ChannelConfig_t kIeee = {2405000000u, 5000000u, 11, 26};
 
 static RAIL_TxPowerConfig_t g_pc = {RAIL_TX_POWER_MODE_2P4GIG_HP, 3300, 10};
 
@@ -40,7 +43,7 @@ static bool handle(RAIL_Handle_t h, const char* name) {
 }
 static bool idleNow(void) { return R.state == RAIL_RF_STATE_IDLE || R.state == RAIL_RF_STATE_INACTIVE; }
 static const RAIL_ChannelConfig_t* loaded(void) {
-  return R.phy == STUB_PHY_BLE ? &kBle : R.phy == STUB_PHY_OURS ? R.cfg : NULL;
+  return R.phy == STUB_PHY_BLE ? &kBle : R.phy == STUB_PHY_OURS ? R.cfg : R.phy == STUB_PHY_154 ? &kIeee : NULL;
 }
 static bool validCh(uint16_t ch) {
   const RAIL_ChannelConfig_t* c = loaded();
@@ -130,7 +133,9 @@ void RAIL_Idle(RAIL_Handle_t h, RAIL_IdleMode_t mode, bool wait) {
   if (handle(h, "RAIL_Idle")) R.state = RAIL_RF_STATE_IDLE;
 }
 RAIL_Status_t RAIL_ConfigRxOptions(RAIL_Handle_t h, RAIL_RxOptions_t mask, RAIL_RxOptions_t options) {
-  return handle(h, "RAIL_ConfigRxOptions") ? 0 : RAIL_STATUS_INVALID_CALL;
+  if (!handle(h, "RAIL_ConfigRxOptions")) return RAIL_STATUS_INVALID_CALL;
+  R.rxOptions = (R.rxOptions & ~mask) | (options & mask);
+  return 0;
 }
 uint16_t RAIL_SetFixedLength(RAIL_Handle_t h, uint16_t length) {
   handle(h, "RAIL_SetFixedLength");
@@ -141,6 +146,7 @@ uint16_t RAIL_ConfigChannels(RAIL_Handle_t h, const RAIL_ChannelConfig_t* config
   if (!handle(h, "RAIL_ConfigChannels")) return 0;
   if (!idleNow()) violation("RAIL_ConfigChannels while the radio is not idle");
   if (R.bleOn) { violation("RAIL_ConfigChannels in BLE mode (RAIL_BLE_Deinit first)"); return 0; }
+  if (R.ieeeOn) violation("RAIL_ConfigChannels with 802.15.4 on (RAIL_IEEE802154_Deinit first)");
   if (!config) return 0;
   R.phy = STUB_PHY_OURS;
   R.cfg = config;
@@ -175,6 +181,11 @@ RAIL_Status_t RAIL_StartRx(RAIL_Handle_t h, uint16_t ch, const void* si) {
     if (R.crcInit != 0x555555u || R.accessAddress != 0x8E89BED6u || R.whiteningOff) violation("BLE RX not with the advertising parameters");
     if (R.searchTimeout) violation("BLE RX with an RX search timeout (BLE's default timing): it would stop listening");
   }
+  if (R.phy == STUB_PHY_154) {
+    if (!R.ieeeOn) violation("802.15.4 RX without RAIL_IEEE802154_Init");
+    if (!R.promiscuous) violation("802.15.4 RX not promiscuous: other PANs' frames would be filtered");
+    if (R.autoAck) violation("802.15.4 RX with auto-ack: the monitor would acknowledge other devices' frames");
+  }
   R.state = RAIL_RF_STATE_RX;
   R.lastRxCh = ch;
   R.lastRxMhz = mhzOf(ch);
@@ -196,6 +207,8 @@ RAIL_Status_t RAIL_StartTx(RAIL_Handle_t h, uint16_t ch, RAIL_TxOptions_t opt, c
 }
 uint16_t RAIL_WriteTxFifo(RAIL_Handle_t h, const uint8_t* d, uint16_t n, bool reset) {
   handle(h, "RAIL_WriteTxFifo");
+  if (reset) R.txFifoN = 0;
+  for (uint16_t i = 0; i < n && R.txFifoN < sizeof R.txFifo; i++) R.txFifo[R.txFifoN++] = d[i];
   return n;
 }
 int16_t RAIL_GetRssi(RAIL_Handle_t h, bool wait) {
@@ -203,12 +216,66 @@ int16_t RAIL_GetRssi(RAIL_Handle_t h, bool wait) {
   return R.rssiAt ? R.rssiAt(R.lastRxMhz) : (int16_t)(-95 * 4);
 }
 RAIL_RadioState_t RAIL_GetRadioState(RAIL_Handle_t h) { return R.state; }
+static bool g_inRx;   /* inside rail_stub_rx's callback: the packet is there */
 RAIL_RxPacketHandle_t RAIL_GetRxPacketInfo(RAIL_Handle_t h, RAIL_RxPacketHandle_t ph, RAIL_RxPacketInfo_t* info) {
   memset(info, 0, sizeof *info);
-  return RAIL_RX_PACKET_HANDLE_INVALID;
+  if (!g_inRx) return RAIL_RX_PACKET_HANDLE_INVALID;
+  info->packetStatus = R.rxStatus;
+  info->packetBytes = R.rxN;
+  info->firstPortionBytes = R.rxN;
+  info->firstPortionData = R.rx;
+  return (RAIL_RxPacketHandle_t)1;
 }
 RAIL_Status_t RAIL_GetRxPacketDetailsAlt(RAIL_Handle_t h, RAIL_RxPacketHandle_t ph, RAIL_RxPacketDetails_t* d) {
-  return RAIL_STATUS_INVALID_CALL;
+  if (!g_inRx || ph != (RAIL_RxPacketHandle_t)1) return RAIL_STATUS_INVALID_CALL;
+  memset(d, 0, sizeof *d);
+  d->rssi = R.rxRssi;
+  d->lqi = R.rxLqi;
+  d->crcPassed = R.rxStatus == RAIL_RX_PACKET_READY_SUCCESS;
+  d->timeReceived.packetTime = R.rxTime + 500u;   /* the default position: somewhere after the start */
+  d->timeReceived.timePosition = RAIL_PACKET_TIME_DEFAULT;
+  return 0;
+}
+RAIL_Status_t RAIL_GetRxTimePreambleStartAlt(RAIL_Handle_t h, RAIL_RxPacketDetails_t* d) {
+  if (!g_inRx) return RAIL_STATUS_INVALID_CALL;
+  if (!d->timeReceived.totalPacketBytes) violation("RAIL_GetRxTimePreambleStartAlt without totalPacketBytes");
+  d->timeReceived.packetTime = R.rxTime;
+  d->timeReceived.timePosition = RAIL_PACKET_TIME_AT_PREAMBLE_START;
+  return 0;
+}
+RAIL_Time_t RAIL_GetTime(void) { return R.now; }
+RAIL_Status_t RAIL_ScheduleRx(RAIL_Handle_t h, uint16_t ch, const RAIL_ScheduleRxConfig_t* c, const void* si) {
+  if (!handle(h, "RAIL_ScheduleRx")) return RAIL_STATUS_INVALID_CALL;
+  if (R.refuseSchedule) return RAIL_STATUS_INVALID_PARAMETER;
+  if (!idleNow()) violation("RAIL_ScheduleRx while the radio is not idle");
+  if (!validCh(ch)) return RAIL_STATUS_INVALID_PARAMETER;
+  if (c->startMode == RAIL_TIME_ABSOLUTE && (int32_t)(c->start - R.now) < 0) return RAIL_STATUS_INVALID_PARAMETER;
+  if (R.phy == STUB_PHY_BLE && (!R.bleParams || R.crcInit != 0x555555u || R.accessAddress != 0x8E89BED6u))
+    violation("a scheduled BLE RX without the advertising parameters");
+  R.schedules++;
+  R.lastSchedule = *c;
+  R.lastScheduleCh = ch;
+  R.state = RAIL_RF_STATE_RX;
+  R.lastRxCh = ch;
+  R.lastRxMhz = mhzOf(ch);
+  return 0;
+}
+void rail_stub_rx(const uint8_t* d, uint16_t n, bool ok, int8_t rssi, uint8_t lqi, RAIL_Time_t at) {
+  if (R.state != RAIL_RF_STATE_RX) violation("a packet arrived while the radio was not receiving");
+  if (n > sizeof R.rx) n = sizeof R.rx;
+  memcpy(R.rx, d, n);
+  R.rxN = n;
+  R.rxStatus = ok ? RAIL_RX_PACKET_READY_SUCCESS : RAIL_RX_PACKET_READY_CRC_ERROR;
+  R.rxRssi = rssi;
+  R.rxLqi = lqi;
+  R.rxTime = at;
+  g_inRx = true;
+  if (R.cb) R.cb(H_OK, RAIL_EVENT_RX_PACKET_RECEIVED);
+  g_inRx = false;
+}
+void rail_stub_sched_end(void) {
+  R.state = RAIL_RF_STATE_IDLE;
+  if (R.cb) R.cb(H_OK, RAIL_EVENT_RX_SCHEDULED_RX_END);
 }
 void RAIL_CopyRxPacket(uint8_t* pDest, const RAIL_RxPacketInfo_t* info) {
   if (info->firstPortionData) memcpy(pDest, info->firstPortionData, info->firstPortionBytes);
@@ -218,7 +285,9 @@ void RAIL_CopyRxPacket(uint8_t* pDest, const RAIL_RxPacketInfo_t* info) {
 RAIL_Status_t RAIL_BLE_Init(RAIL_Handle_t h) {
   if (!handle(h, "RAIL_BLE_Init")) return RAIL_STATUS_INVALID_CALL;
   if (!idleNow()) violation("RAIL_BLE_Init while the radio is not idle");
+  if (R.ieeeOn) violation("RAIL_BLE_Init with 802.15.4 on (RAIL_IEEE802154_Deinit first)");
   R.bleOn = true;
+  R.blePhyKind = 1;
   R.phy = STUB_PHY_BLE;   /* "initially establishing the BLE 1 Mbps PHY" */
   R.searchTimeout = 10000;   /* BLE's default timing has an RX search timeout */
   phyChanged();
@@ -239,9 +308,61 @@ RAIL_Status_t RAIL_BLE_ConfigPhy1MbpsViterbi(RAIL_Handle_t h) {
   if (!idleNow()) violation("RAIL_BLE_ConfigPhy1MbpsViterbi while the radio is not idle");
   if (R.failViterbi) return RAIL_STATUS_INVALID_STATE;
   R.phy = STUB_PHY_BLE;
+  R.blePhyKind = 1;
   phyChanged();
   return 0;
 }
+RAIL_Status_t RAIL_BLE_ConfigPhy2MbpsViterbi(RAIL_Handle_t h) {
+  if (!handle(h, "RAIL_BLE_ConfigPhy2MbpsViterbi")) return RAIL_STATUS_INVALID_CALL;
+  if (!R.bleOn) { violation("RAIL_BLE_ConfigPhy2MbpsViterbi outside BLE mode"); return RAIL_STATUS_INVALID_CALL; }
+  if (!idleNow()) violation("RAIL_BLE_ConfigPhy2MbpsViterbi while the radio is not idle");
+  R.phy = STUB_PHY_BLE;
+  R.blePhyKind = 2;
+  phyChanged();
+  return 0;
+}
+RAIL_Status_t RAIL_BLE_ConfigPhyCoded(RAIL_Handle_t h, RAIL_BLE_Coding_t coding) {
+  if (!handle(h, "RAIL_BLE_ConfigPhyCoded")) return RAIL_STATUS_INVALID_CALL;
+  if (!R.bleOn) { violation("RAIL_BLE_ConfigPhyCoded outside BLE mode"); return RAIL_STATUS_INVALID_CALL; }
+  if (!idleNow()) violation("RAIL_BLE_ConfigPhyCoded while the radio is not idle");
+  if (coding > 3) return RAIL_STATUS_INVALID_PARAMETER;
+  R.phy = STUB_PHY_BLE;
+  R.blePhyKind = 3;
+  R.bleCoding = coding;
+  phyChanged();
+  return 0;
+}
+
+/* ---- (1.1.0) IEEE 802.15.4 ---- */
+RAIL_Status_t RAIL_IEEE802154_Config2p4GHzRadio(RAIL_Handle_t h) {
+  if (!handle(h, "RAIL_IEEE802154_Config2p4GHzRadio")) return RAIL_STATUS_INVALID_CALL;
+  if (!idleNow()) violation("RAIL_IEEE802154_Config2p4GHzRadio while the radio is not idle");
+  if (R.bleOn) { violation("RAIL_IEEE802154_Config2p4GHzRadio in BLE mode (RAIL_BLE_Deinit first)"); return RAIL_STATUS_INVALID_CALL; }
+  R.phy = STUB_PHY_154;
+  R.ieeeRadio = true;
+  phyChanged();
+  return 0;
+}
+RAIL_Status_t RAIL_IEEE802154_Init(RAIL_Handle_t h, const RAIL_IEEE802154_Config_t* c) {
+  if (!handle(h, "RAIL_IEEE802154_Init")) return RAIL_STATUS_INVALID_CALL;
+  if (!idleNow()) violation("RAIL_IEEE802154_Init while the radio is not idle");
+  if (R.bleOn) violation("RAIL_IEEE802154_Init in BLE mode");
+  if (R.ieeeOn) violation("RAIL_IEEE802154_Init twice (RAIL_IEEE802154_Deinit first)");
+  R.ieeeOn = true;
+  R.promiscuous = c->promiscuousMode;
+  R.autoAck = c->ackConfig.enable;
+  R.framesMask = c->framesMask;
+  R.searchTimeout = c->timings.rxSearchTimeout;
+  return 0;
+}
+RAIL_Status_t RAIL_IEEE802154_Deinit(RAIL_Handle_t h) {
+  if (!handle(h, "RAIL_IEEE802154_Deinit")) return RAIL_STATUS_INVALID_CALL;
+  if (!idleNow()) violation("RAIL_IEEE802154_Deinit while the radio is not idle");
+  if (!R.ieeeOn) violation("RAIL_IEEE802154_Deinit with 802.15.4 off");
+  R.ieeeOn = false;
+  return 0;
+}
+bool RAIL_IEEE802154_IsEnabled(RAIL_Handle_t h) { return R.ieeeOn; }
 RAIL_Status_t RAIL_BLE_ConfigPhy1Mbps(RAIL_Handle_t h) {
   handle(h, "RAIL_BLE_ConfigPhy1Mbps");
   R.legacyBleCalls++;

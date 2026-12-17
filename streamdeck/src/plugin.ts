@@ -14,7 +14,7 @@ import {
 } from "./actions/index.js";
 import { useHub } from "./actions/base.js";
 import { handlerExe, HANDLER_KEY, launchPlan, setLauncher, setOpenReader, setOpenWatcher } from "./core/deckapp.js";
-import { AlertsAction, EnergyAction, GatewaysAction } from "./actions/house.js";
+import { AlertsAction, EnergyAction, GatewaysAction, RadioAction } from "./actions/house.js";
 import { LightDialAction, RoomPageAction } from "./actions/extras.js";
 import { sendStatus } from "./actions/pi-bridge.js";
 import type { DeckInfo } from "./core/client.js";
@@ -129,7 +129,7 @@ for (const a of [new TvPowerAction(), new TvKeyAction(), new TvAppAction(), new 
 for (const a of [new LightDialAction(), new RoomPageAction()]) streamDeck.actions.registerAction(a);
 
 // the house's own health: Security alerts, Power & cost, Gateway health
-for (const a of [new AlertsAction(), new EnergyAction(), new GatewaysAction()]) streamDeck.actions.registerAction(a);
+for (const a of [new AlertsAction(), new EnergyAction(), new GatewaysAction(), new RadioAction()]) streamDeck.actions.registerAction(a);
 
 streamDeck.system.onSystemDidWakeUp(() => hub.retryNow());
 streamDeck.devices.onDeviceDidConnect(() => hub.resubscribe());

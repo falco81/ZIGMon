@@ -75,6 +75,7 @@ import mockesp  # noqa: E402  the marker and image checks, as ZIGMon's fake gate
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import webmock_generic as gen  # noqa: E402  (1.3) GPIO, I2C, 1-Wire, local rules, Wi-Fi networks, health, backup
 import webmock_efr32  # noqa: E402  (EFR32) the efr32radio module
+import webmock_radiosub  # noqa: E402  (1.5.0) its submodules
 import webmock_efr32modes  # noqa: E402  (1.3.1) the radio images' source
 import webmock_wifisniff  # noqa: E402  (1.3.0) the Wi-Fi mode and the Wi-Fi sniffer
 import webmock_blehid  # noqa: E402  (PROTOCOL.md 19) the Bluetooth remote
@@ -126,6 +127,7 @@ MEM = {'int_total': 327680, 'int_free': 96256, 'int_largest': 45056, 'int_min': 
 MAX = MODE in ('slzb-max', 'slzb-max-off')          # (1.3.0)
 SLZB = MODE in ('slzb', 'slzb-wifi') + webmock_efr32.MODES + webmock_wifisniff.MODES or MAX
 EFR = webmock_efr32.Efr(MODE)
+SUBS = webmock_radiosub.Subs(EFR, MODE)
 WS = webmock_wifisniff.Sniff(MODE)
 HID = webmock_blehid.Hid(MODE)
 ETH_ON = SLZB or MODE == 'eth-static'
@@ -2254,7 +2256,7 @@ def all_modules():
     mods += [dict(TUYA_MOD, overview={'text': '1 lock', 'level': 'ok', 'count': 1})] if MODE == 'tuya' else []
     mods += [dict(BS_MOD, overview=bs_overview()), dict(BP_MOD, overview=bp_overview())]
     mods += [dict(BTN_MOD, overview=btn_overview()), dict(HEALTH_MOD, overview={'text': 'Chip 47.3 \u00b0C' + (', diagnostics on' if HEALTH_SET['diagnostics'] else ''), 'level': 'ok'})]
-    return [with_switch(m) for m in mods] + irrf_modules() + gen.modules() + ([EFR.module_entry()] if SLZB else []) + [WS.module_entry(), HID.module_entry()]
+    return [with_switch(m) for m in mods] + irrf_modules() + gen.modules() + ([EFR.module_entry()] + SUBS.entries() if SLZB else []) + [WS.module_entry(), HID.module_entry()]
 
 
 # CHURN=1: the live numbers move on every answer (uptime, heap, counters...), so every poll of the page draws
@@ -2353,6 +2355,10 @@ class H(BaseHTTPRequestHandler):
         r = webmock_console.api(p, body, self.headers, MODE not in ('login', 'setup'))   # (PROTOCOL.md 11.12)
         if r is not None:
             return self.send(*r)
+        if SLZB and p.startswith('/m/') and p.split('/')[2] in SUBS.on:   # (1.5.0) the EFR32 radio's submodules
+            r = SUBS.api(p, body, ENABLED_FIELD)
+            if r is not None:
+                return self.send(*r)
         m = re.match(r'^/m/(\w+)/enabled$', p)
         if m and body is not None and not (SLZB and m.group(1) == 'efr32radio') and m.group(1) not in gen.INFO and m.group(1) not in ('wifisniff', 'blehid'):   # (EFR32, 1.3 generic, the Wi-Fi sniffer: the Wi-Fi mode, blehid) their own, below
             ENABLED[m.group(1)] = bool(body.get('enabled'))

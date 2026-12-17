@@ -164,6 +164,16 @@ echo
 "$CXX" -std=gnu++17 -O1 $WARN -Werror -g $SAN \
   "$here/test_tuyalock.cpp" "$sketch/tuyalock_proto.cpp" "$sketch/core_aesccm.cpp" "$sketch/tuyalock_cloudlogic.cpp" \
   "$here/shim_crypto.cpp" "$sketch/core_crypto_portable.cpp" "$sketch/core_util.cpp" -o "$out/tuyalock"
+# (1.5.0) the EFR32 radio's submodules: Zigbee frames and the Zigbee monitor
+echo
+"$CXX" -std=gnu++17 -O1 $WARN -Werror -g $SAN "$here/test_zbmon.cpp" "$sketch/zb_frame.cpp" "$sketch/zbmon_logic.cpp" -o "$out/zbmon"
+"$CXX" -std=gnu++17 -O1 $WARN -Werror -g $SAN "$here/test_rfguard.cpp" "$sketch/rfguard_logic.cpp" -o "$out/rfguard"
+"$CXX" -std=gnu++17 -O1 $WARN -Werror -g $SAN "$here/test_gp.cpp" "$sketch/gp_logic.cpp" "$sketch/zb_frame.cpp" "$sketch/core_aesccm.cpp" -o "$out/gp"
+"$CXX" -std=gnu++17 -O1 $WARN -Werror -g $SAN "$here/test_radiohist.cpp" "$sketch/radiohist_logic.cpp" -o "$out/radiohist"
+"$out/radiohist"
+"$out/gp"
+"$out/rfguard"
+"$out/zbmon"
 "$out/tuyalock"
 # (1.3.0) the Wi-Fi mode (Off / Client / Sniffer and its safety rules) and the Wi-Fi sniffer: 802.11 frames, the
 # OUI table, air time, the tables, the hop scheduler, the alert detectors, presence by Wi-Fi, the queue, the pcap writer
@@ -175,7 +185,7 @@ echo
 "$out/wifisniff"
 # (EFR32) the second radio: both sides of PROTOCOL.md 14, the bootloader, the spectrum, the backend
 echo
-for f in zr_app zr_frame zr_pins; do
+for f in zr_app zr_ext zr_frame zr_pins; do
   "${CC:-gcc}" -std=c11 -O1 -g -Wall -Wextra -Wno-unused-parameter -Werror $SAN -c "$here/../../efr32/src/$f.c" -o "$out/efr_$f.o"
 done
 "${CC:-gcc}" -std=c11 -O1 -g -Wall -Wextra -Wno-unused-parameter -Werror $SAN -c "$here/../../efr32/tests/host_hal.c" -o "$out/efr_host_hal.o"

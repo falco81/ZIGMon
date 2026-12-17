@@ -16,7 +16,7 @@ P := $(SDK)/platform
 RAIL := $(P)/radio/rail_lib
 
 # Our own sources: built with every warning on, -Werror
-OWN := src/hal_efr32.c src/zr_radio.c src/zr_app.c src/zr_frame.c src/zr_pins.c src/app_props.c src/sdk_glue.c
+OWN := src/hal_efr32.c src/zr_radio.c src/zr_app.c src/zr_ext.c src/zr_frame.c src/zr_pins.c src/app_props.c src/sdk_glue.c
 # The SDK's (and the radio configurator's output): built quietly, as the SDK ships them
 SDKSRC := \
   $(P)/Device/SiliconLabs/EFR32MG26/Source/startup_efr32mg26.c \
@@ -81,9 +81,9 @@ HOSTCC ?= gcc
 HOSTFLAGS := -std=c11 -O1 -g -Wall -Wextra -Wpedantic -Wshadow -Wno-unused-parameter -Werror -Isrc
 test:
 	mkdir -p $(B)/host
-	$(HOSTCC) $(HOSTFLAGS) tests/test_zr.c tests/host_hal.c src/zr_app.c src/zr_frame.c src/zr_pins.c -o $(B)/host/test_zr
+	$(HOSTCC) $(HOSTFLAGS) tests/test_zr.c tests/host_hal.c src/zr_app.c src/zr_ext.c src/zr_frame.c src/zr_pins.c -o $(B)/host/test_zr
 	$(B)/host/test_zr
-	$(HOSTCC) $(HOSTFLAGS) -Itests/stub tests/test_radio.c tests/rail_stub.c src/zr_radio.c src/zr_app.c src/zr_frame.c -o $(B)/host/test_radio
+	$(HOSTCC) $(HOSTFLAGS) -Itests/stub tests/test_radio.c tests/rail_stub.c src/zr_radio.c src/zr_app.c src/zr_ext.c src/zr_frame.c -o $(B)/host/test_radio
 	$(B)/host/test_radio
 	$(PYTHON) tests/test_gbl.py
 

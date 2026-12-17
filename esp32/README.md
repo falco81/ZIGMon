@@ -1231,6 +1231,28 @@ Flashed through SLZB OS's own web page (*Flash the custom firmware*), our image 
 OS stays in the other**. The Firmware page says so - *The other slot holds another firmware (4.2 MB). The next update
 overwrites it.* - with *Download* (keep a copy) and **Boot the other firmware** (the boot partition set to it, a
 restart): the way back to SLZB OS without USB, while it is still there. ZIGMon's first update overwrites it.
+## 8i. The radio's submodules (1.5.0, ZIGMon radio 1.1.0, ZIGMon 5.76)
+
+Six submodules sit under **EFR32 radio**: indented under it in the menu, as cards on its page, switched on like every
+module but **only while EFR32 radio is on**; all off by default. They need ZIGMon radio **1.1.0** (with an older radio
+the page says what is missing and offers the update). Protocol: PROTOCOL.md 14.10.
+
+| Submodule | What it does |
+|---|---|
+| **Zigbee monitor** (`zbmon`) | Listens to the house's Zigbee channel, headers only (never a payload, never a key): devices heard (learned, named, unknown), traffic per minute, air time, the network open for joining, a PAN ID conflict, a device rejoining over and over. Finds the network's channel itself; a capture for Wireshark (PCAP). |
+| **Interference guard** (`rfguard`) | Noise and busy % of the channels against a learned baseline: interference on the Zigbee channel, jamming over the whole band, a quieter channel. |
+| **Green Power** (`gpower`) | Battery-free Zigbee Green Power switches (Hue Tap, Friends of Hue): pairing, the device key (AES-CCM*), buttons as events. The key is sealed in backups, shown as its last 2 hex digits, cleared from the page once sent. |
+| **BLE long range** (`blelr`) | BLE 5 extended advertising and the coded PHY the ESP32 does not hear, into the same BLE scan. |
+| **Radio history** (`radiohist`) | Noise, busy % and frames per channel over 24 h and 7 days as heat maps; CSV. |
+| **Range test** (`rangetest`) | Probes between two gateways (PAN 0x5A47, never a Zigbee network's): loss, RSSI and LQI both ways. |
+
+ZIGMon raises **alerts** from them (jamming, interference, a new Zigbee device, the network open, a PAN ID conflict, a
+storm; Settings → Alerts, "radio alerts", on by default). The desktop app shows a **Zigbee & radio** group in its overview
+and a radio panel on each gateway; Stream Deck has a **Zigbee & radio** key.
+
+Not tried on a real radio: RAIL timings, 802.15.4 receive, the coded PHY and Green Power's crypto with real switches are
+checked only by simulation and tests.
+
 ## 8h. GPIO, I2C sensors, 1-Wire and local rules (1.3.0)
 
 Four modules for things wired straight to the board. **All four are off by default**; each has its switch

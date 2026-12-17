@@ -30,6 +30,7 @@ export const TEXT_ROLES_OF: Record<Kind, [TextRole, string][]> = {
   alerts: [["value", "Open alerts"], ["unit", "open"], ["detail", "Where / muted"], ["mode", "Severity"], ["name", "Name"]],
   energy: [["value", "Power / kWh"], ["unit", "Unit"], ["detail", "Cost today"], ["mode", "Span / today"], ["name", "Name"]],
   gateways: [["value", "Fine / all"], ["detail", "The problem"], ["mode", "1 of 2"], ["name", "Name"]],
+  radio: [["value", "State / devices"], ["unit", "Unit"], ["detail", "Noise / channel"], ["mode", "Channel"], ["name", "Name"]],
   timer: [["value", "Countdown"], ["unit", "min"], ["detail", "Off at"], ["name", "Name"], ["room", "Room"]],
   room: [["value", "Temperature"], ["unit", "°C"], ["detail", "Humidity & on"], ["mode", "Heating"], ["name", "Name"]],
   sms: [["value", "Count / word"], ["unit", "Unit"], ["detail", "From / to"], ["mode", "Unread"], ["name", "Name"], ["badge", "Unread badge"]],

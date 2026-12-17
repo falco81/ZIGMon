@@ -20,3 +20,9 @@ export class EnergyAction extends ZigmonAction {
 export class GatewaysAction extends ZigmonAction {
   readonly kind = "gateways" as const;
 }
+
+/** (1.5.0) Zigbee & radio: the gateways' EFR32 radios - interference, jamming, an open network, the Zigbee devices heard; a press shows the quietest channel. */
+@action({ UUID: "com.zigmon.streamdeck.radio" })
+export class RadioAction extends ZigmonAction {
+  readonly kind = "radio" as const;
+}

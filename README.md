@@ -2389,6 +2389,21 @@ H&T Gen3 and a Plug M Gen3 over `shellies/`:
 
 Current version: **5.75.1**
 
+5.76.0 — the ZIGMon radio's submodules: the Zigbee monitor, the Interference guard, Green Power, BLE long range, radio history and the range test. ESP32 gateway firmware 1.5.0, ZIGMon radio 1.1.0, desktop app 1.9.0, Stream Deck plugin 1.5.0.
+
+- **ZIGMon radio 1.1.0** (the EFR32 of the SLZB-06Mg26U) receives the Zigbee band (IEEE 802.15.4) promiscuously - it never acknowledges or sends on a Zigbee network - follows BLE 5 extended advertising on the 1M, 2M and coded (long range) PHYs, measures how busy each channel is, and runs a range test with its own frames (PAN 0x5A47). All additive: a gateway that does not ask gets the 1.0.x radio.
+- **Submodules** under the gateway's *EFR32 radio*, each off until switched on, only while the radio is on, indented under it in the menu and as cards on its page:
+  - **Zigbee monitor** - the devices heard on the house's channel (headers only, never a payload or a key), traffic, air time, the network open for joining, a PAN ID conflict, a device it does not know, a device rejoining over and over; it finds the channel itself; a PCAP capture for Wireshark.
+  - **Interference guard** - each channel's noise and busy % against a learned baseline: interference on the Zigbee channel, jamming over the whole band, a quieter channel.
+  - **Green Power** - battery-free Zigbee switches (Hue Tap, Friends of Hue): pairing, their key (AES-CCM*; sealed in backups, shown as its last 2 hex digits), their buttons as events.
+  - **BLE long range** - extended and coded-PHY advertisers the ESP32 does not hear, into the BLE scan.
+  - **Radio history** - noise, busy % and frames per channel over 24 h and 7 days as heat maps, CSV.
+  - **Range test** - probes between two gateways: loss, RSSI and LQI both ways.
+- **ZIGMon** raises alerts from them (jamming, interference, a new Zigbee device, the network open, a PAN ID conflict, a rejoin storm; *radio alerts* in Settings, on by default) and lists the submodules under their radio in the gateway's settings.
+- **Desktop app 1.9.0**: a *Zigbee & radio* group in the overview and a radio panel on each gateway in *Gateways*.
+- **Stream Deck plugin 1.5.0**: a **Zigbee & radio** key - Jammed / Noisy / Open / New / Quiet, a noise meter and the channel; a press shows the quietest channel. Under the Gateway health permission.
+- Not tried on a real radio: RAIL's timings, 802.15.4 receive, the coded PHY and Green Power's crypto with real switches are checked by simulation and tests only. Lock connections through the EFR32 (Bluetooth central) are not in this release.
+
 5.75.1 — the Tuya *Key file* tab's file picker. ESP32 gateway firmware 1.4.2.
 
 - The browser's bare "Choose file" button is gone: the tab has a drop zone like the firmware upload's - drop the key file on it or click it to choose one; once read it turns green and names the file. Editing the pasted text forgets the name. The file is still read in the browser only, and cleared from the page once read.

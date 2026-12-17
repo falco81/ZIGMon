@@ -77,7 +77,7 @@ function view(kind: ActionKind, items: Item[], settings: Record<string, unknown>
 const SETTINGS: Record<NewKind, Record<string, unknown>[]> = {
   power: [{}], security: [{}], heatgroup: [{}], away: [{}], openings: [{}], batteries: [{}], zigbee: [{}],
   timer: [{ item: "Lampa" }], room: [{ item: "room:r2" }], sms: [{ smsMode: "last" }, { smsMode: "compose", smsTo: ["group:Family"] }, { smsMode: "status" }],
-  alerts: [{}], energy: [{}], gateways: [{}],
+  alerts: [{}], energy: [{}], gateways: [{}], radio: [{}],
 };
 const ID_OF = (k: NewKind, s: Record<string, unknown>) => itemFor(k, s)!;
 
@@ -89,6 +89,7 @@ const OFF: Record<string, Record<string, unknown>> = {
   "sms:compose": {}, "status:sms": {},
   "security:alerts": { value: 0, attrs: { open: 0, severity: "none", level: "ok", wifi: 0, ids: 0 } }, "house:energy": { value: 0, attrs: { power: 0 } },
   "status:gateways": { value: 3, attrs: { ok_n: 3, level: "ok", problems: [], problem_levels: [] } },
+  "status:radio": { value: 23, attrs: { level: "ok", state: "quiet", noise: -93, baseline: -93, best: 15, gain: 0 } },
 };
 const ON: Record<string, Record<string, unknown>> = {
   "house:openings": { attrs: { heating_loss: false } },
@@ -208,11 +209,11 @@ describe("1.3 fits, settings and the small sums", () => {
     const want: Record<NewKind, string[]> = {
       power: ["house:power"], security: ["status:security"], heatgroup: ["heat:group:all"], away: ["house:away"], openings: ["house:openings"], batteries: ["house:batteries"],
       zigbee: ["status:zigbee"], timer: ["Lampa", "zb:0xa1:state_l1", "Garage"], room: ["room:r2"], sms: ["status:sms", "sms:last", "sms:compose"],
-      alerts: ["security:alerts"], energy: ["house:energy"], gateways: ["status:gateways"],
+      alerts: ["security:alerts"], energy: ["house:energy"], gateways: ["status:gateways"], radio: ["status:radio"],
     };
     for (const k of NEW_KINDS) assert.deepEqual(items.filter((i) => fits(k, i)).map((i) => i.id).sort(), [...want[k]].sort(), k);
     const control = items.filter((i) => fits("control", i)).map((i) => i.id);
-    for (const id of ["status:security", "heat:group:all", "room:r2", "sms:last", "status:sms", "house:power", "security:alerts", "house:energy", "status:gateways"]) assert.ok(!control.includes(id), id);
+    for (const id of ["status:security", "heat:group:all", "room:r2", "sms:last", "status:sms", "house:power", "security:alerts", "house:energy", "status:gateways", "status:radio"]) assert.ok(!control.includes(id), id);
     assert.ok(control.includes("house:away"), "Away is a switch: Control may toggle it");
   });
 
@@ -403,7 +404,7 @@ describe("1.3 keys: Classic and every look, every state", () => {
 // ------------------------------------------------------------------ the strips
 
 describe("1.3 dials: their own strips", () => {
-  const LAYOUT: Record<NewKind, string> = { power: "power", security: "summary", heatgroup: "summary", away: "summary", openings: "summary", batteries: "summary", zigbee: "summary", timer: "timer", room: "room", sms: "summary", alerts: "summary", energy: "summary", gateways: "summary" };
+  const LAYOUT: Record<NewKind, string> = { power: "power", security: "summary", heatgroup: "summary", away: "summary", openings: "summary", batteries: "summary", zigbee: "summary", timer: "timer", room: "room", sms: "summary", alerts: "summary", energy: "summary", gateways: "summary", radio: "summary" };
   it("only the layout's keys, valid pictures, our colours - in Classic and every look, every state", () => {
     for (const k of NEW_KINDS) {
       const keys = new Set(LAYOUTS[LAYOUT[k]]!.items.map((x) => x.key));

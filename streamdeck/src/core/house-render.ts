@@ -19,6 +19,8 @@ export function renderHouse(s: Summary, o: ClassicOpts = {}): string {
       return s.x.today ? todayKey(s, o) : powerKey(s, o);
     case "gateways":
       return gatewaysKey(s, o);
+    case "radio":
+      return radioKey(s, o);
     default:
       return summaryKey(s, o, () => "");
   }
@@ -87,3 +89,45 @@ function gatewaysKey(s: Summary, o: ClassicOpts): string {
   });
 }
 
+
+/**
+ * (1.5.0) Zigbee & radio: beside the radar a noise meter - five bars from the floor (-100 dBm) up to the channel's
+ * noise, the ones above its usual level in the state's colour - and the channel under it; the devices heard or the
+ * trouble big, the noise against its baseline under.
+ */
+function radioKey(s: Summary, o: ClassicOpts): string {
+  const noise = typeof s.x.noise === "number" ? s.x.noise : null;
+  const baseline = typeof s.x.baseline === "number" ? s.x.baseline : null;
+  return summaryKey(s, o, (i, c, m) => {
+    let out = "";
+    const bars = i.graph && noise !== null && m.w >= 22;
+    if (bars) {
+      // -100 dBm no bar, -50 dBm all five; lit to the noise, those past the baseline in the state's colour
+      const lit = Math.max(1, Math.min(5, Math.round((noise! + 100) / 10)));
+      const usual = baseline !== null ? Math.max(0, Math.min(5, Math.round((baseline + 100) / 10))) : lit;
+      for (let k = 0; k < 5; k++) {
+        const h = 5 + k * 3.2, x = m.x + k * 4.6;
+        const on = k < lit;
+        const col = !on ? P.line : k >= usual && s.active ? c : s.offAccent && !s.active ? s.offAccent : P.ok;
+        out += rect(x, 56 - h, 3.2, h, 1.2, col, on ? "" : `fill-opacity="0.9"`);
+      }
+    }
+    const dx = bars ? 26 : 0;
+    const ch = typeof s.x.channel === "number" ? String(s.x.channel) : "";
+    if (i.mode && ch && m.w - dx >= 16) {
+      // the channel: its number, "CH" small over it
+      const z = sized(o.ts ?? ONE, "mode", 13, 16);
+      out += text(m.x + dx, 41, "CH", { size: sized(o.ts ?? ONE, "unit", 8, 10), weight: 750, fill: P.muted, spacing: 0.8, role: "unit" })
+        + text(m.x + dx, 56, fit(ch, z, m.w - dx, 750), { size: z, weight: 750, fill: s.active ? c : P.text, role: "mode" });
+    }
+    return out;
+  }, s.active ? toneColour(s) : undefined, (i, c) => {
+    // the line under, whole: a smaller size before it is ever cut, then its first part alone
+    if (!i.detail || !s.detail || !s.online) return "";
+    const T = o.ts ?? ONE;
+    let f = fitSized(T, "detail", s.detail, [13, 12, 11], 118, 650);
+    const cut = s.detail.indexOf(" · ");
+    if (f.text !== s.detail && cut > 0) f = fitSized(T, "detail", s.detail.slice(0, cut), [13, 12, 11], 118, 650);
+    return text(14, 113 + (f.size - 13) * 0.4, f.text, { size: f.size, weight: 600, fill: s.active ? c : P.dim, role: "detail" });
+  });
+}

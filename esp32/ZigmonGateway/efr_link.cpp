@@ -147,6 +147,10 @@ size_t buildBleScan(const BleScan& s, uint8_t* out, size_t cap) {
     memcpy(out + o, s.fpre[i], s.flen[i]);
     o += s.flen[i];
   }
+  if (s.ext) {   // (1.1.0) a 1.0.x radio never gets it: it would take the byte for nothing, but needs no change
+    if (s.ext & ~3u || o + 1 > cap) return 0;
+    out[o++] = s.ext;
+  }
   return o;
 }
 
@@ -201,8 +205,8 @@ size_t buildGfskTx(uint16_t repeats, uint16_t gapUs, const uint8_t* ch, uint8_t 
 }
 
 size_t buildEnergy(bool on, uint8_t start, uint8_t stop, uint8_t step, uint16_t dwellUs, uint16_t periodMs, uint8_t* out,
-                   size_t cap) {
-  if (cap < 8) return 0;
+                   size_t cap, int8_t busyDbm) {
+  if (cap < (busyDbm ? 9u : 8u)) return 0;
   if (on && (start > stop || stop > CH_MAX || !step || dwellUs < 50 || dwellUs > 5000)) return 0;
   out[0] = on ? 1 : 0;
   out[1] = start;
@@ -210,7 +214,35 @@ size_t buildEnergy(bool on, uint8_t start, uint8_t stop, uint8_t step, uint16_t 
   out[3] = step;
   put16(out + 4, dwellUs);
   put16(out + 6, periodMs);
-  return 8;
+  if (!busyDbm) return 8;
+  out[8] = (uint8_t)busyDbm;
+  return 9;
+}
+
+size_t buildZbRx(bool on, uint16_t dwellMs, const uint8_t* ch, uint8_t n, bool badFcs, uint8_t* out, size_t cap) {
+  if (n > MAX_ZB_CH || (on && !n) || cap < 5u + n) return 0;
+  for (uint8_t i = 0; i < n; i++)
+    if (ch[i] < ZB_CH_MIN || ch[i] > ZB_CH_MAX) return 0;
+  out[0] = on ? 1 : 0;
+  put16(out + 1, dwellMs);
+  out[3] = on ? n : 0;
+  if (on) memcpy(out + 4, ch, n);
+  size_t o = 4u + (on ? n : 0);
+  out[o++] = badFcs ? 1 : 0;
+  return o;
+}
+
+size_t buildRange(uint8_t mode, uint8_t ch, uint16_t count, uint16_t intervalMs, const uint8_t id[4], const uint8_t peer[4],
+                  uint8_t* out, size_t cap) {
+  if (cap < 14 || mode > 3) return 0;
+  if (mode && (ch < ZB_CH_MIN || ch > ZB_CH_MAX)) return 0;
+  out[0] = mode;
+  out[1] = ch;
+  put16(out + 2, count);
+  put16(out + 4, intervalMs);
+  memcpy(out + 6, id, 4);
+  memcpy(out + 10, peer, 4);
+  return 14;
 }
 
 size_t buildSetRadio(int16_t ddbm, uint8_t antenna, uint8_t* out, size_t cap) {
@@ -255,6 +287,13 @@ bool parseInfo(const uint8_t* p, size_t n, Info* o) {
                      &o->dupes, &o->notAdv, &o->lastError};
   for (int i = 0; i < 10; i++) { *f[i] = le32(q); q += 4; }
   o->txActual = (int16_t)le16(q);
+  q += 2;
+  if (n < 1 + INFO_LEN + INFO_EXT2_LEN || q[0] < 2) return true;   // (1.1.0) the second extension
+  o->hasExt2 = true;
+  q++;
+  uint32_t* g[7] = {&o->rxZb, &o->zbFcsBad, &o->rxExt, &o->extPartial, &o->auxScheduled, &o->auxMissed, &o->rtSent};
+  for (int i = 0; i < 7; i++) { *g[i] = le32(q); q += 4; }
+  o->blePhy = *q;
   return true;
 }
 
@@ -275,6 +314,10 @@ const char* railStep(uint8_t step) {
     case 13: return "RAIL_ConfigSyncWords";
     case 14: return "RAIL_Init";
     case 15: return "RAIL_BLE_Deinit";
+    case 16: return "RAIL_IEEE802154_Init";
+    case 17: return "RAIL_IEEE802154_Deinit";
+    case 18: return "RAIL_BLE_ConfigPhyCoded";
+    case 19: return "RAIL_ScheduleRx";
     default: return "";
   }
 }
@@ -436,6 +479,50 @@ bool parseEnergy(const uint8_t* p, size_t n, Energy* o) {
     o->avg[i] = (int8_t)p[3 + 2 * i];
     o->peak[i] = (int8_t)p[4 + 2 * i];
   }
+  o->hasBusy = n >= 3u + 3u * o->n && o->n;   // (1.1.0)
+  for (uint8_t i = 0; i < o->n; i++) o->busy[i] = o->hasBusy ? (p[3 + 2 * o->n + i] > 100 ? 100 : p[3 + 2 * o->n + i]) : 0;
+  return true;
+}
+
+bool parseZb(const uint8_t* p, size_t n, Zb* o) {
+  if (n < 9 || p[0] < ZB_CH_MIN || p[0] > ZB_CH_MAX || p[8] > MAX_ZB_FRAME || n < 9u + p[8]) return false;
+  o->ch = p[0];
+  o->rssi = (int8_t)p[1];
+  o->lqi = p[2];
+  o->fcsOk = (p[3] & 1) != 0;
+  o->timeUs = le32(p + 4);
+  o->n = p[8];
+  memcpy(o->d, p + 9, o->n);
+  return true;
+}
+
+bool parseAdvExt(const uint8_t* p, size_t n, AdvExt* o) {
+  if (n < 15 || p[0] < 37 || p[0] > 39 || p[14] > MAX_EXT_DATA || n < 15u + p[14]) return false;
+  o->ch = p[0];
+  o->primPhy = p[1] >> 4;
+  o->secPhy = p[1] & 0x0F;
+  if (o->primPhy < PHY_1M || o->primPhy > PHY_CODED || o->secPhy < PHY_1M || o->secPhy > PHY_CODED) return false;
+  o->rssi = (int8_t)p[2];
+  o->props = p[3];
+  o->addrType = p[4];
+  memcpy(o->mac, p + 5, 6);
+  o->adi = le16(p + 11);
+  o->txPower = (int8_t)p[13];
+  o->n = p[14];
+  memcpy(o->data, p + 15, o->n);
+  return true;
+}
+
+bool parseRange(const uint8_t* p, size_t n, RangeEv* o) {
+  if (n < 13 || !p[0] || p[0] > 4) return false;
+  o->kind = p[0];
+  o->n = le16(p + 1);
+  o->rssi = (int8_t)p[3];
+  o->lqi = p[4];
+  o->rssiFar = (int8_t)p[5];
+  o->lqiFar = p[6];
+  memcpy(o->id, p + 7, 4);
+  o->txFar = (int16_t)le16(p + 11);
   return true;
 }
 

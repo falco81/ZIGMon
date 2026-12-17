@@ -38,7 +38,7 @@ export const APP_DEFAULT_TOPIC: Readonly<Record<string, AppTopic>> = {
   heatgroup: "heating", away: "heating", status: "security", room: "heating", sms: "security",
   // the house keys: Security alerts, Power & cost, Gateway health
   // (1.3.9) Gateway health opens the gateways' own window (1.3.8 opened the Zigbee network's)
-  alerts: "security", energy: "power", gateways: "gateways",
+  alerts: "security", energy: "power", gateways: "gateways", radio: "gateways",
 };
 /** The keys whose window may be chosen (the others always open their own). */
 export const APP_TOPIC_CHOOSABLE = new Set(["status", "room", "sms", "zigbee", "energy"]);

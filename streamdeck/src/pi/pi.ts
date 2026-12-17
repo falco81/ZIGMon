@@ -336,6 +336,7 @@ const TITLES: Record<Kind, [string, string]> = {
   alerts: ["Security alerts", "The open alerts, by the most serious · press: open it · hold: mute 1 h"],
   energy: ["Power & cost", "Watts now and the last hour · press: today's kWh and cost"],
   gateways: ["Gateway health", "The ESP32 gateways and their radios · press: which one, and why"],
+  radio: ["Zigbee & radio", "Interference, jamming and the Zigbee devices the gateways hear · press: a quieter channel"],
   computed: ["The value to compute", "What, how and where - ZIGMon adds it up over the house"],
   // (1.3.2) the Samsung TVs
   tvpower: ["The TV", "Press: on or off (Wake-on-LAN turns it on) · its state on the key"],
@@ -663,7 +664,7 @@ function pressGrant(it: PiItem): { allowed: boolean; hold: boolean; cap: string 
 }
 
 function grantNotes(card: HTMLElement, it: PiItem): void {
-  if (KIND === "power" || KIND === "openings" || KIND === "batteries" || KIND === "zigbee" || KIND === "energy" || KIND === "gateways") return;
+  if (KIND === "power" || KIND === "openings" || KIND === "batteries" || KIND === "zigbee" || KIND === "energy" || KIND === "gateways" || KIND === "radio") return;
   const g = pressGrant(it);
   if (KIND === "alerts") {
     // the count is seen; only the long press (hushing) needs a permission of its own
@@ -1140,6 +1141,9 @@ function optionsCard(): HTMLElement | null {
       break;
     case "energy":
       card.append(h("div", "note", [ic("info", "sm"), "A press shows today: kWh since midnight from the plugs' meters and its cost at the price per kWh set in ZIGMon (Settings → Energy & charts). A press again goes back to the power now."]));
+      break;
+    case "radio":
+      card.append(h("div", "note", [ic("info", "sm"), "From the ESP32 gateways' EFR32 radio: its Zigbee monitor and Interference guard (switch them on in the gateway). Red: jamming. Orange: interference on the Zigbee channel, the network open for joining, or a device it does not know. A press shows the quietest channel."]));
       break;
     case "gateways":
       card.append(h("div", "note", [ic("info", "sm"), "Red: a gateway offline, another certificate, or its radio down. Orange: not reached yet, stale, reconnecting, an update failed or waiting, low memory, weak Wi-Fi. A press shows each problem gateway by name for about 5 s."]));
@@ -1620,6 +1624,7 @@ const INFO: Record<Kind, [string, string, string][]> = {
   alerts: [["showIcon", "Shield", "shield"], ["showName", "Name", "edit"], ["showState", "Open alerts", "bell"], ["showDetail", "Where / muted", "bellOff"], ["showMode", "Severity", "alert"], ["showGraph", "Severity bars", "gauge"]],
   energy: [["showIcon", "Icon", "grid"], ["showName", "Name", "edit"], ["showState", "Power / kWh", "bolt"], ["showDetail", "Cost today", "calendar"], ["showGraph", "Last hour", "pulse"], ["showMode", "Span / today", "clock"]],
   gateways: [["showIcon", "Icon", "grid"], ["showName", "Name", "edit"], ["showState", "Fine / all", "router"], ["showDetail", "The problem", "alert"], ["showGraph", "Gateways bar", "dial"]],
+  radio: [["showIcon", "Icon", "grid"], ["showName", "Name", "edit"], ["showState", "State / devices", "radio"], ["showDetail", "Noise / channel", "alert"], ["showGraph", "Noise meter", "dial"], ["showMode", "Channel", "dial"]],
   timer: [["showIcon", "Icon", "grid"], ["showName", "Name", "edit"], ["showRoom", "Room", "door"], ["showState", "Countdown", "stopwatch"], ["showDetail", "Off at", "clock"], ["showGraph", "Ring", "dial"], ["showBattery", "Battery", "battery"]],
   room: [["showIcon", "Icon", "grid"], ["showName", "Name", "edit"], ["showState", "Temperature", "thermo"], ["showDetail", "Humidity & on", "drop"], ["showMode", "Heating", "flame"]],
   sms: [["showIcon", "Icon", "grid"], ["showName", "Name", "edit"], ["showState", "Count / word", "message"], ["showDetail", "From / to", "person"], ["showMode", "Unread", "inbox"]],
@@ -1732,7 +1737,7 @@ function lookCard(): HTMLElement {
 const ACTION_WORDS: Record<Kind, string> = {
   control: "Control", reading: "Reading", thermostat: "Thermostat", dimmer: "Dimmer", blinds: "Blinds", scene: "Scene", status: "ZIGMon status",
   power: "House power", security: "Security", heatgroup: "Heating", away: "Away / Home", openings: "Windows & doors", batteries: "Batteries",
-  zigbee: "Zigbee", timer: "Timer", room: "Room", sms: "SMS", computed: "Computed", alerts: "Security alerts", energy: "Power & cost", gateways: "Gateway health",
+  zigbee: "Zigbee", timer: "Timer", room: "Room", sms: "SMS", computed: "Computed", alerts: "Security alerts", energy: "Power & cost", gateways: "Gateway health", radio: "Zigbee & radio",
   tvpower: "TV Power", tvkey: "TV Key", tvapp: "TV App", tvremote: "TV Remote",
 };
 

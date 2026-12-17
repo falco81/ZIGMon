@@ -25,7 +25,11 @@ public sealed record TrayOverview(
     OverviewPower? Power,
     int LowCount, int BatteryLine, IReadOnlyList<OverviewDevice> LowBatteries,
     int OfflineCount, IReadOnlyList<OverviewDevice> Offline,
-    int AlertCount, IReadOnlyList<OverviewAlert> Alerts);
+    int AlertCount, IReadOnlyList<OverviewAlert> Alerts)
+{
+    /// <summary>(1.9.0, ZIGMon 5.76) The ESP32 gateways' EFR32 radios (their Zigbee monitor and Interference guard), at most 3.</summary>
+    public IReadOnlyList<GatewayRadio> Radio { get; init; } = Array.Empty<GatewayRadio>();
+}
 
 /// <summary>A standing alert pushed to this app (wait event of kind "alert").</summary>
 public sealed record AlertInfo(string Id, string Level, string Kind, string Title, string Text, string Link)
@@ -100,7 +104,8 @@ public static partial class ProtocolParser
             }
             alertCount = Math.Max(alertCount, alerts.Count);
         }
-        return new TrayOverview(Time(o, "at") ?? DateTimeOffset.UtcNow, power, lowCount, line, low, offCount, off, alertCount, alerts);
+        return new TrayOverview(Time(o, "at") ?? DateTimeOffset.UtcNow, power, lowCount, line, low, offCount, off, alertCount, alerts)
+        { Radio = RadiosOf(o) };
     }
 
     /// <summary>A wait event's "alert" object; null when it is not whole (the event is then dropped).</summary>
@@ -197,6 +202,7 @@ public sealed record OverviewGroup(string Id, string Title, string Figure, Overv
         "power" => TopicNames.Power,
         "batteries" => TopicNames.Batteries,
         "offline" => TopicNames.Offline,
+        "radio" => TopicNames.Gateways,   // (1.9.0) the gateways' radios: their cards say it all
         _ => TopicNames.Alerts,
     };
 }
@@ -241,6 +247,7 @@ public static class TrayOverviewModel
             ToneOf(a.Level), a.Link.Length > 0 ? a.Link : AlertsLink) { Topic = TopicNames.Alerts, Focus = NativeViews.AlertIdOf(a.Link) }).ToList();
         groups.Add(new OverviewGroup("alerts", "Alerts", o.AlertCount.ToString(CultureInfo.InvariantCulture),
             o.AlertCount > 0 ? Worst(o.Alerts) : OverviewTone.Ok, AlertsLink, al, "None standing", Math.Max(0, o.AlertCount - al.Count)));
+        if (RadioViews.Group(o.Radio) is { } radio) groups.Add(radio);   // (1.9.0) only when a gateway runs its Zigbee monitor or guard
 
         return new OverviewView(true, groups, Spark(o.Power, now), "Updated " + TimeText.Ago(o.At, now, CultureInfo.InvariantCulture));
     }

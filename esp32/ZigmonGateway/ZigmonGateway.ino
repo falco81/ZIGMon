@@ -53,6 +53,12 @@
 #include "mod_blepresence.h"
 #include "mod_blesense.h"
 #include "mod_efr32radio.h"
+#include "mod_zbmon.h"
+#include "mod_rfguard.h"
+#include "mod_gpower.h"
+#include "mod_blelr.h"
+#include "mod_radiohist.h"
+#include "mod_rangetest.h"
 #include "mod_button.h"
 #include "mod_gpio.h"
 #include "mod_health.h"
@@ -85,6 +91,12 @@ static void registerModules() {
   gw::registry::add(gw::localrulesModule());   // (1.3) off by default
 #if GW_WITH_EFR32
   gw::registry::add(gw::efr32radioModule());    // (EFR32) the SLZB-06Mg26U's EFR32 as a second radio; off by default
+  gw::registry::add(gw::zbmonModule());        // (1.5.0) its submodules: under it in the menu, off by default
+  gw::registry::add(gw::rfguardModule());
+  gw::registry::add(gw::gpowerModule());
+  gw::registry::add(gw::blelrModule());
+  gw::registry::add(gw::radiohistModule());
+  gw::registry::add(gw::rangetestModule());
 #endif
   gw::registry::add(gw::buttonModule());   // (1.3.0) off by default
   gw::registry::add(gw::healthModule());   // (1.3.0) off by default

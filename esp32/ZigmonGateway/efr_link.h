@@ -27,7 +27,9 @@ enum Type : uint8_t {
   BLE_SCAN = 0x10, BLE_ADV = 0x11, BLE_ADV_STOP = 0x12,
   GFSK_CFG = 0x20, GFSK_RX = 0x21, GFSK_TX = 0x22,
   ENERGY = 0x30, SELFTEST = 0x31,
+  ZB_RX = 0x40, RANGE = 0x41,   // (ZIGMon radio 1.1.0)
   EV_BOOT = 0xC0, EV_ADV = 0xC1, EV_TXDONE = 0xC2, EV_GFSK = 0xC3, EV_ENERGY = 0xC4, EV_LOG = 0xC5,
+  EV_ZB = 0xC6, EV_ADV_EXT = 0xC7, EV_RANGE = 0xC8,   // (ZIGMon radio 1.1.0)
 };
 inline uint8_t answerOf(uint8_t t) { return (uint8_t)(t | 0x80); }
 inline bool isEvent(uint8_t t) { return t >= 0xC0; }
@@ -38,16 +40,19 @@ const char* statusName(int st);   // "ok", "bad length", ... ; "no answer" for -
 enum Cap : uint16_t {
   CAP_BLE_RX = 0x0001, CAP_BLE_TX = 0x0002, CAP_GFSK = 0x0004, CAP_ENERGY = 0x0008,
   CAP_250K = 0x0010, CAP_2M = 0x0020, CAP_FLOW = 0x0040, CAP_TEMP = 0x0080,
+  // (ZIGMon radio 1.1.0)
+  CAP_ZB_RX = 0x0100, CAP_OCCUPANCY = 0x0200, CAP_BLE_EXT = 0x0400, CAP_BLE_CODED = 0x0800, CAP_RANGE = 0x1000,
 };
 static const size_t INFO_BASE_LEN = 1 + 3 + 2 + 4 + 2 + 2 + 1 + 1 + 4 * 5 + 1 + 4 + 1 + 1 + 4 + 2;
 // (ZIGMon radio 1.0.1) INFO's extension after the base (zr_proto.h); a 1.0.0 radio sends the base only
 static const size_t INFO_EXT_LEN = 13 + 4 * 10 + 2;
 static const size_t INFO_LEN = INFO_BASE_LEN + INFO_EXT_LEN;
+static const size_t INFO_EXT2_LEN = 1 + 4 * 7 + 1;   // (ZIGMon radio 1.1.0) the second extension
 static const int16_t TX_UNSET = 0x7FFF;           // tx_ddbm: no power set (or one the radio did not take)
 static const size_t SELFTEST_LEN = 1 + 1 + 2 + 2 + 1 + 1 + 1 + 1 + 1 + 2 + 4 + 4 + 1;
 static const size_t SELFTEST_EXT_LEN = 2;          // (ZIGMon radio 1.0.2) u8 rx_step, u8 tx_step
 // the radio set-up's steps (zr_proto.h ZR_STEP_*): INFO's rail_init, last_error's step, SELFTEST's rx/tx step
-static const uint8_t STEP_CONFIG_CHANNELS = 5, STEP_START_RX = 8, STEP_BLE_PHY = 10, STEP_RAIL_INIT = 14, STEP_LAST = 15;
+static const uint8_t STEP_CONFIG_CHANNELS = 5, STEP_START_RX = 8, STEP_BLE_PHY = 10, STEP_RAIL_INIT = 14, STEP_LAST = 19;
 static const uint8_t PIN_NONE = 0xFF;
 static const uint8_t CH_MAX = 83;          // 2400 + 83 MHz
 static const uint8_t MAX_FILTERS = 8;
@@ -56,6 +61,12 @@ static const uint8_t MAX_GFSK_LEN = 64;
 static const uint8_t MAX_ADV_DATA = 31;
 static const uint8_t ADV_SLOTS = 2;
 static const uint8_t SWEEP_MAX = 84;
+// (ZIGMon radio 1.1.0)
+static const uint8_t ZB_CH_MIN = 11, ZB_CH_MAX = 26;
+static const uint8_t MAX_ZB_CH = 16;
+static const uint8_t MAX_ZB_FRAME = 125;     // an MPDU without its FCS
+static const uint8_t MAX_EXT_DATA = 229;
+static const uint8_t PHY_1M = 1, PHY_2M = 2, PHY_CODED = 3;
 // pin discovery (14.2): the square waves the ESP32 drives on each line, Hz
 static const uint32_t DISC_HZ_RX = 1000, DISC_HZ_TX = 2000, DISC_HZ_CTS = 4000, DISC_HZ_RTS = 8000;
 
@@ -95,6 +106,7 @@ struct BleScan {
   uint8_t nf;
   uint8_t flen[MAX_FILTERS];
   uint8_t fpre[MAX_FILTERS][6];
+  uint8_t ext;           // (1.1.0) bit 0 follow extended advertising, bit 1 the coded PHY too; sent only when not 0
 };
 size_t buildBleScan(const BleScan& s, uint8_t* out, size_t cap);
 
@@ -121,8 +133,14 @@ size_t buildGfskCfg(const GfskCfgReq& c, uint8_t* out, size_t cap);
 size_t buildGfskRx(uint16_t dwellMs, const uint8_t* ch, uint8_t n, uint8_t* out, size_t cap);
 size_t buildGfskTx(uint16_t repeats, uint16_t gapUs, const uint8_t* ch, uint8_t nch, const uint8_t* d, uint8_t n,
                    uint8_t* out, size_t cap);
+// busyDbm (ZIGMon radio 1.1.0): 0 none; else the sweeps carry each bin's busy % (sent only when not 0)
 size_t buildEnergy(bool on, uint8_t start, uint8_t stop, uint8_t step, uint16_t dwellUs, uint16_t periodMs, uint8_t* out,
-                   size_t cap);
+                   size_t cap, int8_t busyDbm = 0);
+// (ZIGMon radio 1.1.0) 802.15.4 receive: channels 11..26; badFcs: frames whose FCS failed too
+size_t buildZbRx(bool on, uint16_t dwellMs, const uint8_t* ch, uint8_t n, bool badFcs, uint8_t* out, size_t cap);
+// (ZIGMon radio 1.1.0) the range test: mode 0 off, 1 send, 2 answer, 3 listen
+size_t buildRange(uint8_t mode, uint8_t ch, uint16_t count, uint16_t intervalMs, const uint8_t id[4], const uint8_t peer[4],
+                  uint8_t* out, size_t cap);
 size_t buildSetRadio(int16_t ddbm, uint8_t antenna, uint8_t* out, size_t cap);
 
 // ---- answers and events ------------------------------------------------------------------------------
@@ -145,6 +163,10 @@ struct Info {
   uint8_t bootBasepri, bootPrimask;
   uint32_t rxStarts, rxPackets, rxCrc, rxLost, rssiValid, railEvents, filtered, dupes, notAdv, lastError;
   int16_t txActual;
+  // (ZIGMon radio 1.1.0) the second extension (hasExt2 false before: all 0)
+  bool hasExt2;
+  uint32_t rxZb, zbFcsBad, rxExt, extPartial, auxScheduled, auxMissed, rtSent;
+  uint8_t blePhy;
 };
 bool parseInfo(const uint8_t* p, size_t n, Info* out);   // p: the answer's payload, status first
 // tx_ddbm as the page may show it: false for "not set" (TX_UNSET, or RAIL's minimum 0x8000 a 1.0.0 radio sent)
@@ -228,8 +250,47 @@ bool parseTxDone(const uint8_t* p, size_t n, TxDone* out);
 struct Energy {
   uint8_t start, step, n;
   int8_t avg[SWEEP_MAX], peak[SWEEP_MAX];
+  bool hasBusy;                  // (ZIGMon radio 1.1.0) each bin's busy %
+  uint8_t busy[SWEEP_MAX];
 };
 bool parseEnergy(const uint8_t* p, size_t n, Energy* out);
+
+// (ZIGMon radio 1.1.0) an 802.15.4 frame (EV_ZB)
+struct Zb {
+  uint8_t ch;
+  int8_t rssi;
+  uint8_t lqi;
+  bool fcsOk;
+  uint32_t timeUs;
+  uint8_t n;
+  uint8_t d[MAX_ZB_FRAME];
+};
+bool parseZb(const uint8_t* p, size_t n, Zb* out);
+// (ZIGMon radio 1.1.0) an extended advertisement (EV_ADV_EXT)
+struct AdvExt {
+  uint8_t ch, primPhy, secPhy;
+  int8_t rssi;
+  uint8_t props;                 // bit 0 connectable, 1 scannable, 2 directed, 6 ended early, 7 cut
+  uint8_t addrType;              // 0 public, 1 random, 0xFF anonymous
+  uint8_t mac[6];
+  uint16_t adi;                  // 0xFFFF none
+  int8_t txPower;                // 127 none
+  uint8_t n;
+  uint8_t data[MAX_EXT_DATA];
+};
+bool parseAdvExt(const uint8_t* p, size_t n, AdvExt* out);
+// (ZIGMon radio 1.1.0) the range test (EV_RANGE)
+struct RangeEv {
+  uint8_t kind;                  // 1 a probe heard, 2 an answer heard, 3 a probe sent, 4 the run ended
+  uint16_t n;
+  int8_t rssi;
+  uint8_t lqi;
+  int8_t rssiFar;                // 127 none
+  uint8_t lqiFar;
+  uint8_t id[4];
+  int16_t txFar;                 // 0x7FFF none
+};
+bool parseRange(const uint8_t* p, size_t n, RangeEv* out);
 
 // The events' seq counts up by one: how many were lost between `last` and `seq` (0 for the next one).
 inline uint8_t lostBetween(uint8_t last, uint8_t seq) { return (uint8_t)(seq - last - 1); }

@@ -257,3 +257,57 @@ describe("Gateway health", () => {
     assert.equal(s.x.level, "ok");
   });
 });
+
+describe("(1.5.0) Zigbee & radio", () => {
+  it("a fixed item under the Gateway health grant, a house kind", () => {
+    assert.equal(FIXED_ITEM.radio, "status:radio");
+    assert.ok(isHouseKind("radio"));
+    assert.equal(items().find((i) => i.id === "status:radio")!.cap, "gateways");
+  });
+
+  it("interference orange with the noise above its baseline and the channel; jamming red; quiet green with the devices", () => {
+    const warn = view("radio", items()).s.svg;
+    assert.match(texts(warn), /Noisy/);
+    assert.match(texts(warn), /-72 dBm · \+21 dB/);
+    assert.match(texts(warn), /CH \| 15/);
+    assert.ok(!texts(warn).includes("…"), texts(warn));
+    assert.ok(warn.includes(P.orange) && !warn.includes(P.crit));
+    const red = view("radio", items("status:radio", { attrs: { level: "crit", state: "jamming", noise: -55 } })).s.svg;
+    assert.match(texts(red), /Jammed/);
+    assert.ok(red.includes(P.crit));
+    const quiet = view("radio", items("status:radio", { attrs: { level: "ok", state: "quiet", noise: -93 } })).s.svg;
+    assert.match(texts(quiet), /Quiet/);
+    assert.match(texts(quiet), /23 Zigbee devices/);
+    assert.ok(!texts(quiet).includes("…"), texts(quiet));
+    assert.ok(quiet.includes(P.ok) && !quiet.includes(P.orange) && !quiet.includes(P.crit));
+    const open = view("radio", items("status:radio", { attrs: { level: "warn", state: "open" } })).s.svg;
+    assert.match(texts(open), /Open/);
+    assert.match(texts(open), /open to join/);
+    const unk = view("radio", items("status:radio", { attrs: { level: "warn", state: "unknown", unknown: 2 } })).s.svg;
+    assert.match(texts(unk), /2 unknown devices/);
+  });
+
+  it("a press shows the quieter channel and sends nothing", () => {
+    const sent: Sent[] = [];
+    const { v, s } = view("radio", items(), { sent });
+    v.keyDown();
+    v.keyUp();
+    assert.match(texts(s.svg), /Channel 25/);
+    assert.match(texts(s.svg), /11 dB quieter than 15/);
+    assert.equal(sent.length, 0);
+    const q = view("radio", items("status:radio", { attrs: { best: 15, gain: 0 } }));
+    q.v.keyDown();
+    q.v.keyUp();
+    assert.match(texts(q.s.svg), /quietest/);
+  });
+
+  it("never takes a state, a word or a number it does not know", () => {
+    const it = items("status:radio", { attrs: { state: "<script>", noise: "x", devices: -4 } }).find((i) => i.id === "status:radio")!;
+    const s = houseSummary({ kind: "radio", it, st: it.state, label: "R", forced: null, now: NOW, series: [], span: 3600, hold: false, allowed: true, minutes: 30,
+      total: null, cycle: null, member: null, to: [], muteMinutes: 60, flip: null });
+    assert.equal(s.x.state, "quiet");
+    assert.equal(s.x.noise, null);
+    assert.equal(s.x.devices, 0);
+    assert.ok(!JSON.stringify(s).includes("<script>"));
+  });
+});

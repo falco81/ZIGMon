@@ -163,6 +163,34 @@ function houseRaw(c: HouseCtx): Summary {
         x: { ok, total, level, problems, levels, at: null, shownLevel: level },
       };
     }
+    case "radio": {
+      // (1.5.0) the EFR32 radios' Zigbee monitor and Interference guard: the worst state, the devices heard, the noise
+      const RSTATES = ["jamming", "interference", "open", "unknown", "quiet"];
+      const state = f === "on" ? "interference" : f === "off" ? "quiet" : RSTATES.includes(strOf(a.state)) ? strOf(a.state) : "quiet";
+      const level = state === "jamming" ? "crit" : state === "quiet" ? "ok" : "warn";
+      const devices = f ? 14 : intOf(a.devices ?? st.value);
+      const unknown = f ? 0 : intOf(a.unknown);
+      const noise = f === "on" ? -71 : f === "off" ? -94 : numOf(a.noise);
+      const baseline = f ? -94 : numOf(a.baseline);
+      const ch = f ? 15 : numOf(a.channel);
+      const best = f === "on" ? 25 : f ? 15 : numOf(a.best);
+      const gain = f === "on" ? 9 : f ? 0 : numOf(a.gain);
+      // the big word fits the key; the line under says the rest
+      const WORD: Record<string, string> = { jamming: "Jammed", interference: "Noisy", open: "Open", unknown: "New", quiet: "Quiet" };
+      const lit = level !== "ok";
+      const tone: Tone = level === "crit" ? "crit" : level === "warn" ? "warn" : "ok";
+      // the line under: the noise against its baseline, else the devices
+      const above = noise !== null && baseline !== null ? Math.round(noise - baseline) : null;
+      const noisy = noise !== null ? Math.round(noise) + " dBm" + (above !== null && above > 0 ? " · +" + above + " dB" : "") : "";
+      const detail = state === "open" ? "open to join" : state === "unknown" ? (unknown > 1 ? unknown + " unknown devices" : "a device not known")
+        : lit ? noisy : devices === 1 ? "1 Zigbee device" : devices + " Zigbee devices";
+      return {
+        ...base, room: null, icon: "radar", accent: c.accent ?? LEVEL_COLOUR[level]!, tone, active: lit && base.online, hold: false, allowed: true,
+        state: WORD[state]!, unit: "", stateColour: lit ? null : P.ok, detail,
+        mode: ch !== null ? "ch " + ch : "", level: null,
+        x: { state, level, devices, unknown, noise, baseline, channel: ch, best, gain, gateways: intOf(a.gateways), perMin: numOf(a.per_min) },
+      };
+    }
   }
   return base;
 }
@@ -192,6 +220,18 @@ export function houseFacts(kind: HouseKind, it: Item, st: ItemState, s: Summary,
       add("Meters", s.x.meters as number);
       add("A press", s.x.today ? "back to the power now" : "today's kWh and cost");
       break;
+    case "radio": {
+      const x = s.x as Record<string, number | string | null>;
+      add("State", ({ jamming: "jamming", interference: "interference on the channel", open: "the network is open to join", unknown: "a device it does not know", quiet: "quiet" } as Record<string, string>)[String(x.state)]);
+      add("Zigbee devices", x.devices as number);
+      add("Channel", x.channel as number | null);
+      add("Noise", x.noise !== null ? x.noise + " dBm" + (x.baseline !== null ? " (usually " + x.baseline + ")" : "") : null);
+      add("Frames / min", x.perMin as number | null);
+      add("Quietest", x.best !== null && x.best !== x.channel ? "channel " + x.best + ((x.gain as number) > 0 ? ", " + x.gain + " dB quieter" : "") : x.best !== null ? "this one" : null);
+      add("Gateways", x.gateways as number);
+      add("A press", "shows the quietest channel");
+      break;
+    }
     case "gateways":
       add("Fine", s.state);
       for (const p of s.x.problems as string[]) add("·", p);

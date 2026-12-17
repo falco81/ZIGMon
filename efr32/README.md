@@ -55,6 +55,24 @@ has run, so a low version never locks out SMLIGHT's own firmware or a downgrade)
 (`GW_FW_VERSION`) is bumped separately; a new radio image changes the gateway's sources (`efr32_fw.h`), so both
 images in `esp32/dist/` are rebuilt with it.
 
+### 1.1.0 (the Zigbee band, extended BLE advertising, busy %, the range test)
+
+New capabilities (esp32/PROTOCOL.md 14.10), each with its `ZR_CAP_*`; an older gateway sees none of them and asks for none:
+
+- **802.15.4 receive** (`ZR_ZB_RX`, `ZR_EV_ZB`): RAIL's IEEE 802.15.4 2.4 GHz PHY, promiscuous, no auto-ack, never sends on a
+  Zigbee network; a third participant in the receive schedule beside BLE and GFSK. Frames whose FCS failed only when asked.
+- **Extended advertising** (`ZR_EV_ADV_EXT`): an ADV_EXT_IND's AuxPtr is followed from the RAIL callback with
+  `RAIL_ScheduleRx` at the absolute time it gives, on the 1M, 2M or coded secondary PHY, chains up to 4 hops put together
+  (`src/zr_ext.c`); the coded PHY (long range, S=8) on the primary channels every other dwell when asked.
+- **Busy %** (`ZR_CAP_OCCUPANCY`): an energy sweep counts the samples at or above a threshold per bin.
+- **The range test** (`ZR_RANGE`, `ZR_EV_RANGE`): probes on an 802.15.4 channel with our own PAN 0x5A47 and magic "ZMRT",
+  answered at once by the other gateway with what it heard (RSSI, LQI, its power).
+- INFO's second extension (counters of the above, the BLE PHY in use); steps 16-19.
+
+Tested natively (`tests/test_zr.c`, `tests/test_radio.c` with the RAIL stub's 802.15.4, coded / 2M and scheduled receive)
+and against the gateway's code (`esp32/tests/test_efr32.cpp`); **not on the board** - the AuxPtr timing and the coded PHY
+above all.
+
 ### 1.0.2 (fixes from the second run on the board)
 
 - **BLE received nothing, and the spectrum stopped at 2440 MHz**: one cause. 1.0.1 asked for the legacy non-Viterbi BLE

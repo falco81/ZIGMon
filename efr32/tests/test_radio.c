@@ -12,10 +12,12 @@
 #include <string.h>
 
 #include "../src/zr_app.h"
+#include "../src/zr_ext.h"
 #include "../src/zr_frame.h"
 #include "../src/zr_proto.h"
 #include "../src/zr_radio.h"
 #include "rail_stub.h"
+#include "stub/rail_ble.h"
 
 static int g_fail, g_pass;
 #define CHECK(c)                                                         \
@@ -85,7 +87,7 @@ static void testBleRx(void) {
   int from = R.nLog;
   static const struct { uint8_t adv; uint16_t phys; uint32_t mhz; } C[] = {{37, 0, 2402}, {38, 12, 2426}, {39, 39, 2480}};
   for (int i = 0; i < 3; i++) {
-    CHECK(zh_rx_ble(C[i].adv) == 0);
+    CHECK(zh_rx_ble(C[i].adv, ZR_PHY_1M) == 0);
     CHECK(R.state == RAIL_RF_STATE_RX && R.lastRxCh == C[i].phys && R.lastRxMhz == C[i].mhz && R.bleLogical == C[i].adv);
   }
   NO_VIOLATION();
@@ -98,7 +100,7 @@ static void testBleRx(void) {
   CHECK(rail_stub_count("RAIL_BLE_ConfigChannelRadioParams", from) == 3 && rail_stub_count("RAIL_StartRx", from) == 3);
   CHECK(R.crcInit == 0x555555u && R.accessAddress == 0x8E89BED6u && !R.whiteningOff && R.searchTimeout == 0);
   CHECK(zr_radio_mode() == 1);
-  CHECK(zh_rx_ble(36) == ZR_ST_BAD_ARG);
+  CHECK(zh_rx_ble(36, ZR_PHY_1M) == ZR_ST_BAD_ARG);
   zr_hwinfo_t hw;
   memset(&hw, 0, sizeof hw);
   zr_radio_info(&hw);
@@ -128,9 +130,9 @@ static void testSwitching(void) {
   CHECK(zh_gfsk_cfg(&c, &phy, &dev) == 0 && phy == 2 && dev == 400000);
   for (int round = 0; round < 5; round++) {
     int loads = R.phyLoads, pas = R.paConfigs, from = R.nLog;
-    CHECK(zh_rx_ble(38) == 0 && R.lastRxMhz == 2426 && R.bleOn);
-    int8_t a, p;
-    zh_energy(83, 400, &a, &p);   /* the top of the band: a channel BLE's configuration does not have */
+    CHECK(zh_rx_ble(38, ZR_PHY_1M) == 0 && R.lastRxMhz == 2426 && R.bleOn);
+    int8_t a, p; uint8_t bp;
+    zh_energy(83, 400, 0, &a, &p, &bp);   /* the top of the band: a channel BLE's configuration does not have */
     CHECK(R.phy == STUB_PHY_OURS && !R.bleOn && R.lastRxMhz == 2483 && a == -96 && p == -96);
     CHECK(zh_rx_gfsk(40) == 0 && R.lastRxMhz == 2440);
     CHECK(zh_tx_gfsk(80, (const uint8_t*)"0123456789a", 11) == 0 && R.lastTxMhz == 2480);
@@ -149,7 +151,7 @@ static void testBleRefused(void) {
   printf("BLE's PHY refused: nothing half-loaded, the energy scan on all 84 channels, the step and status reported\n");
   fresh();
   R.failViterbi = true;
-  CHECK(zh_rx_ble(37) == ZR_ST_RADIO);
+  CHECK(zh_rx_ble(37, ZR_PHY_1M) == ZR_ST_RADIO);
   CHECK(!R.bleOn && zr_radio_mode() == 0);   /* de-initialised again; nothing taken for loaded */
   zr_hwinfo_t hw;
   memset(&hw, 0, sizeof hw);
@@ -157,15 +159,15 @@ static void testBleRefused(void) {
   CHECK(hw.railInit == ZR_STEP_BLE_PHY && hw.lastError == ((uint32_t)ZR_STEP_BLE_PHY << 24 | RAIL_STATUS_INVALID_STATE));
   int refused = R.rxRefused;
   for (uint8_t ch = 0; ch <= ZR_CH_MAX; ch++) {
-    int8_t a = 0, p = 0;
-    zh_energy(ch, 400, &a, &p);
+    int8_t a = 0, p = 0; uint8_t bp;
+    zh_energy(ch, 400, 0, &a, &p, &bp);
     CHECK(R.lastRxMhz == 2400u + ch && a > -127);
   }
   CHECK(R.rxRefused == refused);   /* not one channel refused (1.0.1: 44 of 84, 0x21 each) */
   NO_VIOLATION();
   /* BLE again, once it can: the set-up error is over */
   R.failViterbi = false;
-  CHECK(zh_rx_ble(39) == 0 && R.lastRxMhz == 2480);
+  CHECK(zh_rx_ble(39, ZR_PHY_1M) == 0 && R.lastRxMhz == 2480);
   memset(&hw, 0, sizeof hw);
   zr_radio_info(&hw);
   CHECK(hw.railInit == 0);
@@ -177,8 +179,8 @@ static void testStatusCodes(void) {
   printf("status codes: a refused RAIL_StartRx as its step and its sl_status_t, kept in a byte where the protocol has one\n");
   fresh();
   R.refuseRx = RAIL_STATUS_INVALID_PARAMETER;
-  int8_t a, p;
-  zh_energy(10, 400, &a, &p);
+  int8_t a, p; uint8_t bp;
+  zh_energy(10, 400, 0, &a, &p, &bp);
   CHECK(a == -127 && p == -127);
   zr_hwinfo_t hw;
   memset(&hw, 0, sizeof hw);
@@ -186,7 +188,7 @@ static void testStatusCodes(void) {
   CHECK(hw.rxStatus == 0x21 && hw.lastError == ((uint32_t)ZR_STEP_START_RX << 24 | 0x21u) && hw.railInit == 0);
   /* a status above a byte: 0xFE ("more"), never cut to a wrong small one; the whole of it in last_error */
   R.refuseRx = 0x1234;
-  CHECK(zh_rx_ble(37) == ZR_ST_RADIO);
+  CHECK(zh_rx_ble(37, ZR_PHY_1M) == ZR_ST_RADIO);
   memset(&hw, 0, sizeof hw);
   zr_radio_info(&hw);
   CHECK(hw.rxStatus == 0xFE && (hw.lastError & 0xFFFFFF) == 0x1234 && hw.lastError >> 24 == ZR_STEP_START_RX);
@@ -287,6 +289,136 @@ static void testSweepEndToEnd(void) {
   NO_VIOLATION();
 }
 
+/* ---- (1.1.0) 802.15.4, the coded PHY, AuxPtrs followed ------------------------------------------------------- */
+static const zr_frame_t* evOf(uint8_t type) {
+  for (int i = 0; i < g_nGot; i++)
+    if (g_got[i].type == type) return &g_got[i];
+  return NULL;
+}
+
+static void test154(void) {
+  printf("802.15.4: the IEEE PHY promiscuous without auto-ack, out of it and into BLE and ours again, frames to EV_ZB, a send\n");
+  fresh();
+  CHECK(zh_rx_154(15, false) == 0);
+  CHECK(R.phy == STUB_PHY_154 && R.ieeeOn && R.promiscuous && !R.autoAck && R.lastRxMhz == 2425 && R.state == RAIL_RF_STATE_RX);
+  CHECK((R.framesMask & 0x2F) == 0x2F);   /* beacons, data, acks, commands, multipurpose */
+  CHECK(zh_rx_154(26, true) == 0 && R.lastRxMhz == 2480 && (R.rxOptions & RAIL_RX_OPTION_IGNORE_CRC_ERRORS));
+  CHECK(zh_rx_154(10, false) == ZR_ST_BAD_ARG);
+  NO_VIOLATION();
+  CHECK(zh_rx_ble(37, ZR_PHY_1M) == 0 && !R.ieeeOn && R.bleOn && R.lastRxMhz == 2402);
+  CHECK(zh_rx_154(11, false) == 0 && !R.bleOn && R.ieeeOn && R.lastRxMhz == 2405);
+  int8_t a, p; uint8_t bp;
+  zh_energy(40, 400, -70, &a, &p, &bp);
+  CHECK(!R.ieeeOn && R.phy == STUB_PHY_OURS && a == -60 && bp == 100);
+  zh_energy(10, 400, -70, &a, &p, &bp);
+  CHECK(a == -96 && bp == 0);
+  NO_VIOLATION();
+  /* a send: the PHR (the MPDU and its FCS) first, then the MPDU */
+  const uint8_t m[5] = {0x41, 0x88, 1, 0x47, 0x5A};
+  CHECK(zh_tx_154(20, m, 5) == 0 && R.ieeeOn && R.txFifoN == 6 && R.txFifo[0] == 7 && !memcmp(R.txFifo + 1, m, 5) &&
+        R.lastTxMhz == 2450);
+  NO_VIOLATION();
+  /* received, end to end: the app on channel 20, a frame with its PHR; FCS failures dropped unless asked */
+  g_outN = 0;
+  zr_init();
+  collect();
+  const uint8_t zb[5] = {1, 50, 0, 1, 20};
+  CHECK(ask(ZR_ZB_RX, zb, 5) == ZR_ST_OK);
+  for (int i = 0; i < 3; i++) zr_poll();
+  CHECK(R.ieeeOn && R.lastRxMhz == 2450 && R.state == RAIL_RF_STATE_RX);
+  uint8_t fr[1 + 12] = {14, 0x01, 0x88, 0x10, 0x62, 0x1A, 0x00, 0x00, 0x34, 0x12, 0xAA, 0xBB, 0xCC};
+  rail_stub_rx(fr, sizeof fr, true, -66, 190, 5000);
+  rail_stub_rx(fr, sizeof fr, false, -66, 190, 6000);
+  zr_radio_drain();
+  zr_poll();
+  collect();
+  const zr_frame_t* e = evOf(ZR_EV_ZB);
+  int nzb = 0;
+  for (int i = 0; i < g_nGot; i++) nzb += g_got[i].type == ZR_EV_ZB;
+  CHECK(e && nzb == 1 && e->payload[0] == 20 && (int8_t)e->payload[1] == -66 && e->payload[2] == 190 && e->payload[3] == 1 &&
+        e->payload[8] == 12 && !memcmp(e->payload + 9, fr + 1, 12));
+  zr_hwinfo_t hw;
+  memset(&hw, 0, sizeof hw);
+  zr_radio_info(&hw);
+  CHECK(hw.zbFcsBad == 1);
+  NO_VIOLATION();
+}
+
+/* an extended advertising PDU (as test_zr.c's) */
+static uint8_t extPdu(uint8_t* o, uint8_t flags, const uint8_t mac[6], uint16_t adi, uint8_t auxCh, uint16_t off30,
+                      uint8_t auxPhy, const uint8_t* d, uint8_t dn) {
+  uint8_t k = 0, h[32];
+  h[k++] = flags;
+  if (flags & 0x01) for (int i = 0; i < 6; i++) h[k++] = mac[5 - i];
+  if (flags & 0x08) { h[k++] = (uint8_t)adi; h[k++] = (uint8_t)(adi >> 8); }
+  if (flags & 0x10) { uint16_t w = (uint16_t)(off30 | (uint16_t)auxPhy << 13); h[k++] = auxCh; h[k++] = (uint8_t)w; h[k++] = (uint8_t)(w >> 8); }
+  o[0] = 0x47;
+  o[2] = k;
+  memcpy(o + 3, h, k);
+  memcpy(o + 3 + k, d, dn);
+  o[1] = (uint8_t)(1 + k + dn);
+  return (uint8_t)(2 + o[1]);
+}
+
+static void testFollow(void) {
+  printf("extended advertising: an AuxPtr followed from the interrupt (2M, its channel, its time), the chain to EV_ADV_EXT, back to 37\n");
+  fresh();
+  g_outN = 0;
+  zr_init();
+  collect();
+  const uint8_t scan[9] = {1, 1, 200, 0, (uint8_t)-127, 0, 0, 0, 1};   /* 37 only, extended on */
+  CHECK(ask(ZR_BLE_SCAN, scan, 9) == ZR_ST_OK);
+  for (int i = 0; i < 3; i++) zr_poll();
+  CHECK(R.bleOn && R.lastRxMhz == 2402 && R.blePhyKind == 1);
+  const uint8_t mac[6] = {0xD4, 0x01, 0x02, 0x03, 0x04, 0x05};
+  uint8_t pdu[260];
+  uint8_t n = extPdu(pdu, 0x18, mac, 0x2001, 21, 100, 1, NULL, 0);   /* to channel 21 (2448 MHz), 3 ms on, 2M */
+  R.now = 100000;
+  rail_stub_rx(pdu, n, true, -70, 0, 100000);
+  CHECK(R.schedules == 1 && R.lastScheduleCh == 23 && R.blePhyKind == 2 && R.bleLogical == 21);
+  CHECK(R.lastSchedule.startMode == RAIL_TIME_ABSOLUTE && R.lastSchedule.start <= 103000u && R.lastSchedule.start >= 102900u &&
+        R.lastSchedule.end > 103030u && R.lastSchedule.end < 103300u);
+  /* the AUX_ADV_IND: its address and data */
+  const uint8_t data[8] = {7, 0x09, 'S', 'e', 'n', 's', 'o', 'r'};
+  n = extPdu(pdu, 0x09, mac, 0x2001, 0, 0, 0, data, 8);
+  rail_stub_rx(pdu, n, true, -72, 0, 103010);
+  zr_radio_drain();
+  zr_poll();
+  collect();
+  const zr_frame_t* e = evOf(ZR_EV_ADV_EXT);
+  CHECK(e && e->payload[0] == 37 && e->payload[1] == 0x12 && !memcmp(e->payload + 5, mac, 6) && e->payload[14] == 8 &&
+        !memcmp(e->payload + 15, data, 8));
+  for (int i = 0; i < 3; i++) { zr_radio_drain(); zr_poll(); }
+  CHECK(R.blePhyKind == 1 && R.lastRxMhz == 2402 && R.state == RAIL_RF_STATE_RX);   /* back on 37, 1M */
+  NO_VIOLATION();
+  /* its window passed with nothing: missed, back to 37 */
+  n = extPdu(pdu, 0x18, mac, 0x2002, 5, 200, 0, NULL, 0);
+  R.now = 200000;
+  rail_stub_rx(pdu, n, true, -70, 0, 200000);
+  CHECK(R.schedules == 2 && R.lastScheduleCh == 6);
+  rail_stub_sched_end();
+  zr_radio_drain();
+  zr_poll();
+  zr_hwinfo_t hw;
+  memset(&hw, 0, sizeof hw);
+  zr_radio_info(&hw);
+  CHECK(hw.auxScheduled == 2 && hw.auxMissed == 1 && R.lastRxMhz == 2402 && R.state == RAIL_RF_STATE_RX);
+  /* too late to schedule (its time is gone): missed at once, never stuck */
+  R.now = 400000;
+  rail_stub_rx(pdu, n, true, -70, 0, 300000);
+  zr_radio_drain();
+  zr_poll();
+  memset(&hw, 0, sizeof hw);
+  zr_radio_info(&hw);
+  CHECK(hw.auxMissed == 2 && R.lastRxMhz == 2402 && R.state == RAIL_RF_STATE_RX);
+  NO_VIOLATION();
+  /* the coded PHY on the primary channel, and a legacy advertisement sent from there goes out on 1M */
+  CHECK(zh_rx_ble(38, ZR_PHY_CODED) == 0 && R.blePhyKind == 3 && R.bleCoding == RAIL_BLE_Coding_125kbps_DSA && R.lastRxMhz == 2426);
+  const uint8_t adv[8] = {0x42, 6, 1, 2, 3, 4, 5, 6};
+  CHECK(zh_tx_ble(37, adv, 8) == 0 && R.blePhyKind == 1);
+  NO_VIOLATION();
+}
+
 int main(void) {
   testInit();
   testBleRx();
@@ -296,6 +428,8 @@ int main(void) {
   testStatusCodes();
   testSelftest();
   testSweepEndToEnd();
+  test154();
+  testFollow();
   printf("\n%d passed, %d failed\n", g_pass, g_fail);
   return g_fail ? 1 : 0;
 }

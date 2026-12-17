@@ -1,7 +1,7 @@
 {
   "$schema": "https://schemas.elgato.com/streamdeck/plugins/manifest.json",
   "Name": "ZIGMon for Stream Deck",
-  "Version": "1.4.4.0",
+  "Version": "1.5.0.0",
   "Author": "ZIGMon",
   "Description": "Control and watch your ZIGMon home from a Stream Deck XL or Stream Deck +: switches, lights, heating, blinds, scenes, readings, values computed over the house, the house's power, security, windows, batteries, rooms, timers, SMS, Samsung TVs and ZIGMon's own status - only what ZIGMon's administrator allowed for this very deck.",
   "UUID": "com.zigmon.streamdeck",
@@ -687,6 +687,33 @@
         "TriggerDescription": {
           "Push": "Which one",
           "Touch": "Which one"
+        }
+      }
+    },
+    {
+      "Name": "Zigbee & radio",
+      "UUID": "com.zigmon.streamdeck.radio",
+      "Icon": "imgs/actions/radio/icon",
+      "Tooltip": "Interference, jamming and the Zigbee devices the gateways' EFR32 radios hear. Press: the quietest channel.",
+      "PropertyInspectorPath": "ui/radio.html",
+      "Controllers": [
+        "Keypad",
+        "Encoder"
+      ],
+      "States": [
+        {
+          "Image": "imgs/actions/radio/key",
+          "ShowTitle": false
+        }
+      ],
+      "UserTitleEnabled": false,
+      "SupportedInMultiActions": false,
+      "Encoder": {
+        "layout": "layouts/summary.json",
+        "Icon": "imgs/actions/radio/encoder",
+        "TriggerDescription": {
+          "Push": "Which channel",
+          "Touch": "Which channel"
         }
       }
     },

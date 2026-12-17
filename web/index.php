@@ -7088,6 +7088,8 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .esp-mtile:hover{border-color:#3a4354;background:#202733}
   .esp-mtile:focus-visible{border-color:var(--info);box-shadow:0 0 0 3px rgba(88,166,255,.25)}
   .esp-mtile-h{display:flex;align-items:center;gap:8px;min-width:0}
+  .esp-mtile.sub{border-left:3px solid rgba(88,166,255,.45)}
+  .esp-mtile-p{font-size:11px;color:var(--info);letter-spacing:.02em;margin:2px 0 -2px}
   .esp-mtile-ic{width:38px;height:38px;border-radius:11px;display:flex;align-items:center;justify-content:center;flex:0 0 auto;background:var(--info-bg);color:var(--info);
     border:1px solid rgba(88,166,255,.3)}
   .esp-mtile.off .esp-mtile-ic,.esp-mpanel.off .esp-mtile-ic{background:var(--panel);color:var(--tx-mut);border-color:var(--line)}
@@ -45460,7 +45462,14 @@ var ESP_MOD = {yeelock: 'Xiaomi Yeelock locks over Bluetooth - several on one ga
                blepresence: 'Tags and beacons a person carries: here while one is in range',
                ir: 'Air conditioners and remotes: sends and learns infrared codes',
                rf433: 'Remote sockets, doorbells and sensors on 433 MHz',
-               lightremote: 'Lamps of 2.4 GHz and BLE remotes: clones the remote or pairs its own ID'};
+               lightremote: 'Lamps of 2.4 GHz and BLE remotes: clones the remote or pairs its own ID',
+               // (5.76, firmware 1.5.0) the EFR32 radio's submodules
+               zbmon: 'Listens to the Zigbee network: devices, their links, alerts for new devices and an open network',
+               rfguard: 'Watches the Zigbee channel for interference and the band for jamming',
+               gpower: 'Battery-less Zigbee Green Power switches: each press an event',
+               blelr: 'Bluetooth 5 extended advertising and long range (coded PHY)',
+               radiohist: 'The radio’s history: temperature, channel noise, traffic',
+               rangetest: 'Measures the Zigbee link between two gateways, both ways'};
 ESP_SVG.climate = '<rect x="3" y="5" width="18" height="8.5" rx="2"/><path d="M6.5 10.5h11"/><path d="M8 16.5c0 1.4-1 1.6-1 3M12 16.5c0 1.4-1 1.6-1 3M16 16.5c0 1.4-1 1.6-1 3"/>';
 ESP_SVG.snow = '<path d="M12 3v18M4.2 7.5l15.6 9M19.8 7.5l-15.6 9"/><path d="M9.5 4.5 12 6.5l2.5-2M9.5 19.5 12 17.5l2.5 2"/>';
 ESP_SVG.flame = '<path d="M12 21a6 6 0 0 0 6-6c0-3.5-2.5-5.5-3.5-8-1 1.6-1.8 2.4-3 2.8C11.8 7 11 4.6 9 3c0 3.8-3 6.2-3 12a6 6 0 0 0 6 6z"/>';
@@ -45470,7 +45479,14 @@ ESP_SVG.auto = '<path d="M5 19 10 5h4l5 14"/><path d="M7.5 13h9"/>';
 ESP_SVG.tag = '<path d="M3.5 12.2V4.5a1 1 0 0 1 1-1h7.7l8.3 8.3a1 1 0 0 1 0 1.4l-7.1 7.1a1 1 0 0 1-1.4 0z"/><circle cx="8" cy="8" r="1.5"/>';
 ESP_SVG.radio = '<path d="M5.5 18.5a9 9 0 0 1 0-13M18.5 5.5a9 9 0 0 1 0 13M8.5 15.5a4.8 4.8 0 0 1 0-7M15.5 8.5a4.8 4.8 0 0 1 0 7"/><circle cx="12" cy="12" r="1.3"/>';
 var ESP_MOD_IC = {yeelock: 'lock', led: 'bulb', blesense: 'sensor', blepresence: 'tag', ir: 'climate', rf433: 'radio',
-                  lightremote: 'bulb'};
+                  lightremote: 'bulb', efr32radio: 'radio', zbmon: 'mesh', rfguard: 'shield2', gpower: 'leaf', blelr: 'radio',
+                  radiohist: 'clock2', rangetest: 'target'};
+// (5.76) the EFR32 radio's submodules' icons
+ESP_SVG.mesh = '<circle cx="12" cy="5" r="2"/><circle cx="5" cy="17" r="2"/><circle cx="19" cy="17" r="2"/><path d="M12 7v4M12 11l-5.6 4.4M12 11l5.6 4.4M7 17h10"/>';
+ESP_SVG.shield2 = '<path d="M12 3 5 6v6c0 4.2 3 7.6 7 9 4-1.4 7-4.8 7-9V6z"/>';
+ESP_SVG.leaf = '<path d="M5 19c0-9 6-14 15-14 0 9-5 15-14 15M5 19l7-7"/>';
+ESP_SVG.clock2 = '<path d="M3 12a9 9 0 1 0 3-6.7M3 4v4h4M12 7v5l3 2"/>';
+ESP_SVG.target = '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/>';
 ESP_SVG.moon = '<path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/>';
 var ESP_MODE_IC = {off: 'power', cool: 'snow', heat: 'flame', dry: 'drop', fan: 'fan', auto: 'auto', fan_only: 'fan', heat_cool: 'auto'};
 ESP_SVG.bulb = '<path d="M9 18h6M10 21h4"/><path d="M12 3a6 6 0 0 0-3.6 10.8c.6.5 1.1 1.3 1.1 2.2h5c0-.9.5-1.7 1.1-2.2A6 6 0 0 0 12 3z"/>';
@@ -48348,7 +48364,16 @@ function espShModules(sec, g) {
   var on = mods.filter(function (m) { return m.enabled !== false; }).length;
   espShHead(sec, 'Modules', mods.length + ' modules · ' + on + ' on · ' + (mods.length - on) + ' off. Open one for its devices; its switch turns it on or completely off.');
   var grid = el('div', 'esp-mtiles');
-  mods.forEach(function (m) { grid.appendChild(espModTile(g, m)); });
+  // (5.76, firmware 1.5.0) each submodule right after the module it runs on, marked so
+  var ids = {};
+  mods.forEach(function (m) { ids[m.id] = m; });
+  var order = [];
+  mods.forEach(function (m) {
+    if (m.parent && ids[m.parent]) return;
+    order.push(m);
+    mods.forEach(function (c) { if (c.parent === m.id) order.push(c); });
+  });
+  order.forEach(function (m) { grid.appendChild(espModTile(g, m, m.parent && ids[m.parent])); });
   sec.appendChild(grid);
 }
 function espModCount(g, m) {
@@ -48359,9 +48384,9 @@ function espModCount(g, m) {
   if (!ents.length) return gone.length ? gone.length + ' gone' : 'nothing yet';
   return ents.length + (ents.length === 1 ? ' device' : ' devices') + (usedN < ents.length ? ' · ' + usedN + ' used' : '') + (gone.length ? ' · ' + gone.length + ' gone' : '');
 }
-function espModTile(g, m) {
+function espModTile(g, m, parent) {
   var off = m.enabled === false, restarting = !!m.restarting;
-  var t = el('div', 'esp-mtile' + (off ? ' off' : '') + (restarting ? ' busy' : ''));
+  var t = el('div', 'esp-mtile' + (off ? ' off' : '') + (restarting ? ' busy' : '') + (parent ? ' sub' : ''));
   t.dataset.module = m.id;
   t.tabIndex = 0;
   t.setAttribute('role', 'button');
@@ -48372,9 +48397,10 @@ function espModTile(g, m) {
   t.onkeydown = function (ev) { if ((ev.key === 'Enter' || ev.key === ' ') && ev.target === t) { ev.preventDefault(); open(); } };
   var top = el('div', 'esp-mtile-h');
   var ic = el('span', 'esp-mtile-ic'); ic.innerHTML = espSvg(ESP_MOD_IC[m.id] || 'chip', 20); top.appendChild(ic);
-  if (espModSwitchable(g) && !m.gone_only) top.appendChild(espModSwitch(g, m, off, restarting));
+  if (espModSwitchable(g) && !m.gone_only) top.appendChild(espModSwitch(g, m, off, restarting, parent && parent.enabled === false ? parent : null));
   else top.appendChild(el('span', 'esp-mod-st ' + (restarting ? 'busy' : off ? '' : 'on'), restarting ? 'restarting' : off ? 'off' : 'on'));
   t.appendChild(top);
+  if (parent) t.appendChild(el('div', 'esp-mtile-p', 'in ' + (parent.name || parent.id)));
   var n = el('div', 'esp-mtile-n');
   var nb = el('b', '', m.name || m.id); nb.title = m.name || m.id; n.appendChild(nb);
   if (m.version) n.appendChild(el('span', 'esp-tag', 'v' + m.version));
@@ -48615,15 +48641,16 @@ function espModSwitchable(g) {
   var fw = (g.hello || {}).fw || (g.fw || {}).version || '';
   return !!fw && espVerCmp(fw, '1.1.0') >= 0 && !!g.enabled && !g.cert_bad;
 }
-function espModSwitch(g, m, off, restarting) {
+function espModSwitch(g, m, off, restarting, parentOff) {
   var w = el('span', 'esp-mod-sw');
   w.onclick = function (ev) { ev.stopPropagation(); };
   w.appendChild(el('span', 'esp-mod-st ' + (restarting ? 'busy' : off ? '' : 'on'), restarting ? 'restarting' : off ? 'off' : 'on'));
   var sw = makeSwitch(!off, function (on, box) {
     box.disabled = true;
     espModuleSet(g, m, on).then(null, function () { box.checked = !on; box.disabled = false; });
-  }, {disabled: restarting || g.online === false,
-      title: (off ? 'Switch ' : 'Switch off ') + (m.name || m.id) + (off ? ' on' : ' - its devices are kept, marked gone')});
+  }, {disabled: restarting || g.online === false || (off && !!parentOff),
+      title: off && parentOff ? 'Switch ' + (parentOff.name || parentOff.id) + ' on first: ' + (m.name || m.id) + ' runs on it'
+        : (off ? 'Switch ' : 'Switch off ') + (m.name || m.id) + (off ? ' on' : ' - its devices are kept, marked gone')});
   sw.classList.add('esp-mod-swi');
   sw.dataset.module = m.id;
   w.appendChild(sw);

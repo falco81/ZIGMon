@@ -305,6 +305,7 @@ function summaryRaw(c: ExtraCtx): Summary {
     case "alerts":
     case "energy":
     case "gateways":
+    case "radio":
       return base;
     case "tvpower":
     case "tvkey":

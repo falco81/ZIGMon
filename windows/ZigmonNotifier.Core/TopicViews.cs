@@ -70,6 +70,9 @@ public sealed record GatewayCard(string Id, string Name, string Sub, string Tone
     string Uptime, string Seen, string Memory, string Radio, string RadioTone, string Modules, string Reconnects)
 {
     public bool HasWhy => Why.Length > 0;
+    /// <summary>(1.9.0) Its EFR32 radio's Zigbee monitor and Interference guard; null when it runs neither.</summary>
+    public RadioPanelView? RadioPanel { get; init; }
+    public bool HasRadioPanel => RadioPanel is not null;
 }
 public sealed record GatewaysView(IReadOnlyList<TopicStat> Stats, IReadOnlyList<GatewayCard> Cards, string Summary);
 
@@ -342,7 +345,8 @@ public static class TopicViews
                     g.LastOk is { } lo ? TimeText.Ago(lo, now) : "not reached yet",
                     g.HeapKb is { } hk ? hk.ToString(Inv) + " KB free" : "—", radio, radioTone,
                     g.Modules.Count > 0 ? string.Join(" · ", g.Modules) : "no modules",
-                    g.Reconnects > 0 ? TopicFormat.Count(g.Reconnects, "reconnect", "reconnects") + " in the last hour" : "");
+                    g.Reconnects > 0 ? TopicFormat.Count(g.Reconnects, "reconnect", "reconnects") + " in the last hour" : "")
+                { RadioPanel = g.ZRadio is { } zr ? RadioViews.Panel(zr) : null };
             })
             .ToList();
         int off = d.Gateways.Count(g => !g.Online), bad = d.Gateways.Count(g => g.Level != "ok");

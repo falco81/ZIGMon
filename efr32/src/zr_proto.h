@@ -35,7 +35,9 @@
 #define ZR_STOP 0x04        /* -                            -> status (every receive and send stops) */
 #define ZR_UART 0x05        /* u8 flow (0 off, 1 RTS/CTS)   -> status, sent before the switch        */
 #define ZR_BLE_SCAN 0x10    /* u8 on, u8 chmask, u16 dwell_ms, i8 rssi_min, u16 dedup_ms,
-                               u8 nfilters, nfilters x (u8 len 1..6, len bytes of the MAC's prefix) */
+                               u8 nfilters, nfilters x (u8 len 1..6, len bytes of the MAC's prefix),
+                               (1.1.0) [u8 ext: bit 0 follow extended advertising (AuxPtr, 1M / 2M / coded secondary),
+                               bit 1 also the coded PHY (long range) on the primary channels, every other dwell]      */
 #define ZR_BLE_ADV 0x11     /* u8 slot, u8 chmask, u16 interval_ms, u16 count (0 = until stopped),
                                u8 addr_type, u8 mac[6], u8 pdu_type, u8 n, n bytes of AdvData (<=31) */
 #define ZR_BLE_ADV_STOP 0x12 /* u8 slot (0xFF = all)                                                  */
@@ -44,10 +46,22 @@
 #define ZR_GFSK_RX 0x21     /* u16 dwell_ms, u8 n, n channels (0..83 = 2400 + ch MHz); n = 0 stops   */
 #define ZR_GFSK_TX 0x22     /* u16 repeats, u16 gap_us, u8 nch, nch channels, u8 n, n bytes          */
 #define ZR_ENERGY 0x30      /* u8 on, u8 start, u8 stop, u8 step (channels as above), u16 dwell_us,
-                               u16 period_ms (0 = one sweep)                                          */
+                               u16 period_ms (0 = one sweep), (1.1.0) [i8 busy_dbm: a sample at or above it
+                               counts as busy; 0 off] -> EV_ENERGY then carries n bytes of busy % after the bins   */
 #define ZR_SELFTEST 0x31    /* (1.0.1) u8 ch (0..83), u16 rx_ms (<= 1500) -> status, zr_selftest (see
                                ZR_SELFTEST_LEN): RX on ch for rx_ms, RSSI min/max/valid samples, then
                                one BLE advertisement on 37 and its TX done. It blocks for rx_ms + ~20 ms. */
+
+/* (1.1.0) the Zigbee band (IEEE 802.15.4, 2.4 GHz O-QPSK), received promiscuously - nothing is acknowledged, nothing sent:
+ *   ZR_ZB_RX: u8 on, u16 dwell_ms, u8 n, n channels (11..26), [u8 flags: bit 0 also frames whose FCS failed]
+ * It shares the radio with BLE and GFSK receive in slices (dwell_ms x n each turn), as they share it with each other. */
+#define ZR_ZB_RX 0x40
+/* (1.1.0) the range test, on an 802.15.4 channel (11..26) with frames of our own (PAN 0x5A47, never a Zigbee network's):
+ *   ZR_RANGE: u8 mode (0 off, 1 send probes, 2 answer probes, 3 listen), u8 ch, u16 count, u16 interval_ms, u8 id[4] (ours),
+ *             u8 peer[4] (send / listen: only this peer's; 0.0.0.0 any)
+ * Sending: each probe is followed by up to ZR_RANGE_WAIT_MS of receive for the answer. Answering and listening share the
+ * radio with the other receivers (a slice on ch). */
+#define ZR_RANGE 0x41
 
 /* ---- events (EFR32 -> ESP32) -------------------------------------------------------------------- */
 #define ZR_EV_BOOT 0xC0     /* u8 proto, u8 ver[3], u8 reset_cause, u8 pins[4]                      */
@@ -55,8 +69,21 @@
                                n bytes of AdvData                                                      */
 #define ZR_EV_TXDONE 0xC2   /* u8 kind (1 BLE slot 0, 2 BLE slot 1, 3 GFSK), u16 sent, u8 status    */
 #define ZR_EV_GFSK 0xC3     /* u8 ch, i8 rssi, u8 n, n bytes                                         */
-#define ZR_EV_ENERGY 0xC4   /* u8 start, u8 step, u8 n, n x (i8 average dBm, i8 peak dBm)            */
+#define ZR_EV_ENERGY 0xC4   /* u8 start, u8 step, u8 n, n x (i8 average dBm, i8 peak dBm),
+                               (1.1.0) n x u8 busy % when a busy threshold was asked                  */
 #define ZR_EV_LOG 0xC5      /* text                                                                   */
+/* (1.1.0) an 802.15.4 frame: u8 ch, i8 rssi, u8 lqi, u8 flags (bit 0 FCS good), u32 time_us (the radio's clock at the
+   frame's start), u8 n, n bytes of the MPDU without its FCS (<= 125)                                                  */
+#define ZR_EV_ZB 0xC6
+/* (1.1.0) an extended advertisement, its chain put together: u8 ch (37..39, where its ADV_EXT_IND was), u8 phys (primary
+   << 4 | secondary: 1 1M, 2 2M, 3 coded), i8 rssi (the last PDU's), u8 props (bit 0 connectable, 1 scannable, 2 directed,
+   6 the chain ended early, 7 the data was cut to fit), u8 addr_type (0 public, 1 random, 0xFF anonymous), u8 mac[6],
+   u16 adi (0xFFFF none), i8 tx_power (127 none), u8 n, n bytes of AdvData (<= ZR_MAX_EXT_DATA)                     */
+#define ZR_EV_ADV_EXT 0xC7
+/* (1.1.0) the range test: u8 kind (1 a probe heard, 2 an answer heard, 3 a probe sent, 4 the run ended), u16 n (the
+   probe's number), i8 rssi, u8 lqi (here), i8 rssi_far, u8 lqi_far (what the answerer heard of the probe; 127/0 none),
+   u8 id[4] (the other side's), i16 tx_ddbm_far (0x7FFF none)                                                          */
+#define ZR_EV_RANGE 0xC8
 
 #define ZR_ANSWER(t) ((uint8_t)((t) | 0x80u))
 #define ZR_IS_EVENT(t) ((t) >= 0xC0u)
@@ -84,6 +111,17 @@
 #define ZR_MAX_GFSK_LEN 64
 #define ZR_MAX_ADV_DATA 31
 #define ZR_ADV_SLOTS 2
+#define ZR_ZB_CH_MIN 11          /* (1.1.0) 802.15.4 channel k: 2405 + 5 (k - 11) MHz                  */
+#define ZR_ZB_CH_MAX 26
+#define ZR_MAX_ZB_CH 16
+#define ZR_MAX_ZB_FRAME 125      /* an MPDU without its 2-byte FCS                                   */
+#define ZR_MAX_EXT_DATA 229      /* (1.1.0) an extended advertisement's data in one event            */
+#define ZR_EXT_HOPS 4            /* the AUX_ADV_IND and up to 3 AUX_CHAIN_IND followed               */
+#define ZR_RANGE_PAN 0x5A47u     /* "ZG": no Zigbee network's PAN takes these frames                 */
+#define ZR_RANGE_WAIT_MS 12u
+#define ZR_PHY_1M 1
+#define ZR_PHY_2M 2
+#define ZR_PHY_CODED 3
 #define ZR_PIN_NONE 0xFF         /* pins: port << 4 | pin (PA05 = 0x05, PC03 = 0x23)                  */
 
 /* capabilities (INFO) */
@@ -95,12 +133,19 @@
 #define ZR_CAP_2M 0x0020
 #define ZR_CAP_FLOW 0x0040
 #define ZR_CAP_TEMP 0x0080
+#define ZR_CAP_ZB_RX 0x0100      /* (1.1.0) ZB_RX, EV_ZB                                                */
+#define ZR_CAP_OCCUPANCY 0x0200  /* (1.1.0) ENERGY's busy threshold, EV_ENERGY's busy % per bin       */
+#define ZR_CAP_BLE_EXT 0x0400    /* (1.1.0) BLE_SCAN's ext flags: extended advertising (AuxPtr), EV_ADV_EXT */
+#define ZR_CAP_BLE_CODED 0x0800  /* (1.1.0) ... and the coded PHY (long range) on the primary channels */
+#define ZR_CAP_RANGE 0x1000      /* (1.1.0) RANGE, EV_RANGE                                             */
 
 /* active (INFO) */
 #define ZR_ACT_BLE_SCAN 0x01
 #define ZR_ACT_GFSK_RX 0x02
 #define ZR_ACT_ENERGY 0x04
 #define ZR_ACT_ADV 0x08
+#define ZR_ACT_ZB_RX 0x10        /* (1.1.0) */
+#define ZR_ACT_RANGE 0x20
 
 /* INFO answer after the status byte:
  *   u8 proto, u8 ver[3], u16 caps, u32 uptime_s, i16 temp_c10 (0x7FFF unknown), i16 tx_ddbm,
@@ -117,7 +162,12 @@
  *   (step << 24 | the RAIL status), i16 tx_ddbm_actual (0x7FFF: not set)
  * tx_ddbm of the base is 0x7FFF until a power was set that the radio took. */
 #define ZR_INFO_EXT_LEN (13 + 4 * 10 + 2)
-#define ZR_INFO_LEN (ZR_INFO_BASE_LEN + ZR_INFO_EXT_LEN)
+/* (1.1.0) then, additive: u8 ext2 (2), u32 rx_zb (802.15.4 frames forwarded), u32 zb_fcs_bad (802.15.4 frames whose FCS
+ * failed), u32 rx_ext (extended advertisements forwarded), u32 ext_partial (... whose chain ended early), u32
+ * aux_scheduled (AuxPtrs followed), u32 aux_missed (AuxPtrs the radio could not follow in time), u32 rt_sent (range
+ * probes sent), u8 ble_phy (the PHY the BLE receiver is on now: ZR_PHY_*, 0 none) */
+#define ZR_INFO_EXT2_LEN (1 + 4 * 7 + 1)
+#define ZR_INFO_LEN (ZR_INFO_BASE_LEN + ZR_INFO_EXT_LEN + ZR_INFO_EXT2_LEN)
 #define ZR_TX_UNSET 0x7FFF
 /* SELFTEST answer after the status byte: u8 rx_status, u8 radio_state, u16 rssi_valid, u16 rssi_invalid,
  * i8 rssi_min, i8 rssi_max, i8 rssi_avg (dBm; -128 none), u8 tx_status, u8 tx_done (0 no event, 1 sent,
@@ -146,6 +196,10 @@
 #define ZR_STEP_SYNC_WORDS 13        /* (1.0.2) RAIL_ConfigSyncWords */
 #define ZR_STEP_RAIL_INIT 14         /* (1.0.2) RAIL_Init (no handle) */
 #define ZR_STEP_BLE_DEINIT 15        /* (1.0.2) RAIL_BLE_Deinit */
+#define ZR_STEP_154_INIT 16          /* (1.1.0) RAIL_IEEE802154_Config2p4GHzRadio / RAIL_IEEE802154_Init */
+#define ZR_STEP_154_DEINIT 17        /* (1.1.0) RAIL_IEEE802154_Deinit */
+#define ZR_STEP_BLE_CODED 18         /* (1.1.0) RAIL_BLE_ConfigPhyCoded / RAIL_BLE_ConfigPhy2MbpsViterbi */
+#define ZR_STEP_SCHEDULE_RX 19       /* (1.1.0) RAIL_ScheduleRx (an AuxPtr followed) */
 
 /* ---- pin discovery (before the UART starts; esp32/PROTOCOL.md 14.2) ------------------------------
  * The ESP32 drives square waves on the lines it may drive; the EFR32 (all its free pins inputs)

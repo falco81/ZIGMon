@@ -27,7 +27,9 @@ void zh_info(zr_hwinfo_t* o) {
   o->resetCause = 1;
   o->part = 0x1A0004;
   o->flashKb = 3200;
-  o->caps = ZR_CAP_BLE_RX | ZR_CAP_BLE_TX | ZR_CAP_GFSK | ZR_CAP_ENERGY | ZR_CAP_2M | ZR_CAP_250K | ZR_CAP_TEMP;
+  o->caps = ZR_CAP_BLE_RX | ZR_CAP_BLE_TX | ZR_CAP_GFSK | ZR_CAP_ENERGY | ZR_CAP_2M | ZR_CAP_250K | ZR_CAP_TEMP |
+            ZR_CAP_ZB_RX | ZR_CAP_OCCUPANCY | ZR_CAP_BLE_EXT | ZR_CAP_BLE_CODED | ZR_CAP_RANGE;
+  o->zbFcsBad = 3; o->auxScheduled = 40; o->auxMissed = 2; o->blePhy = H.mode == 1 ? H.blePhy : 0;
   o->railInit = 0; o->calStatus = 0; o->paStatus = H.noPa ? 2 : 0; o->powerStatus = 0; o->antStatus = 0;
   o->rfPath = H.rfPath; o->rxStatus = 0; o->radioState = 2; o->hfxo = 3; o->cpuMhz = 39;
   o->bootBasepri = 0x60; o->bootPrimask = 0;
@@ -38,10 +40,29 @@ void zh_info(zr_hwinfo_t* o) {
 
 void zh_idle(void) { H.mode = 0; H.idles++; }
 
-int zh_rx_ble(uint8_t advCh) {
+int zh_rx_ble(uint8_t advCh, uint8_t phy) {
   H.mode = 1;
   H.ch = advCh;
-  if (H.nLog < HOST_LOG) H.log[H.nLog++] = (uint16_t)(0x100 | advCh);
+  H.blePhy = phy;
+  if (H.nLog < HOST_LOG) H.log[H.nLog++] = (uint16_t)(0x100 | advCh | (phy == ZR_PHY_CODED ? 0x80 : 0));
+  return 0;
+}
+
+void zh_ble_ext(bool follow) { H.ext = follow; }
+
+int zh_rx_154(uint8_t ch, bool badFcs) {
+  H.mode = 3;
+  H.ch = ch;
+  H.zbBad = badFcs;
+  if (H.nLog < HOST_LOG) H.log[H.nLog++] = (uint16_t)(0x300 | ch);
+  return 0;
+}
+
+int zh_tx_154(uint8_t ch, const uint8_t* p, uint8_t n) {
+  H.zbTx++;
+  H.lastZbCh = ch;
+  memcpy(H.lastZb, p, n);
+  H.lastZbN = n;
   return 0;
 }
 
@@ -76,13 +97,16 @@ int zh_tx_gfsk(uint8_t ch, const uint8_t* p, uint8_t n) {
   return 0;
 }
 
-void zh_energy(uint8_t ch, uint16_t us, int8_t* avg, int8_t* peak) {
+void zh_energy(uint8_t ch, uint16_t us, int8_t busyDbm, int8_t* avg, int8_t* peak, uint8_t* busyPct) {
   H.energyCalls++;
+  H.lastBusyDbm = busyDbm;
+  if (busyDbm) H.busyCalls++;
   /* a Wi-Fi network on channel 6 (2437 MHz, 20 MHz wide): louder there */
   int d = (int)ch + 2400 - 2437;
   if (d < 0) d = -d;
   *avg = (int8_t)(d < 10 ? -60 : -95);
   *peak = (int8_t)(d < 10 ? -45 : -90);
+  *busyPct = busyDbm ? (uint8_t)(d < 10 ? 62 : 1) : 0;
 }
 
 int zh_power(int16_t ddbm, uint8_t antenna, int16_t* actual) {

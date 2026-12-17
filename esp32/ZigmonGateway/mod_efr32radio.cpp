@@ -830,8 +830,41 @@ class Efr32Radio : public Module {
     w.sweepPeriodMs = cfg_.sweepMs;
     w.txDdbm = (int16_t)(cfg_.txDbm * 10);
     w.antenna = rfPath_;
+    // (1.5.0) what the submodules that are on ask
+    RadioNeeds n;
+    memset(&n, 0, sizeof n);
+    for (uint8_t i = 0; i < nUsers_; i++) {
+      RadioNeeds u;
+      memset(&u, 0, sizeof u);
+      users_[i](u);
+      n.zbMask |= u.zbMask;
+      if (u.zbDwellMs > n.zbDwellMs) n.zbDwellMs = u.zbDwellMs;
+      n.zbBadFcs |= u.zbBadFcs;
+      n.bleExt |= u.bleExt;
+      if (u.busyDbm && (!n.busyDbm || u.busyDbm < n.busyDbm)) n.busyDbm = u.busyDbm;
+      n.spectrum |= u.spectrum;
+    }
+    w.zbMask = n.zbMask;
+    if (n.zbDwellMs) w.zbDwellMs = n.zbDwellMs;
+    w.zbBadFcs = n.zbBadFcs;
+    w.bleExt = n.bleExt;
+    if (n.bleExt) w.bleRx = true;   // Bluetooth long range is the BLE receiver's: it runs while that submodule is on
+    w.busyDbm = n.busyDbm;
+    if (n.spectrum) w.spectrum = true;
     return w;
   }
+
+ public:
+  // (1.5.0) the submodules' asks
+  void addUser(RadioNeedsFn fn) {
+    for (uint8_t i = 0; i < nUsers_; i++) if (users_[i] == fn) return;
+    if (nUsers_ < sizeof users_ / sizeof users_[0]) users_[nUsers_++] = fn;
+  }
+  void refresh() { if (enabled()) efr32::setWant(want()); }
+
+ private:
+  RadioNeedsFn users_[12] = {};
+  uint8_t nUsers_ = 0;
 
   void save() {
     Preferences p;
@@ -1364,6 +1397,20 @@ Efr32Radio& efrMod() {   // (1.3.0, RAM) in PSRAM, made on first use (was a stat
 }  // namespace
 
 Module* efr32radioModule() { return &efrMod(); }
+
+void efr32radioAddUser(RadioNeedsFn fn) { efrMod().addUser(fn); }
+void efr32radioRefresh() { efrMod().refresh(); }
+bool efr32radioReady() {
+  return efrMod().enabled() && efr32::mode() == efr::MODE_ZIGMON && efr32::state() == efr32::S_READY;
+}
+const char* efr32radioWhy(uint16_t needCap) {
+  if (!efrMod().enabled()) return "off";
+  if (efr32::mode() != efr::MODE_ZIGMON) return "mode";
+  efr32::State st = efr32::state();
+  if (st != efr32::S_READY) return efr32::stateName(st);
+  if (needCap && !(efr32::caps() & needCap)) return "old";
+  return "ready";
+}
 
 bool efr32radioBleTx() { return efrMod().enabled() && efrMod().bleTxOn() && efr32::bleTxReady(); }
 

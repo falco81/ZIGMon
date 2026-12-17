@@ -14,6 +14,9 @@ void Spectrum::clear() {
     have_[i] = false;
   }
   memset(wf_, FLOOR, sizeof wf_);
+  memset(busy_, 0, sizeof busy_);
+  memset(haveBusy_, 0, sizeof haveBusy_);
+  busySweeps_ = 0;
   head_ = nRows_ = 0;
   sweeps_ = lastS_ = 0;
 }
@@ -37,7 +40,13 @@ void Spectrum::add(const Energy& e, uint32_t nowS) {
     else lvl_[b] = (int16_t)(lvl_[b] + (a * 4 - lvl_[b]) / 4);   // EMA, 1/4
     have_[b] = true;
     if (p > peak_[b]) peak_[b] = p;
+    if (e.hasBusy) {   // (1.1.0) EMA 1/4, as the level
+      uint16_t v = (uint16_t)(e.busy[k] > 100 ? 800 : e.busy[k] * 8);
+      busy_[b] = haveBusy_[b] ? (uint16_t)(busy_[b] + ((int)v - (int)busy_[b]) / 4) : v;
+      haveBusy_[b] = true;
+    }
   }
+  if (e.hasBusy) busySweeps_++;
   sweeps_++;
   lastS_ = nowS;
 }
@@ -116,6 +125,36 @@ int8_t Spectrum::quietFloor() const {
     v[k] = x;
   }
   return n >= 8 ? v[1] : FLOOR;
+}
+
+uint8_t Spectrum::busy(uint8_t b) const {
+  if (b >= BINS || !haveBusy_[b]) return NO_BUSY;
+  return (uint8_t)((busy_[b] + 4) / 8);
+}
+
+uint8_t Spectrum::zigbeeBusy(uint8_t ch) const {
+  if (ch < 11 || ch > 26) return NO_BUSY;
+  int c = zigbeeMhz(ch) - 2400;
+  uint8_t best = NO_BUSY;
+  for (int b = c - 1; b <= c + 1; b++) {
+    uint8_t v = busy((uint8_t)b);
+    if (v != NO_BUSY && (best == NO_BUSY || v > best)) best = v;
+  }
+  return best;
+}
+
+uint8_t Spectrum::wifiBusy(uint8_t ch) const {
+  if (ch < 1 || ch > 13) return NO_BUSY;
+  int c = wifiMhz(ch) - 2400;
+  unsigned sum = 0, n = 0;
+  for (int b = c - 11; b <= c + 11; b++) {
+    if (b < 0 || b >= BINS) continue;
+    uint8_t v = busy((uint8_t)b);
+    if (v == NO_BUSY) continue;
+    sum += v;
+    n++;
+  }
+  return n ? (uint8_t)((sum + n / 2) / n) : NO_BUSY;
 }
 
 }  // namespace efr

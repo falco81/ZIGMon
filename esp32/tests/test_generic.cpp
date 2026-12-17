@@ -731,6 +731,8 @@ static void testBackup() {
   // (1.4.0) a Tuya lock's record (its local_key, its device id) only in the sealed part, never in the open one
   CHECK(backup::classify("m_tuyalock", "l0") == backup::C_SECRET && backup::classify("m_tuyalock", "l9") == backup::C_SECRET);
   CHECK(backup::classify("m_tuyalock", "cfg") == backup::C_NORMAL);
+  // (1.5.0) the Green Power switches' keys are sealed too
+  CHECK(backup::classify("m_gpower", "dev") == backup::C_SECRET && backup::classify("m_gpower", "set") == backup::C_NORMAL);
   CHECK(backup::applyAction("m_tuyalock", "l3", true, false) == backup::A_SKIP_NO_SECRET);
   CHECK(backup::isPairingKey("zgw", "z_key") && !backup::isPairingKey("zgw", "w_ssid"));
   // a generic S3's GPIO 15 restored onto an SLZB-06Mg26U: no header there; its W5500 / EFR32 pins are the board's

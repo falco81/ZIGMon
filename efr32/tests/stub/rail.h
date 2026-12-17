@@ -26,6 +26,7 @@ typedef uint64_t RAIL_Events_t;
 #define RAIL_EVENT_TX_BLOCKED (1ULL << 27)
 #define RAIL_EVENT_TX_UNDERFLOW (1ULL << 28)
 #define RAIL_EVENT_CAL_NEEDED (1ULL << 46)
+#define RAIL_EVENT_RX_SCHEDULED_RX_END (1ULL << 17)
 
 typedef struct RAIL_Config {
   void (*eventsCallback)(RAIL_Handle_t railHandle, RAIL_Events_t events);
@@ -101,7 +102,29 @@ typedef struct {
   uint8_t* firstPortionData;
   uint8_t* lastPortionData;
 } RAIL_RxPacketInfo_t;
-typedef struct { uint32_t timeReceived; bool crcPassed, isAck; int8_t rssi; uint8_t lqi, syncWordId, subPhyId, antennaId; } RAIL_RxPacketDetails_t;
+typedef uint32_t RAIL_Time_t;
+typedef uint8_t RAIL_PacketTimePosition_t;
+#define RAIL_PACKET_TIME_DEFAULT 1u
+#define RAIL_PACKET_TIME_AT_PREAMBLE_START 2u
+typedef struct {
+  RAIL_Time_t packetTime;
+  uint16_t totalPacketBytes;
+  RAIL_PacketTimePosition_t timePosition;
+  RAIL_Time_t packetDurationUs;
+} RAIL_PacketTimeStamp_t;
+typedef struct { RAIL_PacketTimeStamp_t timeReceived; bool crcPassed, isAck; int8_t rssi; uint8_t lqi, syncWordId, subPhyId, antennaId; } RAIL_RxPacketDetails_t;
+typedef uint8_t RAIL_TimeMode_t;
+#define RAIL_TIME_ABSOLUTE 0u
+#define RAIL_TIME_DELAY 1u
+#define RAIL_TIME_DISABLED 2u
+typedef struct RAIL_ScheduleRxConfig {
+  RAIL_Time_t start;
+  RAIL_TimeMode_t startMode;
+  RAIL_Time_t end;
+  RAIL_TimeMode_t endMode;
+  uint8_t rxTransitionEndSchedule;
+  uint8_t hardWindowEnd;
+} RAIL_ScheduleRxConfig_t;
 #define RAIL_RSSI_INVALID ((int16_t)(-128 * 4))
 
 RAIL_Handle_t RAIL_Init(RAIL_Config_t* railCfg, void (*cb)(RAIL_Handle_t));
@@ -131,5 +154,8 @@ RAIL_RadioState_t RAIL_GetRadioState(RAIL_Handle_t h);
 RAIL_RxPacketHandle_t RAIL_GetRxPacketInfo(RAIL_Handle_t h, RAIL_RxPacketHandle_t ph, RAIL_RxPacketInfo_t* info);
 RAIL_Status_t RAIL_GetRxPacketDetailsAlt(RAIL_Handle_t h, RAIL_RxPacketHandle_t ph, RAIL_RxPacketDetails_t* details);
 void RAIL_CopyRxPacket(uint8_t* pDest, const RAIL_RxPacketInfo_t* info);
+RAIL_Status_t RAIL_GetRxTimePreambleStartAlt(RAIL_Handle_t h, RAIL_RxPacketDetails_t* details);
+RAIL_Status_t RAIL_ScheduleRx(RAIL_Handle_t h, uint16_t channel, const RAIL_ScheduleRxConfig_t* cfg, const void* schedulerInfo);
+RAIL_Time_t RAIL_GetTime(void);
 
 #endif

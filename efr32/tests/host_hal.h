@@ -14,9 +14,15 @@ typedef struct {
   bool uartFull;
   bool flow;
   bool no250k;
-  int mode;            /* 0 idle, 1 BLE, 2 GFSK */
+  int mode;            /* 0 idle, 1 BLE, 2 GFSK, 3 802.15.4 */
+  uint8_t blePhy;      /* (1.1.0) the PHY of the last BLE receive */
+  bool ext, zbBad;
+  int zbTx;
+  uint8_t lastZb[128], lastZbN, lastZbCh;
+  int busyCalls;
+  int8_t lastBusyDbm;
   uint8_t ch;
-  uint16_t log[HOST_LOG];   /* 0x100 | BLE channel, 0x200 | GFSK channel: each receive started */
+  uint16_t log[HOST_LOG];   /* 0x100 | BLE channel (| 0x80 coded), 0x200 | GFSK channel, 0x300 | 802.15.4 channel */
   int nLog;
   int idles;
   zr_gfsk_cfg_t cfg;

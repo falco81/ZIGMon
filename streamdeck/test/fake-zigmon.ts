@@ -160,6 +160,11 @@ export function houseItems(now = Math.floor(Date.now() / 1000)): FakeItem[] {
       id: "status:gateways", name: "Gateway health", room: null, kind: "gateways", icon: "router", cap: "gateways", actions: [], attrs: [], allowed: true, hold: false,
       state: st({ on: false, value: 1, value_text: "1/3", attrs: { level: "crit", ok_n: 1, total: 3, problems: ["Pracovna · offline", "Sklep · radio update due"], problem_levels: ["crit", "warn"] } }),
     },
+    {
+      id: "status:radio", name: "Zigbee & radio", room: null, kind: "radio", icon: "radio", cap: "gateways", actions: [], attrs: [], allowed: true, hold: false,
+      state: st({ on: false, value: 23, value_text: "Interference", attrs: { level: "warn", state: "interference", gateway: "Garáž", gateways: 2, devices: 23, unknown: 0,
+        noise: -72, baseline: -93, channel: 15, best: 25, gain: 11, per_min: 140 } }),
+    },
   ];
 }
 

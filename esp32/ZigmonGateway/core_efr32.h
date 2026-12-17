@@ -67,6 +67,12 @@ struct Want {
   uint16_t sweepPeriodMs;
   int16_t txDdbm;           // TX power, deci-dBm
   uint8_t antenna;          // (ZIGMon radio 1.0.1) the 2.4 GHz RF path, 0 or 1 (RAIL_ConfigAntenna)
+  // (1.5.0, ZIGMon radio 1.1.0: sent only when the radio says it can - INFO's caps) what the submodules ask
+  uint16_t zbMask;          // 802.15.4 channels received: bit k - 11 for channel k (0: none)
+  uint16_t zbDwellMs;       // per channel, each turn
+  bool zbBadFcs;            // frames whose FCS failed too
+  uint8_t bleExt;           // bit 0 extended advertising followed, bit 1 the coded PHY too
+  int8_t busyDbm;           // the sweeps' busy threshold (0: none)
 };
 Want defaults();
 
@@ -117,8 +123,10 @@ struct Status {
   uint32_t radioResets;     // "Reset radio" (the RESET line pulsed under the bridge)
   int8_t switchTo;          // a switch of mode going on (its install): the mode, -1 none
   int8_t switchFrom;        // ... and the mode before
+  uint32_t zbFrames, extAdvs, rangeEvents;   // (1.5.0) the new receivers' events
 };
 Status status();
+State state();   // (1.5.0) the state alone (status() copies all of it)
 
 bool available();           // built in and the board has the pins
 void start(const Want& w);  // the module on: the task starts, the chip boots, our firmware looked for
@@ -170,6 +178,20 @@ void zigbeeNoise(int8_t out[16]);   // channels 11..26, Spectrum::FLOOR where no
 // (PROTOCOL.md 18.6) the band's quiet floor (Spectrum::quietFloor) and how many sweeps made it - for the Wi-Fi
 // sniffer's jamming detector, which takes a value only when the count moved. False: no sweep yet.
 bool quietFloor(int8_t* dbm, uint32_t* sweeps);
+
+// (1.5.0) The capabilities of the ZIGMon radio answering (INFO's caps; 0 when none answers yet)
+uint16_t caps();
+// (1.5.0) What the radio's new receivers caught, in rings the submodules read with their own cursor (start it at 0:
+// the first read takes what is there; *lost: what went past the ring before it was read). Never blocks for long.
+size_t zbRead(uint32_t* cursor, efr::Zb* out, size_t max, uint32_t* lost = nullptr);
+size_t extRead(uint32_t* cursor, efr::AdvExt* out, size_t max, uint32_t* lost = nullptr);
+size_t rangeRead(uint32_t* cursor, efr::RangeEv* out, size_t max, uint32_t* lost = nullptr);
+// (1.5.0) The range test (ZR_RANGE): mode 0 off, 1 send, 2 answer, 3 listen. Sent by the task; false with err when
+// ZIGMon radio does not run or cannot (an older one).
+bool range(uint8_t mode, uint8_t ch, uint16_t count, uint16_t intervalMs, const uint8_t id[4], const uint8_t peer[4],
+           String& err);
+// (1.5.0) the spectrum's busy % (Spectrum::NO_BUSY where not measured)
+void zigbeeBusy(uint8_t out[16]);
 
 // BLE advertising from the EFR32: slot 0 for the Light remotes module, 1 for beacons. False when the
 // EFR32 cannot do it now (not READY).

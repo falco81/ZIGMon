@@ -118,6 +118,13 @@ int setEnabled(Module* m, bool on, const char* by, bool* reboot, String& err) {
   if (!m) { err = "unknown module"; return 404; }
   if (health::safeMode()) { err = "safe mode: the modules are not running; restart normally first"; return 409; }
   char why[220];
+  if (on && !m->enabled() && m->parent()) {   // (1.5.0) a submodule runs on its parent
+    Module* p = find(m->parent());
+    if (!p || !p->enabled()) {
+      err = String("switch on ") + (p ? p->name() : m->parent()) + " first: " + m->name() + " runs on it";
+      return 409;
+    }
+  }
   if (on && !m->enabled() && !m->fitsToStart(why, sizeof why)) {   // (1.3.0, RAM)
     err = why;
     return 409;
@@ -249,6 +256,7 @@ void describe(JsonObject out) {
     o["name"] = m->name();
     o["version"] = m->version();
     o["enabled"] = m->enabled();                      // (1.1.0) PROTOCOL.md 11.5
+    if (m->parent()) o["parent"] = m->parent();      // (1.5.0) a submodule
     if (m->description()) o["description"] = m->description();
     JsonArray ents = o["entities"].to<JsonArray>();
     if (m->enabled()) m->describe(ents);

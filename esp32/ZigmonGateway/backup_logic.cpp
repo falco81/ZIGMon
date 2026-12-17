@@ -43,6 +43,7 @@ uint8_t classify(const char* ns, const char* key) {
     if (key[0] == 'l' && slot) return C_SECRET;
     return C_NORMAL;
   }
+  if (eq(ns, "m_gpower")) return eq(key, "dev") ? C_SECRET : C_NORMAL;   // (1.5.0) the Green Power switches with their keys
   // what the modules keep while running
   if ((eq(ns, "m_rf433") && eq(key, "sw")) || (eq(ns, "m_ir") && eq(key, "cst")) || (eq(ns, "m_lightremote") && eq(key, "st")) ||
       (eq(ns, "m_gpio") && (eq(key, "out") || eq(key, "cnt"))) || (eq(ns, "m_localrules") && eq(key, "st")))

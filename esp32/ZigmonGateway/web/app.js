@@ -170,6 +170,13 @@
   // Icons: constant SVG paths (never user data).
   const P = {
     copy: 'M9 9h11v11H9zM5 15H4V4h11v1',
+    chevron: 'M9 6l6 6-6 6',
+    mesh: 'M12 3a2 2 0 1 1 0 4 2 2 0 0 1 0-4zM5 15a2 2 0 1 1 0 4 2 2 0 0 1 0-4zM19 15a2 2 0 1 1 0 4 2 2 0 0 1 0-4zM12 7v4M12 11l-5.6 4.4M12 11l5.6 4.4M7 17h10',
+    leaf: 'M5 19c0-9 6-14 15-14 0 9-5 15-14 15M5 19l7-7',
+    target: 'M12 3a9 9 0 1 1 0 18 9 9 0 0 1 0-18zM12 7a5 5 0 1 1 0 10 5 5 0 0 1 0-10zM12 11a1 1 0 1 1 0 2 1 1 0 0 1 0-2z',
+    history: 'M3 12a9 9 0 1 0 3-6.7M3 4v4h4M12 7v5l3 2',
+    longrange: 'M2 12h3M19 12h3M7 8a6 6 0 0 0 0 8M17 8a6 6 0 0 1 0 8M4.5 5.5a10 10 0 0 0 0 13M19.5 5.5a10 10 0 0 1 0 13M12 11a1 1 0 1 1 0 2 1 1 0 0 1 0-2z',
+    btlink: 'M7 7l10 10-5 5V2l5 5L7 17M3 12h1M20 12h1',
     home: 'M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z',
     wifi: 'M2 8.5a15 15 0 0 1 20 0M5 12a10 10 0 0 1 14 0M8.5 15.5a5 5 0 0 1 7 0M12 19h.01',
     link: 'M10 14a4.5 4.5 0 0 0 6.4 0l3-3a4.5 4.5 0 0 0-6.4-6.4l-1 1M14 10a4.5 4.5 0 0 0-6.4 0l-3 3a4.5 4.5 0 0 0 6.4 6.4l1-1',
@@ -484,7 +491,12 @@
     nav.textContent = '';
     add(nav, [navLink('/', 'home', 'Overview'), navLink('/wifi', 'wifi', 'Wi-Fi'), navLink('/net', 'globe', 'Network'), navLink('/zigmon', 'link', 'ZIGMon'),
       h('div.sep'),
-      S.modules.map((m) => { const a = navLink('/m/' + m.id, m.icon || 'box', shortName(m.name), m.enabled === false ? null : (m.overview || {}).level); if (m.enabled === false) a.classList.add('off'); return a; }),
+      navModules().map((m) => {
+        const a = navLink('/m/' + m.id, m.icon || 'box', shortName(m.name), m.enabled === false ? null : (m.overview || {}).level);
+        if (m.enabled === false) a.classList.add('off');
+        if (m.parent) { a.classList.add('sub'); a.title = m.name + ' - part of ' + ((S.modules.find((x) => x.id === m.parent) || {}).name || m.parent); }
+        return a;
+      }),
       h('div.sep'), navLink('/system', 'cog', 'System'), navLink('/console', 'terminal', 'Console'), navLink('/firmware', 'upload', 'Firmware', S.fwDot)]);
     const foot = $('#sideFoot');
     foot.textContent = '';
@@ -493,9 +505,23 @@
     markNav();
   }
   function shortName(n) { return String(n || '').replace(/ locks$/i, ''); }
+  // (1.5.0) the modules in menu order: each submodule right under its parent (a parent this build lacks: at the end)
+  function navModules() {
+    const out = [], ids = new Set(S.modules.map((m) => m.id));
+    for (const m of S.modules) {
+      if (m.parent && ids.has(m.parent)) continue;
+      out.push(m);
+      for (const c of S.modules) if (c.parent === m.id) out.push(c);
+    }
+    return out;
+  }
+  function childrenOf(id) { return S.modules.filter((m) => m.parent === id); }
   function markNav() {
     const r = route();
     for (const a of document.querySelectorAll('#nav a')) a.classList.toggle('on', a.dataset.route === r.path || (a.dataset.route.startsWith('/m/') && r.path.startsWith(a.dataset.route + '/')));   // (1.3.0) a module page's tab
+    // (1.5.0) the page shown stays in sight in a long, scrolling list
+    const on = document.querySelector('#nav a.on');
+    if (on && on.offsetParent && on.scrollIntoView) on.scrollIntoView({ block: 'nearest' });
   }
   function route() {
     const p = (location.hash || '#/').slice(1) || '/';
@@ -2189,6 +2215,13 @@
     // (its Settings tab, the tracked devices), but switched as most modules are: /m/wifisniff/enabled (enabled: true)
     wifisniff: { all: true, enabled: true, page: wsPage, draw: () => {}, refresh: () => {}, poll: 60000 },
     // (PROTOCOL.md 19) the Bluetooth remote: its state, pairing, the hosts, a pad to try it; the settings form below
+    // (1.5.0) the EFR32 radio's submodules
+    zbmon: { keys: [], page: zbmonPage, draw: () => {}, refresh: zbmonRefresh, poll: 3000 },
+    rfguard: { keys: [], page: rfguardPage, draw: () => {}, refresh: rfguardRefresh, poll: 2000 },
+    gpower: { keys: [], page: gpowerPage, draw: () => {}, refresh: gpowerRefresh, poll: 1000 },
+    blelr: { keys: [], page: blelrPage, draw: () => {}, refresh: blelrRefresh, poll: 3000 },
+    radiohist: { keys: [], page: radiohistPage, draw: () => {}, refresh: radiohistRefresh, poll: 30000 },
+    rangetest: { keys: [], page: rangetestPage, draw: () => {}, refresh: rangetestRefresh, poll: 700 },
     blehid: { keys: [], page: hidPage, draw: (ctx) => hidDraw(ctx, true), refresh: hidRefresh, poll: 2000 },
   };
   // (1.3.0) A board without a WS2812 (the SLZB-06Mg26U): its own LEDs, by name, at their fixed pins.
@@ -4232,6 +4265,675 @@
     bridge: ['ok', 'Bridged'], router: ['ok', 'Router'],
   };
   const EFR_KIND = { zigmon: 'ZIGMon radio', zigbee: 'Zigbee (EmberZNet)', thread: 'Thread / OpenThread', bluetooth: 'Bluetooth', other: 'an application' };
+  // ---- (1.5.0) the EFR32 radio's submodules: a kit they share, then each one's page ---------------------------------
+  // rsWhy: what keeps the submodule from working (its parent off, another radio mode, an older ZIGMon radio), as a banner
+  function rsWhy(why) {
+    if (!why) return null;
+    return banner('warn', 'alert', h('b', 'Waiting: '), why + '. ', h('a', { href: '#/m/efr32radio' }, 'EFR32 radio page'));
+  }
+  // a metric tile: a big value, its label, a line under it
+  function rsTile(label, cls) {
+    const v = h('div.rs-v'), sub = h('div.rs-s');
+    const el = h('div.rs-tile' + (cls ? '.' + cls : ''), h('div.rs-l', label), v, sub);
+    return { el, set(val, under, tone) { patch(v, val); patch(sub, under || ''); el.dataset.tone = tone || ''; } };
+  }
+  // a horizontal meter 0..100 with its tone
+  function rsMeter(pct, tone) {
+    const p = Math.max(0, Math.min(100, pct | 0));
+    return h('span.rs-meter' + (tone ? '.' + tone : ''), h('i', { style: 'width:' + p + '%' }));
+  }
+  function rsSig(rssi) { return rssi > -65 ? 'ok' : rssi > -80 ? 'warn' : 'crit'; }
+  function rsAgo(s) { return s < 5 ? 'now' : s < 90 ? s + ' s' : s < 5400 ? Math.round(s / 60) + ' min' : s < 172800 ? Math.round(s / 3600) + ' h' : Math.round(s / 86400) + ' d'; }
+  // a download handed out in base64 pieces by x/<call> {offset}
+  async function rsDownload(id, call, name, type, btn) {
+    await withBusy(btn, async () => {
+      const parts = [];
+      let off = 0, total = 1;
+      while (off < total) {
+        const r = await api('/m/' + id + '/x/' + call, { offset: off });
+        total = r.total;
+        const bin = atob(r.data || ''), u = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+        parts.push(u);
+        off += u.length;
+        if (!u.length) break;
+      }
+      const a = h('a', { href: URL.createObjectURL(new Blob(parts, { type })), download: name });
+      document.body.appendChild(a);
+      a.click();
+      setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 2000);
+      toast('Saved ' + name, 'ok');
+    });
+  }
+  const ALERT_ICON = { new_device: 'alert', join: 'plus', rejoin: 'refresh', storm: 'bolt', permit_join: 'unlock', pan_conflict: 'alert',
+    silent: 'clock', scan: 'search', foreign_network: 'globe' };
+
+  // -- the Zigbee monitor --------------------------------------------------------------------------------------------
+  function zbmonPage(page, ctx) {
+    ctx.zb = { st: null, sig: {}, sort: 'signal', filter: 'mine' };
+    const ui = ctx.zbUi = {};
+    ui.why = h('div');
+    ui.tDev = rsTile('Devices');
+    ui.tRate = rsTile('Traffic');
+    ui.tAir = rsTile('Airtime');
+    ui.tLink = rsTile('Delivered');
+    ui.badge = h('span.badge.plain');
+    ui.head = h('div.rs-head-t');
+    ui.sub = h('div.rs-head-s');
+    ui.learn = h('div.rs-learn', { hidden: true });
+    const post = (call, body, btn, words) => withBusy(btn, async () => { await api('/m/zbmon/x/' + call, body || {}); if (words) toast(words, 'ok'); await zbmonRefresh(ctx, true); });
+    ui.acts = h('div.row.rs-acts',
+      h('button', { onclick: (e) => rsDownload('zbmon', 'pcap', 'zigbee-' + new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-') + '.pcap', 'application/vnd.tcpdump.pcap', e.currentTarget) }, icon('download'), 'Capture (pcap)'),
+      h('button', { onclick: (e) => post('learn', {}, e.currentTarget, 'Every device heard is known now') }, icon('check'), 'Mark all known'),
+      h('button', { onclick: async (e) => { if (await confirmSheet('Look for the channel again?', 'The monitor listens on each Zigbee channel in turn and keeps the one with your coordinator.', 'Search')) post('search', {}, e.currentTarget, 'Searching'); } }, icon('search'), 'Find channel'),
+      h('button.ghost', { onclick: async (e) => { if (await confirmSheet('Start the tables again?', 'Devices, networks, counters and the capture are cleared. The known list and the names you gave stay.', 'Clear', 'danger')) post('forget', {}, e.currentTarget, 'Cleared'); } }, icon('trash'), 'Clear'));
+    const hero = h('div.card.rs-hero',
+      h('div.rs-head', h('div.ent-icon.on', icon('mesh')), h('div', { style: 'min-width:0' }, ui.head, ui.sub), h('div.spacer'), ui.badge),
+      ui.learn,
+      h('div.rs-tiles', ui.tDev.el, ui.tRate.el, ui.tAir.el, ui.tLink.el), ui.acts);
+    ui.alerts = h('div.rs-list');
+    ui.nets = h('div.rs-list');
+    ui.devs = h('div.rs-devs');
+    ui.count = h('span.small.dim');
+    const seg = (key, opts) => h('div.seg', opts.map(([v, l]) => {
+      const b = h('button', { type: 'button', onclick: () => { ctx.zb[key] = v; zbmonDraw(ctx, true); } }, l);
+      b.dataset.key = key; b.dataset.v = v;
+      return b;
+    }));
+    ui.sortSeg = seg('sort', [['signal', 'Signal'], ['seen', 'Last heard'], ['frames', 'Busiest'], ['name', 'Name']]);
+    ui.filtSeg = seg('filter', [['mine', 'My network'], ['unknown', 'Not known'], ['all', 'All']]);
+    add(page, [ui.why, hero,
+      h('div.grid.g2.rs-two',
+        h('div.card', h('h2', icon('alert'), 'Alerts', h('span.right', h('button.small.ghost', { onclick: (e) => post('clear_alerts', {}, e.currentTarget) }, 'Clear'))), ui.alerts),
+        h('div.card', h('h2', icon('globe'), 'Networks on the channel'), ui.nets)),
+      section('Devices', ui.count, ui.filtSeg, ui.sortSeg), ui.devs]);
+    zbmonRefresh(ctx, true);
+  }
+  async function zbmonRefresh(ctx, force) {
+    const st = await api('/m/zbmon/x/status').catch(() => null);
+    if (!st || ctx.token !== S.pageToken) return;
+    ctx.zb.st = st;
+    zbmonDraw(ctx, force);
+  }
+  function zbmonDraw(ctx, force) {
+    const st = ctx.zb.st, ui = ctx.zbUi;
+    if (!st || !ui) return;
+    if (ctx.zb.sig.why !== st.why) { ctx.zb.sig.why = st.why; clear(ui.why); add(ui.why, rsWhy(st.why)); }
+    const c = st.counters || {};
+    const mine = (st.devices || []).filter((d) => d.mine && d.addr !== 'joining' && d.ago < 3600);
+    const unknown = mine.filter((d) => d.ieee && !d.known).length;
+    if (st.why) { ui.badge.className = 'badge warn'; patch(ui.badge, 'Waiting'); }
+    else if (st.searching) { ui.badge.className = 'badge info'; patch(ui.badge, 'Searching'); }
+    else { ui.badge.className = 'badge ok'; patch(ui.badge, 'Listening'); }
+    patch(ui.head, st.searching ? 'Looking for your Zigbee network' : st.channel ? 'Channel ' + st.channel + ' · ' + (2405 + 5 * (st.channel - 11)) + ' MHz' + (st.pan ? ' · PAN ' + st.pan : '') : 'Zigbee monitor');
+    patch(ui.sub, st.searching ? 'Listening on channel ' + st.search_ch + ' now; each channel for 1.5 s, the one with a coordinator is kept.'
+      : st.channel ? (st.channel_set ? 'The channel set in Settings.' : 'Found by itself.') + ' Passive: it never sends or acknowledges anything.' : '');
+    ui.learn.hidden = !st.learning;
+    if (st.learning) { clear(ui.learn); add(ui.learn, [icon('clock'), h('span', 'Learning: for the first 10 minutes every device heard joins the known list. After that a device not on it raises an alert.')]); }
+    ui.tDev.set(String(mine.length), unknown ? unknown + ' not known' : (st.known || 0) + ' known', unknown ? 'warn' : '');
+    ui.tRate.set(String(c.per_min || 0), 'frames / min · ' + (c.frames || 0) + ' in all');
+    ui.tAir.set((c.airtime || 0) + ' %', 'of the time, from frames heard', (c.airtime || 0) > 30 ? 'warn' : '');
+    const req = mine.reduce((a, d) => a + d.ack_req, 0), ack = mine.reduce((a, d) => a + d.acked, 0);
+    const pctD = req ? Math.round(ack * 100 / req) : null;
+    ui.tLink.set(pctD === null ? '—' : pctD + ' %', 'of frames acknowledged' + (c.fcs_bad ? ' · ' + c.fcs_bad + ' damaged' : ''), pctD !== null && pctD < 90 ? 'warn' : '');
+    for (const b of ui.sortSeg.children) b.classList.toggle('on', b.dataset.v === ctx.zb.sort);
+    for (const b of ui.filtSeg.children) b.classList.toggle('on', b.dataset.v === ctx.zb.filter);
+    // the alerts
+    const aSig = JSON.stringify(st.alerts);
+    if (force || aSig !== ctx.zb.sig.a) {
+      ctx.zb.sig.a = aSig;
+      clear(ui.alerts);
+      if (!(st.alerts || []).length) add(ui.alerts, h('div.rs-empty', icon('check'), 'No alerts. New devices, join attempts and an open network show here.'));
+      for (const a of (st.alerts || []).slice(0, 25)) {
+        add(ui.alerts, h('div.rs-row.rs-alert' + (a.warn ? '.warn' : ''), h('span.rs-ic', icon(ALERT_ICON[a.kind] || 'info')),
+          h('div.rs-main', h('div.rs-t', a.text), h('div.rs-m', fmtDT(a.at) + ' · ' + a.kind.replace(/_/g, ' '))),
+          a.ieee && a.kind === 'new_device' ? h('button.small', { onclick: (e) => withBusy(e.currentTarget, async () => { await api('/m/zbmon/x/known', { ieee: a.ieee, known: true }); toast('Known now', 'ok'); zbmonRefresh(ctx, true); }) }, 'It is mine') : null));
+      }
+    }
+    // the networks
+    const nSig = JSON.stringify((st.networks || []).map((n) => [n.pan, n.frames, n.permit_join, n.ext_pan]));
+    if (force || nSig !== ctx.zb.sig.n) {
+      ctx.zb.sig.n = nSig;
+      clear(ui.nets);
+      if (!(st.networks || []).length) add(ui.nets, h('div.rs-empty', icon('globe'), st.searching ? 'Searching the channels…' : 'Nothing heard yet.'));
+      for (const n of st.networks || []) {
+        add(ui.nets, h('div.rs-row', h('span.rs-ic' + (n.mine ? '.on' : ''), icon(n.mine ? 'home' : 'globe')),
+          h('div.rs-main', h('div.rs-t', 'PAN ' + n.pan + (n.mine ? ' · yours' : '')),
+            h('div.rs-m', (n.ext_pan ? 'Extended ' + n.ext_pan + ' · ' : '') + n.frames + ' frames · ' + n.beacons + ' beacons · ' + rsAgo(n.ago) + ' ago')),
+          n.permit_join ? badge('Open for joining', 'warn') : n.coordinator ? badge('Coordinator heard', 'ok') : null));
+      }
+    }
+    // the devices
+    let list = (st.devices || []).slice();
+    if (ctx.zb.filter === 'mine') list = list.filter((d) => d.mine);
+    if (ctx.zb.filter === 'unknown') list = list.filter((d) => !d.known);
+    const nm = (d) => (d.name || d.ieee || d.addr || '').toLowerCase();
+    const sorts = { signal: (a, b) => b.rssi - a.rssi, seen: (a, b) => a.ago - b.ago, frames: (a, b) => b.frames - a.frames, name: (a, b) => nm(a) < nm(b) ? -1 : 1 };
+    list.sort(sorts[ctx.zb.sort] || sorts.signal);
+    patch(ui.count, list.length + ' shown');
+    const dSig = JSON.stringify(list.map((d) => [d.addr, d.ieee, d.name, d.known, d.rssi, d.lqi, d.frames, d.acked, d.retries, d.role, Math.round(d.ago / 10)])) + ctx.zb.sort + ctx.zb.filter;
+    if (!force && dSig === ctx.zb.sig.d) return;
+    if (isBusy(ui.devs)) return;
+    ctx.zb.sig.d = dSig;
+    clear(ui.devs);
+    if (!list.length) { add(ui.devs, h('div.empty', icon('mesh'), st.why ? 'Nothing to show while the radio waits.' : 'No device heard yet. Zigbee devices talk every few seconds to minutes.')); return; }
+    for (const d of list) {
+      const dl = d.ack_req ? Math.round(d.acked * 100 / d.ack_req) : null;
+      const lq = Math.round((d.lqi || 0) * 100 / 255);
+      const rename = h('button.icon-btn', { title: 'Name it', onclick: () => zbmonName(ctx, d) }, icon('edit'));
+      const kn = d.ieee ? h('input.toggle', { type: 'checkbox', checked: !!d.known, title: d.known ? 'In the known list' : 'Not in the known list', 'aria-label': 'Known' }) : null;
+      if (kn) kn.addEventListener('change', () => withBusy(null, async () => { await api('/m/zbmon/x/known', { ieee: d.ieee, known: kn.checked }); zbmonRefresh(ctx, true); }));
+      add(ui.devs, h('div.card.rs-dev' + (d.ieee && !d.known ? '.unknown' : ''),
+        h('div.rs-dev-top', h('span.rs-role.' + d.role.replace(/ /g, '-'), icon(d.role === 'coordinator' ? 'home' : d.role === 'router' ? 'mesh' : d.role === 'end device' ? 'leaf' : 'box')),
+          h('div', { style: 'min-width:0;flex:1' }, h('div.rs-t', d.name || (d.addr === 'joining' ? 'Joining device' : 'Device ' + d.addr)),
+            h('div.rs-m.mono', (d.ieee || 'IEEE not heard yet') + ' · ' + d.addr)), d.ieee ? rename : null),
+        h('div.rs-dev-mid',
+          h('div.rs-cell', h('span.rs-l', 'Signal'), h('span.rs-x', bars(d.rssi), h('b', d.rssi + ' dBm')), h('span.rs-l2', d.rssi_min + ' … ' + d.rssi_max)),
+          h('div.rs-cell', h('span.rs-l', 'Link quality'), h('span.rs-x', rsMeter(lq, lq > 70 ? 'ok' : lq > 40 ? 'warn' : 'crit'), h('b', String(d.lqi)))),
+          h('div.rs-cell', h('span.rs-l', 'Delivered'), h('span.rs-x', dl === null ? h('b.dim', '—') : [rsMeter(dl, dl > 95 ? 'ok' : dl > 80 ? 'warn' : 'crit'), h('b', dl + ' %')]), h('span.rs-l2', d.retries + ' retries'))),
+        h('div.rs-dev-foot', badge(d.role, d.role === 'unknown' ? 'plain' : 'info'), d.mine ? null : badge('PAN ' + d.pan, 'plain'), d.joins ? badge(d.joins + ' joins', d.joins > 2 ? 'warn' : 'plain') : null,
+          h('span.dim.small', d.frames + ' frames · ' + rsAgo(d.ago) + ' ago'), h('div.spacer'), kn ? h('label.rs-known', kn, h('span', 'Known')) : null)));
+    }
+  }
+  function zbmonName(ctx, d) {
+    openSheet((p, close) => {
+      const inp = h('input', { type: 'text', maxlength: 23, value: d.name || '', placeholder: 'Kitchen sensor' });
+      const go = h('button.primary', { type: 'submit' }, 'Save');
+      const f = h('form', h('label.field', h('span', 'Name'), inp), h('div.actions', h('button', { type: 'button', onclick: close }, 'Cancel'), go));
+      f.addEventListener('submit', (e) => { e.preventDefault(); withBusy(go, async () => { await api('/m/zbmon/x/name', { ieee: d.ieee, name: inp.value.trim() }); close(); zbmonRefresh(ctx, true); }); });
+      add(p, [h('h2', 'Name this device'), h('p.lead', h('span.mono', d.ieee), ' · ' + d.addr + '. The name stays on this gateway, by IEEE address.'), f]);
+    });
+  }
+
+  // A line chart in SVG: series over time (x: unix s), a y range with grid lines, optional bands where state is set.
+  // series: [{ vals: [..], cls: 'a'|'b'|..., dash, area }], marks: [[x0, x1, cls]]
+  function rsChart(xs, series, opt) {
+    const W = Math.max(300, Math.round(opt.w || 720)), H = opt.h || 180, L = 38, R = 8, T = 10, B = 22;   // W: the box's own width, so nothing stretches
+    const ns = 'http://www.w3.org/2000/svg';
+    const el = (tag, at) => { const e = document.createElementNS(ns, tag); for (const k in at) e.setAttribute(k, at[k]); return e; };
+    const svg = el('svg', { viewBox: '0 0 ' + W + ' ' + H, class: 'rs-chart', preserveAspectRatio: 'none', role: 'img' });
+    if (!xs.length) { const t = el('text', { x: W / 2, y: H / 2, 'text-anchor': 'middle', class: 'rs-ch-empty' }); t.textContent = opt.empty || 'No data yet'; svg.appendChild(t); return svg; }
+    const x0 = xs[0], x1 = Math.max(xs[xs.length - 1], x0 + 60);
+    let lo = opt.min, hi = opt.max;
+    if (lo === undefined || hi === undefined) {
+      const all = series.flatMap((s) => s.vals).filter((v) => v !== null && v !== undefined);
+      lo = lo === undefined ? Math.min(...all) - 3 : lo;
+      hi = hi === undefined ? Math.max(...all) + 3 : hi;
+    }
+    if (hi - lo < 6) hi = lo + 6;
+    const X = (x) => L + (W - L - R) * (x - x0) / (x1 - x0), Y = (v) => T + (H - T - B) * (1 - (v - lo) / (hi - lo));
+    for (const [a, b, cls] of opt.marks || []) svg.appendChild(el('rect', { x: X(a), y: T, width: Math.max(2, X(b) - X(a)), height: H - T - B, class: 'rs-ch-mark ' + cls }));
+    const step = Math.max(1, Math.round((hi - lo) / 4));
+    for (let v = Math.ceil(lo / step) * step; v <= hi; v += step) {
+      svg.appendChild(el('line', { x1: L, x2: W - R, y1: Y(v), y2: Y(v), class: 'rs-ch-grid' }));
+      const t = el('text', { x: L - 6, y: Y(v) + 4, 'text-anchor': 'end', class: 'rs-ch-lab' }); t.textContent = v; svg.appendChild(t);
+    }
+    for (let i = 0; i < 4; i++) {
+      const x = x0 + (x1 - x0) * i / 3;
+      const t = el('text', { x: X(x), y: H - 6, 'text-anchor': i === 0 ? 'start' : i === 3 ? 'end' : 'middle', class: 'rs-ch-lab' });
+      t.textContent = fmtTime(Math.round(x), false);
+      svg.appendChild(t);
+    }
+    for (const s of series) {
+      let d = '', pen = false, first = null, last = null;
+      s.vals.forEach((v, i) => {
+        if (v === null || v === undefined) { pen = false; return; }
+        d += (pen ? 'L' : 'M') + X(xs[i]).toFixed(1) + ' ' + Y(v).toFixed(1);
+        if (first === null) first = i;
+        last = i;
+        pen = true;
+      });
+      if (!d) continue;
+      if (s.area && first !== null) svg.appendChild(el('path', { d: d + 'L' + X(xs[last]).toFixed(1) + ' ' + (H - B) + 'L' + X(xs[first]).toFixed(1) + ' ' + (H - B) + 'Z', class: 'rs-ch-area ' + s.cls }));
+      svg.appendChild(el('path', { d, class: 'rs-ch-line ' + s.cls + (s.dash ? ' dash' : '') }));
+    }
+    return svg;
+  }
+  function rsLegend(items) { return h('div.rs-legend', items.map(([cls, text]) => h('span', h('i.' + cls), text))); }
+
+  // -- the Interference guard ------------------------------------------------------------------------------------------
+  function rfguardPage(page, ctx) {
+    ctx.rg = { st: null, sig: '' };
+    const ui = ctx.rgUi = {};
+    ui.why = h('div');
+    ui.big = h('div.rg-big');
+    ui.bigT = h('div.rg-big-t');
+    ui.bigS = h('div.rg-big-s');
+    ui.tNoise = rsTile('Noise');
+    ui.tBusy = rsTile('Busy');
+    ui.tFloor = rsTile('Band floor');
+    ui.tBest = rsTile('Quietest channel');
+    ui.chart = h('div.rs-chart-wrap');
+    ui.chans = h('div.rg-chans');
+    ui.log = h('div.rs-list');
+    const hero = h('div.card.rs-hero.rg-hero', h('div.rg-top', ui.big, h('div', { style: 'min-width:0' }, ui.bigT, ui.bigS)),
+      h('div.rs-tiles', ui.tNoise.el, ui.tBusy.el, ui.tFloor.el, ui.tBest.el));
+    add(page, [ui.why, hero,
+      h('div.card', h('h2', icon('wave'), 'The last two hours', h('span.right', rsLegend([['a', 'Noise'], ['c', 'Peak'], ['d', 'Baseline'], ['b', 'Busy %']]))), ui.chart),
+      h('div.grid.g2.rs-two',
+        h('div.card', h('h2', icon('radio'), 'Every Zigbee channel', h('span.right.small.dim', 'the last hour')), ui.chans),
+        h('div.card', h('h2', icon('history'), 'Alarms', h('span.right', h('button.small.ghost', { onclick: async (e) => {
+          if (await confirmSheet('Learn the baselines again?', 'After moving your network to another channel: the guard forgets what it learned and starts again.', 'Learn again'))
+            withBusy(e.currentTarget, async () => { await api('/m/rfguard/x/reset', {}); toast('Learning again', 'ok'); rfguardRefresh(ctx, true); });
+        } }, 'Learn again'))), ui.log))]);
+    rfguardRefresh(ctx, true);
+  }
+  async function rfguardRefresh(ctx, force) {
+    const st = await api('/m/rfguard/x/status').catch(() => null);
+    if (!st || ctx.token !== S.pageToken) return;
+    ctx.rg.st = st;
+    rfguardDraw(ctx, force);
+  }
+  function rfguardDraw(ctx, force) {
+    const st = ctx.rg.st, ui = ctx.rgUi;
+    if (!st || !ui) return;
+    clear(ui.why);
+    add(ui.why, rsWhy(st.why));
+    const tone = st.jamming ? 'crit' : st.interference ? 'warn' : st.sweeps ? 'ok' : 'plain';
+    ui.big.className = 'rg-big ' + tone;
+    clear(ui.big);
+    add(ui.big, icon(st.jamming ? 'alert' : st.interference ? 'wave' : 'shield'));
+    patch(ui.bigT, st.why ? 'Waiting for the radio' : !st.sweeps ? 'Waiting for the first sweep' : st.jamming ? 'Jamming' : st.interference ? 'Interference on channel ' + st.channel : 'Channel ' + st.channel + ' is quiet');
+    const from = { set: 'set here', zbmon: 'your network\'s, from the Zigbee monitor', default: 'the default: switch the Zigbee monitor on or pick one in Settings' }[st.channel_from];
+    patch(ui.bigS, st.jamming ? 'The whole band\'s quiet floor is up ' + (st.floor - st.floor_baseline) + ' dB since ' + fmtTime(st.since) + '. Nothing ordinary does that: something transmits across all of 2.4 GHz.'
+      : st.interference ? 'Since ' + fmtTime(st.since) + ': ' + (st.noise - st.baseline >= st.rise_db ? (st.noise - st.baseline) + ' dB above its baseline' : 'busy ' + st.busy + ' % of the time') + '. Zigbee devices on it may miss messages.'
+      : 'Channel ' + st.channel + ' (' + from + '). Interference: ' + st.rise_db + ' dB above its baseline or busy ' + st.busy_pct + ' %' + (st.jam_db ? '; jamming: the band ' + st.jam_db + ' dB up.' : '.'));
+    const nb = st.noise !== null && st.baseline !== null ? st.noise - st.baseline : null;
+    ui.tNoise.set(st.noise === null ? '—' : st.noise + ' dBm', st.baseline === null ? 'learning its baseline' : 'baseline ' + st.baseline + ' dBm' + (nb !== null && nb > 0 ? ' · +' + nb + ' dB' : ''), nb !== null && nb >= st.rise_db ? 'warn' : '');
+    ui.tBusy.set(st.busy === null ? '—' : st.busy + ' %', 'of the time, on its channel', st.busy !== null && st.busy >= st.busy_pct ? 'warn' : '');
+    ui.tFloor.set(st.floor === null ? '—' : st.floor + ' dBm', st.floor_baseline === null ? '' : 'baseline ' + st.floor_baseline + ' dBm', st.jamming ? 'crit' : '');
+    ui.tBest.set(st.best ? String(st.best) : '—', st.best && st.best !== st.channel && st.gain >= 3 ? st.gain + ' dB quieter than ' + st.channel : st.best ? 'yours is as good' : 'not measured yet', st.best && st.best !== st.channel && st.gain >= 6 ? 'ok' : '');
+    const sig = JSON.stringify([st.points, st.channels, st.log]);
+    if (!force && sig === ctx.rg.sig) return;
+    ctx.rg.sig = sig;
+    const P = st.points || [], xs = P.map((p) => p[0]);
+    const marks = [];
+    P.forEach((p, i) => { if (p[6]) marks.push([p[0], P[i + 1] ? P[i + 1][0] : p[0] + 60, p[6] & 2 ? 'crit' : 'warn']); });
+    clear(ui.chart);
+    add(ui.chart, rsChart(xs, [{ vals: P.map((p) => p[3] === null ? null : -110 + p[3] * 0.5), cls: 'b', area: true },
+      { vals: P.map((p) => p[2]), cls: 'c' }, { vals: P.map((p) => p[5]), cls: 'd', dash: true }, { vals: P.map((p) => p[1]), cls: 'a' }],
+      { w: ui.chart.clientWidth, min: -110, max: -50, h: 200, marks, empty: 'A point a minute: the first one comes after a minute.' }));
+    clear(ui.chans);
+    const vals = (st.channels || []).map((c) => c.noise).filter((v) => v !== null);
+    const lo = Math.min(-105, ...vals), hi = Math.max(-60, ...vals);
+    for (const c of st.channels || []) {
+      const pct = c.noise === null ? 0 : Math.round((c.noise - lo) * 100 / (hi - lo));
+      add(ui.chans, h('div.rg-ch' + (c.ch === st.channel ? '.mine' : '') + (c.ch === st.best ? '.best' : ''), { title: 'Channel ' + c.ch + ': ' + (c.noise === null ? 'not measured' : c.noise + ' dBm, busy ' + (c.busy === null ? '?' : c.busy) + ' %') },
+        h('div.rg-bar', h('i', { style: 'height:' + Math.max(3, pct) + '%' }), c.busy ? h('b', { style: 'height:' + Math.min(100, c.busy) + '%' }) : null),
+        h('div.rg-n', String(c.ch)), h('div.rg-v', c.noise === null ? '—' : String(c.noise))));
+    }
+    clear(ui.log);
+    if (!(st.log || []).length) add(ui.log, h('div.rs-empty', icon('check'), 'No alarm since the guard started.'));
+    for (const r of st.log || []) {
+      add(ui.log, h('div.rs-row.rs-alert' + (r.on ? '.warn' : ''), h('span.rs-ic', icon(r.kind === 'jamming' ? 'alert' : 'wave')),
+        h('div.rs-main', h('div.rs-t', (r.kind === 'jamming' ? 'Jamming ' : 'Interference ') + (r.on ? 'began' : 'ended') + ' on channel ' + r.channel),
+          h('div.rs-m', fmtDT(r.at) + ' · ' + r.noise + ' dBm, baseline ' + r.baseline + ' dBm'))));
+    }
+  }
+
+  // -- Green Power switches ------------------------------------------------------------------------------------------
+  function gpowerPage(page, ctx) {
+    ctx.gp = { st: null, sig: '', presses: {} };
+    const ui = ctx.gpUi = {};
+    ui.why = h('div');
+    ui.ring = h('div.gp-ring');
+    ui.title = h('div.rs-head-t');
+    ui.sub = h('div.rs-head-s');
+    ui.pair = h('button.primary', { onclick: (e) => gpowerPost(ctx, 'pair', { on: !(ctx.gp.st && ctx.gp.st.pairing) }, e.currentTarget) }, icon('plus'), 'Pair a switch');
+    ui.add = h('button', { onclick: () => gpowerAddSheet(ctx, '') }, icon('key'), 'Add by SrcID');
+    ui.help = h('div.gp-help', { hidden: true },
+      h('div', h('b', 'Philips Hue Tap: '), 'hold a button (or 1 and 2 together) about 10 s; or just press it - a Tap sends no key.'),
+      h('div', h('b', 'EnOcean PTM 215Z / Friends of Hue: '), 'hold one contact for 7 s or more, or press A0 A1 B0 B1 in its pairing pattern; its key comes with it.'),
+      h('div', h('b', 'Other ZGP switches: '), 'as their manual says for pairing with a Zigbee hub.'));
+    const hero = h('div.card.rs-hero', h('div.rs-head', ui.ring, h('div', { style: 'min-width:0;flex:1' }, ui.title, ui.sub), h('div.row', { style: 'gap:8px' }, ui.add, ui.pair)), ui.help);
+    ui.cards = h('div.rs-devs');
+    ui.heard = h('div.rs-list');
+    ui.heardCard = h('div.card', { hidden: true }, h('h2', icon('search'), 'Heard, not added', h('span.right.small.dim', 'switches pressed near the gateway')), ui.heard);
+    add(page, [ui.why, hero, section('Switches'), ui.cards, h('div', { style: 'height:var(--gap)' }), ui.heardCard]);
+    gpowerRefresh(ctx, true);
+  }
+  async function gpowerRefresh(ctx, force) {
+    const st = await api('/m/gpower/x/status').catch(() => null);
+    if (!st || ctx.token !== S.pageToken) return;
+    gpowerDraw(ctx, st, force);
+  }
+  async function gpowerPost(ctx, call, body, btn, words) {
+    await withBusy(btn, async () => { const st = await api('/m/gpower/x/' + call, body); if (words) toast(words, 'ok'); gpowerDraw(ctx, st, true); });
+  }
+  function gpowerDraw(ctx, st, force) {
+    const ui = ctx.gpUi, prev = ctx.gp.st;
+    ctx.gp.st = st;
+    clear(ui.why);
+    add(ui.why, rsWhy(st.why));
+    const pairing = st.pairing > 0;
+    ui.ring.className = 'gp-ring' + (pairing ? ' on' : '');
+    clear(ui.ring);
+    add(ui.ring, [icon('leaf'), pairing ? h('b', String(st.pairing)) : null]);
+    patch(ui.title, pairing ? 'Pairing: press or hold the switch now' : st.switches.length ? st.switches.length + ' switch' + (st.switches.length === 1 ? '' : 'es') : 'No switch yet');
+    const from = { set: 'set here', zbmon: 'your Zigbee network\'s', default: 'channel 11, where EnOcean switches start' }[st.channel_from];
+    patch(ui.sub, pairing ? 'Listening on channel ' + st.channel + ' for ' + st.pairing + ' s more: the first switch that sends its commissioning (or, a Hue Tap, any press) is added.'
+      : 'Listening on channel ' + st.channel + ' (' + from + '). Nothing is sent: the gateway hears the switches as a Zigbee hub would.');
+    ui.pair.className = pairing ? '' : 'primary';
+    clear(ui.pair);
+    add(ui.pair, pairing ? [icon('x'), 'Stop pairing'] : [icon('plus'), 'Pair a switch']);
+    ui.help.hidden = !pairing;
+    if (prev && prev.pairing && !pairing && st.switches.length > prev.switches.length) toast('Switch added: ' + st.switches[st.switches.length - 1].name, 'ok');
+    // a press since the last look: that card flashes
+    const flash = new Set();
+    for (const d of st.switches) { const was = ctx.gp.presses[d.srcid]; if (was !== undefined && d.presses > was) flash.add(d.srcid); ctx.gp.presses[d.srcid] = d.presses; }
+    const sig = JSON.stringify(st.switches) + JSON.stringify(st.heard);
+    if (!force && sig === ctx.gp.sig && !flash.size) return;
+    if (isBusy(ui.cards)) return;
+    ctx.gp.sig = sig;
+    clear(ui.cards);
+    if (!st.switches.length) add(ui.cards, h('div.empty', { style: 'grid-column:1/-1' }, icon('leaf'), h('div', { style: 'font-weight:600;color:var(--text);margin-bottom:4px' }, 'No switch yet'),
+      h('div', 'Pair a Hue Tap, an EnOcean PTM 215Z or another Green Power switch: each press becomes an event for ZIGMon.')));
+    for (const d of st.switches) {
+      const keyB = d.key === 'ok' ? badge('Key works', 'ok') : d.key === 'unconfirmed' ? badge('Key to confirm', 'info') : d.security === 'none' ? null : badge('No key', 'warn');
+      const card = h('div.card.rs-dev.gp-card' + (flash.has(d.srcid) ? '.flash' : ''),
+        h('div.rs-dev-top', h('span.rs-role.router', icon('leaf')), h('div', { style: 'min-width:0;flex:1' }, h('div.rs-t', d.name), h('div.rs-m.mono', d.srcid + ' · ' + d.kind)),
+          h('button.icon-btn', { title: 'Rename, key', onclick: () => gpowerEditSheet(ctx, d) }, icon('edit'))),
+        h('div.gp-last', h('div.gp-press', d.presses ? d.last.replace(/_/g, ' ') : '—'), h('div.rs-m', d.presses ? d.presses + ' presses · ' + rsAgo(d.ago) + ' ago' : 'not pressed yet')),
+        d.mic_fail ? banner('warn', 'key', d.key === 'none' ? 'It sends encrypted: add its key (on its label or QR code).' : 'Its frames do not open with this key: check the key.') : null,
+        h('div.rs-dev-foot', badge(d.security === 'encrypted' ? 'Encrypted' : d.security === 'signed' ? 'Signed' : 'Unsecured', d.security === 'none' ? 'plain' : 'info'), keyB,
+          d.presses ? h('span.small.dim', h('span', bars(d.rssi)), ' ' + d.rssi + ' dBm') : null, h('div.spacer'), h('span.small.dim.mono', d.entity)));
+      add(ui.cards, card);
+    }
+    ui.heardCard.hidden = !(st.heard || []).length;
+    clear(ui.heard);
+    for (const x of st.heard || []) {
+      add(ui.heard, h('div.rs-row', h('span.rs-ic', icon('leaf')), h('div.rs-main', h('div.rs-t.mono', x.srcid), h('div.rs-m', x.frames + ' frames · ' + (x.last === 'encrypted' ? '' : x.last.replace(/_/g, ' ') + ' · ') + x.security + ' · ' + rsAgo(x.ago) + ' ago' + (x.commissioning ? ' · sent its commissioning' : ''))),
+        h('button.small', { onclick: () => gpowerAddSheet(ctx, x.srcid) }, icon('plus'), 'Add')));
+    }
+  }
+  function gpowerAddSheet(ctx, src) {
+    openSheet((p, close) => {
+      const sid = h('input.mono', { type: 'text', value: src, placeholder: '0151a2b3', maxlength: 8, autocomplete: 'off', spellcheck: 'false' });
+      const nm = h('input', { type: 'text', maxlength: 23, placeholder: 'Hall switch' });
+      const key = h('input.mono', { type: 'password', placeholder: 'only for a switch that encrypts', autocomplete: 'off' });
+      const go = h('button.primary', { type: 'submit' }, 'Add');
+      const f = h('form', h('label.field', h('span', 'SrcID (8 hex digits)'), sid), h('label.field', h('span', 'Name'), nm),
+        h('label.field', h('span', 'Key (32 hex digits)'), key), h('div.help', 'An EnOcean switch has both on its label or in its QR code (SrcID and key). A Hue Tap has no key.'),
+        h('div.actions', h('button', { type: 'button', onclick: close }, 'Cancel'), go));
+      f.addEventListener('submit', (e) => {
+        e.preventDefault();
+        withBusy(go, async () => {
+          try { const st = await api('/m/gpower/x/add', { srcid: sid.value.trim().toLowerCase(), name: nm.value.trim(), key: key.value.trim() }); close(); toast('Added', 'ok'); gpowerDraw(ctx, st, true); }
+          finally { key.value = ''; }
+        });
+      });
+      add(p, [h('h2', 'Add a Green Power switch'), h('p.lead', 'By the SrcID it sends with. Pairing (the button on the page) finds it by itself.'), f]);
+    });
+  }
+  function gpowerEditSheet(ctx, d) {
+    openSheet((p, close) => {
+      const nm = h('input', { type: 'text', maxlength: 23, value: d.name });
+      const key = h('input.mono', { type: 'password', placeholder: d.key === 'none' ? 'none' : 'set (ends …' + d.key_end + '): type a new one to replace it', autocomplete: 'off' });
+      const save = h('button.primary', { type: 'submit' }, 'Save');
+      const del = h('button.danger', { type: 'button', onclick: async () => {
+        if (!await confirmSheet('Remove ' + d.name + '?', 'Its entity goes from ZIGMon. Pair it again to bring it back.', 'Remove', 'danger')) return;
+        const st = await api('/m/gpower/x/remove', { srcid: d.srcid }).catch(fail);
+        if (st) gpowerDraw(ctx, st, true);
+      } }, icon('trash'), 'Remove');
+      const f = h('form', h('label.field', h('span', 'Name'), nm), h('label.field', h('span', 'Key'), key),
+        h('div.actions', del, h('div.spacer'), h('button', { type: 'button', onclick: close }, 'Cancel'), save));
+      f.addEventListener('submit', (e) => {
+        e.preventDefault();
+        withBusy(save, async () => {
+          try {
+            let st = null;
+            if (nm.value.trim() && nm.value.trim() !== d.name) st = await api('/m/gpower/x/rename', { srcid: d.srcid, name: nm.value.trim() });
+            if (key.value.trim()) st = await api('/m/gpower/x/key', { srcid: d.srcid, key: key.value.trim() });
+            close();
+            if (st) gpowerDraw(ctx, st, true);
+          } finally { key.value = ''; }
+        });
+      });
+      add(p, [h('h2', d.name), h('p.lead', h('span.mono', d.srcid), ' · ' + d.kind), f]);
+    });
+  }
+
+  // -- Bluetooth long range ------------------------------------------------------------------------------------------
+  function blelrPage(page, ctx) {
+    ctx.lr5 = { sig: '', filter: 'all' };
+    const ui = ctx.lr5Ui = {};
+    ui.why = h('div');
+    ui.tAdv = rsTile('Advertisers');
+    ui.tCoded = rsTile('Long range');
+    ui.tRate = rsTile('Advertisements');
+    ui.tAux = rsTile('Chains followed');
+    ui.sub = h('div.rs-head-s');
+    ui.list = h('div.rs-devs');
+    ui.count = h('span.small.dim');
+    ui.seg = h('div.seg', [['all', 'All'], ['coded', 'Long range'], ['named', 'Named']].map(([v, l]) => {
+      const b = h('button', { type: 'button', onclick: () => { ctx.lr5.filter = v; blelrRefresh(ctx, true); } }, l);
+      b.dataset.v = v;
+      return b;
+    }));
+    add(page, [ui.why, h('div.card.rs-hero', h('div.rs-head', h('div.ent-icon.on', icon('longrange')), h('div', { style: 'min-width:0' }, h('div.rs-head-t', 'Bluetooth 5 around the gateway'), ui.sub)),
+      h('div.rs-tiles', ui.tAdv.el, ui.tCoded.el, ui.tRate.el, ui.tAux.el)), section('Extended advertisers', ui.count, ui.seg), ui.list]);
+    blelrRefresh(ctx, true);
+  }
+  async function blelrRefresh(ctx, force) {
+    const st = await api('/m/blelr/x/status').catch(() => null);
+    if (!st || ctx.token !== S.pageToken) return;
+    const ui = ctx.lr5Ui;
+    clear(ui.why);
+    add(ui.why, rsWhy(st.why));
+    patch(ui.sub, (st.coded_on ? 'Listening on 1M and on the coded PHY (long range) by turns, ' : st.coded_can ? 'Listening on 1M (long range is off in Settings), ' : 'Listening on 1M, ')
+      + 'following each extended advertisement to its data. All of it reaches BLE sensors and BLE presence too.');
+    const adv = st.advertisers || [], recent = adv.filter((a) => a.ago < 600);
+    const coded = recent.filter((a) => a.primary === 'coded' || a.secondary === 'coded').length;
+    ui.tAdv.set(String(recent.length), 'in the last 10 minutes');
+    ui.tCoded.set(String(coded), st.coded_on ? 'on the coded PHY' : 'coded PHY off', coded ? 'ok' : '');
+    ui.tRate.set(String(st.per_min || 0), 'a minute · ' + (st.total || 0) + ' in all');
+    const fol = st.aux_followed || 0, mis = st.aux_missed || 0;
+    ui.tAux.set(fol ? Math.round((fol - mis) * 100 / fol) + ' %' : '—', fol ? (fol - mis) + ' of ' + fol + ' AuxPtrs caught' : 'none to follow yet', fol && mis * 5 > fol ? 'warn' : '');
+    for (const b of ui.seg.children) b.classList.toggle('on', b.dataset.v === ctx.lr5.filter);
+    let list = adv.slice().sort((a, b) => a.ago - b.ago || b.rssi - a.rssi);
+    if (ctx.lr5.filter === 'coded') list = list.filter((a) => a.primary === 'coded' || a.secondary === 'coded');
+    if (ctx.lr5.filter === 'named') list = list.filter((a) => a.name);
+    patch(ui.count, list.length + ' shown');
+    const sig = JSON.stringify(list.map((a) => [a.mac, a.rssi, a.count, a.name, Math.round(a.ago / 15)])) + ctx.lr5.filter;
+    if (!force && sig === ctx.lr5.sig) return;
+    ctx.lr5.sig = sig;
+    clear(ui.list);
+    if (!list.length) { add(ui.list, h('div.empty', { style: 'grid-column:1/-1' }, icon('longrange'), st.why ? 'Nothing while the radio waits.' : 'No extended advertiser heard yet: most phones and sensors still advertise the classic way (those go to BLE sensors and presence as before).')); return; }
+    for (const a of list) {
+      const phy = (p) => h('span.lr5-phy.' + p, p === 'coded' ? 'Coded · LR' : p);
+      add(ui.list, h('div.card.rs-dev',
+        h('div.rs-dev-top', h('span.rs-role' + (a.primary === 'coded' ? '.coordinator' : '.router'), icon(a.primary === 'coded' ? 'longrange' : 'bt')),
+          h('div', { style: 'min-width:0;flex:1' }, h('div.rs-t', a.name || 'Unnamed'), h('div.rs-m.mono', a.mac + (a.random ? ' · random' : '')))),
+        h('div.rs-dev-mid',
+          h('div.rs-cell', h('span.rs-l', 'Signal'), h('span.rs-x', bars(a.rssi), h('b', a.rssi + ' dBm')), h('span.rs-l2', 'best ' + a.rssi_max)),
+          h('div.rs-cell', h('span.rs-l', 'PHY'), h('span.rs-x', phy(a.primary), a.secondary !== a.primary ? phy(a.secondary) : null)),
+          h('div.rs-cell', h('span.rs-l', 'Data'), h('span.rs-x', h('b', a.bytes + ' B')), h('span.rs-l2', a.tx_power !== undefined ? 'TX ' + a.tx_power + ' dBm' : 'TX power not sent'))),
+        h('div.lr5-hex.mono', a.data ? a.data.replace(/(..)/g, '$1 ').trim() + (a.bytes > 32 ? ' …' : '') : ''),
+        h('div.rs-dev-foot', a.connectable ? badge('Connectable', 'info') : badge('Broadcast', 'plain'), a.cut ? badge('Cut to fit', 'warn') : null,
+          a.sid !== undefined ? h('span.small.dim', 'set ' + a.sid) : null, h('span.small.dim', a.count + ' heard · ' + rsAgo(a.ago) + ' ago'))));
+    }
+  }
+
+  // -- the radio's history -------------------------------------------------------------------------------------------
+  function radiohistPage(page, ctx) {
+    ctx.rh = { range: '6h', sig: '', st: null };
+    const ui = ctx.rhUi = {};
+    ui.why = h('div');
+    ui.seg = h('div.seg', ['1h', '6h', '24h', '7d', '30d'].map((v) => {
+      const b = h('button', { type: 'button', onclick: () => { ctx.rh.range = v; radiohistRefresh(ctx, true); } }, v);
+      b.dataset.v = v;
+      return b;
+    }));
+    ui.csv = h('button', { onclick: () => radiohistCsv(ctx) }, icon('download'), 'CSV');
+    ui.noiseMap = h('div.rh-map');
+    ui.busyMap = h('div.rh-map');
+    ui.temp = h('div.rs-chart-wrap');
+    ui.rates = h('div.rs-chart-wrap');
+    ui.span = h('span.small.dim');
+    add(page, [ui.why, section('History', ui.span, ui.seg, ui.csv),
+      h('div.card', h('h2', icon('radio'), 'Noise of every Zigbee channel', h('span.right', h('span.rh-scale', h('span', '-105'), h('i'), h('span', '-60 dBm')))), ui.noiseMap),
+      h('div.card', { style: 'margin-top:var(--gap)' }, h('h2', icon('gauge'), 'How busy each channel was', h('span.right', h('span.rh-scale.busy', h('span', '0'), h('i'), h('span', '100 %')))), ui.busyMap),
+      h('div.grid.g2', { style: 'margin-top:var(--gap)' },
+        h('div.card', h('h2', icon('thermo'), 'EFR32 temperature'), ui.temp),
+        h('div.card', h('h2', icon('wave'), 'Traffic a minute', h('span.right', rsLegend([['a', 'BLE'], ['e', 'Zigbee'], ['f', 'BT5 extended']]))), ui.rates))]);
+    radiohistRefresh(ctx, true);
+  }
+  async function radiohistRefresh(ctx, force) {
+    const st = await api('/m/radiohist/x/series', { range: ctx.rh.range }).catch(() => null);
+    if (!st || ctx.token !== S.pageToken) return;
+    ctx.rh.st = st;
+    const ui = ctx.rhUi;
+    for (const b of ui.seg.children) b.classList.toggle('on', b.dataset.v === ctx.rh.range);
+    clear(ui.why);
+    add(ui.why, rsWhy(st.why));
+    patch(ui.span, st.oldest ? 'recording since ' + fmtDT(st.oldest) : 'nothing recorded yet');
+    const sig = JSON.stringify(st.points) + ctx.rh.range;
+    if (!force && sig === ctx.rh.sig) return;
+    ctx.rh.sig = sig;
+    const P = st.points || [];
+    const xs = P.map((p) => p[0]);
+    const map = (el, col, kind) => {
+      clear(el);
+      if (!P.length) { add(el, h('div.rs-empty', icon('clock'), 'The first minute comes soon.')); return; }
+      const cv = h('canvas', { width: P.length, height: 16 });
+      const g = cv.getContext('2d');
+      const img = g.createImageData(P.length, 16);
+      P.forEach((p, x) => {
+        for (let k = 0; k < 16; k++) {
+          const v = parseInt(p[col].substr(2 * k, 2), 16);
+          const i = ((15 - k) * P.length + x) * 4;
+          if (v === 255) { img.data[i + 3] = 0; continue; }
+          const t = kind === 'noise' ? Math.max(0, Math.min(1, ((v - 128) + 105) / 45)) : Math.min(1, v / 100);
+          const c = rhColor(t, kind);
+          img.data[i] = c[0]; img.data[i + 1] = c[1]; img.data[i + 2] = c[2]; img.data[i + 3] = 255;
+        }
+      });
+      g.putImageData(img, 0, 0);
+      const axis = h('div.rh-axis', [25, 20, 15, 11].map((ch) => h('span', { style: 'top:' + ((26 - ch + 0.5) * 100 / 16) + '%' }, String(ch))));
+      const times = h('div.rh-times', [0, 1, 2, 3].map((i) => h('span', fmtTime(xs[0] + (xs[xs.length - 1] - xs[0]) * i / 3, false))));
+      add(el, [h('div.rh-plot', axis, cv), times]);
+    };
+    map(ui.noiseMap, 6, 'noise');
+    map(ui.busyMap, 7, 'busy');
+    clear(ui.temp);
+    add(ui.temp, rsChart(xs, [{ vals: P.map((p) => p[1] === null ? null : p[1] / 10), cls: 'f', area: true }], { w: ui.temp.clientWidth, h: 160, empty: 'No temperature yet' }));
+    clear(ui.rates);
+    add(ui.rates, rsChart(xs, [{ vals: P.map((p) => p[3]), cls: 'a' }, { vals: P.map((p) => p[4]), cls: 'e' }, { vals: P.map((p) => p[5]), cls: 'f' }], { w: ui.rates.clientWidth, min: 0, h: 160 }));
+  }
+  function rhColor(t, kind) {
+    // noise: navy - blue - teal - yellow - red; busy: dark - violet - pink
+    const stops = kind === 'noise' ? [[14, 26, 46], [36, 86, 160], [40, 170, 170], [230, 200, 60], [240, 80, 60]] : [[18, 22, 34], [90, 60, 170], [200, 90, 200], [255, 160, 200]];
+    const f = t * (stops.length - 1), i = Math.min(stops.length - 2, Math.floor(f)), r = f - i;
+    return stops[i].map((v, k) => Math.round(v + (stops[i + 1][k] - v) * r));
+  }
+  function radiohistCsv(ctx) {
+    const P = (ctx.rh.st || {}).points || [];
+    const head = ['time', 'temp_c', 'floor_dbm', 'ble_per_min', 'zigbee_per_min', 'ext_per_min'].concat([...Array(16)].map((_, k) => 'noise_' + (11 + k)), [...Array(16)].map((_, k) => 'busy_' + (11 + k)));
+    const rows = P.map((p) => [new Date(p[0] * 1000).toISOString(), p[1] === null ? '' : p[1] / 10, p[2] === null ? '' : p[2], p[3], p[4], p[5]]
+      .concat([...Array(16)].map((_, k) => { const v = parseInt(p[6].substr(2 * k, 2), 16); return v === 255 ? '' : v - 128; }),
+        [...Array(16)].map((_, k) => { const v = parseInt(p[7].substr(2 * k, 2), 16); return v === 255 ? '' : v; })));
+    const a = h('a', { href: URL.createObjectURL(new Blob([[head].concat(rows).map((r) => r.join(',')).join('\n')], { type: 'text/csv' })), download: 'radio-history-' + ctx.rh.range + '.csv' });
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 2000);
+  }
+
+  // -- the range test ----------------------------------------------------------------------------------------------------
+  function rangetestPage(page, ctx) {
+    ctx.rt = { rows: [], sig: '', st: null };
+    const ui = ctx.rtUi = {};
+    ui.why = h('div');
+    ui.me = h('div.rt-me');
+    ui.peer = h('input.mono', { type: 'text', maxlength: 8, placeholder: 'any', autocomplete: 'off', spellcheck: 'false' });
+    ui.count = numIn(100, 1, 65000);
+    ui.iv = numIn(200, 20, 10000);
+    ui.go = h('button.primary', { onclick: (e) => rangetestStart(ctx, 'send', e.currentTarget) }, icon('play'), 'Run the test');
+    ui.walk = h('button', { onclick: (e) => rangetestStart(ctx, 'walk', e.currentTarget) }, icon('target'), 'Walk test');
+    ui.ans = h('button', { onclick: (e) => rangetestStart(ctx, 'answer', e.currentTarget) }, icon('radio'), 'Answer');
+    ui.stop = h('button.danger', { hidden: true, onclick: (e) => withBusy(e.currentTarget, async () => { ctx.rt.st = await api('/m/rangetest/x/stop', {}); rangetestDraw(ctx, true); }) }, icon('x'), 'Stop');
+    ui.state = h('div.rs-head-s');
+    ui.gHere = h('div.rt-gauge');
+    ui.gThere = h('div.rt-gauge');
+    ui.tLoss = rsTile('Answered');
+    ui.tHere = rsTile('Heard here');
+    ui.tThere = rsTile('Heard there');
+    ui.chart = h('div.rs-chart-wrap');
+    ui.heard = h('div.rs-list');
+    add(page, [ui.why,
+      h('div.card.rs-hero', h('div.rs-head', h('div.ent-icon.on', icon('target')), h('div', { style: 'min-width:0;flex:1' }, h('div.rs-head-t', 'Range test'), ui.state), ui.me),
+        h('div.rt-form', h('label.field', h('span', 'The other gateway'), ui.peer), h('label.field', h('span', 'Probes'), ui.count), h('label.field', h('span', 'Every (ms)'), ui.iv),
+          h('div.row.rt-btns', ui.go, ui.walk, ui.ans, ui.stop)),
+        h('div.rt-gauges', h('div', h('div.rs-l', 'They hear us'), ui.gThere), h('div', h('div.rs-l', 'We hear them'), ui.gHere)),
+        h('div.rs-tiles.rt-tiles', ui.tLoss.el, ui.tThere.el, ui.tHere.el)),
+      h('div.card', h('h2', icon('wave'), 'Probe by probe', h('span.right', rsLegend([['a', 'Heard there'], ['e', 'Heard here']]))), ui.chart),
+      h('div.card', { style: 'margin-top:var(--gap)' }, h('h2', icon('radio'), 'Probes heard here', h('span.right.small.dim', 'while answering or listening')), ui.heard)]);
+    rangetestRefresh(ctx, true);
+  }
+  async function rangetestStart(ctx, mode, btn) {
+    const ui = ctx.rtUi;
+    await withBusy(btn, async () => {
+      ctx.rt.rows = [];
+      ctx.rt.st = await api('/m/rangetest/x/start', { mode, peer: ui.peer.value.trim().toLowerCase(), count: Number(ui.count.value) || 100, interval_ms: mode === 'walk' ? 300 : Number(ui.iv.value) || 200 });
+      rangetestDraw(ctx, true);
+    });
+  }
+  async function rangetestRefresh(ctx, force) {
+    const st = await api('/m/rangetest/x/status').catch(() => null);
+    if (!st || ctx.token !== S.pageToken) return;
+    ctx.rt.st = st;
+    rangetestDraw(ctx, force);
+  }
+  function rtGauge(el, rssi, lqi) {
+    clear(el);
+    const p = rssi === undefined ? 0 : Math.max(0, Math.min(1, (rssi + 100) / 60));
+    const tone = rssi === undefined ? 'plain' : rssi > -70 ? 'ok' : rssi > -85 ? 'warn' : 'crit';
+    const r = 46, c = 2 * Math.PI * r * 0.75;
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('viewBox', '0 0 120 110');
+    svg.setAttribute('class', 'rt-svg ' + tone);
+    svg.innerHTML = '<circle cx="60" cy="60" r="' + r + '" class="tr" stroke-dasharray="' + c + ' 999" transform="rotate(135 60 60)"/>' +
+      '<circle cx="60" cy="60" r="' + r + '" class="fg" stroke-dasharray="' + (c * p) + ' 999" transform="rotate(135 60 60)"/>';
+    add(el, [svg, h('div.rt-val', rssi === undefined ? '—' : String(rssi), h('small', ' dBm')), h('div.rt-sub', lqi === undefined ? 'no answer yet' : 'LQI ' + lqi)]);
+  }
+  function rangetestDraw(ctx, force) {
+    const st = ctx.rt.st, ui = ctx.rtUi;
+    if (!st || !ui) return;
+    clear(ui.why);
+    add(ui.why, rsWhy(st.why));
+    clear(ui.me);
+    add(ui.me, [h('div.rs-l', 'This gateway'), h('div.mono.rt-id', st.me), h('div.rs-l', 'channel ' + st.channel)]);
+    const busy = st.mode === 'send' || st.mode === 'walk';
+    ui.stop.hidden = st.mode === 'idle' || (st.mode === 'answer' && st.answer_always);
+    ui.go.disabled = ui.walk.disabled = busy || !!st.why;
+    ui.ans.disabled = st.mode !== 'idle' || !!st.why;
+    patch(ui.state, st.mode === 'walk' ? 'Walk test: carry this gateway around; the gauges follow the link live.' : st.mode === 'send' ? 'Sending ' + st.count + ' probes every ' + st.interval_ms + ' ms to ' + (st.peer || 'any gateway that answers') + '…'
+      : st.mode === 'answer' ? 'Answering probes as ' + st.me + (st.answer_always ? ' (always: set in Settings)' : '') + '. Run the test on the other gateway with this id.'
+      : 'One gateway answers, the other sends: type the answering one\'s id (on its page) and run the test.');
+    for (const r of (st.rows || [])) if (!ctx.rt.rows.length || r[0] > ctx.rt.rows[ctx.rt.rows.length - 1][0]) ctx.rt.rows.push(r);
+    if (ctx.rt.rows.length > 400) ctx.rt.rows = ctx.rt.rows.slice(-400);
+    const ok = ctx.rt.rows.filter((r) => r.length > 1);
+    const last = ok[ok.length - 1];
+    rtGauge(ui.gThere, last ? last[1] : undefined, last ? last[2] : undefined);
+    rtGauge(ui.gHere, last ? last[3] : undefined, last ? last[4] : undefined);
+    const n = st.sent || 0, a = st.answered || 0;
+    ui.tLoss.set(n ? Math.round(a * 100 / n) + ' %' : '—', n ? a + ' of ' + n + ' probes' : 'no run yet', n && a * 100 / n < 90 ? 'warn' : n ? 'ok' : '');
+    ui.tThere.set(st.rssi_there !== undefined ? st.rssi_there + ' dBm' : '—', st.lqi_there !== undefined ? 'mean · LQI ' + st.lqi_there : 'what they heard');
+    ui.tHere.set(st.rssi_here !== undefined ? st.rssi_here + ' dBm' : '—', st.lqi_here !== undefined ? 'mean · LQI ' + st.lqi_here : 'what we heard');
+    const sig = JSON.stringify([ctx.rt.rows.length, last, st.heard]);
+    if (!force && sig === ctx.rt.sig) return;
+    ctx.rt.sig = sig;
+    clear(ui.chart);
+    const R = ctx.rt.rows;
+    add(ui.chart, rsChart(R.map((r) => r[0] * 60), [{ vals: R.map((r) => r.length > 1 ? r[1] : null), cls: 'a' }, { vals: R.map((r) => r.length > 1 ? r[3] : null), cls: 'e' }],
+      { w: ui.chart.clientWidth, min: -105, max: -20, h: 180, marks: R.filter((r) => r.length === 1).map((r) => [r[0] * 60 - 20, r[0] * 60 + 20, 'crit']), empty: 'Run the test: each probe and its answer show here, lost ones in red.' }));
+    ui.chart.querySelectorAll('.rs-ch-lab').forEach((t) => { if (!/^-?\d+$/.test(t.textContent)) t.textContent = ''; });
+    clear(ui.heard);
+    if (!(st.heard || []).length) add(ui.heard, h('div.rs-empty', icon('radio'), 'No probe heard here yet.'));
+    for (const p of st.heard || []) add(ui.heard, h('div.rs-row', h('span.rs-ic.on', icon('target')), h('div.rs-main', h('div.rs-t.mono', p.id), h('div.rs-m', p.probes + ' probes · ' + p.rssi_min + ' … ' + p.rssi_max + ' dBm · ' + rsAgo(p.ago) + ' ago')),
+      h('span.rs-x', bars(p.rssi), h('b', p.rssi + ' dBm'))));
+  }
+
   // ---- (PROTOCOL.md 19) the Bluetooth remote: its state, pairing, the hosts, a pad to try it, the radio it shares ----
   // Built once (hidPage), patched in place by every poll (hidRefresh -> hidDraw): typing in the text field, a
   // selection, a held pad key go on. The host cards are built again only when the hosts themselves change.
@@ -6541,10 +7243,16 @@
     const mod = S.modules.find((x) => x.id === id) || {};
     const ov = mod.overview || {};
     setTitle(m.name, badge('module v' + m.version, 'plain'));
+    if (m.parent) {   // (1.5.0) a submodule: where it belongs
+      const t = $('#title');
+      t.textContent = '';
+      add(t, [h('a.crumb', { href: '#/m/' + m.parent }, m.parent_name || m.parent), h('span.crumb-sep', icon('chevron')), h('span', m.name)]);
+    }
     const ctx = { id, d, col, token, cards: h('div.grid.g3'), view: MODULE_VIEWS[id] || null };
     const on = m.enabled !== false;
     const own = !!(ctx.view && ctx.view.all);   // a module that keeps its switch with its settings (ir, rf433, lightremote)
     add(page, modBar(ctx));                      // the switch, the same bar on every module page
+    if (childrenOf(id).length) add(page, subModules(id, on));   // (1.5.0) its submodules, each with its switch
     if (!on && !own) {
       ctx.view = null;
     } else if (ctx.view && ctx.view.page) {
@@ -6579,7 +7287,9 @@
       add(page, section('Settings'));
       const form = h('form.card');
       const fg = h('div.form-grid');
-      for (const f of fields) fg.appendChild(fieldEl(f, d.settings[f.key], 'edit'));
+      // (1.5.0) a submodule's: the values first, then its switches together (no gaps where a switch sat beside a field)
+      const order = (d.parent || mod.parent) ? fields.filter((f) => f.type !== 'bool').concat(fields.filter((f) => f.type === 'bool')) : fields;
+      for (const f of order) fg.appendChild(fieldEl(f, d.settings[f.key], 'edit'));
       form.appendChild(fg);
       const save = h('button.primary', { type: 'submit' }, 'Save settings');
       form.appendChild(h('div.card-foot', { style: 'padding-top:4px' }, save));
@@ -6616,6 +7326,15 @@
     const sub = h('div.ent-sub', on ? 'Switch it off to stop it completely: no task, no radio time, no memory, no entities' + (pins ? ', no pins' : '') + '.' : offText);
     let t;
     if (!own) t = moduleToggle(m);
+    if (m.parent && !m.parent_on && !on) {   // (1.5.0) its parent is off: it cannot be switched on
+      t.disabled = true;
+      t.title = 'Switch on ' + (m.parent_name || m.parent) + ' first';
+      sub.textContent = '';
+      add(sub, ['It runs on ', h('a', { href: '#/m/' + m.parent }, m.parent_name || m.parent), ', which is off: switch that on first. Its settings below are kept.']);
+    } else if (m.parent && !m.parent_on) {
+      sub.textContent = '';
+      add(sub, ['Resting: ', h('a', { href: '#/m/' + m.parent }, m.parent_name || m.parent), ' is off, so it gets no radio time. Its state and settings are kept.']);
+    }
     else {
       t = h('input.toggle', { type: 'checkbox', checked: on, title: m.name + ': ' + (on ? 'on' : 'off'), 'aria-label': m.name + ' on/off' });
       t.addEventListener('change', async () => {
@@ -6634,6 +7353,24 @@
       h('div.spacer'), t);
     ctx.bar = { el: bar, t, sub, offText, on };
     return bar;
+  }
+  // (1.5.0) A module's submodules: a card each - its icon, name, what it does, how it is, its switch, its page
+  function subModules(id, parentOn) {
+    const wrap = h('div');
+    add(wrap, section('Submodules', h('span.small.dim', parentOn ? 'Each has its own switch and page' : 'Switch this module on to use them')));
+    const grid = h('div.grid.g3.subs');
+    for (const c of childrenOf(id)) {
+      const on = c.enabled !== false, ov = c.overview || {};
+      const t = moduleToggle(c, () => render());
+      if (!parentOn && !on) { t.disabled = true; t.title = 'Switch this module on first'; }
+      const card = h('a.card.sub-card' + (on ? '' : '.off'), { href: '#/m/' + c.id },
+        h('div.sub-top', h('div.ent-icon.' + (on ? 'on' : 'none'), icon(c.icon || 'box')), h('div.sub-name', c.name), h('div.spacer'), t),
+        h('div.sub-text', ov.text || (on ? 'On' : 'Off')),
+        h('div.sub-foot', ov.level && on ? h('span.dot.' + ov.level) : null, h('span', on ? (parentOn ? 'Open' : 'Resting') : 'Off'), icon('chevron')));
+      grid.appendChild(card);
+    }
+    wrap.appendChild(grid);
+    return wrap;
   }
   // (ownsSwitch) off and not ready to run yet (no pins): the switch is disabled and the bar says why
   function barSync(ctx) {

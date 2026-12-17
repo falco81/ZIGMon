@@ -115,6 +115,14 @@ it was on, delete the exe and `%APPDATA%\ZIGMon Notifier\`.
    and **Gateways** shows each ESP32 gateway's health. A Stream Deck key opens
    them too: Gateway health its window, Zigbee network its list or (chosen) its map.
 
+   **(1.9.0) Zigbee & radio.** With a gateway whose EFR32 radio runs the Zigbee
+   monitor or the Interference guard (ZIGMon 5.76), the overview has a **Zigbee &
+   radio** group - jamming red, interference, the network open for joining or a
+   device not known orange, else quiet - with the Zigbee devices heard and the
+   channel's noise; it opens Gateways, where each gateway's card has a radio
+   panel: its state, the noise against its usual level, traffic per minute and a
+   quieter channel. Only names and numbers reach the app, never an address.
+
    The **ZIGMon alerts** tab does the same for ZIGMon's standing alerts by kind:
    Wi-Fi evil twins, Wi-Fi attacks on your network (deauthentication), Wi-Fi
    jamming, Wi-Fi floods and other, critical messages of your rules, other

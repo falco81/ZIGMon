@@ -1776,6 +1776,54 @@ its network, parent, children and neighbours as readings, and online while the g
 publishes nothing over Zigbee that would say so. The gateway row's username and password are not used: ZIGMon asks
 with the key the gateway was paired with.
 
+### 14.10 ZIGMon radio 1.1.0 and the radio's submodules (firmware 1.5.0, ZIGMon 5.76, additive)
+
+ZIGMon radio 1.1.0 receives the **Zigbee band** (IEEE 802.15.4) promiscuously, **follows extended BLE advertising** on the
+1M, 2M and coded (long range) PHYs, measures **how busy** each channel is, and runs a **range test** between two gateways.
+Everything is additive: a 1.0.x radio has none of the caps below, and the gateway asks for none of it then.
+
+| Cap (INFO caps) | What it adds |
+|---|---|
+| 0x0100 ZB_RX | request 0x40 ZB_RX, event 0xC6 ZB |
+| 0x0200 OCCUPANCY | ENERGY's optional busy_dbm byte; EV_ENERGY then ends with n bytes of busy % (samples at or above it) |
+| 0x0400 BLE_EXT | BLE_SCAN's optional ext byte, bit 0: follow AuxPtr chains (secondary 1M / 2M / coded); event 0xC7 ADV_EXT |
+| 0x0800 BLE_CODED | ext bit 1: also listen on the coded PHY on the primary channels, every other dwell |
+| 0x1000 RANGE | request 0x41 RANGE, event 0xC8 RANGE |
+
+| Request | Payload | Answer after the status |
+|---|---|---|
+| 0x40 ZB_RX | on, dwell_ms u16, n, channels[n] (11-26), [flags: bit 0 also frames whose FCS failed] | - |
+| 0x41 RANGE | mode (0 off, 1 send probes, 2 answer, 3 listen), ch (11-26), count u16, interval_ms u16, id[4], peer[4] (0.0.0.0 any) | - |
+
+| Event | Payload |
+|---|---|
+| 0xC6 ZB | ch, rssi i8, lqi, flags (bit 0 FCS good), time_us u32, n, the MPDU without its FCS (n ≤ 125) |
+| 0xC7 ADV_EXT | ch (37-39), phys (primary << 4 \| secondary: 1 1M, 2 2M, 3 coded), rssi i8, props (bit 0 connectable, 1 scannable, 2 directed, 6 chain ended early, 7 data cut), addr_type (0xFF anonymous), mac[6], adi u16 (0xFFFF none), tx_power i8 (127 none), n, AdvData[n ≤ 229] |
+| 0xC8 RANGE | kind (1 probe heard, 2 answer heard, 3 probe sent, 4 run ended), n u16, rssi i8, lqi, rssi_far i8, lqi_far (127/0 none), id[4], tx_ddbm_far i16 (0x7FFF none) |
+
+802.15.4 receive shares the radio with BLE and GFSK receive in slices, as those share it with each other; nothing is ever
+acknowledged or sent on a Zigbee network. The range test's frames use PAN **0x5A47** and the magic "ZMRT", which no Zigbee
+network takes. INFO grows a second extension after the first: ext2 (2), u32 rx_zb, zb_fcs_bad, rx_ext, ext_partial,
+aux_scheduled, aux_missed, rt_sent, and u8 ble_phy. New steps: 16 RAIL_IEEE802154_Init, 17 RAIL_IEEE802154_Deinit,
+18 RAIL_BLE_ConfigPhyCoded / ConfigPhy2MbpsViterbi, 19 RAIL_ScheduleRx.
+
+**Submodules.** A module may name a parent (`"parent": "efr32radio"` in `GET /api/modules` and in a module's own JSON, with
+`parent_name`, `parent_on`); it can be switched on only while its parent is on (else **409**), and the web UI lists it
+under its parent. Each asks the radio for what it needs; the radio merges them. All are **off by default**:
+
+| Module | What it does | Entities (ZIGMon) |
+|---|---|---|
+| `zbmon` Zigbee monitor | the house's Zigbee channel, frame headers only (never a payload, never a key): the devices heard (by short and IEEE address, learned or named), traffic per minute, air time, the permit-join beacon, a PAN-ID conflict, a device it does not know, a traffic storm; a capture for Wireshark (PCAP, 802.15.4 with FCS) | `zbmon.devices`, `zbmon.traffic`, `zbmon.permit_join`, `zbmon.alert` |
+| `rfguard` Interference guard | the channels' noise against a learned baseline and how busy they are: interference on the Zigbee channel, jamming over the whole band, a quieter channel | `rfguard.interference`, `rfguard.jamming`, `rfguard.noise`, `rfguard.busy` |
+| `gpower` Green Power | battery-free Zigbee Green Power switches (Hue Tap, Friends of Hue): commissioning, the key (AES-CCM*), their buttons as events | `gpower.<srcid>` |
+| `blelr` BLE long range | extended and coded-PHY advertisers the ESP32 does not hear, into the BLE scan | `blelr.advertisers` |
+| `radiohist` Radio history | noise, busy % and frames per channel over 24 h and 7 d, heat maps, CSV | 4 sensors |
+| `rangetest` Range test | probes between two gateways: loss, RSSI and LQI both ways | - |
+
+ZIGMon raises the alerts `zigbee_new_device`, `zigbee_storm`, `zigbee_permit_join`, `zigbee_pan_conflict`, `jamming` and
+`interference` from these (Settings -> Alerts, "radio alerts", on by default; off clears none it raised). A Green Power
+device's key is a secret: sealed in a backup, shown as its last 2 hex digits, cleared from the page once sent.
+
 ## 15. When the gateway's address changes (ZIGMon 5.62, additive)
 
 ZIGMon pins a gateway by its **identity**: the certificate fingerprint pinned at pairing, the gateway id and the device

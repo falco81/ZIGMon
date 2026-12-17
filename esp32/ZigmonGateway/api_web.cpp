@@ -203,6 +203,7 @@ void overview(Ctx& c) {
     o["name"] = m->name();
     o["version"] = m->version();
     o["icon"] = m->icon();
+    if (m->parent()) o["parent"] = m->parent();   // (1.5.0) a submodule: drawn under its parent
     moduleOverview(m, o);
   }
   jobs::recent(d["jobs"].to<JsonArray>(), 6);
@@ -529,6 +530,7 @@ void modulesList(Ctx& c) {
     o["name"] = m->name();
     o["version"] = m->version();
     o["icon"] = m->icon();
+    if (m->parent()) o["parent"] = m->parent();   // (1.5.0) a submodule: drawn under its parent
     moduleOverview(m, o);
   }
   ok(*c.r, d);
@@ -542,6 +544,13 @@ void moduleGet(Ctx& c, Module* m) {
   mo["version"] = m->version();
   mo["icon"] = m->icon();
   mo["enabled"] = m->enabled();
+  if (m->parent()) {   // (1.5.0) a submodule: its parent, and whether it is on (else this one cannot be)
+    Module* p = registry::find(m->parent());
+    mo["parent"] = m->parent();
+    mo["parent_name"] = p ? p->name() : m->parent();
+    mo["parent_on"] = p && p->enabled();
+  }
+  if (m->description()) mo["description"] = m->description();
   bool want = registry::wantEnabled(m);
   if (want != m->enabled()) mo["pending"] = want ? "on" : "off";
   registry::schemaOf(m, d["schema"].to<JsonObject>());

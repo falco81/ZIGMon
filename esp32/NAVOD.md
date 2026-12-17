@@ -1925,6 +1925,36 @@ který je od ZIGMonu přijme; jsou i v plné záloze (`esp_firmware`).
 **Co je potřeba ověřit na desce:** obrazy NCP/RCP/routeru na tomto sticku, Zigbee2MQTT přes most pod zátěží (nativní testy
 protlačí pumpou 300 KB se zasekávajícím se klientem bez ztráty; skutečný UART a lwIP se tu netestují) a výzvu konzole routeru.
 
+### 17.3 Submoduly rádia ZIGMon (firmware 1.5.0, ZIGMon radio 1.1.0, ZIGMon 5.76)
+
+Pod **EFR32 rádiem** je šest submodulů. V menu jsou odsazené pod ním a na jeho stránce mají vlastní karty.
+Zapínají se stejně jako ostatní moduly, ale **jen když je EFR32 rádio zapnuté**. Všechny jsou ve výchozím
+stavu vypnuté. Potřebují ZIGMon radio **1.1.0**; se starším firmwarem rádia stránka řekne, co chybí, a nabídne
+aktualizaci.
+
+- **Zigbee monitor** (`zbmon`) – pasivně poslouchá kanál vaší sítě Zigbee. Čte jen hlavičky rámců, nikdy obsah
+  ani klíče. Ukazuje zařízení, která slyší (naučená, pojmenovaná, neznámá), provoz za minutu, obsazenost vzduchu,
+  otevřenou síť pro párování, konflikt PAN ID a „bouři“ (zařízení se pořád připojuje znovu). Kanál sítě umí
+  najít sám. Záznam se dá stáhnout pro Wireshark (PCAP).
+- **Hlídač rušení** (`rfguard`) – měří hluk a obsazenost kanálů proti naučenému normálu. Hlásí rušení na kanálu
+  Zigbee, rušičku přes celé pásmo a navrhne tišší kanál.
+- **Green Power** (`gpower`) – bezbateriové vypínače Zigbee Green Power (Philips Hue Tap, Friends of Hue).
+  Párování stiskem, klíč zařízení (AES-CCM*); tlačítka jsou události pro pravidla, aplikaci a Stream Deck.
+  Klíč je tajný: v záloze zapečetěný, zobrazí se jen jeho poslední 2 znaky a po odeslání se ze stránky smaže.
+- **BLE s dlouhým dosahem** (`blelr`) – rozšířené reklamy BLE 5 a vysílání v režimu coded PHY (long range),
+  které ESP32 neslyší. Jdou do stejného BLE skenování jako ostatní.
+- **Historie rádia** (`radiohist`) – hluk, obsazenost a provoz každého kanálu za 24 h a 7 dní jako teplotní
+  mapa; export do CSV.
+- **Test dosahu** (`rangetest`) – dvě brány si posílají testovací rámce (vlastní PAN 0x5A47, ne do sítě Zigbee).
+  Ukáže ztráty, RSSI a LQI oběma směry. Na druhé bráně zvolte *Odpovídat*.
+
+ZIGMon z nich dělá **upozornění**: rušička, rušení, nové zařízení Zigbee, otevřená síť, konflikt PAN ID, bouře
+(Nastavení → Upozornění, „radio alerts“, ve výchozím stavu zapnuto). Desktopová aplikace má v přehledu skupinu
+**Zigbee & radio** a okno bran kartu rádia; Stream Deck má klávesu **Zigbee & radio**.
+
+Nic z toho není vyzkoušené na skutečném rádiu: časování RAIL, příjem 802.15.4, coded PHY a šifrování Green Power
+s opravdovými vypínači ověřují jen simulace a testy.
+
 ## 18. Režim Wi-Fi a Wi-Fi sniffer (1.3.0, modul `wifisniff`)
 
 Když bránu nese Ethernet (SLZB-06Mg26U nebo deska s připojeným W5500), rádio Wi-Fi je volné. Stránka **Wi-Fi** má

@@ -91,6 +91,28 @@ Rx (&efrRxq())[RXQ] {   // (1.3.0, RAM) in PSRAM, made on first use (was a .bss 
   return p->a;
 }
 uint8_t g_rxHead = 0, g_rxTail = 0;
+// (1.5.0) the new receivers' rings (PSRAM, made on first use): the frames, each with its number
+template <typename T, size_t N>
+struct Ring {
+  T a[N];
+  uint32_t next = 0;   // the number the next one gets
+  void put(const T& v) { a[next % N] = v; next++; }
+  size_t read(uint32_t* cur, T* out, size_t max, uint32_t* lost) {
+    if (lost) *lost = 0;
+    if (*cur > next) *cur = next;                       // the ring started again
+    if (next - *cur > N) { if (lost) *lost = next - *cur - (uint32_t)N; *cur = next - (uint32_t)N; }
+    size_t k = 0;
+    for (; k < max && *cur < next; k++, (*cur)++) out[k] = a[*cur % N];
+    return k;
+  }
+};
+Ring<efr::Zb, 160>& zbRing() { static auto* p = bigNew<Ring<efr::Zb, 160>>(); return *p; }
+Ring<efr::AdvExt, 48>& extRing() { static auto* p = bigNew<Ring<efr::AdvExt, 48>>(); return *p; }
+Ring<efr::RangeEv, 96>& rangeRing() { static auto* p = bigNew<Ring<efr::RangeEv, 96>>(); return *p; }
+struct RangeReq { bool pending; uint8_t mode, ch, id[4], peer[4]; uint16_t count, iv; };
+RangeReq g_rangeReq = {};
+uint16_t g_capsApplied = 0;
+
 // BLE advertising requests
 struct AdvReq { bool stop; efr::BleAdv a; };
 AdvReq g_advq[4];
@@ -362,6 +384,45 @@ void dispatch(const efr::Frame& f) {
       efrSt().advs++;
       return;
     }
+    case efr::EV_ZB: {   // (1.5.0)
+      efr::Zb* z = (efr::Zb*)malloc(sizeof(efr::Zb));
+      if (!z) return;
+      if (efr::parseZb(f.payload, f.len, z)) {
+        Lock l;
+        zbRing().put(*z);
+        efrSt().zbFrames++;
+      }
+      free(z);
+      return;
+    }
+    case efr::EV_ADV_EXT: {   // (1.5.0) into the ring, and (cut to what the scanner holds) into the shared scanner
+      efr::AdvExt* x = (efr::AdvExt*)malloc(sizeof(efr::AdvExt));
+      if (!x) return;
+      if (efr::parseAdvExt(f.payload, f.len, x)) {
+        if (x->addrType != 0xFF) {
+          bleadv::Advert b;
+          memcpy(b.mac, x->mac, 6);
+          b.addrType = x->addrType ? 1 : 0;
+          b.rssi = x->rssi;
+          b.len = (uint8_t)(x->n > bleadv::ADV_MAX ? bleadv::ADV_MAX : x->n);
+          memcpy(b.data, x->data, b.len);
+          blescan::inject(b);
+        }
+        Lock l;
+        extRing().put(*x);
+        efrSt().extAdvs++;
+      }
+      free(x);
+      return;
+    }
+    case efr::EV_RANGE: {   // (1.5.0)
+      efr::RangeEv r;
+      if (!efr::parseRange(f.payload, f.len, &r)) return;
+      Lock l;
+      rangeRing().put(r);
+      efrSt().rangeEvents++;
+      return;
+    }
     case efr::EV_GFSK: {
       efr::Gfsk g;
       if (!efr::parseGfsk(f.payload, f.len, &g)) return;
@@ -445,12 +506,28 @@ int applyWant() {
   s.nf = w.nf;
   memcpy(s.flen, w.flen, sizeof s.flen);
   memcpy(s.fpre, w.fpre, sizeof s.fpre);
+  uint16_t caps;
+  {
+    Lock l;
+    caps = efrSt().haveInfo ? efrSt().info.caps : 0;
+  }
+  // (1.5.0) the submodules' asks, only to a radio that has them (a 1.0.x one gets the requests it always got)
+  s.ext = (caps & efr::CAP_BLE_EXT) ? (uint8_t)(w.bleExt & ((caps & efr::CAP_BLE_CODED) ? 3 : 1)) : 0;
   n = efr::buildBleScan(s, p, sizeof p);
   if ((st = call(efr::BLE_SCAN, p, n, nullptr)) != efr::ST_OK) bad = st;
-  n = efr::buildEnergy(w.spectrum, 0, efr::CH_MAX, w.sweepStep ? w.sweepStep : 1, w.sweepDwellUs, w.sweepPeriodMs, p, sizeof p);
+  n = efr::buildEnergy(w.spectrum, 0, efr::CH_MAX, w.sweepStep ? w.sweepStep : 1, w.sweepDwellUs, w.sweepPeriodMs, p, sizeof p,
+                       (caps & efr::CAP_OCCUPANCY) ? w.busyDbm : 0);
   if ((st = call(efr::ENERGY, p, n, nullptr)) != efr::ST_OK) bad = st;
+  if (caps & efr::CAP_ZB_RX) {
+    uint8_t ch[efr::MAX_ZB_CH], k = 0;
+    for (uint8_t c = efr::ZB_CH_MIN; c <= efr::ZB_CH_MAX; c++)
+      if (w.zbMask & (1u << (c - efr::ZB_CH_MIN))) ch[k++] = c;
+    n = efr::buildZbRx(k != 0, w.zbDwellMs ? w.zbDwellMs : 100, ch, k, w.zbBadFcs, p, sizeof p);
+    if (n && (st = call(efr::ZB_RX, p, n, nullptr)) != efr::ST_OK) bad = st;
+  }
   if (bad < 0) return -1;
   g_appliedGen = gen;
+  g_capsApplied = caps;
   if (bad) note("a setting was refused: %s", efr::statusName(bad));
   return 0;
 }
@@ -1405,6 +1482,23 @@ void doSelfTest() {
   g_appliedGen = g_appliedListen = 0xFFFFFFFF;   // what it does is set again
 }
 
+// (1.5.0) a range test asked: sent from here
+int rangeQueued() {
+  RangeReq q;
+  {
+    Lock l;
+    if (!g_rangeReq.pending) return 0;
+    q = g_rangeReq;
+    g_rangeReq.pending = false;
+  }
+  uint8_t p[16];
+  size_t n = efr::buildRange(q.mode, q.ch, q.count, q.iv, q.id, q.peer, p, sizeof p);
+  int st = n ? call(efr::RANGE, p, n, nullptr) : efr::ST_BAD_ARG;
+  if (st < 0) return -1;
+  if (st != efr::ST_OK) note("the range test was refused: %s", efr::statusName(st));
+  return 0;
+}
+
 void serviceReady() {
   static uint32_t lastInfo = 0;
   static uint8_t fails = 0;
@@ -1413,10 +1507,11 @@ void serviceReady() {
   bool wantDirty, listenDirty;
   {
     Lock l;
-    wantDirty = g_appliedGen != g_wantGen;
+    wantDirty = g_appliedGen != g_wantGen || (efrSt().haveInfo && efrSt().info.caps != g_capsApplied);
     listenDirty = g_appliedListen != g_listenGen;
   }
   if (wantDirty) r |= applyWant();
+  if (!r) r |= rangeQueued();
   if (!r) r |= sendQueued();
   if (!r) r |= advQueued();
   if (!r && listenDirty) r |= applyListen();
@@ -1584,7 +1679,14 @@ Want defaults() {
   w.sweepDwellUs = 400;
   w.sweepPeriodMs = 1000;
   w.txDdbm = 100;
+  w.zbDwellMs = 100;
   return w;
+}
+
+State state() {
+  ensureMutex();
+  Lock l;
+  return efrSt().state;
 }
 
 Status status() {
@@ -1880,6 +1982,50 @@ void runningVersion(char* out, size_t cap) {
   else if (cap) out[0] = 0;
 }
 
+uint16_t caps() {
+  ensureMutex();
+  Lock l;
+  return efrSt().state == S_READY && efrSt().haveInfo ? efrSt().info.caps : 0;
+}
+
+size_t zbRead(uint32_t* cursor, efr::Zb* out, size_t max, uint32_t* lost) {
+  ensureMutex();
+  Lock l;
+  return zbRing().read(cursor, out, max, lost);
+}
+size_t extRead(uint32_t* cursor, efr::AdvExt* out, size_t max, uint32_t* lost) {
+  ensureMutex();
+  Lock l;
+  return extRing().read(cursor, out, max, lost);
+}
+size_t rangeRead(uint32_t* cursor, efr::RangeEv* out, size_t max, uint32_t* lost) {
+  ensureMutex();
+  Lock l;
+  return rangeRing().read(cursor, out, max, lost);
+}
+
+bool range(uint8_t mode, uint8_t ch, uint16_t count, uint16_t intervalMs, const uint8_t id[4], const uint8_t peer[4],
+           String& err) {
+  ensureMutex();
+  Lock l;
+  if (efrSt().state != S_READY) { err = "ZIGMon radio is not running"; return false; }
+  if (!efrSt().haveInfo || !(efrSt().info.caps & efr::CAP_RANGE)) { err = "this ZIGMon radio has no range test: install 1.1.0 or newer"; return false; }
+  g_rangeReq.pending = true;
+  g_rangeReq.mode = mode;
+  g_rangeReq.ch = ch;
+  g_rangeReq.count = count;
+  g_rangeReq.iv = intervalMs;
+  memcpy(g_rangeReq.id, id, 4);
+  memcpy(g_rangeReq.peer, peer, 4);
+  return true;
+}
+
+void zigbeeBusy(uint8_t out[16]) {
+  ensureMutex();
+  Lock l;
+  for (uint8_t ch = 11; ch <= 26; ch++) out[ch - 11] = efrSpec().zigbeeBusy(ch);
+}
+
 bool linkTest(uint16_t n, String& err) {
   ensureMutex();
   Lock l;
@@ -1919,6 +2065,14 @@ void spectrumJson(JsonObject o, bool waterfall) {
   for (uint8_t ch = 11; ch <= 26; ch++) z.add(s.zigbee(ch));
   JsonArray wf = o["wifi"].to<JsonArray>();
   for (uint8_t ch = 1; ch <= 13; ch++) wf.add(s.wifi(ch));
+  if (s.hasBusy()) {   // (1.5.0) how busy, %
+    JsonArray bz = o["busy"].to<JsonArray>();
+    for (uint8_t b = 0; b < efr::Spectrum::BINS; b++) { uint8_t v = s.busy(b); if (v == efr::Spectrum::NO_BUSY) bz.add(nullptr); else bz.add(v); }
+    JsonArray zb = o["zigbee_busy"].to<JsonArray>();
+    for (uint8_t ch = 11; ch <= 26; ch++) { uint8_t v = s.zigbeeBusy(ch); if (v == efr::Spectrum::NO_BUSY) zb.add(nullptr); else zb.add(v); }
+    JsonArray wb = o["wifi_busy"].to<JsonArray>();
+    for (uint8_t ch = 1; ch <= 13; ch++) { uint8_t v = s.wifiBusy(ch); if (v == efr::Spectrum::NO_BUSY) wb.add(nullptr); else wb.add(v); }
+  }
   o["best_zigbee"] = s.bestZigbee();
   o["best_wifi"] = s.bestWifi();
   o["floor"] = efr::Spectrum::FLOOR;

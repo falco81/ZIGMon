@@ -1,0 +1,370 @@
+// ZIGMon ESP32 Gateway - (1.5.0) the Zigbee monitor's logic (see zbmon_logic.h).
+#include "zbmon_logic.h"
+
+#include <stdio.h>
+#include <string.h>
+
+namespace gw {
+namespace zbmon {
+
+using namespace zb;
+
+const char* roleName(uint8_t r) {
+  return r == R_COORDINATOR ? "coordinator" : r == R_ROUTER ? "router" : r == R_END_DEVICE ? "end device" : "unknown";
+}
+
+const char* kindName(uint8_t k) {
+  switch (k) {
+    case K_NEW_DEVICE: return "new_device";
+    case K_JOIN: return "join";
+    case K_REJOIN: return "rejoin";
+    case K_STORM: return "storm";
+    case K_PERMIT: return "permit_join";
+    case K_PAN_CONFLICT: return "pan_conflict";
+    case K_SILENT: return "silent";
+    case K_SCAN: return "scan";
+    case K_FOREIGN: return "foreign_network";
+    default: return "alert";
+  }
+}
+
+bool kindIsWarning(uint8_t k) { return k == K_NEW_DEVICE || k == K_STORM || k == K_PAN_CONFLICT || k == K_SILENT || k == K_PERMIT; }
+
+void Monitor::reset(uint32_t nowS) {
+  memset(dev_, 0, sizeof dev_);
+  memset(net_, 0, sizeof net_);
+  nDev_ = nNet_ = 0;
+  frames_ = fcsBad_ = gp_ = 0;
+  memset(byType_, 0, sizeof byType_);
+  ackWait_ = false;
+  winS_ = lastTickS_ = nowS;
+  winFrames_ = 0;
+  winAirUs_ = 0;
+  perMin_ = 0;
+  airPct_ = 0;
+  if (!nKnown_) learnUntil_ = nowS + cfg_.learnS;   // nothing known yet: learn what is there
+}
+
+bool Monitor::isKnown(uint64_t ieee) const {
+  for (size_t i = 0; i < nKnown_; i++)
+    if (known_[i] == ieee) return true;
+  return false;
+}
+
+bool Monitor::addKnown(uint64_t ieee) {
+  if (!ieee || isKnown(ieee)) return false;
+  if (nKnown_ >= MAX_KNOWN) return false;
+  known_[nKnown_++] = ieee;
+  for (size_t i = 0; i < nDev_; i++)
+    if (dev_[i].ieee == ieee) dev_[i].known = true;
+  return true;
+}
+
+bool Monitor::removeKnown(uint64_t ieee) {
+  for (size_t i = 0; i < nKnown_; i++)
+    if (known_[i] == ieee) {
+      known_[i] = known_[--nKnown_];
+      for (size_t k = 0; k < nDev_; k++)
+        if (dev_[k].ieee == ieee) dev_[k].known = false;
+      return true;
+    }
+  return false;
+}
+
+void Monitor::learnAll() {
+  for (size_t i = 0; i < nDev_; i++)
+    if (dev_[i].ieee) addKnown(dev_[i].ieee);
+}
+
+const Dev* Monitor::findIeee(uint64_t ieee) const {
+  const Dev* best = nullptr;
+  for (size_t i = 0; i < nDev_; i++)
+    if (dev_[i].ieee == ieee && (!best || dev_[i].lastS > best->lastS)) best = &dev_[i];
+  return best;
+}
+
+uint16_t Monitor::myPan() const {
+  if (cfg_.myPan != 0xFFFF) return cfg_.myPan;
+  const Net* best = nullptr;
+  for (size_t i = 0; i < nNet_; i++) {
+    const Net& n = net_[i];
+    if (!best || (n.hasCoordinator && !best->hasCoordinator) || (n.hasCoordinator == best->hasCoordinator && n.frames > best->frames))
+      best = &n;
+  }
+  return best && (best->frames >= 3 || best->hasCoordinator) ? best->pan : 0xFFFF;
+}
+
+Net* Monitor::netOf(uint16_t pan, uint8_t ch, uint32_t s, bool make) {
+  for (size_t i = 0; i < nNet_; i++)
+    if (net_[i].pan == pan) return &net_[i];
+  if (!make) return nullptr;
+  Net* n;
+  if (nNet_ < MAX_NET) {
+    n = &net_[nNet_++];
+  } else {   // full: the one heard longest ago goes
+    n = &net_[0];
+    for (size_t i = 1; i < nNet_; i++)
+      if (net_[i].lastS < n->lastS) n = &net_[i];
+  }
+  memset(n, 0, sizeof *n);
+  n->pan = pan;
+  n->ch = ch;
+  n->lastS = s;
+  return n;
+}
+
+Dev* Monitor::devOf(uint16_t pan, uint16_t addr, uint32_t s, bool make) {
+  for (size_t i = 0; i < nDev_; i++)
+    if (dev_[i].pan == pan && dev_[i].addr == addr) return &dev_[i];
+  if (!make) return nullptr;
+  return alloc(pan, addr, s);
+}
+
+Dev* Monitor::alloc(uint16_t pan, uint16_t addr, uint32_t s) {
+  Dev* d;
+  if (nDev_ < MAX_DEV) {
+    d = &dev_[nDev_++];
+  } else {   // full: an unknown device heard longest ago goes first, then any
+    d = nullptr;
+    for (int pass = 0; pass < 2 && !d; pass++)
+      for (size_t i = 0; i < nDev_; i++)
+        if ((pass || !dev_[i].known) && (!d || dev_[i].lastS < d->lastS)) d = &dev_[i];
+  }
+  memset(d, 0, sizeof *d);
+  d->pan = pan;
+  d->addr = addr;
+  d->firstS = d->lastS = s;
+  d->rssiMin = 127;
+  d->rssiMax = -128;
+  if (addr == 0x0000) d->role = R_COORDINATOR;
+  return d;
+}
+
+void Monitor::alert(uint8_t kind, uint32_t s, uint16_t pan, uint16_t addr, uint64_t ieee, const char* text) {
+  Alert& a = alerts_[(alertHead_ + nAlert_) % MAX_ALERTS];
+  if (nAlert_ < MAX_ALERTS) nAlert_++;
+  else alertHead_ = (alertHead_ + 1) % MAX_ALERTS;   // full: the oldest goes
+  a.seq = ++alertSeq_;
+  a.atS = s;
+  a.kind = kind;
+  a.pan = pan;
+  a.addr = addr;
+  a.ieee = ieee;
+  snprintf(a.text, sizeof a.text, "%s", text);
+}
+
+size_t Monitor::alertsAfter(uint32_t after, Alert* out, size_t max) const {
+  size_t k = 0;
+  for (size_t i = 0; i < nAlert_ && k < max; i++) {
+    const Alert& a = alerts_[(alertHead_ + i) % MAX_ALERTS];
+    if (a.seq > after) out[k++] = a;
+  }
+  return k;
+}
+
+void Monitor::learnIeee(Dev* d, uint64_t ieee, uint32_t s) {
+  if (!ieee || d->ieee == ieee) return;
+  d->ieee = ieee;
+  if (isKnown(ieee)) { d->known = true; return; }
+  if (learning(s)) { addKnown(ieee); return; }
+  d->known = false;
+  if (d->pan != myPan()) return;   // another network's device: no alert
+  char a[24], t[112];
+  ieeeStr(ieee, a);
+  snprintf(t, sizeof t, "A device not seen before: %s (0x%04x) on PAN 0x%04x", a, d->addr, d->pan);
+  alert(K_NEW_DEVICE, s, d->pan, d->addr, ieee, t);
+}
+
+void Monitor::join(Dev* d, uint32_t s, const char* how) {
+  d->joins++;
+  if (!d->joinWinS || s - d->joinWinS > cfg_.stormWindowS) {
+    d->joinWinS = s;
+    d->joinWin = 0;
+    d->stormSaid = false;
+  }
+  if (d->joinWin < 255) d->joinWin++;
+  if (cfg_.stormJoins && d->joinWin >= cfg_.stormJoins && !d->stormSaid) {
+    d->stormSaid = true;
+    char a[24] = "", t[112];
+    if (d->ieee) ieeeStr(d->ieee, a);
+    snprintf(t, sizeof t, "%s%s0x%04x %s %u times in %u min: a weak link, a flat battery or a fault", a, *a ? " / " : "", d->addr,
+             how, (unsigned)d->joinWin, (unsigned)(cfg_.stormWindowS / 60));
+    alert(K_STORM, s, d->pan, d->addr, d->ieee, t);
+  }
+}
+
+void Monitor::feed(const Frame& f) {
+  frames_++;
+  if (!f.fcsOk) { fcsBad_++; return; }
+  winFrames_++;
+  winAirUs_ += airtimeUs((size_t)f.n + 2);
+  Mac m;
+  if (!parseMac(f.d, f.n, &m)) return;
+  if (m.type < 6) byType_[m.type]++;
+  if (m.type == F_ACK) {   // the acknowledgement of the frame that asked for one (same seq, within 3 ms)
+    if (ackWait_ && m.seq == ackSeq_ && f.us - ackUs_ < 3000) {
+      Dev* d = devOf(ackPan_, ackAddr_, f.s, false);
+      if (d) d->acked++;
+    }
+    ackWait_ = false;
+    return;
+  }
+  uint16_t pan = m.srcMode ? m.srcPan : m.dstPan;
+  Net* n = pan != 0xFFFF ? netOf(pan, f.ch, f.s, true) : nullptr;
+  if (n) {
+    n->frames++;
+    n->lastS = f.s;
+    n->ch = f.ch;
+    if (n->frames == 5 && cfg_.alertForeign && myPan() != 0xFFFF && pan != myPan()) {
+      char t[112];
+      snprintf(t, sizeof t, "Another Zigbee network on channel %u: PAN 0x%04x", (unsigned)f.ch, pan);
+      alert(K_FOREIGN, f.s, pan, 0xFFFF, 0, t);
+    }
+  }
+  Dev* d = nullptr;
+  if (m.srcMode == A_SHORT && pan != 0xFFFF) {
+    d = devOf(pan, m.src16, f.s, true);
+    if (d->frames && d->lastSeq == m.seq && f.us - d->lastUs < 100000u) d->retries++;   // sent again: no ack came
+    d->lastSeq = m.seq;
+    d->lastUs = f.us;
+    if (!d->frames) { d->rssi8 = (int16_t)(f.rssi * 8); d->lqi = f.lqi; }
+    else {
+      d->rssi8 = (int16_t)(d->rssi8 + (f.rssi * 8 - d->rssi8) / 8);
+      d->lqi = (uint8_t)(d->lqi + ((int)f.lqi - (int)d->lqi) / 8);
+    }
+    if (f.rssi < d->rssiMin) d->rssiMin = f.rssi;
+    if (f.rssi > d->rssiMax) d->rssiMax = f.rssi;
+    d->frames++;
+    d->bytes += f.n;
+    if (d->silentSaid) d->silentSaid = false;
+    d->lastS = f.s;
+    if (m.src16 == 0x0000 && n) n->hasCoordinator = true;
+    bool unicast = m.dstMode == A_EXT || (m.dstMode == A_SHORT && m.dst16 != BROADCAST);
+    if (m.ackReq && unicast) {
+      ackWait_ = true;
+      ackSeq_ = m.seq;
+      ackPan_ = pan;
+      ackAddr_ = m.src16;
+      ackUs_ = f.us;
+      d->ackReq++;
+    }
+  }
+  if (m.type == F_BEACON) {
+    Beacon b;
+    parseBeacon(m, f.d, f.n, &b);
+    if (n) {
+      n->beacons++;
+      if (b.zigbee) {
+        if (n->extPan && b.extPan && n->extPan != b.extPan && pan == myPan()) {
+          char t[112];
+          snprintf(t, sizeof t, "Two networks use PAN 0x%04x (different extended PAN IDs): a PAN ID conflict", pan);
+          alert(K_PAN_CONFLICT, f.s, pan, 0xFFFF, 0, t);
+        }
+        if (!n->extPan) n->extPan = b.extPan;
+        n->stackProfile = b.stackProfile;
+      }
+      if (b.permitJoin && !n->permitJoin) {
+        n->permitJoin = true;
+        n->permitS = f.s;
+        if (pan == myPan()) {
+          char t[112];
+          snprintf(t, sizeof t, "PAN 0x%04x is open for joining (a router or the coordinator permits joins)", pan);
+          alert(K_PERMIT, f.s, pan, d ? d->addr : 0xFFFF, 0, t);
+        }
+      } else if (b.permitJoin) {
+        n->permitS = f.s;
+      } else if (m.srcMode == A_SHORT && m.src16 == 0x0000) {
+        n->permitJoin = false;   // the coordinator says it is closed
+      }
+    }
+    if (d && d->role != R_COORDINATOR) d->role = R_ROUTER;   // only routers and the coordinator send beacons
+    return;
+  }
+  if (m.type == F_CMD) {
+    if (m.cmd == 0x01) {   // association request: a device asks to join (from its IEEE address)
+      uint64_t ieee = m.srcMode == A_EXT ? m.src64 : 0;
+      uint16_t jp = m.dstPan;
+      // the joiner has no short address yet: kept under 0xFFFE + its IEEE until it gets one
+      Dev* j = nullptr;
+      for (size_t i = 0; i < nDev_ && !j; i++)
+        if (dev_[i].pan == jp && dev_[i].ieee == ieee && (ieee || dev_[i].addr == 0xFFFE)) j = &dev_[i];
+      if (!j) {
+        j = alloc(jp, 0xFFFE, f.s);
+        j->ieee = ieee;
+        j->known = isKnown(ieee);
+      }
+      j->lastS = f.s;
+      j->rssi8 = (int16_t)(f.rssi * 8);
+      char a[24], t[112];
+      ieeeStr(ieee, a);
+      if (jp == myPan() || myPan() == 0xFFFF) {
+        snprintf(t, sizeof t, "Join attempt by %s%s", a, j->known ? " (known)" : " (not seen before)");
+        alert(K_JOIN, f.s, jp, 0xFFFE, ieee, t);
+        if (!j->known && !learning(f.s)) {
+          snprintf(t, sizeof t, "A device not seen before asks to join: %s", a);
+          alert(K_NEW_DEVICE, f.s, jp, 0xFFFE, ieee, t);
+          j->known = true;   // said once
+          d = j;
+        } else if (!j->known && learning(f.s)) {
+          addKnown(ieee);
+        }
+      }
+      join(j, f.s, "asked to join");
+    } else if (m.cmd == 0x04 && d && d->role == R_UNKNOWN) {
+      d->role = R_END_DEVICE;   // polls its parent: a sleepy end device
+    } else if (m.cmd == 0x07 && cfg_.alertScan) {
+      alert(K_SCAN, f.s, 0xFFFF, 0xFFFF, 0, "A beacon request: something looks for Zigbee networks");
+    }
+    return;
+  }
+  if (m.type == F_DATA && f.n > m.hdrLen) {
+    const uint8_t* p = f.d + m.hdrLen;
+    size_t pn = f.n - m.hdrLen;
+    if (isGreenPower(p, pn)) { gp_++; return; }
+    Nwk w;
+    if (!parseNwk(p, pn, &w)) return;
+    if (d && w.hasSecSrc64) learnIeee(d, w.secSrc64, f.s);   // NWK security is per hop: the MAC sender's address
+    if (w.hasSrc64 && pan != 0xFFFF) learnIeee(devOf(pan, w.src16, f.s, true), w.src64, f.s);
+    if (d && w.src16 != m.src16 && d->role == R_UNKNOWN) d->role = R_ROUTER;   // it relays
+    if (!w.security && w.type == N_CMD && w.cmd == 0x06 && pan != 0xFFFF) {
+      Dev* r = devOf(pan, w.src16, f.s, true);
+      if (w.hasSrc64) learnIeee(r, w.src64, f.s);
+      char a[24] = "", t[112];
+      if (r->ieee) ieeeStr(r->ieee, a);
+      snprintf(t, sizeof t, "Rejoin request from 0x%04x%s%s (unsecured)", r->addr, *a ? " / " : "", a);
+      alert(K_REJOIN, f.s, pan, r->addr, r->ieee, t);
+      join(r, f.s, "rejoined");
+    }
+  }
+}
+
+void Monitor::tick(uint32_t s) {
+  if (s - winS_ >= 60) {
+    uint32_t span = s - winS_;
+    perMin_ = (uint32_t)((uint64_t)winFrames_ * 60 / span);
+    uint64_t pct = winAirUs_ * 100 / ((uint64_t)span * 1000000u);
+    airPct_ = (uint8_t)(pct > 100 ? 100 : pct);
+    winS_ = s;
+    winFrames_ = 0;
+    winAirUs_ = 0;
+  }
+  if (s == lastTickS_) return;
+  lastTickS_ = s;
+  uint16_t my = myPan();
+  for (size_t i = 0; i < nNet_; i++)   // Zigbee permits joining for at most 254 s
+    if (net_[i].permitJoin && s - net_[i].permitS > 260) net_[i].permitJoin = false;
+  if (!cfg_.silentH) return;
+  uint32_t lim = (uint32_t)cfg_.silentH * 3600u;
+  for (size_t i = 0; i < nDev_; i++) {
+    Dev& d = dev_[i];
+    if (!d.known || !d.ieee || d.silentSaid || d.pan != my || d.addr == 0xFFFE || s - d.lastS < lim) continue;
+    d.silentSaid = true;
+    char a[24], t[112];
+    ieeeStr(d.ieee, a);
+    snprintf(t, sizeof t, "%s (0x%04x) has not been heard for %u h", a, d.addr, (unsigned)((s - d.lastS) / 3600));
+    alert(K_SILENT, s, d.pan, d.addr, d.ieee, t);
+  }
+}
+
+}  // namespace zbmon
+}  // namespace gw

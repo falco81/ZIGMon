@@ -12,7 +12,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'
 import mockefr32  # noqa: E402
 import webmock_efr32modes  # noqa: E402  (radio modes) the coordinator, router and RCP states
 
-MODES = ('efr32', 'efr32-zigbee', 'efr32-flashing', 'efr32-dupoffer') + webmock_efr32modes.STATES
+MODES = ('efr32', 'efr32-zigbee', 'efr32-flashing', 'efr32-dupoffer', 'efr32-subs') + webmock_efr32modes.STATES
 MOD = {'id': 'efr32radio', 'name': 'EFR32 radio', 'version': '1.0.0', 'icon': 'radio',
        'description': 'The board\'s EFR32 as a second 2.4 GHz radio (instead of Zigbee): BLE receive and send, Mi-Light/XN297 '
                       'for Light remotes, a spectrum view'}
@@ -24,12 +24,12 @@ class Efr:
         self.mode = mode
         self.on = mode in MODES
         self.rm = webmock_efr32modes.RadioMode(mode)
-        self.state = {'efr32': 'ready', 'efr32-dupoffer': 'ready', 'efr32-zigbee': 'foreign', 'efr32-flashing': 'flashing'}.get(mode, self.rm.efr_state() or 'off')
+        self.state = {'efr32': 'ready', 'efr32-subs': 'ready', 'efr32-dupoffer': 'ready', 'efr32-zigbee': 'foreign', 'efr32-flashing': 'flashing'}.get(mode, self.rm.efr_state() or 'off')
         self.firmware = 'zigmon' if self.state == 'ready' else self.rm.firmware() if mode in webmock_efr32modes.STATES else 'ezsp' if self.on else 'unknown'
         if mode == 'efr32-switching':
             self.firmware = 'zigmon'
         self.settings = {'ble_rx': True, 'esp_scan': False, 'rssi_min': -100, 'dedup_ms': 0, 'filters': '', 'ble_tx': True, 'gfsk': True,
-                         'spectrum': mode == 'efr32', 'sweep_ms': 1000, 'sweep_step': '1', 'tx_power': 10, 'beacon': 'bthome',
+                         'spectrum': mode in ('efr32', 'efr32-subs'), 'sweep_ms': 1000, 'sweep_step': '1', 'tx_power': 10, 'beacon': 'bthome',
                          'beacon_ms': 1000, 'ibeacon_uuid': '', 'ibeacon_major': 0, 'ibeacon_minor': 0}
         self.rnd = random.Random(5)
         self.rows = []

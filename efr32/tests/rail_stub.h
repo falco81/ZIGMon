@@ -24,6 +24,7 @@
 #define STUB_PHY_NONE 0
 #define STUB_PHY_BLE 1
 #define STUB_PHY_OURS 2
+#define STUB_PHY_154 3     /* (1.1.0) channels 11..26, 2405 + 5 (k - 11) MHz */
 
 typedef struct {
   /* the radio */
@@ -53,6 +54,26 @@ typedef struct {
   RAIL_Status_t refuseRx;         /* RAIL_StartRx answers this (0: as the rules say) */
   /* the noise floor the RSSI reads: per MHz, quarter dBm */
   int16_t (*rssiAt)(uint32_t mhz);
+  /* (1.1.0) */
+  bool ieeeOn, ieeeRadio, promiscuous, autoAck;
+  uint8_t framesMask;
+  int blePhyKind;                 /* 1 1M, 2 2M, 3 coded (BLE mode) */
+  uint8_t bleCoding;
+  RAIL_RxOptions_t rxOptions;
+  RAIL_Time_t now;                /* RAIL_GetTime */
+  int schedules;
+  RAIL_ScheduleRxConfig_t lastSchedule;
+  uint16_t lastScheduleCh;
+  bool refuseSchedule;
+  uint8_t txFifo[256];
+  uint16_t txFifoN;
+  /* a received packet, handed to the callback by rail_stub_rx */
+  uint8_t rx[300];
+  uint16_t rxN;
+  RAIL_RxPacketStatus_t rxStatus;
+  int8_t rxRssi;
+  uint8_t rxLqi;
+  RAIL_Time_t rxTime;             /* its preamble's start */
 } rail_stub_t;
 
 extern rail_stub_t R;
@@ -61,5 +82,9 @@ void rail_stub_reset(void);
 int rail_stub_count(const char* name, int from);
 /* the log index of the first call named `name` from `from`, -1 none */
 int rail_stub_find(const char* name, int from);
+/* (1.1.0) a packet received now (its preamble began at `at`): the events callback runs, as from the interrupt */
+void rail_stub_rx(const uint8_t* d, uint16_t n, bool ok, int8_t rssi, uint8_t lqi, RAIL_Time_t at);
+/* the scheduled receive's window ended (RAIL_EVENT_RX_SCHEDULED_RX_END) */
+void rail_stub_sched_end(void);
 
 #endif
