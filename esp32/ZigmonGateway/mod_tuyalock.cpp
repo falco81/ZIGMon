@@ -1446,7 +1446,7 @@ void TuyaLock::cloudJson(JsonObject out) {
       const CloudDevice& c = cloud_[i];
       if (c.lock != (pass == 0)) continue;
       JsonObject o = r.add<JsonObject>();
-      char pk[16];
+      char pk[24];
       snprintf(pk, sizeof pk, "%u.%d", (unsigned)cloudGen_, i);
       o["sn"] = pk;   // the pick key: never the device id (a secret, like the key)
       o["name"] = c.name;
@@ -1482,7 +1482,7 @@ int TuyaLock::cloudImport(const char* const* ids, size_t n, String& err) {
   int added = 0;
   for (int i = 0; i < nCloud_; i++) {
     CloudDevice& c = cloud_[i];
-    char pk[16];
+    char pk[24];
     snprintf(pk, sizeof pk, "%u.%d", (unsigned)cloudGen_, i);
     bool want = false;
     for (size_t k = 0; !want && k < n; k++) want = ids[k] && strcmp(ids[k], pk) == 0;
