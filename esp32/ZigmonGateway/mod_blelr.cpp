@@ -78,7 +78,12 @@ class Blelr : public Module {
 
   void loop() override {
     uint32_t now = (uint32_t)millis();
-    radiosub::logWhyText(MOD, whyNow(), why_);   // (1.5.1)
+    // (1.5.5) only while it is on: a module switched off says nothing of the radio
+    const char* before = why_;
+    if (enabled()) radiosub::logWhyText(MOD, whyNow(), why_);
+    else why_ = nullptr;
+    // (1.5.5) waiting or running again: ZIGMon hears it now, not up to a minute later
+    if (enabled() && why_ != before && before) events::emitEntity(E_ADV, "state");
     if (now - tickAt_ < 250) return;
     tickAt_ = now;
     static efr::AdvExt buf[8];
@@ -242,7 +247,7 @@ class Blelr : public Module {
   void fill(JsonObject st) {
     bool ok = !*whyNow();
     Counts c = counts();
-    st["available"] = ok;
+    st["available"] = true;   // (1.5.5) a listener, not a device: waiting (the radio busy, searching, another submodule) is no value, never offline
     st["busy"] = false;
     if (ok) st["value"] = c.recent;
     else st["value"] = nullptr;
@@ -260,6 +265,12 @@ class Blelr : public Module {
     o["coded_total"] = coded_;
     o["per_min"] = perMin_;
     efr32::Status es = efr32::status();
+    // (1.5.5) what the receiver hears of Bluetooth at all: the classic advertisements (forwarded, filtered out or
+    // repeats) and the extended ones, so an empty list says whether it listens and nobody uses extended advertising
+    if (es.haveInfo) {
+      o["heard_classic"] = es.info.rxAdv + es.info.filtered + es.info.dupes;
+      if (es.info.hasExt2) o["heard_ext"] = es.info.rxExt;
+    }
     if (es.haveInfo && es.info.hasExt2) {
       o["aux_followed"] = es.info.auxScheduled;
       o["aux_missed"] = es.info.auxMissed;

@@ -105,7 +105,9 @@ class Gpower : public Module {
 
   void loop() override {
     uint32_t now = (uint32_t)millis();
-    radiosub::logWhy(MOD, efr::CAP_ZB_RX, why_);   // (1.5.1)
+    // (1.5.5) only while it is on: a module switched off says nothing of the radio
+    if (enabled()) radiosub::logWhy(MOD, efr::CAP_ZB_RX, why_);
+    else why_ = nullptr;
     if (now - tickAt_ < 100) return;
     tickAt_ = now;
     static efr::Zb buf[16];

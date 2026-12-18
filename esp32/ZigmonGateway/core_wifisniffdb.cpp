@@ -147,6 +147,17 @@ void Db::init(Ap* aps, size_t maxAps, Station* stas, size_t maxStas, const Confi
   clear();
 }
 
+// (1.5.5) "Clear" on the Alerts card: the alerts and their counts forgotten, nothing else (what is heard stays); none
+// of them goes to ZIGMon any more
+size_t Db::forgetAlerts() {
+  size_t n = nAlerts_;
+  memset(ring_, 0, sizeof ring_);
+  head_ = nAlerts_ = 0;
+  outSeq_ = seq_;
+  memset(perKind_, 0, sizeof perKind_);
+  return n;
+}
+
 void Db::clear() {
   if (aps_) memset(aps_, 0, sizeof(Ap) * maxAps_);
   if (stas_) memset(stas_, 0, sizeof(Station) * maxStas_);
@@ -208,6 +219,7 @@ size_t Db::setOwn(const OwnNet* own) {
     bool pmf = ap ? ap->info.pmfRequired : true;
     if (ownVerdict(a.mac, a.ssid, a.sec, pmf) == 1) {
       a.cleared = 1;
+      if (a.kind < N_ALERT_KINDS && perKind_[a.kind]) perKind_[a.kind]--;   // (1.5.5) the tiles count what stands
       n++;
     }
   }

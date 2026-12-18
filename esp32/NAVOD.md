@@ -1957,6 +1957,12 @@ hlídací časovač (watchdog), který po 0,75 s zapíše, kde se rádio zaseklo
 radio 1.1.1 restarted after …“) a stránka EFR32 radio to ukáže jako *Last crash*. Log na stránce System si prohlížeč drží
 déle (až 3000 řádků, jen v prohlížeči; *Save log* ho uloží do souboru) a řádky se už nezkracují na 120 znaků (s PSRAM až 224).
 
+**Firmware brány 1.5.5** (ZIGMon 5.77.1): posluchači rádia EFR32 (Zigbee monitor, Bluetooth long range, Interference guard,
+Radio history) se při čekání na rádio, na kanál Zigbee nebo na jiný submodul nehlásí jako offline – jen nemají hodnotu, takže
+v ZIGMonu nevzniká problém „said it went offline“. Vypnutý submodul už do logu nepíše „waiting“. Bluetooth long range
+s prázdným seznamem řekne, kolik Bluetooth reklam rádio vůbec slyší. Karta Alerts u Wi-Fi snifferu má tlačítko **Clear**
+a dlaždice nahoře už nepočítají upozornění, která se smazala sama jako tvůj přístupový bod.
+
 **Firmware brány 1.5.4** (ZIGMon 5.77): Zigbee monitor bere jména ze ZIGMonu – podle IEEE adresy, a dokud ji neslyšel,
 podle krátké síťové adresy ze Zigbee2MQTT (jméno má štítek *ZIGMon*). Zařízení ze seznamu ZIGMonu je známé a nevyvolá
 upozornění „nové zařízení“. Kliknutím na zařízení se otevře jeho stránka: vše, co brána sama zachytila ze vzduchu – signál,

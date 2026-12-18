@@ -1079,6 +1079,21 @@ static void testOwnNet() {
   }
   CHECK(sent == 2);
   CHECK(early.setOwn(own) == 0);         // once
+  // (1.5.5) the count of evil twins follows what stands: the cleared one is not counted any more
+  CHECK(early.alertsOf(A_EVIL_TWIN) == 2);
+  // (1.5.5) "Clear" on the Alerts card: the alerts and their counts forgotten, nothing pending for ZIGMon
+  {
+    Db fa;
+    fa.init(aps2, 8, st, 8, ce);
+    fa.started(1);
+    fa.onFrame(meta(1100, 6, -50, (uint16_t)eb.size()), eb.data(), eb.size(), 11, 0);
+    CHECK(fa.alertCount() == 1 && fa.alertsOf(A_EVIL_TWIN) == 1);
+    CHECK(fa.forgetAlerts() == 1);
+    Alert o2;
+    CHECK(fa.alertCount() == 0 && fa.alertsOf(A_EVIL_TWIN) == 0 && !fa.takeOutgoing(200, &o2));
+    CHECK(fa.findAp(EVIL) != nullptr);   // what it heard stays
+    CHECK(fa.forgetAlerts() == 0);
+  }
   // ZIGMon switched it off (an empty description): nothing is yours any more, nothing watched by it
   OwnNet* none = new OwnNet();
   none->start(0, "unifi");

@@ -31,7 +31,7 @@ command line for testing:
 """
 
 # Bumped by hand with every change to this file.
-__version__ = '5.77.0'
+__version__ = '5.77.1'
 # (5.44) the level of the system parts this version needs install.sh to have
 # put in - the same number as SYSTEM_LEVEL in install.sh, which writes it to
 # /etc/zigmon-system.json. Raised by a release whose system parts must be put
@@ -13799,6 +13799,24 @@ class EspGateways(object):
         fn = getattr(self, 'presence_tags_round', None)
         if fn is not None:
             threading.Thread(target=fn, name='presence-tag', daemon=True).start()
+
+    # (5.77.1) the EFR32 radio's listeners: what they hear, not devices - waiting for the radio (busy, searching for
+    # the channel, another submodule on it) is no reading, not a device gone offline (gateway firmware 1.5.5 says so
+    # itself; this covers the older ones)
+    ESP_RADIO_LISTENERS = ('zbmon', 'blelr', 'rfguard', 'radiohist')
+
+    def _esp_module_off(self, dev_id):
+        """(5.77.1) True when esp:<gw>:<entity> is offline on purpose, not a problem: its module is switched off on
+        its gateway, or it is one of the EFR32 radio's listeners waiting for the radio."""
+        got = self.esp_split(dev_id)
+        row = self.esp_row(got[0]) if got else None
+        if row is None:
+            return False
+        g = (row.get('gone') or {}).get(got[1])
+        if isinstance(g, dict):
+            return bool(g.get('module_off') or g.get('module') in self.ESP_RADIO_LISTENERS)
+        return any(m.get('id') in self.ESP_RADIO_LISTENERS and any(e.get('id') == got[1] for e in m.get('entities') or [])
+                   for m in (row.get('described') or {}).get('modules') or [])
 
     def _esp_mark_gone(self, row):
         """(5.59.4) Each entity the gateway no longer describes: its device kept, offline."""
@@ -66574,8 +66592,13 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
         if dev['source'] == 'plug':
             plug = self.plugs.get(dev['name'])
             unplugged = bool(plug and plug.optional and availability == 'offline')
+        # (5.77.1) a gateway's entity whose module is switched off there: kept (its history, its settings) but
+        # switched off on purpose - not a device that went offline
+        module_off = availability == 'offline' and str(dev['id']).startswith('esp:') and self._esp_module_off(dev['id'])
         if unplugged:
             reasons.append('unplugged (optional device)')       # expected: level stays as it is
+        elif module_off:
+            reasons.append('waiting for its radio, or its module is switched off')   # expected: level stays as it is
         elif availability == 'offline':
             worst('crit')
             reasons.append('not answering' if dev['source'] == 'plug' else

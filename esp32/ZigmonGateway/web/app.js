@@ -4317,7 +4317,10 @@
   // rsWhy: what keeps the submodule from working (its parent off, another radio mode, an older ZIGMon radio), as a banner
   function rsWhy(why) {
     if (!why) return null;
-    return banner('warn', 'alert', h('b', 'Waiting: '), why + '. ', h('a', { href: '#/m/efr32radio' }, 'EFR32 radio page'));
+    // (1.5.5) its own room below it: the card under it does not touch it
+    const b = banner('warn', 'alert', h('b', 'Waiting: '), why + '. ', h('a', { href: '#/m/efr32radio' }, 'EFR32 radio page'));
+    b.classList.add('rs-why');
+    return b;
   }
   // a metric tile: a big value, its label, a line under it
   function rsTile(label, cls) {
@@ -4418,7 +4421,10 @@
       : st.channel ? (st.channel_set ? 'The channel set in Settings.' : 'Found by itself.') + ' Passive: it never sends or acknowledges anything.' : '');
     ui.learn.hidden = !st.learning;
     if (st.learning) { clear(ui.learn); add(ui.learn, [icon('clock'), h('span', 'Learning: for the first 10 minutes every device heard joins the known list. After that a device not on it raises an alert.')]); }
-    ui.tDev.set(String(mine.length), unknown ? unknown + ' not known' : (st.known || 0) + ' known', unknown ? 'warn' : '');
+    // (1.5.5) known: on the gateway's own list, or on ZIGMon's (by its IEEE address or its short address) - not the
+    // length of the gateway's own list
+    const knownN = mine.filter((d) => d.known || d.zigmon).length;
+    ui.tDev.set(String(mine.length), unknown ? unknown + ' not known' : knownN + ' known' + (mine.length > knownN ? ' · ' + (mine.length - knownN) + ' not named yet' : ''), unknown ? 'warn' : '');
     ui.tRate.set(String(c.per_min || 0), 'frames / min · ' + (c.frames || 0) + ' in all');
     ui.tAir.set((c.airtime || 0) + ' %', 'of the time, from frames heard', (c.airtime || 0) > 30 ? 'warn' : '');
     const req = mine.reduce((a, d) => a + d.ack_req, 0), ack = mine.reduce((a, d) => a + d.acked, 0);
@@ -4902,7 +4908,18 @@
     if (!force && sig === ctx.lr5.sig) return;
     ctx.lr5.sig = sig;
     clear(ui.list);
-    if (!list.length) { add(ui.list, h('div.empty', { style: 'grid-column:1/-1' }, icon('longrange'), st.why ? 'Nothing while the radio waits.' : 'No extended advertiser heard yet: most phones and sensors still advertise the classic way (those go to BLE sensors and presence as before).')); return; }
+    if (!list.length) {
+      // (1.5.5) whether the receiver hears Bluetooth at all: an empty list then means nobody near uses extended advertising
+      const cl = st.heard_classic, ex = st.heard_ext;
+      const fmt = (n) => Number(n || 0).toLocaleString();
+      const said = st.why ? 'Nothing while the radio waits.'
+        : cl == null ? 'No extended advertiser heard yet: most phones and sensors still advertise the classic way (those go to BLE sensors and presence as before).'
+        : !cl && !ex ? 'The radio has heard no Bluetooth at all since it started - nothing advertises near the gateway, or its receiver does not listen (the EFR32 radio page says which).'
+        : 'The receiver works: ' + fmt(cl) + ' classic advertisements heard since the radio started' + (ex ? ', ' + fmt(ex) + ' extended' : ', none extended')
+          + '. No device near the gateway uses extended advertising yet - most phones and sensors still advertise the classic way (those go to BLE sensors and presence as before).';
+      add(ui.list, h('div.empty', { style: 'grid-column:1/-1' }, icon('longrange'), said));
+      return;
+    }
     for (const a of list) {
       const phy = (p) => h('span.lr5-phy.' + p, p === 'coded' ? 'Coded · LR' : p);
       add(ui.list, h('div.card.rs-dev',
@@ -7071,11 +7088,22 @@
     const sum = h('div.ws-kinds');
     const list = h('div.list.ws-alerts');
     const items = new Map();
+    // (1.5.5) forget the alerts here (and their counts above); what the sniffer hears stays
+    const clr = h('button.small.ghost', { type: 'button', title: 'Forget these alerts and their counts on this gateway (ZIGMon keeps its own)',
+      onclick: (e) => withBusy(e.currentTarget, async () => {
+        if (!items.size && !list.querySelector('.ws-alert')) { toast('No alerts to clear', 'ok'); return; }
+        if (!await confirmSheet('Clear the alerts?', 'The alerts listed here and the counts above are forgotten on this gateway. What it hears stays, and a new attack raises a new alert.', 'Clear', 'danger')) return;
+        const r = await api('/m/wifisniff/x/clear_alerts', {});
+        for (const [, x] of items) x.el.remove();
+        items.clear();
+        toast((r && r.cleared ? r.cleared : 0) + ' alert(s) cleared', 'ok');
+        wsTick(ctx);
+      }) }, icon('trash'), 'Clear');
     const learn = h('div.help');
     const own = wsOwnBox();
     const atk = wsAttacksCard(ctx);
     const el = h('div.ws-stack', h('div.card.ws-card', h('h2', icon('shield'), 'Security monitor'), own.el, learn, sum), atk.el,
-      h('div.card.ws-card', h('h2', icon('alert'), 'Alerts', h('span.right.dim.small', 'newest first')), list));
+      h('div.card.ws-card', h('h2', icon('alert'), 'Alerts', h('span.right.ws-alert-tools', h('span.dim.small', 'newest first'), clr)), list));
     return { el, update: (d, st) => {
       if (isBusy(el)) return;
       own.update(st.own);

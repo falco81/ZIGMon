@@ -116,7 +116,9 @@ class Zbmon : public Module {
 
   void loop() override {
     uint32_t now = (uint32_t)millis();
-    radiosub::logWhy(MOD, efr::CAP_ZB_RX, why_);   // (1.5.1)
+    // (1.5.5) only while it is on: a module switched off says nothing of the radio
+    if (enabled()) radiosub::logWhy(MOD, efr::CAP_ZB_RX, why_);
+    else why_ = nullptr;
     if (now - tickAt_ < 200) return;
     tickAt_ = now;
     // what the radio caught since: read outside the gateway lock (the EFR32's own lock), handled under it
@@ -745,7 +747,7 @@ class Zbmon : public Module {
   void fillDev(JsonObject st) {
     bool ok = !*radiosub::whyText(efr::CAP_ZB_RX) && channel();
     Counts c = counts();
-    st["available"] = ok;
+    st["available"] = true;   // (1.5.5) a listener, not a device: waiting (the radio busy, searching, another submodule) is no value, never offline
     st["busy"] = false;
     if (ok) st["value"] = c.total;
     else st["value"] = nullptr;
@@ -766,7 +768,7 @@ class Zbmon : public Module {
   static uint32_t pct(uint32_t a, uint32_t b) { return b ? (uint32_t)((uint64_t)a * 100 / b) : 0; }
   void fillTraf(JsonObject st) {
     bool ok = !*radiosub::whyText(efr::CAP_ZB_RX) && channel();
-    st["available"] = ok;
+    st["available"] = true;   // (1.5.5) a listener, not a device: waiting (the radio busy, searching, another submodule) is no value, never offline
     st["busy"] = false;
     if (ok) st["value"] = mon().perMinute();
     else st["value"] = nullptr;
@@ -786,9 +788,10 @@ class Zbmon : public Module {
   }
   void fillPermit(JsonObject st) {
     bool ok = !*radiosub::whyText(efr::CAP_ZB_RX) && channel();
-    st["available"] = ok;
+    st["available"] = true;   // (1.5.5) a listener, not a device: waiting (the radio busy, searching, another submodule) is no value, never offline
     st["busy"] = false;
-    st["value"] = ok ? permitOpen() : false;
+    if (ok) st["value"] = permitOpen();
+    else st["value"] = nullptr;
     st["attrs"].to<JsonObject>();
     st["last"] = nullptr;
   }

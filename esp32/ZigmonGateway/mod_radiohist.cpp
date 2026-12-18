@@ -60,7 +60,9 @@ class Radiohist : public Module {
 
   void loop() override {
     uint32_t now = (uint32_t)millis();
-    radiosub::logWhy(MOD, efr::CAP_ENERGY, why_);   // (1.5.1)
+    // (1.5.5) only while it is on: a module switched off says nothing of the radio
+    if (enabled()) radiosub::logWhy(MOD, efr::CAP_ENERGY, why_);
+    else why_ = nullptr;
     if (now - tickAt_ < SAMPLE_MS) return;
     tickAt_ = now;
     if (*radiosub::whyText(0)) return;
@@ -165,7 +167,7 @@ class Radiohist : public Module {
 
   void fill(const char* eid, JsonObject st) {
     bool ok = have_ && !*radiosub::whyText(0);
-    st["available"] = ok;
+    st["available"] = true;   // (1.5.5) a listener, not a device: waiting (the radio busy, searching, another submodule) is no value, never offline
     st["busy"] = false;
     st["attrs"].to<JsonObject>();
     st["last"] = nullptr;

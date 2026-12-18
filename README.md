@@ -2387,7 +2387,15 @@ H&T Gen3 and a Plug M Gen3 over `shellies/`:
 * a polled sensor, GET and POST webhook pushes, and a push carrying nothing usable
 * the installer's dry run
 
-Current version: **5.77.0**
+Current version: **5.77.1**
+
+5.77.1 — The EFR32 radio's listeners are not devices that go offline; the Wi-Fi sniffer's alerts can be cleared. ESP32 gateway firmware 1.5.5.
+
+- **"Bluetooth 5 advertisers" and "Zigbee network open for joining" as problems on the dashboard** ("said it went offline"): they only waited - for the radio, for the Zigbee channel, or for another submodule that has the receiver - or their submodule was switched off on the gateway. The gateway now keeps these listeners (Zigbee monitor, Bluetooth long range, Interference guard, Radio history) available with no value while they wait, and ZIGMon does not count one as a problem while it waits (older firmware too) or while its module is switched off. Green Power switches still go offline when the radio cannot hear them.
+- **A submodule switched off wrote "waiting: ..." in the log**: not any more.
+- **The "Waiting" banner** on a submodule's page touched the card below it: it has its room now.
+- **Bluetooth long range with an empty list** now says whether the receiver hears Bluetooth at all (how many classic and extended advertisements since the radio started), so "nobody near uses extended advertising" and "the receiver does not listen" look different.
+- **The Wi-Fi sniffer's Alerts card has Clear**: the alerts and their counts are forgotten on the gateway (what it hears stays). An alert cleared automatically as one of your own access points (from ZIGMon, UniFi) no longer counts in the tiles above.
 
 5.77.0 — The Zigbee monitor: names from ZIGMon, a page of everything heard of each device, and radio submodules that cannot run together. ESP32 gateway firmware 1.5.4.
 

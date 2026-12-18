@@ -85,7 +85,9 @@ class Rfguard : public Module {
 
   void loop() override {
     uint32_t now = (uint32_t)millis();
-    radiosub::logWhy(MOD, efr::CAP_OCCUPANCY, why_);   // (1.5.1)
+    // (1.5.5) only while it is on: a module switched off says nothing of the radio
+    if (enabled()) radiosub::logWhy(MOD, efr::CAP_OCCUPANCY, why_);
+    else why_ = nullptr;
     if (now - tickAt_ < 500) return;
     tickAt_ = now;
     int8_t floor;
@@ -279,7 +281,7 @@ class Rfguard : public Module {
   }
   void fill(const char* eid, JsonObject st) {
     bool ok = !*radiosub::whyText(efr::CAP_OCCUPANCY) && g().sweeps();
-    st["available"] = ok;
+    st["available"] = true;   // (1.5.5) a listener, not a device: waiting (the radio busy, searching, another submodule) is no value, never offline
     st["busy"] = false;
     JsonObject a = st["attrs"].to<JsonObject>();
     if (!strcmp(eid, E_INTF)) st["value"] = g().interference();

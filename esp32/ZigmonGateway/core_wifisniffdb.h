@@ -215,6 +215,7 @@ class Db {
   void setConfig(const Config& cfg);     // keeps the tables, re-marks trusted APs
   const Config& config() const { return cfg_; }
   void clear();                          // forget what was heard (not the tracked MACs)
+  size_t forgetAlerts();                 // (1.5.5) forget the alerts and their counts only; returns how many
   // The sniffer starts (again): the learn period starts now.
   void started(uint32_t nowS);
   // Seconds left of the learn period (0: over, or BSSIDs are configured). With ZIGMon's description of your network

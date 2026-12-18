@@ -791,6 +791,13 @@ class Sniff : public Module {
     if (strcmp(call, "clients") == 0) { DbLock l; clientsOut(out); return 200; }
     if (strcmp(call, "channels") == 0) { DbLock l; channelsOut(out); return 200; }
     if (strcmp(call, "alerts") == 0) { DbLock l; alertsOut(out); return 200; }
+    if (strcmp(call, "clear_alerts") == 0 && post) {   // (1.5.5) the Alerts card's Clear
+      size_t n = 0;
+      if (g_aps) { DbLock l; n = sniffDb().forgetAlerts(); }
+      LOGI(MOD, "%u alert(s) cleared on the web page", (unsigned)n);
+      out["cleared"] = (uint32_t)n;
+      return 200;
+    }
     if (strcmp(call, "clear") == 0 && post) {
       if (g_aps) {
         DbLock l;
