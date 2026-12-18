@@ -54,6 +54,15 @@ bool Monitor::isKnown(uint64_t ieee) const {
 void Monitor::recheckKnown() {
   for (size_t i = 0; i < nDev_; i++)
     if (dev_[i].ieee && !dev_[i].known && isKnown(dev_[i].ieee)) dev_[i].known = true;
+  // (1.5.4) and the "not seen before" alerts of the devices known now go: they were only not known yet
+  size_t k = 0;
+  for (size_t i = 0; i < nAlert_; i++) {
+    const Alert& a = alerts_[(alertHead_ + i) % MAX_ALERTS];
+    if (a.kind == K_NEW_DEVICE && a.ieee && isKnown(a.ieee)) continue;
+    if (k != i) alerts_[(alertHead_ + k) % MAX_ALERTS] = a;
+    k++;
+  }
+  nAlert_ = k;
 }
 
 const Dev* Monitor::find(uint16_t pan, uint16_t addr) const {

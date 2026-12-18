@@ -31,7 +31,9 @@ public partial class SensorsWindow : Window
         _view.Filter = o => _filter.Length == 0 || o is SensorRow r && _filter.Split(' ', StringSplitOptions.RemoveEmptyEntries).All(r.Search.Contains);
         List.ItemsSource = _view;
         _sources = AlertSources.All.Select(s => new SourceRow(app, s)).ToList();
-        SourceList.ItemsSource = _sources;
+        var grouped = new CollectionViewSource { Source = _sources };   // (1.9.1) under their headings, in the list's order
+        grouped.GroupDescriptions.Add(new PropertyGroupDescription(nameof(SourceRow.Group)));
+        SourceList.ItemsSource = grouped.View;
 
         SourceInitialized += (_, _) => Native.DarkTitleBar(this);
         _app.SensorsChanged += Rebuild;
@@ -203,6 +205,16 @@ public partial class SensorsWindow : Window
     }
 
     /// <summary>(1.5.0) Sensors, or the kinds of ZIGMon's alerts.</summary>
+    // (1.9.1) a heading's own switch: every kind under it on or off here
+    private void OnGroupOn(object sender, RoutedEventArgs e) => SetGroup(sender, true);
+    private void OnGroupOff(object sender, RoutedEventArgs e) => SetGroup(sender, false);
+
+    private void SetGroup(object sender, bool on)
+    {
+        if ((sender as FrameworkElement)?.Tag is not string group) return;
+        foreach (var r in _sources.Where(r => r.Group == group)) r.IsOn = on;
+    }
+
     private void OnTab(object sender, RoutedEventArgs e)
     {
         if (SourcesPane is null) return;   // while the window is built

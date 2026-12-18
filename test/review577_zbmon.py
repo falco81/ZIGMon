@@ -123,6 +123,41 @@ try:
     check(all(set(x) <= {'ieee', 'name', 'type', 'nwk'} for x in p.values()), 'names, types and addresses only: %r' % p)
     names = [x['name'] for x in d.esp_zbnames_payload()]
     check(names == sorted(names, key=str.lower), 'still sorted: %r' % names)
+
+    print('the EFR32 radio\'s jamming and interference: kinds of their own (not the Wi-Fi sniffers\' "jamming")')
+    said = []
+    d.notifier_alert = lambda a: said.append(a)
+    row = {'id': 'a1b2c3d4e5f6', 'name': 'Stick'}
+    d._esp_radio_alert(row, {'entity': 'rfguard.jamming', 'what': 'alarm', 'kind': 'jamming', 'on': True, 'state': {}})
+    d._esp_radio_alert(row, {'entity': 'rfguard.interference', 'what': 'alarm', 'kind': 'interference', 'on': True, 'state': {}})
+    kinds = sorted(a.get('kind') for a in d.active_alerts() if str(a.get('text', '')).startswith('Stick: '))
+    check(kinds == ['rf_jamming', 'zigbee_interference'], 'their kinds: %r' % kinds)
+    check(d.NOTIFIER_ALERT_TITLES.get('rf_jamming') and d.NOTIFIER_ALERT_TITLES.get('zigbee_interference'), 'titled for the desktop apps')
+    d.store.set_meta('active_alerts', __import__('json').dumps(d.active_alerts() + [
+        {'id': 'abcd0001', 'ts': 1, 'text': 'Stick: 2.4 GHz jamming (5.76)', 'kind': 'jamming'}]))
+    d._esp_radio_alert(row, {'entity': 'rfguard.jamming', 'what': 'alarm', 'kind': 'jamming', 'on': False, 'state': {}})
+    left = sorted(a.get('kind') for a in d.active_alerts() if str(a.get('text', '')).startswith('Stick: '))
+    check(left == ['zigbee_interference'], 'the jamming over: its alert goes, one raised by 5.76 too: %r' % left)
+
+    print('"a Zigbee device not seen before" of a device ZIGMon has: not raised, and the standing ones go')
+    d.store.upsert_device({'id': '0xc02cedfffe2c7248', 'name': 'Temp-X', 'source': 'zigbee', 'kind': 'EndDevice'})
+    d.store.set_meta('active_alerts', __import__('json').dumps([
+        {'id': 'aa000001', 'ts': 1, 'kind': 'zigbee_new_device', 'text': 'Stick: A device not seen before: c0:2c:ed:ff:fe:2c:72:48 (0x9719) on PAN 0x9df3'},
+        {'id': 'aa000002', 'ts': 2, 'kind': 'zigbee_new_device', 'text': 'Stick: A device not seen before: 00:11:22:33:44:55:66:77 (0x1111) on PAN 0x9df3'},
+        {'id': 'aa000003', 'ts': 3, 'kind': 'evil_twin', 'text': 'Wi-Fi: c0:2c:ed:ff:fe:2c:72:48 somewhere'}]))
+    d.sync_devices(BRIDGE + [{'ieee_address': '0xc02cedfffe2c7248', 'friendly_name': 'Temp-X', 'type': 'EndDevice',
+                              'network_address': 0x9719, 'definition': {'model': 'M', 'vendor': 'V', 'exposes': []}}])
+    ids = sorted(a['id'] for a in d.active_alerts())
+    check(ids == ['aa000002', 'aa000003'], 'the known device\'s alert gone, a stranger\'s and another kind stay: %r' % ids)
+    n = len(d.active_alerts())
+    d._esp_radio_alert(row, {'entity': 'zbmon.alert', 'what': 'alert', 'kind': 'new_device',
+                             'state': {'attrs': {'text': 'A device not seen before: c0:2c:ed:ff:fe:2c:72:48 (0x9719) on PAN 0x9df3'}}})
+    check(len(d.active_alerts()) == n, 'raised again for a device ZIGMon has: no alert')
+    d._esp_radio_alert(row, {'entity': 'zbmon.alert', 'what': 'alert', 'kind': 'new_device',
+                             'state': {'attrs': {'text': 'A device not seen before: 00:aa:bb:cc:dd:ee:ff:01 (0x2222) on PAN 0x9df3'}}})
+    check(len(d.active_alerts()) == n + 1, 'a stranger still raises one')
+    c = (getattr(d, 'bridge', {}) or {}).get('coordinator_ieee')
+    check(d._zb_ieee_known('x ' + ':'.join(c[2:][i:i + 2] for i in range(0, 16, 2)) + ' y'), 'the coordinator counts as known')
 finally:
     shutil.rmtree(W, ignore_errors=True)
 

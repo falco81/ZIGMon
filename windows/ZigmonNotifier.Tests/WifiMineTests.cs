@@ -51,6 +51,7 @@ public class WifiMineTests
         Assert.Equal(("siren", 100), (AlertPlanner.Plan(s, mine, local)!.SoundId, AlertPlanner.Plan(s, mine, local)!.Volume));
         Assert.Equal(("chime", 70), (AlertPlanner.Plan(s, other, local)!.SoundId, AlertPlanner.Plan(s, other, local)!.Volume));
         r.Enabled = false;
+        s.Source(AlertSources.Of(other.Alert!.Kind).Id).Enabled = true;   // (1.9.1) every kind comes off: switched on here
         Assert.Equal(AlertDecision.SourceOff, AlertFilter.Decide(s, mine, Now, local));
         Assert.NotEqual(AlertDecision.SourceOff, AlertFilter.Decide(s, other, Now, local));
     }

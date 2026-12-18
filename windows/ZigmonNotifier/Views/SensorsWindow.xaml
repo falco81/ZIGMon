@@ -270,9 +270,31 @@
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
                     </Grid.RowDefinitions>
-                    <Border Width="38" Height="38" CornerRadius="11" BorderThickness="1" VerticalAlignment="Center"
-                            Background="{StaticResource CritSoftBrush}" BorderBrush="{StaticResource CritEdgeBrush}">
-                        <TextBlock Style="{StaticResource Glyph}" FontSize="17" Text="&#xEA18;" Foreground="{StaticResource CritBrush}" />
+                    <Border Width="38" Height="38" CornerRadius="11" BorderThickness="1" VerticalAlignment="Center">
+                        <Border.Style>
+                            <Style TargetType="Border">
+                                <Setter Property="Background" Value="{StaticResource CritSoftBrush}" />
+                                <Setter Property="BorderBrush" Value="{StaticResource CritEdgeBrush}" />
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding IsRadio}" Value="True">
+                                        <Setter Property="Background" Value="{StaticResource InfoSoftBrush}" />
+                                        <Setter Property="BorderBrush" Value="{StaticResource InfoEdgeBrush}" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </Border.Style>
+                        <TextBlock FontSize="17" Text="{Binding Glyph}">
+                            <TextBlock.Style>
+                                <Style TargetType="TextBlock" BasedOn="{StaticResource Glyph}">
+                                    <Setter Property="Foreground" Value="{StaticResource CritBrush}" />
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding IsRadio}" Value="True">
+                                            <Setter Property="Foreground" Value="{StaticResource InfoBrush}" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </TextBlock.Style>
+                        </TextBlock>
                     </Border>
                     <StackPanel Grid.Column="1" Margin="13,0,10,0" VerticalAlignment="Center">
                         <TextBlock Text="{Binding Name}" FontSize="14" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"
@@ -377,7 +399,30 @@
         <Border Grid.Row="3" x:Name="SourcesPane" CornerRadius="12" BorderThickness="1" Background="{StaticResource PanelBrush}"
                 BorderBrush="{StaticResource LineBrush}" Padding="0,2" Visibility="Collapsed">
             <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
-                <ItemsControl x:Name="SourceList" ItemTemplate="{StaticResource SourceTemplate}" Focusable="False" />
+                <ItemsControl x:Name="SourceList" ItemTemplate="{StaticResource SourceTemplate}" Focusable="False">
+                    <!-- (1.9.1) under a heading each: the Wi-Fi sniffers', the Zigbee radio's, the rest; each heading switches its own -->
+                    <ItemsControl.GroupStyle>
+                        <GroupStyle>
+                            <GroupStyle.HeaderTemplate>
+                                <DataTemplate>
+                                    <Grid Margin="14,14,14,6">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Text="{Binding Name}" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center"
+                                                   Foreground="{StaticResource TextDimBrush}" Typography.Capitals="AllSmallCaps" />
+                                        <Button Grid.Column="1" Style="{StaticResource GhostButton}" Padding="10,3" FontSize="12" Content="All on"
+                                                Tag="{Binding Name}" Click="OnGroupOn" ToolTip="Every kind under this heading pops up and sounds here" />
+                                        <Button Grid.Column="2" Style="{StaticResource GhostButton}" Padding="10,3" FontSize="12" Margin="6,0,0,0" Content="All off"
+                                                Tag="{Binding Name}" Click="OnGroupOff" ToolTip="None of them pops up or sounds here (they still stand in the Alerts window)" />
+                                    </Grid>
+                                </DataTemplate>
+                            </GroupStyle.HeaderTemplate>
+                        </GroupStyle>
+                    </ItemsControl.GroupStyle>
+                </ItemsControl>
             </ScrollViewer>
         </Border>
 

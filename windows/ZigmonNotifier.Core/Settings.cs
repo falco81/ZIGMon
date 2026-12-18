@@ -165,6 +165,13 @@ public sealed class NotifierSettings
         var kinds = new HashSet<string>(StringComparer.Ordinal);
         Sources = (Sources ?? new()).Where(r => r is not null && AlertSources.Find(r.Id) is not null && kinds.Add(r.Id))
             .Select(r => { r.CleanStyle(); return r; }).ToList();
+        // (1.9.1, format 2) ZIGMon's alerts come switched off: an "on" written before was only the old default (a kind's
+        // options changed made its rule, with on in it), so it goes back to the kind's default. An "off" stays.
+        if (Format < 2)
+        {
+            foreach (var r in Sources) if (r.Enabled == true) r.Enabled = null;
+            Format = 2;
+        }
 
         var mutes = new Dictionary<string, DateTimeOffset>(StringComparer.Ordinal);
         foreach (var (id, until) in Mutes ?? new())

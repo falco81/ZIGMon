@@ -28,6 +28,7 @@ public partial class TopicWindow : Window, INotifyPropertyChanged
     private readonly DispatcherTimer _timer;
     private readonly DispatcherTimer _clock;
     private readonly DispatcherTimer _toastTimer;
+    private readonly DispatcherTimer _ackRefresh;
     private readonly DispatcherTimer _nudge;
     private bool _busy;
     private DateTimeOffset? _readAt;
@@ -146,6 +147,9 @@ public partial class TopicWindow : Window, INotifyPropertyChanged
         _clock.Tick += (_, _) => UpdatedWords();
         _toastTimer = new DispatcherTimer(DispatcherPriority.Background, Dispatcher) { Interval = TimeSpan.FromSeconds(6) };
         _toastTimer.Tick += (_, _) => { _toastTimer.Stop(); Toast.Visibility = Visibility.Collapsed; };
+        // (1.9.1) acknowledgements in a row: the list asked again once they stop
+        _ackRefresh = new DispatcherTimer(DispatcherPriority.Background, Dispatcher) { Interval = TimeSpan.FromMilliseconds(1500) };
+        _ackRefresh.Tick += (_, _) => { _ackRefresh.Stop(); _ = RefreshAsync(); };
         // a sensor of this topic changed (the app's own long poll heard it): asked again, once, a moment later
         _nudge = new DispatcherTimer(DispatcherPriority.Background, Dispatcher) { Interval = TimeSpan.FromMilliseconds(700) };
         _nudge.Tick += (_, _) => { _nudge.Stop(); _ = RefreshAsync(); };
@@ -258,10 +262,11 @@ public partial class TopicWindow : Window, INotifyPropertyChanged
                 var v = TopicViews.Security(d, now);
                 Show(SecurityView, v.Stats, v.Summary);
                 HourChart.Bars = v.Hours;
-                AlertList.ItemsSource = v.Alerts;
-                AlertCount.Text = v.Alerts.Count.ToString(System.Globalization.CultureInfo.InvariantCulture);
-                AlertCountPill.Visibility = v.Alerts.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
-                NoAlerts.Visibility = v.Alerts.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+                var alerts = NotAcked(v.Alerts, a => a.Id);   // (1.9.1) not the ones acknowledged here a moment ago
+                AlertList.ItemsSource = alerts;
+                AlertCount.Text = alerts.Count.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                AlertCountPill.Visibility = alerts.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+                NoAlerts.Visibility = alerts.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
                 SourceList.ItemsSource = v.Sources;
                 EventList.ItemsSource = v.Events;
                 EventCount.Text = v.Events.Count.ToString(System.Globalization.CultureInfo.InvariantCulture);
@@ -391,10 +396,11 @@ public partial class TopicWindow : Window, INotifyPropertyChanged
             {
                 var v = NativeViews.Alerts(d, now, _focus);
                 Show(AlertsView, v.Stats, v.Summary);
-                AlertsList.ItemsSource = v.Rows;
-                AlertsCount.Text = v.Rows.Count.ToString(System.Globalization.CultureInfo.InvariantCulture);
-                AlertsPill.Visibility = v.Rows.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
-                AllQuiet.Visibility = v.Rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+                var rows = NotAcked(v.Rows, r => r.Id);   // (1.9.1) not the ones acknowledged here a moment ago
+                AlertsList.ItemsSource = rows;
+                AlertsCount.Text = rows.Count.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                AlertsPill.Visibility = rows.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+                AllQuiet.Visibility = rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
                 TimelineList.ItemsSource = v.Timeline;
                 NoTimeline.Visibility = v.Timeline.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
                 HushBanner.Visibility = v.Muted ? Visibility.Visible : Visibility.Collapsed;
@@ -766,19 +772,65 @@ public partial class TopicWindow : Window, INotifyPropertyChanged
         if (sender is FrameworkElement { Tag: string link } && !_app.OpenDashboard(link)) Say("The browser could not be opened.");
     }
 
+    // (1.9.1) acknowledged here: gone from the list at once, the next one moving up under the same button, so a row
+    // of them is acknowledged click after click. The ids stay hidden until ZIGMon's list no longer has them (or 2 min).
+    private readonly Dictionary<string, DateTimeOffset> _acked = new(StringComparer.Ordinal);
+
+    private bool Acked(string id)
+    {
+        if (!_acked.TryGetValue(id, out var at)) return false;
+        if (DateTimeOffset.UtcNow - at < TimeSpan.FromMinutes(2)) return true;
+        _acked.Remove(id);
+        return false;
+    }
+
+    /// <summary>Rows not acknowledged here; what ZIGMon no longer lists is forgotten.</summary>
+    private IReadOnlyList<T> NotAcked<T>(IReadOnlyList<T> rows, Func<T, string> id)
+    {
+        if (_acked.Count == 0) return rows;
+        var listed = new HashSet<string>(rows.Select(id), StringComparer.Ordinal);
+        foreach (var k in _acked.Keys.Where(k => !listed.Contains(k)).ToList()) _acked.Remove(k);
+        return rows.Where(r => !Acked(id(r))).ToList();
+    }
+
+    private void DropRow(ItemsControl? list, string id)
+    {
+        if (list?.ItemsSource is not System.Collections.IEnumerable src) return;
+        var rest = src.Cast<object>().Where(o => o switch { AlertRow a => a.Id != id, SecurityRow r => r.Id != id, _ => true }).ToList();
+        list.ItemsSource = rest;
+        string n = rest.Count.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        if (ReferenceEquals(list, AlertsList))
+        {
+            AlertsCount.Text = n;
+            AlertsPill.Visibility = rest.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+            AllQuiet.Visibility = rest.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        }
+        else if (ReferenceEquals(list, AlertList))
+        {
+            AlertCount.Text = n;
+            AlertCountPill.Visibility = rest.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+            NoAlerts.Visibility = rest.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        }
+    }
+
     private async void OnAck(object sender, RoutedEventArgs e)
     {
         if (sender is not Button { Tag: string id } b) return;
-        b.IsEnabled = false;
+        if (Acked(id)) return;
+        _acked[id] = DateTimeOffset.UtcNow;
+        DropRow(Ui.FindParent<ItemsControl>(b), id);   // at once: the next alert moves up under the mouse
         var (ok, message) = await _app.AckAlertAsync(id);
-        if (!ok)
+        // already gone in ZIGMon (acknowledged elsewhere, or a click that came twice): what was wanted
+        if (!ok && !message.Contains("not standing", StringComparison.OrdinalIgnoreCase))
         {
-            b.IsEnabled = true;
+            _acked.Remove(id);
             Say(message);
+            await RefreshAsync();   // back in the list, as ZIGMon has it
             return;
         }
         Say("Acknowledged - the alert no longer stands.");
-        await RefreshAsync();
+        _ackRefresh.Stop();      // one refresh after the clicks stop, not one per click
+        _ackRefresh.Start();
     }
 
     /// <summary>(1.7.0) The thirty days in money or in kilowatt-hours.</summary>

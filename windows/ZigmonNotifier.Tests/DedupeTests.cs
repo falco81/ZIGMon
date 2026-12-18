@@ -466,6 +466,7 @@ public class OldSettingsFileTests
         foreach (var p in before.RootElement.EnumerateObject())
         {
             Assert.True(after.RootElement.TryGetProperty(p.Name, out var v), p.Name + " was dropped");
+            if (p.Name == "format") { Assert.Equal("2", v.GetRawText()); continue; }   // (1.9.1) format 2: ZIGMon's alerts' defaults
             if (p.Value.ValueKind is JsonValueKind.String or JsonValueKind.Number or JsonValueKind.True or JsonValueKind.False)
                 Assert.Equal(p.Value.GetRawText(), v.GetRawText());
         }

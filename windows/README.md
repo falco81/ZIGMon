@@ -115,6 +115,16 @@ it was on, delete the exe and `%APPDATA%\ZIGMon Notifier\`.
    and **Gateways** shows each ESP32 gateway's health. A Stream Deck key opens
    them too: Gateway health its window, Zigbee network its list or (chosen) its map.
 
+   **(1.9.1) Which alerts pop up.** ZIGMon's standing alerts come **switched
+   off**: they still stand in the Alerts window, but nothing pops up or sounds
+   until you switch a kind on in Watched sensors → **ZIGMon alerts**. Out of the
+   box only SMS and the sensors you watch pop up. The kinds are under headings -
+   Wi-Fi sniffers, **Zigbee & radio** (a device not seen before, one rejoining,
+   the network open, a PAN ID conflict, interference, 2.4 GHz jamming) and the
+   rest - each heading with **All on** and **All off**. In the Alerts window an
+   acknowledged alert goes at once and the next moves up under the same button,
+   so a row of them is acknowledged click after click.
+
    **(1.9.0) Zigbee & radio.** With a gateway whose EFR32 radio runs the Zigbee
    monitor or the Interference guard (ZIGMon 5.76), the overview has a **Zigbee &
    radio** group - jamming red, interference, the network open for joining or a

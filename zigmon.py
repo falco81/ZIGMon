@@ -31,7 +31,7 @@ command line for testing:
 """
 
 # Bumped by hand with every change to this file.
-__version__ = "5.77.0"
+__version__ = '5.77.0'
 # (5.44) the level of the system parts this version needs install.sh to have
 # put in - the same number as SYSTEM_LEVEL in install.sh, which writes it to
 # /etc/zigmon-system.json. Raised by a release whose system parts must be put
@@ -14023,6 +14023,30 @@ class EspGateways(object):
     ESP_RADIO_ALERTS = {'new_device': 'A Zigbee device not seen before', 'storm': 'A Zigbee device joins again and again',
                         'permit_join': 'The Zigbee network is open for joining', 'pan_conflict': 'A Zigbee PAN ID conflict'}
 
+    ZB_IEEE_IN_TEXT = re.compile(r'\b([0-9a-fA-F]{2}(?::[0-9a-fA-F]{2}){7})\b')
+
+    def _zb_ieee_known(self, text):
+        """(5.77) Whether the IEEE address in a Zigbee monitor's alert is one of ZIGMon's Zigbee devices (or its
+        coordinator)."""
+        m = self.ZB_IEEE_IN_TEXT.search(str(text or ''))
+        if not m:
+            return False
+        ident = '0x' + m.group(1).replace(':', '').lower()
+        if ident == str((getattr(self, 'bridge', None) or {}).get('coordinator_ieee') or '').lower():
+            return True
+        dev = self.store.device(ident)
+        return bool(dev) and dev.get('source') == 'zigbee' and not dev.get('removed')
+
+    def _clear_known_zigbee_alerts(self):
+        """(5.77) The standing "a Zigbee device not seen before" alerts of devices ZIGMon has: gone. Returns how many."""
+        gone = [a['id'] for a in self.active_alerts() if isinstance(a, dict) and a.get('kind') == 'zigbee_new_device'
+                and a.get('id') and self._zb_ieee_known(a.get('text'))]
+        for one in gone:                                  # one by one: clear_alerts() with no id clears them all
+            self.clear_alerts(one)
+        if gone:
+            log('%d "new Zigbee device" alert(s) of devices ZIGMon has: cleared' % len(gone))
+        return len(gone)
+
     def _esp_radio_alert(self, row, one):
         """A zbmon alert / an rfguard alarm: a standing alert said once; an alarm that ended takes its own away."""
         if CONFIG.get('radio_alerts') is False:
@@ -14035,18 +14059,25 @@ class EspGateways(object):
             if kind not in self.ESP_RADIO_ALERTS:
                 return
             text = esp_words(attrs.get('text'), 110) if isinstance(attrs.get('text'), str) else ''
+            # (5.77) "not seen before" of a device ZIGMon has (an older gateway, or one that heard it before ZIGMon's
+            # list came): not new at all - no alert, and any such alert still standing goes
+            if kind == 'new_device' and self._zb_ieee_known(text):
+                self._clear_known_zigbee_alerts()
+                return
             self.raise_alert('%s: %s' % (gw, text or self.ESP_RADIO_ALERTS[kind]), kind='zigbee_' + kind)
             return
         if kind not in ('jamming', 'interference'):
             return
-        tag = 'jamming' if kind == 'jamming' else 'interference'
+        # (5.77) kinds of their own: "jamming" is the Wi-Fi sniffers' (a desktop app filed both under one switch)
+        tag = 'rf_jamming' if kind == 'jamming' else 'zigbee_interference'
+        old = 'jamming' if kind == 'jamming' else 'interference'     # what 5.76 raised them as
         if one.get('on') is True:
-            words = '2.4 GHz jamming: the whole band is raised at once' if tag == 'jamming' else \
+            words = '2.4 GHz jamming: the whole band is raised at once' if tag == 'rf_jamming' else \
                 'Interference on the Zigbee channel: its devices may miss messages'
             self.raise_alert('%s: %s' % (gw, words), kind=tag)
         else:
             for a in self.active_alerts():
-                if isinstance(a, dict) and a.get('kind') == tag and str(a.get('text') or '').startswith(gw + ': '):
+                if isinstance(a, dict) and a.get('kind') in (tag, old) and str(a.get('text') or '').startswith(gw + ': '):
                     self.clear_alerts(a['id'])
 
     def _esp_replay(self, row, one, at):
@@ -15000,6 +15031,7 @@ class EspGateways(object):
             log('ESP32 gateway %s: the Zigbee names: %s' % (row.get('name'), e.words), 'debug')
             return False
         rt.update(zbnames_sig=sig, zbnames_at=int(now))
+        self._clear_known_zigbee_alerts()              # (5.77) ZIGMon's list is the gateway's now: theirs are not new
         log('ESP32 gateway %s: the Zigbee names: %d sent' % (row.get('name'), len(devs)), 'debug')
         return True
 
@@ -25292,6 +25324,10 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                 self.say_event('device', 'removed from the network', 'warn', dev['id'], about='zigbee_left',
                                title='A device left the Zigbee network')
                 self._left_network.append(time.time())
+        try:
+            self._clear_known_zigbee_alerts()   # (5.77) the bridge's list: a "new" device on it is not new
+        except Exception as e:                   # never in the way of the list itself
+            log('clearing the known devices\' "new Zigbee device" alerts: %s' % e, 'debug')
 
     def _fold_into_coordinator(self, stray_id, name):
         """(5.77) A record under the coordinator's name or address: its rows moved to the coordinator's record
@@ -27245,6 +27281,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                              'deauth_flood': 'Wi-Fi deauthentication attack',
                              # (5.76) an ESP32 gateway's EFR32 radio
                              'jamming': '2.4 GHz jamming', 'interference': 'Zigbee interference',
+                             'rf_jamming': '2.4 GHz jamming', 'zigbee_interference': 'Zigbee interference',   # (5.77)
                              'zigbee_new_device': 'New Zigbee device', 'zigbee_storm': 'Zigbee device rejoining',
                              'zigbee_permit_join': 'Zigbee network open', 'zigbee_pan_conflict': 'Zigbee PAN ID conflict'}
 

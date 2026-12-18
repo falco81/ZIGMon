@@ -474,6 +474,10 @@ public sealed class SourceRow : INotifyPropertyChanged
     public string Id { get; }
     public string Name { get; }
     public string About { get; }
+    /// <summary>(1.9.1) Its heading and icon.</summary>
+    public string Group { get; }
+    public string Glyph { get; }
+    public bool IsRadio => Group == AlertSources.GroupRadio;
     public AlertStyleModel Style { get; }
 
     internal SourceRow(AppController app, AlertSource src)
@@ -482,6 +486,8 @@ public sealed class SourceRow : INotifyPropertyChanged
         Id = src.Id;
         Name = src.Name;
         About = src.About;
+        Group = src.Group;
+        Glyph = src.Glyph;
         Style = new AlertStyleModel(app, () => app.Settings.FindSource(src.Id), () => app.Settings.Source(src.Id),
             sensor: false, changed: () => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Style))));
         Style.TryIt = () => app.TryAlert(null, src.Id);
@@ -489,7 +495,7 @@ public sealed class SourceRow : INotifyPropertyChanged
 
     public bool IsOn
     {
-        get => _app.Settings.FindSource(Id)?.Enabled != false;
+        get => AlertSources.Find(Id) is { } src && AlertSources.IsOn(_app.Settings, src);
         set
         {
             if (IsOn == value) return;

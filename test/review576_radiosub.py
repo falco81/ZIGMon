@@ -107,9 +107,9 @@ al = d.active_alerts()
 check(len(al) == 1 and al[0].get('kind') == 'zigbee_new_device' and al[0]['text'].startswith('GW-Radio: A device not seen before'),
       'a new Zigbee device stands as an alert: %r' % al)
 d._esp_radio_alert(row, {'entity': 'rfguard.jamming', 'what': 'alarm', 'kind': 'jamming', 'on': True, 'state': {}})
-check(any(a.get('kind') == 'jamming' for a in d.active_alerts()) and len(said) == 2, 'jamming stands as an alert, and reaches the desktop apps')
+check(any(a.get('kind') == 'rf_jamming' for a in d.active_alerts()) and len(said) == 2, 'jamming stands as an alert, and reaches the desktop apps')
 d._esp_radio_alert(row, {'entity': 'rfguard.jamming', 'what': 'alarm', 'kind': 'jamming', 'on': False, 'state': {}})
-check(not any(a.get('kind') == 'jamming' for a in d.active_alerts()) and len(d.active_alerts()) == 1, 'it goes when the jamming ends')
+check(not any(a.get('kind') in ('jamming', 'rf_jamming') for a in d.active_alerts()) and len(d.active_alerts()) == 1, 'it goes when the jamming ends')
 zigmon.CONFIG['radio_alerts'] = False
 d._esp_radio_alert(row, {'entity': 'rfguard.interference', 'what': 'alarm', 'kind': 'interference', 'on': True, 'state': {}})
 check(len(d.active_alerts()) == 1, 'radio_alerts off: none')

@@ -203,6 +203,8 @@ public class TrayOverviewTests
     {
         var e = AlertEvent(",\"alert\":{\"id\":\"ab\",\"level\":\"crit\",\"kind\":\"evil_twin\",\"title\":\"t\",\"text\":\"x\",\"link\":\"#alerts/ab\"}");
         var s = new NotifierSettings();
+        Assert.Equal(AlertDecision.SourceOff, AlertFilter.Decide(s, e, Now));   // (1.9.1) its kind comes off
+        s.Source(AlertSources.WifiTwin).Enabled = true;
         Assert.Equal(AlertDecision.Alert, AlertFilter.Decide(s, e, Now));      // no sensor to watch
         s.PausedUntil = Now.AddMinutes(15);
         Assert.Equal(AlertDecision.Paused, AlertFilter.Decide(s, e, Now));

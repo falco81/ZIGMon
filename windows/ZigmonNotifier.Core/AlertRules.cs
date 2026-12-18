@@ -122,12 +122,15 @@ public sealed class AlertTimes
 public sealed class AlertSourceRule : AlertStyle
 {
     public string Id { get; set; } = "";
-    /// <summary>Off: alerts of this kind make no card and no sound here (they still stand in the Alerts window).</summary>
-    public bool Enabled { get; set; } = true;
+    /// <summary>Off: alerts of this kind make no card and no sound here (they still stand in the Alerts window).
+    /// (1.9.1) null: as its kind comes (<see cref="AlertSource.DefaultOn"/> - off for every kind of ZIGMon's alerts).</summary>
+    public bool? Enabled { get; set; }
 }
 
-/// <summary>A kind of ZIGMon's standing alerts, as the Watched sensors window lists them.</summary>
-public sealed record AlertSource(string Id, string Name, string About, string[] Kinds);
+/// <summary>A kind of ZIGMon's standing alerts, as the Watched sensors window lists them. (1.9.1) Group: the heading it
+/// is listed under; Glyph: its icon (Segoe MDL2); DefaultOn: whether it pops up and sounds before anyone chose.</summary>
+public sealed record AlertSource(string Id, string Name, string About, string[] Kinds, string Group = AlertSources.GroupOther,
+    string Glyph = "\uEA18", bool DefaultOn = false);
 
 /// <summary>(1.5.0) The kinds of ZIGMon's standing alerts (hello.overview keys get them; ZIGMon 5.63).</summary>
 public static class AlertSources
@@ -139,22 +142,52 @@ public static class AlertSources
     public const string WifiOther = "wifi_other";
     public const string Rules = "rules";
     public const string Other = "other";
+    // (1.9.1) an ESP32 gateway's EFR32 radio (ZIGMon 5.76): its Zigbee monitor and its Interference guard
+    public const string ZigbeeNew = "zigbee_new";
+    public const string ZigbeeRejoin = "zigbee_rejoin";
+    public const string ZigbeeOpen = "zigbee_open";
+    public const string ZigbeePan = "zigbee_pan";
+    public const string RadioInterference = "radio_interference";
+    public const string RadioJam = "radio_jam";
+
+    public const string GroupWifi = "Wi-Fi sniffers";
+    public const string GroupRadio = "Zigbee & radio";
+    public const string GroupOther = "Rules and other";
+    /// <summary>The headings, in their order.</summary>
+    public static readonly string[] Groups = { GroupWifi, GroupRadio, GroupOther };
+
+    private const string WifiGlyph = "\uE701", RadioGlyph = "\uE968", RuleGlyph = "\uE7BA";
 
     public static readonly IReadOnlyList<AlertSource> All = new[]
     {
         // (1.6.2) any Wi-Fi attack ZIGMon found aimed at one of YOUR devices or access points (ZIGMon 5.66, from UniFi)
         new AlertSource(WifiMine, "Wi-Fi: attacks on your devices", "An attack the gateways' Wi-Fi sniffers heard aimed at one of your own devices or access points (ZIGMon matches them against your UniFi network).",
-            new[] { "mine" }),
+            new[] { "mine" }, GroupWifi, WifiGlyph),
         new AlertSource(WifiTwin, "Wi-Fi: evil twins", "Your network's name on an access point that is not yours, or with weaker security.",
-            new[] { "evil_twin", "weak_twin" }),
+            new[] { "evil_twin", "weak_twin" }, GroupWifi, WifiGlyph),
         new AlertSource(WifiAttack, "Wi-Fi: attacks on your network", "Deauthentication and disassociation floods, frames spoofed in your access points' name.",
-            new[] { "deauth", "deauth_flood", "disassoc_flood", "own_deauth", "spoofed_deauth" }),
-        new AlertSource(WifiJam, "Wi-Fi: jamming", "The 2.4 GHz band jammed, and when it is over.", new[] { "jamming", "jamming_over" }),
+            new[] { "deauth", "deauth_flood", "disassoc_flood", "own_deauth", "spoofed_deauth" }, GroupWifi, WifiGlyph),
+        new AlertSource(WifiJam, "Wi-Fi: jamming", "The 2.4 GHz band jammed as the Wi-Fi sniffers hear it, and when it is over.",
+            new[] { "jamming", "jamming_over" }, GroupWifi, WifiGlyph),
         new AlertSource(WifiOther, "Wi-Fi: floods and other", "Beacon and probe floods, a new access point on a watched channel.",
-            new[] { "beacon_flood", "probe_flood", "new_ap", "eapol" }),
-        new AlertSource(Rules, "Critical messages of your rules", "A rule's message sent as critical in ZIGMon.", new[] { "alert" }),
-        new AlertSource(Other, "Other security alerts", "Anything else ZIGMon raises as a standing alert.", Array.Empty<string>()),
+            new[] { "beacon_flood", "probe_flood", "new_ap", "eapol" }, GroupWifi, WifiGlyph),
+        // (1.9.1) the EFR32 radio's: before, they all fell into "Other security alerts" and could not be told apart
+        new AlertSource(ZigbeeNew, "Zigbee: a device not seen before", "The Zigbee monitor heard a device in your network that it does not know (nor ZIGMon's Zigbee list).",
+            new[] { "zigbee_new_device", "zigbee_join" }, GroupRadio, RadioGlyph),
+        new AlertSource(ZigbeeRejoin, "Zigbee: a device rejoins again and again", "A weak link, a flat battery or a fault: the same device joins over and over.",
+            new[] { "zigbee_storm", "zigbee_rejoin" }, GroupRadio, RadioGlyph),
+        new AlertSource(ZigbeeOpen, "Zigbee: the network open for joining", "A router or the coordinator lets new devices join your network.",
+            new[] { "zigbee_permit_join" }, GroupRadio, RadioGlyph),
+        new AlertSource(ZigbeePan, "Zigbee: a PAN ID conflict", "Another network with your network's PAN ID.", new[] { "zigbee_pan_conflict" }, GroupRadio, RadioGlyph),
+        new AlertSource(RadioInterference, "Radio: interference on the Zigbee channel", "The Interference guard: the channel noisy or busy enough that devices may miss messages.",
+            new[] { "zigbee_interference", "interference" }, GroupRadio, RadioGlyph),
+        new AlertSource(RadioJam, "Radio: 2.4 GHz jamming", "The Interference guard: the whole band raised at once.", new[] { "rf_jamming" }, GroupRadio, RadioGlyph),
+        new AlertSource(Rules, "Critical messages of your rules", "A rule's message sent as critical in ZIGMon.", new[] { "alert" }, GroupOther, RuleGlyph),
+        new AlertSource(Other, "Other security alerts", "Anything else ZIGMon raises as a standing alert.", Array.Empty<string>(), GroupOther),
     };
+
+    /// <summary>(1.9.1) Whether this kind pops up and sounds here: as chosen, else as it comes (off).</summary>
+    public static bool IsOn(NotifierSettings s, AlertSource src) => s.FindSource(src.Id)?.Enabled ?? src.DefaultOn;
 
     /// <summary>The source of an alert by its kind (anything unknown is "other"); one aimed at your own devices is
     /// <see cref="WifiMine"/> whatever its kind.</summary>

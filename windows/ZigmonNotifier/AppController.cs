@@ -1359,10 +1359,9 @@ internal sealed partial class AppController : IDisposable
     /// <summary>(1.5.0) A kind of ZIGMon's alerts on or off on this computer.</summary>
     public void SetSourceOn(string id, bool on)
     {
-        if (AlertSources.Find(id) is null) return;
-        var r = Settings.Source(id);
-        if (r.Enabled == on) return;
-        r.Enabled = on;
+        if (AlertSources.Find(id) is not { } src) return;
+        if (AlertSources.IsOn(Settings, src) == on && Settings.FindSource(id)?.Enabled is not null) return;
+        Settings.Source(id).Enabled = on;   // (1.9.1) said so: kept, whatever the kind's default
         Save();
     }
 

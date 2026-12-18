@@ -151,7 +151,8 @@ class Monitor {
   const Dev* find(uint16_t pan, uint16_t addr) const;   // (1.5.4)
   // (1.5.4) a device's frames and signal for each of the last `n` (<= MINUTES) minutes up to nowS, oldest first
   static void minutes(const Dev& d, uint32_t nowS, size_t n, uint8_t* frames, int8_t* rssi);
-  // (1.5.4) a known device again after alsoKnown changed (ZIGMon sent its list): devices it holds become known
+  // (1.5.4) a known device again after alsoKnown changed (ZIGMon sent its list): devices it holds become known, and
+  // their "not seen before" alerts go
   void recheckKnown();
   size_t netCount() const { return nNet_; }
   const Net& net(size_t i) const { return net_[i]; }

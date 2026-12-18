@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Linq;
 using ZigmonNotifier.Core;
 
 namespace ZigmonNotifier.Tests;
@@ -34,6 +35,9 @@ public class AlertRulesTests
         var s = Settings();
         Assert.Equal(AlertDecision.Alert, AlertFilter.Decide(s, Door(), Now, MonNoon));
         Assert.Equal(new AlertPlan(true, "chime", null, 15, 70, 60, false), AlertPlanner.Plan(s, Door(), MonNoon));
+        // (1.9.1) a kind of ZIGMon's alerts nobody touched: off (no card, no sound); switched on, as before
+        Assert.Equal(AlertDecision.SourceOff, AlertFilter.Decide(s, Wifi("evil_twin"), Now, MonNoon));
+        s.Source(AlertSources.WifiTwin).Enabled = true;
         Assert.Equal(AlertDecision.Alert, AlertFilter.Decide(s, Wifi("evil_twin"), Now, MonNoon));
         Assert.Equal(new AlertPlan(true, "chime", null, 15, 70, 60, false), AlertPlanner.Plan(s, Wifi("evil_twin"), MonNoon));
         s.Sound = false;
@@ -138,13 +142,45 @@ public class AlertRulesTests
         Assert.Equal("klaxon", AlertPlanner.Plan(s, Wifi("evil_twin"), MonNoon)!.SoundId);
         Assert.Equal("chime", AlertPlanner.Plan(s, Wifi("deauth_flood"), MonNoon)!.SoundId);
         Assert.Equal(AlertDecision.SourceOff, AlertFilter.Decide(s, Wifi("jamming"), Now, MonNoon));
+        // (1.9.1) every kind of ZIGMon's alerts comes off: nothing pops up or sounds until switched on here
+        Assert.Equal(AlertDecision.SourceOff, AlertFilter.Decide(s, Wifi("own_deauth"), Now, MonNoon));
+        s.Source(AlertSources.WifiAttack).Enabled = true;
         Assert.Equal(AlertDecision.Alert, AlertFilter.Decide(s, Wifi("own_deauth"), Now, MonNoon));
+        s.Source(AlertSources.WifiTwin).Enabled = true;
         // paused wins; a test from the dashboard is always shown, with the defaults
         s.PausedUntilResumed = true;
         Assert.Equal(AlertDecision.Paused, AlertFilter.Decide(s, Wifi("evil_twin"), Now, MonNoon));
         var test = new TriggerEvent(3, Now, "zigmon-test", "Test", null, SensorKinds.Test, "test", true, "");
         Assert.Equal(AlertDecision.Alert, AlertFilter.Decide(s, test, Now, MonNoon));
         Assert.Equal("chime", AlertPlanner.Plan(s, test, MonNoon)!.SoundId);
+    }
+
+    [Fact]
+    public void Radio_alerts_have_their_own_kinds_and_everything_comes_off()
+    {
+        // (1.9.1) the EFR32 radio's alerts: each its own kind, under its own heading - not "other"
+        Assert.Equal(AlertSources.ZigbeeNew, AlertSources.Of("zigbee_new_device").Id);
+        Assert.Equal(AlertSources.ZigbeeRejoin, AlertSources.Of("zigbee_storm").Id);
+        Assert.Equal(AlertSources.ZigbeeOpen, AlertSources.Of("zigbee_permit_join").Id);
+        Assert.Equal(AlertSources.ZigbeePan, AlertSources.Of("zigbee_pan_conflict").Id);
+        Assert.Equal(AlertSources.RadioInterference, AlertSources.Of("zigbee_interference").Id);
+        Assert.Equal(AlertSources.RadioInterference, AlertSources.Of("interference").Id);   // ZIGMon 5.76's name for it
+        Assert.Equal(AlertSources.RadioJam, AlertSources.Of("rf_jamming").Id);
+        Assert.Equal(AlertSources.WifiJam, AlertSources.Of("jamming").Id);                  // the Wi-Fi sniffers' stays theirs
+        Assert.All(AlertSources.All, a => Assert.Contains(a.Group, AlertSources.Groups));
+        Assert.Equal(AlertSources.All.Count, AlertSources.All.Select(a => a.Id).Distinct().Count());
+        Assert.Empty(AlertSources.All.SelectMany(a => a.Kinds).GroupBy(k => k).Where(g => g.Count() > 1));
+        // nothing pops up or sounds before it is switched on; a sensor watched does
+        var s = Settings();
+        Assert.All(AlertSources.All, a => Assert.False(AlertSources.IsOn(s, a)));
+        foreach (string k in new[] { "zigbee_new_device", "zigbee_storm", "zigbee_permit_join", "rf_jamming", "evil_twin", "alert", "new" })
+            Assert.Equal(AlertDecision.SourceOff, AlertFilter.Decide(s, Wifi(k), Now, MonNoon));
+        s.Source(AlertSources.ZigbeeNew).Enabled = true;
+        Assert.Equal(AlertDecision.Alert, AlertFilter.Decide(s, Wifi("zigbee_new_device"), Now, MonNoon));
+        Assert.Equal(AlertDecision.SourceOff, AlertFilter.Decide(s, Wifi("zigbee_storm"), Now, MonNoon));
+        // its options changed (a sound) without switching it on: still off
+        s.Source(AlertSources.ZigbeeOpen).SoundId = "bell";
+        Assert.Equal(AlertDecision.SourceOff, AlertFilter.Decide(s, Wifi("zigbee_permit_join"), Now, MonNoon));
     }
 
     [Fact]
@@ -184,7 +220,7 @@ public class AlertRulesTests
             Assert.Equal((null, (int?)15, (int?)100, (int?)0, (bool?)null), (x.SoundId, x.SoundSeconds, x.Volume, x.CloseAfter, x.Popup));
             Assert.Equal((AlertTimes.AllDays, 0, 60, "ignore"), (x.Times!.Days, x.Times.From, x.Times.To, x.Times.Outside));
             Assert.Single(bad.Sources);
-            Assert.True(bad.Sources[0].Enabled);
+            Assert.Null(bad.Sources[0].Enabled);   // (1.9.1) format 1's "on" was only the default: the kind's default now
             Assert.Null(bad.Sources[0].SoundId); // "file" without a file
         }
         finally

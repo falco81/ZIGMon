@@ -275,8 +275,17 @@ static void testDetail() {
   uint32_t seq0 = g_m.alertSeq();
   feed(data(40, PAN, 0x4444, 0x0000, true, 0x4444, 0x0000, true, 0x00124B00000000EEull), t + 110);
   CHECK(countKind(zbmon::K_NEW_DEVICE, seq0) == 1 && !g_m.find(PAN, 0x4444)->known);
+  auto newOf = [](uint64_t ieee) { int n = 0; for (const auto& a : alerts()) n += a.kind == zbmon::K_NEW_DEVICE && a.ieee == ieee; return n; };
+  size_t before = alerts().size();
+  int stays = 0, goes = 0;   // new-device alerts of devices not known / known by now (EE: by ZIGMon in a moment)
+  for (const auto& a : alerts())
+    if (a.kind == zbmon::K_NEW_DEVICE) (a.ieee == 0x00124B00000000EEull || g_m.isKnown(a.ieee) ? goes : stays)++;
+  CHECK(newOf(0x00124B00000000EEull) == 1 && stays >= 1);
   g_m.cfg().alsoKnown = knownByZigmon;
   g_m.recheckKnown();
+  // the alerts of devices known now went; the others stay, in their order
+  CHECK(alerts().size() == before - goes && newOf(0x00124B00000000EEull) == 0 && countKind(zbmon::K_NEW_DEVICE) == stays);
+  { auto al = alerts(); bool up = true; for (size_t i = 1; i < al.size(); i++) up = up && al[i].seq > al[i - 1].seq; CHECK(up); }
   CHECK(g_m.find(PAN, 0x4444)->known && g_m.isKnown(0x00124B00000000EEull) && g_m.knownCount() == 0 + g_m.knownCount());
   seq0 = g_m.alertSeq();
   feed(data(41, PAN, 0x4445, 0x0000, true, 0x4445, 0x0000, true, 0x00124B00000000EEull), t + 111);
