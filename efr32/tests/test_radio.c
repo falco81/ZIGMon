@@ -46,6 +46,8 @@ bool zh_uart_send(const uint8_t* p, size_t n) {
   return true;
 }
 void zh_set_flow(bool on) {}
+void zh_crumb(uint32_t c) { (void)c; }
+void zh_feed(void) {}
 void zh_info(zr_hwinfo_t* o) {
   zr_radio_info(o);
   memset(o->pins, 0xFF, 4);

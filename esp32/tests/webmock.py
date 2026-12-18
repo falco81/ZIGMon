@@ -350,6 +350,7 @@ LOG = ['     2.1 I boot: ZIGMon Gateway 1.0.3 on esp32s3 (PSRAM found)', '     2
        '     4.9 I mdns: zigmon-gw-d4e5f6.local', '    12.3 I auth: web login', '   340.2 I job: j5d6e7f8 yeelock.front open: ok - opened, locked again',
        '   902.7 W job: j1a2b3c4 yeelock.cabinet check: FAILED - reachable, but the sign key is WRONG (TX_SIGN_INVALID)',
        '   950.0 E yeelock: lock garage not found']
+LOG_BASE = [40]   # (1.5.1) the number of the first line still in LOG (the ones before: gone from the ring)
 
 
 # ---- (1.0.3) the Firmware page ----------------------------------------------------------------------
@@ -2572,6 +2573,21 @@ class H(BaseHTTPRequestHandler):
                         BOARD['restart_needed'] = True
                     BOARD['settings'][k] = v
             return self.send(200, {'ok': True, 'board': BOARD})
+        if p.startswith('/log') and body is None:   # (1.5.1) GET /api/log?since=N
+            from urllib.parse import urlparse, parse_qs
+            q = parse_qs(urlparse(self.path).query)
+            try:
+                since = int((q.get('since') or ['0'])[0])
+            except ValueError:
+                since = 0
+            if os.environ.get('WEBMOCK_LOG_TICK'):   # (tests) a new line with every fetch, one of them long
+                LOG.append('%8.1f I efr32: tick %d%s' % (1000 + len(LOG), len(LOG),
+                           ' - ZIGMon radio 1.1.1 restarted after a bus fault at pc 0x0800F00D lr 0x0800ABCD (CFSR 0x00008200 HFSR 0x40000000 addr 0x20090000), while handling SET_RADIO (crash 2)' if len(LOG) % 3 == 0 else ''))
+            nxt = LOG_BASE[0] + len(LOG)
+            oldest = nxt - len(LOG)
+            a = since if oldest <= since <= nxt else oldest
+            a = max(a, nxt - 300)
+            return self.send(200, {'ok': True, 'lines': LOG[a - oldest:], 'first': a, 'next': nxt})
         if p == '/system':
             return self.send(200, {'ok': True, 'fw': FW['running']['version'], 'model': 'esp32s3', 'cores': 2, 'revision': 2 if not SLZB else 0, 'flash': 16777216,
                                    'psram': MEM['psram_total'], 'board': BOARD,

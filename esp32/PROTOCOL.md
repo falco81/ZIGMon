@@ -1807,6 +1807,23 @@ network takes. INFO grows a second extension after the first: ext2 (2), u32 rx_z
 aux_scheduled, aux_missed, rt_sent, and u8 ble_phy. New steps: 16 RAIL_IEEE802154_Init, 17 RAIL_IEEE802154_Deinit,
 18 RAIL_BLE_ConfigPhyCoded / ConfigPhy2MbpsViterbi, 19 RAIL_ScheduleRx.
 
+**ZIGMon radio 1.1.1** (gateway firmware 1.5.1) says what ended its run before: INFO grows a third extension after the
+second - `ext3` (3), `crash_kind` (0 none, 1 hard fault, 2 memory fault, 3 bus fault, 4 usage fault, 5 secure fault,
+6 the watchdog), u32 `pc`, `lr`, `cfsr`, `hfsr`, `addr` (MMFAR or BFAR when valid), `crumb`, `count` - and BOOT carries the
+same 29 bytes after its pins. The record lives in the EFR32's backup RAM (BURAM, retained over every reset, left alone by
+the Gecko bootloader). A fault handler fills it with the stacked PC and LR and resets; a watchdog of 1 s, fed by the main
+loop, warns at 0.75 s - before the gateway gives up on a radio after 3 unanswered requests - and its warning interrupt
+writes where the loop was stuck. The crumb says what the main loop was doing: `0x01xx` handling request `xx`, `0x0001`
+the UART, `0x0002` taking received packets, `0x0010`-`0x0015` advertising, GFSK TX, an energy sweep, the range test, an
+extended advertisement, the receive schedule, `0x0020` starting. The gateway writes it to its log once per crash ("ZIGMon
+radio 1.1.1 restarted after a bus fault at pc 0x... while handling SET_RADIO"), its reset cause with every "is up", the
+request it gave up on, and a RAIL step that failed; the EFR32 radio page shows it as *Last crash*.
+
+**The log in the web UI** (gateway firmware 1.5.1): `GET /api/log?since=N` answers `{"lines":[...],"first":F,"next":X}` -
+the lines written since line N (every line has a number, counting from the gateway's start; at most 300). The System page
+fetches the new lines every 3 s and keeps up to 3000 in the browser (localStorage, per gateway); the gateway keeps only
+its ring (256 lines with PSRAM, 64 without). A line keeps up to 224 characters with PSRAM (was 120), 120 without.
+
 **Submodules.** A module may name a parent (`"parent": "efr32radio"` in `GET /api/modules` and in a module's own JSON, with
 `parent_name`, `parent_on`); it can be switched on only while its parent is on (else **409**), and the web UI lists it
 under its parent. Each asks the radio for what it needs; the radio merges them. All are **off by default**:

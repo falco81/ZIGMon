@@ -85,6 +85,7 @@ class Rfguard : public Module {
 
   void loop() override {
     uint32_t now = (uint32_t)millis();
+    radiosub::logWhy(MOD, efr::CAP_OCCUPANCY, why_);   // (1.5.1)
     if (now - tickAt_ < 500) return;
     tickAt_ = now;
     int8_t floor;
@@ -235,6 +236,7 @@ class Rfguard : public Module {
  private:
   Set set_;
   uint32_t tickAt_ = 0, stateAt_ = 0, lastSweeps_ = 0;
+  const char* why_ = nullptr;   // (1.5.1) what the log said last about the radio
   LogRow log_[LOG_N];
   size_t nLog_ = 0;
 

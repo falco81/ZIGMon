@@ -422,6 +422,19 @@ void zr_on_gfsk(uint8_t ch, int8_t rssi, const uint8_t* p, uint8_t n) {
 }
 
 /* ---- requests ---------------------------------------------------------------------------------------- */
+/* (1.1.1) the crash record: kind, pc, lr, cfsr, hfsr, addr, crumb, count */
+static uint8_t* crashBytes(uint8_t* p, const zr_hwinfo_t* hw) {
+  *p++ = hw->crashKind;
+  zr_put32(p, hw->crashPc); p += 4;
+  zr_put32(p, hw->crashLr); p += 4;
+  zr_put32(p, hw->crashCfsr); p += 4;
+  zr_put32(p, hw->crashHfsr); p += 4;
+  zr_put32(p, hw->crashAddr); p += 4;
+  zr_put32(p, hw->crashCrumb); p += 4;
+  zr_put32(p, hw->crashCount); p += 4;
+  return p;
+}
+
 static void info(uint8_t seq) {
   zr_hwinfo_t hw;
   memset(&hw, 0, sizeof hw);
@@ -475,6 +488,9 @@ static void info(uint8_t seq) {
   zr_put32(p, hw.auxMissed); p += 4;
   zr_put32(p, st.rtSent); p += 4;
   *p++ = hw.blePhy;
+  /* (1.1.1) the third: what ended the run before this one */
+  *p++ = 3;
+  p = crashBytes(p, &hw);
   answer(ZR_INFO, seq, a, (size_t)(p - a));
 }
 
@@ -724,6 +740,7 @@ static void stopAll(void) {
 }
 
 static void request(const zr_frame_t* f) {
+  zh_crumb(ZR_CRUMB_REQUEST | f->type);
   const uint8_t* p = f->payload;
   uint8_t n = f->len;
   if (S.haveLast && f->seq == S.lastSeq && f->type == S.lastType && zh_ms() - S.lastAt < REPLAY_MS) {
@@ -811,6 +828,7 @@ static void gfskSend(void) {
   uint16_t sent = 0;
   for (uint16_t r = 0; r < S.gtxRepeats; r++) {
     for (uint8_t c = 0; c < S.gtxNch; c++) bad |= zh_tx_gfsk(S.gtxCh[c], S.gtxData, S.gtxN);
+    zh_feed();   /* (1.1.1) many repeats may take longer than the watchdog's second */
     sent++;
     if (S.gtxGap) zh_delay_us(S.gtxGap);
   }
@@ -910,9 +928,10 @@ void zr_init(void) {
   zr_hwinfo_t hw;
   memset(&hw, 0, sizeof hw);
   zh_info(&hw);
-  uint8_t b[9] = {ZR_PROTO_VERSION, ZR_VER_MAJOR, ZR_VER_MINOR, ZR_VER_PATCH, hw.resetCause,
-                  hw.pins[0], hw.pins[1], hw.pins[2], hw.pins[3]};
-  event(ZR_EV_BOOT, b, sizeof b);
+  uint8_t b[9 + 1 + 4 * 7] = {ZR_PROTO_VERSION, ZR_VER_MAJOR, ZR_VER_MINOR, ZR_VER_PATCH, hw.resetCause,
+                              hw.pins[0], hw.pins[1], hw.pins[2], hw.pins[3]};
+  uint8_t* e = crashBytes(b + 9, &hw);   /* (1.1.1) what ended the run before, additive */
+  event(ZR_EV_BOOT, b, (size_t)(e - b));
 }
 
 void zr_uart_byte(uint8_t b) {
@@ -922,10 +941,16 @@ void zr_uart_byte(uint8_t b) {
 
 void zr_poll(void) {
   uint32_t now = zh_ms();
+  zh_crumb(ZR_CRUMB_ADVERTISE);
   advertise(now);
+  zh_crumb(ZR_CRUMB_GFSK_TX);
   gfskSend();
+  zh_crumb(ZR_CRUMB_SWEEP);
   sweep(now);
+  zh_crumb(ZR_CRUMB_RANGE);
   rangeTick(zh_ms());
+  zh_crumb(ZR_CRUMB_EXT);
   if (S.ext.on && zh_ms() - S.ext.at > EXT_WAIT_MS) extSend(true);   /* (1.1.0) its AuxPtr led nowhere */
+  zh_crumb(ZR_CRUMB_SCHEDULE);
   if (!S.enBusy) schedule(zh_ms());
 }

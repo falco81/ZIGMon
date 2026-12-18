@@ -1952,6 +1952,11 @@ ZIGMon z nich dělá **upozornění**: rušička, rušení, nové zařízení Zi
 (Nastavení → Upozornění, „radio alerts“, ve výchozím stavu zapnuto). Desktopová aplikace má v přehledu skupinu
 **Zigbee & radio** a okno bran kartu rádia; Stream Deck má klávesu **Zigbee & radio**.
 
+**ZIGMon radio 1.1.1** (firmware brány 1.5.1) si pamatuje, proč skončil jeho předchozí běh: pád (adresa, registry chyby) nebo
+hlídací časovač (watchdog), který po 0,75 s zapíše, kde se rádio zaseklo a co právě dělalo. Brána to zapíše do logu („ZIGMon
+radio 1.1.1 restarted after …“) a stránka EFR32 radio to ukáže jako *Last crash*. Log na stránce System si prohlížeč drží
+déle (až 3000 řádků, jen v prohlížeči; *Save log* ho uloží do souboru) a řádky se už nezkracují na 120 znaků (s PSRAM až 224).
+
 Nic z toho není vyzkoušené na skutečném rádiu: časování RAIL, příjem 802.15.4, coded PHY a šifrování Green Power
 s opravdovými vypínači ověřují jen simulace a testy.
 

@@ -89,6 +89,7 @@ class Rangetest : public Module {
 
   void loop() override {
     uint32_t now = (uint32_t)millis();
+    radiosub::logWhy(MOD, efr::CAP_RANGE, why_);   // (1.5.1)
     if (now - tickAt_ < 100) return;
     tickAt_ = now;
     static efr::RangeEv buf[16];
@@ -201,6 +202,7 @@ class Rangetest : public Module {
   bool walk_ = false, applied_ = false;
   uint16_t count_ = 0, ivMs_ = 0, sent_ = 0;
   uint32_t cursor_ = 0, tickAt_ = 0, startMs_ = 0, endMs_ = 0;
+  const char* why_ = nullptr;   // (1.5.1) what the log said last about the radio
   size_t nRows_ = 0, nPeers_ = 0;
   Peer peers_[MAX_PEERS];
 

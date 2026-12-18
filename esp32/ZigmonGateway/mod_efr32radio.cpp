@@ -1281,6 +1281,11 @@ class Efr32Radio : public Module {
           r["last_error"] = (uint32_t)(i.lastError & 0xFFFFFF);
           r["last_error_name"] = efr::railStatusName(i.lastError & 0xFFFFFF);   // RAIL_Status_t is an sl_status_t
         }
+        if (i.hasCrash) {   // (1.5.1, ZIGMon radio 1.1.1) what ended its run before this one
+          char t[200];
+          efr::crashText(i.crash, t, sizeof t);
+          r["last_crash"] = t;
+        }
         JsonObject rx = f["rx"].to<JsonObject>();
         rx["starts"] = i.rxStarts;
         rx["packets"] = i.rxPackets;

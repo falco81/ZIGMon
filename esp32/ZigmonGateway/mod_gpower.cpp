@@ -105,6 +105,7 @@ class Gpower : public Module {
 
   void loop() override {
     uint32_t now = (uint32_t)millis();
+    radiosub::logWhy(MOD, efr::CAP_ZB_RX, why_);   // (1.5.1)
     if (now - tickAt_ < 100) return;
     tickAt_ = now;
     static efr::Zb buf[16];
@@ -271,6 +272,7 @@ class Gpower : public Module {
   Set set_;
   size_t nDev_ = 0, nHeard_ = 0;
   uint32_t cursor_ = 0, tickAt_ = 0, pairUntil_ = 0;
+  const char* why_ = nullptr;   // (1.5.1) what the log said last about the radio
   Heard heard_[MAX_HEARD];
 
   static Dev* devs() {

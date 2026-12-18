@@ -18,6 +18,7 @@ static SemaphoreHandle_t g_mx = nullptr;
 static LineSink g_sink = nullptr;   // (1.3.0) the persistent log
 static char* g_ring = nullptr;    // lines x GW_LOG_LINE_LEN
 static size_t g_lines = 0;        // capacity
+static size_t g_len = GW_LOG_LINE_LEN;   // (1.5.1) a line in the ring: longer with PSRAM
 static size_t g_next = 0;         // total lines written
 static Level g_level = L_INFO;
 static PrintedHook g_hook = nullptr;
@@ -29,7 +30,8 @@ void begin() {
   if (!g_ring) {
     // 4x the lines when there is PSRAM: it costs nothing there.
     g_lines = havePsram() ? GW_LOG_LINES * 4 : GW_LOG_LINES;
-    g_ring = (char*)bigAlloc(g_lines * GW_LOG_LINE_LEN);
+    g_len = havePsram() ? GW_LOG_LINE_LEN_PSRAM : GW_LOG_LINE_LEN;
+    g_ring = (char*)bigAlloc(g_lines * g_len);
     if (!g_ring) g_lines = 0;
   }
 }
@@ -63,7 +65,7 @@ bool parseLevel(const char* s, Level* out) {
 void write(Level l, const char* tag, const char* fmt, ...) {
   if (l > g_level) return;
   static const char kL[] = "EWID";
-  char line[GW_LOG_LINE_LEN];
+  char line[GW_LOG_LINE_LEN_PSRAM];
   int n;
   time_t now = time(nullptr);
   if (g_clock && now >= (time_t)GW_CLOCK_VALID_FROM) {
@@ -94,7 +96,9 @@ void write(Level l, const char* tag, const char* fmt, ...) {
 
   if (g_mx) xSemaphoreTake(g_mx, portMAX_DELAY);
   if (g_ring && g_lines) {
-    memcpy(g_ring + (g_next % g_lines) * GW_LOG_LINE_LEN, line, GW_LOG_LINE_LEN);
+    char* slot = g_ring + (g_next % g_lines) * g_len;
+    memcpy(slot, line, g_len);
+    slot[g_len - 1] = 0;
     g_next++;
   }
   Serial.print("\r");
@@ -111,8 +115,21 @@ void tail(LineFn fn, void* ctx, size_t maxLines) {
   if (g_mx) xSemaphoreTake(g_mx, portMAX_DELAY);
   size_t have = g_next < g_lines ? g_next : g_lines;
   size_t n = have < maxLines ? have : maxLines;
-  for (size_t i = g_next - n; i < g_next; i++) fn(g_ring + (i % g_lines) * GW_LOG_LINE_LEN, ctx);
+  for (size_t i = g_next - n; i < g_next; i++) fn(g_ring + (i % g_lines) * g_len, ctx);
   if (g_mx) xSemaphoreGive(g_mx);
+}
+
+size_t since(LineFn fn, void* ctx, size_t from, size_t maxLines, size_t* first) {
+  if (!g_ring || !g_lines) { if (first) *first = from; return from; }
+  if (g_mx) xSemaphoreTake(g_mx, portMAX_DELAY);
+  size_t oldest = g_next > g_lines ? g_next - g_lines : 0;
+  size_t a = from < oldest || from > g_next ? oldest : from;   // gone from the ring, or a count from before a restart
+  if (g_next - a > maxLines) a = g_next - maxLines;
+  if (first) *first = a;
+  for (size_t i = a; i < g_next; i++) fn(g_ring + (i % g_lines) * g_len, ctx);
+  size_t next = g_next;
+  if (g_mx) xSemaphoreGive(g_mx);
+  return next;
 }
 
 }  // namespace log

@@ -36,7 +36,13 @@ void zh_info(zr_hwinfo_t* o) {
   o->rxStarts = (uint32_t)H.nLog; o->rxPackets = H.rxPackets; o->rxCrc = H.rxCrc; o->rxLost = 0; o->rssiValid = 1234;
   o->railEvents = 77; o->lastError = 0x05000003u;
   o->txActual = H.noPa ? (int16_t)ZR_TX_UNSET : 100;
+  o->crashKind = H.crashKind; o->crashPc = H.crashPc; o->crashLr = H.crashKind ? 0x0800ABCDu : 0;
+  o->crashCfsr = H.crashKind == ZR_CRASH_BUS ? 0x8200u : 0; o->crashHfsr = H.crashKind ? 0x40000000u : 0;
+  o->crashAddr = H.crashKind == ZR_CRASH_BUS ? 0x20090000u : 0; o->crashCrumb = H.crashCrumb; o->crashCount = H.crashCount;
 }
+
+void zh_crumb(uint32_t c) { H.crumb = c; H.crumbs++; }
+void zh_feed(void) {}
 
 void zh_idle(void) { H.mode = 0; H.idles++; }
 

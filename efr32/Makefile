@@ -22,7 +22,7 @@ SDKSRC := \
   $(P)/Device/SiliconLabs/EFR32MG26/Source/startup_efr32mg26.c \
   $(P)/Device/SiliconLabs/EFR32MG26/Source/system_efr32mg26.c \
   $(P)/emlib/src/em_cmu.c $(P)/emlib/src/em_emu.c $(P)/emlib/src/em_gpio.c $(P)/emlib/src/em_usart.c \
-  $(P)/emlib/src/em_system.c $(P)/emlib/src/em_ldma.c $(P)/emlib/src/em_prs.c \
+  $(P)/emlib/src/em_system.c $(P)/emlib/src/em_ldma.c $(P)/emlib/src/em_prs.c $(P)/emlib/src/em_wdog.c \
   $(P)/common/src/sl_core_cortexm.c \
   $(RAIL)/plugin/pa-conversions/pa_conversions_efr32.c $(RAIL)/plugin/pa-conversions/pa_curves_efr32.c \
   $(RAIL)/plugin/rail_util_built_in_phys/sl_rail_phy_overrides.c \

@@ -10,7 +10,7 @@
 #  include "esp_idf_version.h"   // ESP_IDF_VERSION_MAJOR/MINOR
 #endif
 
-#define GW_FW_VERSION        "1.5.0"
+#define GW_FW_VERSION        "1.5.1"
 #define GW_PROTOCOL_VERSION  1
 
 // ---- The board (core_board.h) -----------------------------------------------------------
@@ -52,6 +52,8 @@
 
 #define GW_LOG_LINES             64
 #define GW_LOG_LINE_LEN          120
+// (1.5.1) with PSRAM a line keeps up to this much (the ring is in PSRAM there); without, GW_LOG_LINE_LEN
+#define GW_LOG_LINE_LEN_PSRAM    224
 
 #define GW_CLI_LINE_MAX          256
 #define GW_CLI_MAX_ARGS          12

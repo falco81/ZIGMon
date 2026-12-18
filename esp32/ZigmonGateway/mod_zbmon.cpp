@@ -115,6 +115,7 @@ class Zbmon : public Module {
 
   void loop() override {
     uint32_t now = (uint32_t)millis();
+    radiosub::logWhy(MOD, efr::CAP_ZB_RX, why_);   // (1.5.1)
     if (now - tickAt_ < 200) return;
     tickAt_ = now;
     // what the radio caught since: read outside the gateway lock (the EFR32's own lock), handled under it
@@ -359,6 +360,7 @@ class Zbmon : public Module {
   uint8_t found_ = 0;            // the channel found (auto)
   uint32_t cursor_ = 0, lost_ = 0;
   uint32_t tickAt_ = 0, stateAt_ = 0;
+  const char* why_ = nullptr;   // (1.5.1) what the log said last about the radio
   uint32_t alertSent_ = 0, alertCount_ = 0, lastAlertS_ = 0, lastWarnS_ = 0;
   uint8_t lastAlertKind_ = 0;
   char lastAlertText_[112] = "";

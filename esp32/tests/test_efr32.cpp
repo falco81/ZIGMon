@@ -41,7 +41,7 @@ static int g_fail = 0, g_pass = 0;
 static void testConstants() {
   printf("efr_link.h and efr32/src/zr_proto.h agree\n");
   CHECK(efr::BAUD == ZR_BAUD && efr::MAX_PAYLOAD == ZR_MAX_PAYLOAD && efr::MAX_WIRE == ZR_MAX_WIRE);
-  CHECK(efr::PROTO_VERSION == ZR_PROTO_VERSION && efr::INFO_LEN + efr::INFO_EXT2_LEN == ZR_INFO_LEN && efr::TIMEOUT_MS == ZR_TIMEOUT_MS);
+  CHECK(efr::PROTO_VERSION == ZR_PROTO_VERSION && efr::INFO_LEN + efr::INFO_EXT2_LEN + efr::INFO_EXT3_LEN == ZR_INFO_LEN && efr::TIMEOUT_MS == ZR_TIMEOUT_MS);
   CHECK(efr::INFO_BASE_LEN == ZR_INFO_BASE_LEN && efr::SELFTEST == ZR_SELFTEST && efr::SELFTEST_LEN == ZR_SELFTEST_LEN &&
         efr::TX_UNSET == ZR_TX_UNSET);
   CHECK(efr::PING == ZR_PING && efr::INFO == ZR_INFO && efr::SET_RADIO == ZR_SET_RADIO && efr::STOP == ZR_STOP && efr::UART == ZR_UART);
@@ -1111,6 +1111,51 @@ static int drive() {
 }
 
 // ---- (ZIGMon radio 1.1.0) the new receivers, both sides --------------------------------------------------
+// (gateway firmware 1.5.1, ZIGMon radio 1.1.1) what ended the radio's run before: read from BOOT and INFO, in words
+static void testRadioCrash() {
+  printf("radio 1.1.1: the crash record from BOOT and INFO, its words for the log; none read as none\n");
+  CHECK(efr::INFO_EXT3_LEN == ZR_INFO_EXT3_LEN && efr::CRASH_WATCHDOG == ZR_CRASH_WATCHDOG && efr::CRASH_BUS == ZR_CRASH_BUS);
+  memset(&H, 0, sizeof H);
+  H.now = 5000;
+  g_in.clear();
+  zr_init();
+  pump();
+  efr::Boot boot;
+  CHECK(!g_in.empty() && efr::parseBoot(g_in[0].payload, g_in[0].len, &boot) && !boot.hasCrash);
+  memset(&H, 0, sizeof H);
+  H.now = 5000;
+  H.crashKind = ZR_CRASH_BUS;
+  H.crashPc = 0x0800F00Du;
+  H.crashCrumb = ZR_CRUMB_REQUEST | ZR_SET_RADIO;
+  H.crashCount = 2;
+  g_in.clear();
+  zr_init();
+  pump();
+  CHECK(!g_in.empty() && efr::parseBoot(g_in[0].payload, g_in[0].len, &boot) && boot.hasCrash && boot.crash.kind == efr::CRASH_BUS &&
+        boot.crash.pc == 0x0800F00Du && boot.crash.count == 2);
+  const efr::Frame* a = req(efr::INFO, nullptr, 0);
+  efr::Info info;
+  CHECK(a && efr::parseInfo(a->payload, a->len, &info) && info.hasExt2 && info.hasCrash && info.crash.kind == efr::CRASH_BUS &&
+        info.crash.addr == 0x20090000u && info.crash.crumb == (ZR_CRUMB_REQUEST | ZR_SET_RADIO));
+  char t[200];
+  efr::crashText(info.crash, t, sizeof t);
+  CHECK(strstr(t, "a bus fault at pc 0x0800F00D") && strstr(t, "while handling SET_RADIO") && strstr(t, "crash 2"));
+  efr::Info::Crash w = {};
+  w.kind = efr::CRASH_WATCHDOG;
+  w.crumb = ZR_CRUMB_SWEEP;
+  w.count = 1;
+  efr::crashText(w, t, sizeof t);
+  CHECK(strstr(t, "the watchdog") && strstr(t, "while an energy sweep") && !strstr(t, "pc 0x"));
+  efr::resetCauseText(0x02, t, sizeof t);
+  CHECK(strcmp(t, "pin") == 0);
+  efr::resetCauseText(0x48, t, sizeof t);
+  CHECK(strcmp(t, "watchdog, system request") == 0);
+  // a 1.1.0 radio's INFO (no third extension): no crash, nothing else lost
+  efr::Info old;
+  CHECK(a && efr::parseInfo(a->payload, a->len - efr::INFO_EXT3_LEN, &old) && old.hasExt2 && !old.hasCrash);
+  CHECK(strcmp(efr::requestName(efr::ZB_RX), "ZB_RX") == 0 && strcmp(efr::requestName(0x7E), "a request") == 0);
+}
+
 static void testRadio110() {
   printf("ZIGMon radio 1.1.0: 802.15.4, extended advertising, occupancy and the range test - both sides agree\n");
   CHECK(efr::ZB_RX == ZR_ZB_RX && efr::RANGE == ZR_RANGE && efr::EV_ZB == ZR_EV_ZB && efr::EV_ADV_EXT == ZR_EV_ADV_EXT &&
@@ -1223,6 +1268,7 @@ int main(int argc, char** argv) {
   testQuietFloor();
   testLrBackend();
   testRadio110();
+  testRadioCrash();
   printf("\nEFR32: %d passed, %d failed\n", g_pass, g_fail);
   return g_fail ? 1 : 0;
 }

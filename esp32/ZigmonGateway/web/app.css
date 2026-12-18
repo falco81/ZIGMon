@@ -556,6 +556,7 @@ input.toggle:disabled { opacity: .45; cursor: default; }
 .log { background: #090c11; border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; min-height: 220px; max-height: 460px; overflow: auto; font: 12.5px/1.6 var(--mono); white-space: pre-wrap; word-break: break-word; color: #c3cad6; }
 .log > div { padding-left: 7.5ch; text-indent: -7.5ch; }
 .log .E { color: var(--crit); } .log .W { color: var(--warn); } .log .D { color: var(--dim); }
+.log .mark { color: var(--info); text-indent: 0; padding: 4px 0; opacity: .85; }
 .danger-zone { border-color: rgba(248, 81, 73, .35); }
 .danger-zone .zone { display: grid; gap: var(--s4) var(--gap); grid-template-columns: minmax(0, 1fr); align-items: center; }
 .danger-zone .zone + .zone { border-top: 1px solid var(--line); margin-top: var(--s4); padding-top: var(--s4); }

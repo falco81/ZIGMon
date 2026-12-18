@@ -55,6 +55,19 @@ has run, so a low version never locks out SMLIGHT's own firmware or a downgrade)
 (`GW_FW_VERSION`) is bumped separately; a new radio image changes the gateway's sources (`efr32_fw.h`), so both
 images in `esp32/dist/` are rebuilt with it.
 
+### 1.1.1 (what ended the last run: a fault or the watchdog)
+
+1.1.0 answered PING and INFO on the SLZB-06Mg26U and then stopped answering within about a second, again and again; no
+test here shows why. 1.1.1 changes no radio behaviour and adds the means to find out:
+
+- **Fault handlers** (hard, memory, bus, usage, secure): the stacked PC and LR, CFSR, HFSR and the fault address go into
+  the backup RAM (`BURAM->RET[24..31]`), then a system reset.
+- **A watchdog** (WDOG0 on the LFRCO): 1 s, fed by the main loop and by the loops that run long on purpose (GFSK repeats,
+  the self-test's receive); its warning at 0.75 s - before the gateway resets a radio that leaves 3 requests unanswered
+  (about 1.1 s) - writes where the code was stuck (the interrupted PC), at the highest interrupt priority.
+- **Crumbs**: what the main loop is doing (a request being handled, its steps), written to the backup RAM as it goes.
+- The record goes out in BOOT and INFO's third extension (esp32/PROTOCOL.md 14.10); the gateway logs it once per crash.
+
 ### 1.1.0 (the Zigbee band, extended BLE advertising, busy %, the range test)
 
 New capabilities (esp32/PROTOCOL.md 14.10), each with its `ZR_CAP_*`; an older gateway sees none of them and asks for none:

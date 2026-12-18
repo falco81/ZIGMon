@@ -48,6 +48,9 @@ static const size_t INFO_BASE_LEN = 1 + 3 + 2 + 4 + 2 + 2 + 1 + 1 + 4 * 5 + 1 + 
 static const size_t INFO_EXT_LEN = 13 + 4 * 10 + 2;
 static const size_t INFO_LEN = INFO_BASE_LEN + INFO_EXT_LEN;
 static const size_t INFO_EXT2_LEN = 1 + 4 * 7 + 1;   // (ZIGMon radio 1.1.0) the second extension
+static const size_t INFO_EXT3_LEN = 1 + 1 + 4 * 7;   // (ZIGMon radio 1.1.1) the third: what ended the run before
+// (1.1.1) what ended the radio's run before this one (efr32/src/zr_proto.h ZR_CRASH_*)
+enum { CRASH_NONE = 0, CRASH_HARD = 1, CRASH_MEM = 2, CRASH_BUS = 3, CRASH_USAGE = 4, CRASH_SECURE = 5, CRASH_WATCHDOG = 6 };
 static const int16_t TX_UNSET = 0x7FFF;           // tx_ddbm: no power set (or one the radio did not take)
 static const size_t SELFTEST_LEN = 1 + 1 + 2 + 2 + 1 + 1 + 1 + 1 + 1 + 2 + 4 + 4 + 1;
 static const size_t SELFTEST_EXT_LEN = 2;          // (ZIGMon radio 1.0.2) u8 rx_step, u8 tx_step
@@ -167,6 +170,9 @@ struct Info {
   bool hasExt2;
   uint32_t rxZb, zbFcsBad, rxExt, extPartial, auxScheduled, auxMissed, rtSent;
   uint8_t blePhy;
+  // (ZIGMon radio 1.1.1) the third: what ended the run before (CRASH_*), where, and what the main loop was doing
+  bool hasCrash;
+  struct Crash { uint8_t kind; uint32_t pc, lr, cfsr, hfsr, addr, crumb, count; } crash;
 };
 bool parseInfo(const uint8_t* p, size_t n, Info* out);   // p: the answer's payload, status first
 // tx_ddbm as the page may show it: false for "not set" (TX_UNSET, or RAIL's minimum 0x8000 a 1.0.0 radio sent)
@@ -222,7 +228,18 @@ struct PingStats {
 };
 void pinName(uint8_t pin, char out[6]);                    // "PA05", "-"
 
-struct Boot { uint8_t proto, ver[3], resetCause, pins[4]; };
+struct Boot {
+  uint8_t proto, ver[3], resetCause, pins[4];
+  bool hasCrash;            // (ZIGMon radio 1.1.1) BOOT carries the crash record after its pins
+  Info::Crash crash;
+};
+// (1.1.1) words for the log: "a bus fault", "the watchdog"; the crumb ("handling SET_RADIO", "the receive schedule");
+// the reset cause's bits ("pin", "system request", "watchdog", "power on", ...)
+const char* crashName(uint8_t kind);
+const char* requestName(uint8_t type);   // "SET_RADIO"; "a request" for one it does not know
+void crumbText(uint32_t crumb, char* out, size_t cap);
+void resetCauseText(uint8_t cause, char* out, size_t cap);
+void crashText(const Info::Crash& c, char* out, size_t cap);
 bool parseBoot(const uint8_t* p, size_t n, Boot* out);
 
 struct Adv {

@@ -657,6 +657,7 @@ int zh_selftest(uint8_t ch, uint16_t ms, const uint8_t* pdu, uint8_t n, zr_selft
       o->radioState = (uint8_t)RAIL_GetRadioState(g_rail);
       uint32_t t0 = cyc(), lim = (uint32_t)ms * perMs();
       while (cyc() - t0 < lim) {
+        zh_feed();   /* (1.1.1) up to 1.5 s on purpose */
         int16_t r = RAIL_GetRssi(g_rail, false);
         if (r == RAIL_RSSI_INVALID) {
           if (o->invalid < 0xFFFF) o->invalid++;

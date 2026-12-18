@@ -467,6 +467,22 @@ void systemTime(Ctx& c) {
   okEmpty(*c.r);
 }
 
+// (1.5.1) GET /api/log?since=N: the log lines written since line N (every line has a number, counting since the start),
+// at most 300 - for the web UI's own longer history, kept in the browser. {"lines":[...],"first":F,"next":X}
+void logSince(Ctx& c) {
+  uint32_t from = 0;
+  char q[40], v[12];
+  if (httpd_req_get_url_query_str(c.req, q, sizeof q) == ESP_OK && httpd_query_key_value(q, "since", v, sizeof v) == ESP_OK)
+    from = (uint32_t)strtoul(v, nullptr, 10);
+  JsonDocument d(jsonAlloc());
+  LogCtx lc{d["lines"].to<JsonArray>()};
+  size_t first = 0;
+  size_t next = log::since(addLine, &lc, from, 300, &first);
+  d["first"] = (uint32_t)first;
+  d["next"] = (uint32_t)next;
+  ok(*c.r, d);
+}
+
 void systemLog(Ctx& c) {
   log::Level l;
   if (!log::parseLevel(jstr(c.in, "level", 8), &l)) { https::error(*c.r, 400, "level: error|warn|info|debug"); return; }
@@ -776,6 +792,7 @@ esp_err_t web(httpd_req_t* req) {
     else if (strcmp(route, "/system/names") == 0 && post) systemNames(c);
     else if (strcmp(route, "/system/time") == 0 && post) systemTime(c);
     else if (strcmp(route, "/system/log") == 0 && post) systemLog(c);
+    else if (strcmp(route, "/log") == 0 && !post) logSince(c);                                   // (1.5.1)
     else if (strcmp(route, "/system/identify") == 0 && post) systemIdentify(c);
     else if (strcmp(route, "/system/reboot") == 0 && post) systemReboot(c);
     else if (strcmp(route, "/system/board") == 0 && post) systemBoard(c);

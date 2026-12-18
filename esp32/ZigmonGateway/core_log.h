@@ -22,6 +22,10 @@ void write(Level l, const char* tag, const char* fmt, ...) __attribute__((format
 // Calls fn for each kept line, oldest first (at most maxLines, the newest ones).
 typedef void (*LineFn)(const char* line, void* ctx);
 void tail(LineFn fn, void* ctx, size_t maxLines);
+// (1.5.1) the lines written since line number `from` (a count of every line ever written; at most maxLines, the newest);
+// *first is the number of the first one given; returns the number the next line will have. A browser keeps its own
+// longer history with it - the gateway keeps only its small ring.
+size_t since(LineFn fn, void* ctx, size_t from, size_t maxLines, size_t* first);
 
 // Hook for the CLI: called after a log line hit the serial port (to redraw the prompt).
 typedef void (*PrintedHook)();

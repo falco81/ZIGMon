@@ -14,6 +14,7 @@
 #include "em_emu.h"
 #include "em_gpio.h"
 #include "em_usart.h"
+#include "em_wdog.h"
 #include "zr_app.h"
 #include "zr_pins.h"
 #include "zr_proto.h"
@@ -195,6 +196,8 @@ int16_t zh_temp_c10(void) {
   return (int16_t)(t * 10.0f);
 }
 
+static void crashInfo(zr_hwinfo_t* o);
+
 void zh_info(zr_hwinfo_t* o) {
   zr_radio_info(o);
   memcpy(o->pins, g_pins, 4);
@@ -210,6 +213,119 @@ void zh_info(zr_hwinfo_t* o) {
   o->cpuMhz = (uint8_t)(g_cpuHz / 1000000u);
   o->bootBasepri = g_bootBasepri;
   o->bootPrimask = g_bootPrimask;
+  crashInfo(o);
+}
+
+/* ---- (1.1.1) what ended the last run: a fault or the watchdog ---------------------------------------------------
+ * Kept in the backup RAM's last eight registers (BURAM->RET[24..31]): it survives a reset (a system reset, the
+ * watchdog's, the pin's), the Gecko bootloader leaves it, and the app reads it once at start (then clears its mark). The
+ * crumb (what the main loop is doing, ZR_CRUMB_*) is written there as it goes, so a fault or the watchdog finds it. */
+#define CR_MAGIC 0x5A524331u   /* "ZRC1" */
+#define CR_REG(i) (BURAM->RET[24 + (i)].REG)
+enum { CR_MARK = 0, CR_PC, CR_LR, CR_CFSR, CR_HFSR, CR_ADDR, CR_CRUMB, CR_COUNT };
+static uint8_t g_crKind;
+static uint32_t g_cr[8];
+
+void zh_crumb(uint32_t c) { CR_REG(CR_CRUMB) = c; }
+static bool g_wdogOn;
+void zh_feed(void) { if (g_wdogOn) WDOGn_Feed(WDOG0); }
+
+/* the fault, from its handler: the stacked frame's PC and LR, the fault registers; then a system reset */
+void zr_fault(uint32_t* frame, uint32_t kind);
+void zr_fault(uint32_t* frame, uint32_t kind) {
+  uint32_t cfsr = SCB->CFSR;
+  CR_REG(CR_PC) = frame ? frame[6] : 0;
+  CR_REG(CR_LR) = frame ? frame[5] : 0;
+  CR_REG(CR_CFSR) = cfsr;
+  CR_REG(CR_HFSR) = SCB->HFSR;
+  CR_REG(CR_ADDR) = (cfsr & SCB_CFSR_BFARVALID_Msk) ? SCB->BFAR : (cfsr & SCB_CFSR_MMARVALID_Msk) ? SCB->MMFAR : 0;
+  CR_REG(CR_COUNT) = CR_REG(CR_COUNT) + 1;
+  CR_REG(CR_MARK) = CR_MAGIC ^ kind;
+  NVIC_SystemReset();
+}
+
+/* each handler: the frame on the stack that was in use (MSP or PSP, by EXC_RETURN bit 2), and its kind */
+#define FAULT_HANDLER(name, kind)                                                     \
+  __attribute__((naked)) void name(void) {                                            \
+    __asm volatile("tst lr, #4\n ite eq\n mrseq r0, msp\n mrsne r0, psp\n"           \
+                   "movs r1, %0\n b zr_fault\n" ::"i"(kind));                         \
+  }
+FAULT_HANDLER(HardFault_Handler, ZR_CRASH_HARD)
+FAULT_HANDLER(MemManage_Handler, ZR_CRASH_MEM)
+FAULT_HANDLER(BusFault_Handler, ZR_CRASH_BUS)
+FAULT_HANDLER(UsageFault_Handler, ZR_CRASH_USAGE)
+FAULT_HANDLER(SecureFault_Handler, ZR_CRASH_SECURE)
+
+/* the watchdog's warning (75 % of its 4 s): where the main loop is stuck - then its reset follows */
+void zr_wdog_warn(uint32_t* frame);
+void zr_wdog_warn(uint32_t* frame) {
+  WDOG0->IF_CLR = WDOG_IF_WARN;
+  CR_REG(CR_PC) = frame ? frame[6] : 0;
+  CR_REG(CR_LR) = frame ? frame[5] : 0;
+  CR_REG(CR_CFSR) = SCB->CFSR;
+  CR_REG(CR_HFSR) = SCB->HFSR;
+  CR_REG(CR_ADDR) = 0;
+  CR_REG(CR_COUNT) = CR_REG(CR_COUNT) + 1;
+  CR_REG(CR_MARK) = CR_MAGIC ^ ZR_CRASH_WATCHDOG;
+}
+__attribute__((naked)) void WDOG0_IRQHandler(void) {
+  __asm volatile("tst lr, #4\n ite eq\n mrseq r0, msp\n mrsne r0, psp\n b zr_wdog_warn\n");
+}
+
+/* at start: the record of the run before, if it ended in a fault or the watchdog (a watchdog reset with no warning
+ * caught still counts, from RSTCAUSE) */
+static void crashTake(uint32_t rstcause) {
+  CMU_ClockEnable(cmuClock_BURAM, true);
+  uint32_t mark = CR_REG(CR_MARK);
+  for (int i = 0; i < 8; i++) g_cr[i] = CR_REG(i);
+  uint32_t k = mark ^ CR_MAGIC;
+  if (k >= ZR_CRASH_HARD && k <= ZR_CRASH_WATCHDOG) {
+    g_crKind = (uint8_t)k;
+  } else if (rstcause & EMU_RSTCAUSE_WDOG0) {
+    g_crKind = ZR_CRASH_WATCHDOG;   /* no warning was caught: where is not known, the crumb is */
+    g_cr[CR_PC] = g_cr[CR_LR] = g_cr[CR_CFSR] = g_cr[CR_HFSR] = g_cr[CR_ADDR] = 0;
+    CR_REG(CR_COUNT) = CR_REG(CR_COUNT) + 1;
+    g_cr[CR_COUNT] = CR_REG(CR_COUNT);
+  } else {
+    g_crKind = ZR_CRASH_NONE;
+  }
+  if (g_crKind == ZR_CRASH_NONE && (rstcause & EMU_RSTCAUSE_POR)) CR_REG(CR_COUNT) = 0;   /* power on: counted afresh */
+  CR_REG(CR_MARK) = 0;
+  zh_crumb(ZR_CRUMB_INIT);
+}
+
+static void crashInfo(zr_hwinfo_t* o) {
+  o->crashKind = g_crKind;
+  if (!g_crKind) return;
+  o->crashPc = g_cr[CR_PC];
+  o->crashLr = g_cr[CR_LR];
+  o->crashCfsr = g_cr[CR_CFSR];
+  o->crashHfsr = g_cr[CR_HFSR];
+  o->crashAddr = g_cr[CR_ADDR];
+  o->crashCrumb = g_cr[CR_CRUMB];
+  o->crashCount = g_cr[CR_COUNT];
+}
+
+/* the watchdog: 1 s on the LFRCO (32768 periods of 32768 Hz), its warning at 0.75 s - before the gateway, which resets
+ * a radio that leaves 3 requests unanswered (about 1.1 s), so a stuck loop is caught where it is. Fed by the main loop
+ * and by the loops that run long on purpose (zh_feed). Halted with the core under a debugger. */
+static void watchdogStart(void) {
+  CMU_ClockSelectSet(cmuClock_WDOG0, cmuSelect_LFRCO);
+  CMU_ClockEnable(cmuClock_WDOG0, true);
+  WDOG_Init_TypeDef w = WDOG_INIT_DEFAULT;
+  w.enable = true;
+  w.debugRun = false;
+  w.em2Run = true;
+  w.em3Run = true;
+  w.perSel = wdogPeriod_32k;
+  w.warnSel = wdogWarnTime75pct;
+  WDOGn_Init(WDOG0, &w);
+  WDOG0->IF_CLR = WDOG_IF_WARN;
+  WDOG0->IEN_SET = WDOG_IEN_WARN;
+  NVIC_SetPriority(WDOG0_IRQn, 0);   /* before anything else: it says where a stuck interrupt is too */
+  NVIC_ClearPendingIRQ(WDOG0_IRQn);
+  NVIC_EnableIRQ(WDOG0_IRQn);
+  g_wdogOn = true;
 }
 
 /* ---- start-up and the main loop -------------------------------------------------------------------------- */
@@ -236,8 +352,10 @@ int main(void) {
   __set_BASEPRI(0);
   __enable_irq();
   CHIP_Init();
-  g_resetCause = (uint8_t)(EMU->RSTCAUSE & 0xFF);
+  uint32_t rst = EMU->RSTCAUSE;
+  g_resetCause = (uint8_t)(rst & 0xFF);
   EMU->CMD = EMU_CMD_RSTCAUSECLR;
+  crashTake(rst);   /* (1.1.1) what ended the run before */
   cycInit();
   clocks();
   CMU_ClockEnable(cmuClock_GPIO, true);
@@ -246,9 +364,13 @@ int main(void) {
   uartInit();
   zr_radio_init();
   zr_init();
+  watchdogStart();   /* (1.1.1) */
   for (;;) {
     int b;
+    WDOGn_Feed(WDOG0);
+    zh_crumb(ZR_CRUMB_UART);
     for (int k = 0; k < 256 && (b = uartGet()) >= 0; k++) zr_uart_byte((uint8_t)b);
+    zh_crumb(ZR_CRUMB_DRAIN);
     zr_radio_drain();
     zr_poll();
   }

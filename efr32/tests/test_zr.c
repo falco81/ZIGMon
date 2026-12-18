@@ -166,7 +166,7 @@ static void testBootPingInfo(void) {
   zr_init();
   collect();
   const zr_frame_t* b = find(ZR_EV_BOOT);
-  CHECK(b && b->len == 9 && b->payload[0] == ZR_PROTO_VERSION && b->payload[1] == ZR_VER_MAJOR && b->payload[5] == 0x06);
+  CHECK(b && b->len == 9 + 1 + 28 && b->payload[9] == ZR_CRASH_NONE && b->payload[0] == ZR_PROTO_VERSION && b->payload[1] == ZR_VER_MAJOR && b->payload[5] == 0x06);
   CHECK(ask(ZR_PING, (const uint8_t*)"hello", 5) == ZR_ST_OK);
   const zr_frame_t* a = find(ZR_ANSWER(ZR_PING));
   CHECK(a->len == 6 && memcmp(a->payload + 1, "hello", 5) == 0);
@@ -697,6 +697,33 @@ static void testOccupancy(void) {
   CHECK(e && e->len == 3 + 2 * 16);
 }
 
+/* (1.1.1) what ended the run before: in BOOT after the pins and in INFO's third extension; the main loop leaves crumbs */
+static void testCrash(void) {
+  printf("crash record: BOOT and INFO carry the fault or watchdog of the run before, and the crumbs it left\n");
+  memset(&H, 0, sizeof H);
+  H.now = 1000;
+  H.crashKind = ZR_CRASH_BUS;
+  H.crashPc = 0x0800F00Du;
+  H.crashCrumb = ZR_CRUMB_REQUEST | ZR_SET_RADIO;
+  H.crashCount = 3;
+  zr_init();
+  collect();
+  const zr_frame_t* b = find(ZR_EV_BOOT);
+  CHECK(b && b->len == 38 && b->payload[9] == ZR_CRASH_BUS && zr_le32(b->payload + 10) == 0x0800F00Du);
+  CHECK(b && zr_le32(b->payload + 10 + 4 * 4) == 0x20090000u && zr_le32(b->payload + 10 + 4 * 5) == (ZR_CRUMB_REQUEST | ZR_SET_RADIO));
+  CHECK(b && zr_le32(b->payload + 10 + 4 * 6) == 3);
+  CHECK(ask(ZR_INFO, NULL, 0) == ZR_ST_OK);
+  const zr_frame_t* a = find(ZR_ANSWER(ZR_INFO));
+  CHECK(a && a->len == 1 + ZR_INFO_LEN && ZR_INFO_LEN <= ZR_MAX_PAYLOAD - 1);
+  const uint8_t* x = a->payload + 1 + ZR_INFO_BASE_LEN + ZR_INFO_EXT_LEN + ZR_INFO_EXT2_LEN;
+  CHECK(x[0] == 3 && x[1] == ZR_CRASH_BUS && zr_le32(x + 2) == 0x0800F00Du && zr_le32(x + 2 + 4) == 0x0800ABCDu);
+  CHECK(zr_le32(x + 2 + 8) == 0x8200u && zr_le32(x + 2 + 20) == (ZR_CRUMB_REQUEST | ZR_SET_RADIO) && zr_le32(x + 2 + 24) == 3);
+  /* a request leaves its crumb; the main loop's steps theirs */
+  CHECK(ask(ZR_STOP, NULL, 0) == ZR_ST_OK && H.crumb == (ZR_CRUMB_REQUEST | ZR_STOP));
+  zr_poll();
+  CHECK(H.crumb == ZR_CRUMB_SCHEDULE);
+}
+
 static void testRange(void) {
   printf("range test: probes sent and answered, the answerer replies at once, listening counts, the run ends\n");
   memset(&H, 0, sizeof H);
@@ -758,6 +785,7 @@ int main(void) {
   testCobs();
   testFrames();
   testBootPingInfo();
+  testCrash();
   testBleScan();
   testAdvertise();
   testGfsk();

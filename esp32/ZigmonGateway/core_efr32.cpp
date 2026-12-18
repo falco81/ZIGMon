@@ -319,6 +319,29 @@ void readFrames(uint32_t waitMs) {
 
 // A request and its answer's payload (ans): the status, or -1 when nothing answered (after RETRIES). timeoutMs: per
 // try (efr::TIMEOUT_MS; the self-test blocks the EFR32 longer); tries: how many.
+uint8_t g_lastUnanswered = 0;   // (1.5.1) the last request the radio did not answer
+// (1.5.1) the radio's own account in the log: what ended its last run (a fault, the watchdog), once per crash; a RAIL
+// step that failed, once per new one
+void logCrash(const efr::Info::Crash& c, const uint8_t ver[3]) {
+  static uint32_t lastCount = 0xFFFFFFFFu, lastPc = 0, lastCrumb = 0;
+  if (c.count == lastCount && c.pc == lastPc && c.crumb == lastCrumb) return;
+  lastCount = c.count;
+  lastPc = c.pc;
+  lastCrumb = c.crumb;
+  char t[200];
+  efr::crashText(c, t, sizeof t);
+  LOGW(TAG, "ZIGMon radio %u.%u.%u restarted after %s", ver[0], ver[1], ver[2], t);
+}
+void logRadioInfo(const efr::Info& i) {
+  static uint32_t lastErr = 0;
+  if (i.hasCrash) logCrash(i.crash, i.ver);
+  if (i.hasExt && i.lastError && i.lastError != lastErr) {
+    LOGW(TAG, "ZIGMon radio: %s failed with %s (0x%02X)", efr::railStep((uint8_t)(i.lastError >> 24)),
+         efr::railStatusName((uint8_t)(i.lastError & 0xFF)), (unsigned)(i.lastError & 0xFF));
+  }
+  lastErr = i.lastError;
+}
+
 int call(uint8_t type, const uint8_t* p, size_t n, efr::Frame* ans, uint32_t timeoutMs = efr::TIMEOUT_MS,
          uint8_t tries = efr::RETRIES, bool* retried = nullptr) {
   uint8_t w[efr::MAX_WIRE];
@@ -353,6 +376,7 @@ int call(uint8_t type, const uint8_t* p, size_t n, efr::Frame* ans, uint32_t tim
       }
     }
   }
+  g_lastUnanswered = type;   // (1.5.1) named in the log when the radio stops answering
   Lock l;
   g_lstats.count(booting, false);
   efrSt().requests = g_lstats.requests;
@@ -452,6 +476,13 @@ void dispatch(const efr::Frame& f) {
     case efr::EV_BOOT: {
       efr::Boot b;
       if (efr::parseBoot(f.payload, f.len, &b)) {
+        // (1.5.1) a start the gateway did not cause (not its reset pin), or one after a crash: in the log
+        if (b.hasCrash) logCrash(b.crash, b.ver);
+        else if (!g_booting && b.resetCause && !(b.resetCause == 0x02)) {
+          char why[64];
+          efr::resetCauseText(b.resetCause, why, sizeof why);
+          LOGW(TAG, "ZIGMon radio %u.%u.%u restarted by itself (reset: %s)", b.ver[0], b.ver[1], b.ver[2], why);
+        }
         Lock l;
         memcpy(efrSt().pins, b.pins, 4);
         g_wantGen++;   // it started again: tell it everything again
@@ -604,6 +635,7 @@ bool fetchInfo() {
   if (call(efr::INFO, nullptr, 0, &a) != efr::ST_OK) return false;
   efr::Info i;
   if (!efr::parseInfo(a.payload, a.len, &i)) return false;
+  logRadioInfo(i);
   Lock l;
   efrSt().info = i;
   efrSt().haveInfo = true;
@@ -1136,7 +1168,11 @@ void doBootAs(int mode, uint32_t pingMs) {
     g_appliedGen = g_appliedListen = 0xFFFFFFFF;
     setState(S_READY);
     note("ZIGMon radio %u.%u.%u answers", efrSt().info.ver[0], efrSt().info.ver[1], efrSt().info.ver[2]);
-    LOGI(TAG, "ZIGMon radio %u.%u.%u is up", efrSt().info.ver[0], efrSt().info.ver[1], efrSt().info.ver[2]);
+    {
+      char why[64];
+      efr::resetCauseText(efrSt().info.resetCause, why, sizeof why);
+      LOGI(TAG, "ZIGMon radio %u.%u.%u is up (its last reset: %s)", efrSt().info.ver[0], efrSt().info.ver[1], efrSt().info.ver[2], why);
+    }
     return;
   }
   if (fw == efr::FW_ZIGMON) {   // ours, in another mode
@@ -1522,7 +1558,10 @@ void serviceReady() {
   if (r < 0) {
     if (++fails >= 3) {
       fails = 0;
-      LOGW(TAG, "ZIGMon radio stopped answering: reset");
+      if (g_lastUnanswered)
+        LOGW(TAG, "ZIGMon radio stopped answering (%s unanswered, 3 tries): reset", efr::requestName(g_lastUnanswered));
+      else
+        LOGW(TAG, "ZIGMon radio stopped answering: reset");
       note("stopped answering: reset");
       doBoot();
     }

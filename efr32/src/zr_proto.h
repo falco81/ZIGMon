@@ -167,7 +167,30 @@
  * aux_scheduled (AuxPtrs followed), u32 aux_missed (AuxPtrs the radio could not follow in time), u32 rt_sent (range
  * probes sent), u8 ble_phy (the PHY the BLE receiver is on now: ZR_PHY_*, 0 none) */
 #define ZR_INFO_EXT2_LEN (1 + 4 * 7 + 1)
-#define ZR_INFO_LEN (ZR_INFO_BASE_LEN + ZR_INFO_EXT_LEN + ZR_INFO_EXT2_LEN)
+/* (1.1.1) then, additive: u8 ext3 (3), u8 crash_kind (ZR_CRASH_*: what ended the run before this one, 0 nothing of
+ * the kind), u32 pc, u32 lr (where: for the watchdog, where the main loop was when its warning came), u32 cfsr, u32 hfsr,
+ * u32 addr (the fault's address, MMFAR or BFAR, when valid; else 0), u32 crumb (ZR_CRUMB_*: what the main loop was
+ * doing), u32 count (crashes since the backup RAM was last cleared). BOOT carries the same 1 + 7 x 4 bytes after its pins. */
+#define ZR_INFO_EXT3_LEN (1 + 1 + 4 * 7)
+#define ZR_CRASH_NONE 0
+#define ZR_CRASH_HARD 1
+#define ZR_CRASH_MEM 2
+#define ZR_CRASH_BUS 3
+#define ZR_CRASH_USAGE 4
+#define ZR_CRASH_SECURE 5
+#define ZR_CRASH_WATCHDOG 6       /* the main loop did not come round for 0.75 s (the watchdog's warning, then its reset) */
+/* the crumbs: 0x01xx a request of type xx being handled; the main loop's steps below */
+#define ZR_CRUMB_UART 0x0001u
+#define ZR_CRUMB_DRAIN 0x0002u
+#define ZR_CRUMB_ADVERTISE 0x0010u
+#define ZR_CRUMB_GFSK_TX 0x0011u
+#define ZR_CRUMB_SWEEP 0x0012u
+#define ZR_CRUMB_RANGE 0x0013u
+#define ZR_CRUMB_EXT 0x0014u
+#define ZR_CRUMB_SCHEDULE 0x0015u
+#define ZR_CRUMB_INIT 0x0020u
+#define ZR_CRUMB_REQUEST 0x0100u
+#define ZR_INFO_LEN (ZR_INFO_BASE_LEN + ZR_INFO_EXT_LEN + ZR_INFO_EXT2_LEN + ZR_INFO_EXT3_LEN)
 #define ZR_TX_UNSET 0x7FFF
 /* SELFTEST answer after the status byte: u8 rx_status, u8 radio_state, u16 rssi_valid, u16 rssi_invalid,
  * i8 rssi_min, i8 rssi_max, i8 rssi_avg (dBm; -128 none), u8 tx_status, u8 tx_done (0 no event, 1 sent,

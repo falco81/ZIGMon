@@ -7,6 +7,7 @@
 #include <limits.h>
 
 #include "core_board.h"
+#include "core_log.h"
 #include "core_module.h"
 #include "irrf_common.h"
 
@@ -28,6 +29,16 @@ inline const char* whyText(uint16_t needCap) {
   if (!strcmp(w, "starting")) return "ZIGMon radio is starting";
   if (!strcmp(w, "flashing")) return "the EFR32's firmware is being installed";
   return "ZIGMon radio is not answering";
+}
+
+// (1.5.1) the log says when a submodule starts waiting for the radio (and why) and when it runs again - once per change,
+// `last` being the submodule's own memory of what it said (a pointer to its last whyText, nullptr at first)
+inline void logWhy(const char* mod, uint16_t needCap, const char*& last) {
+  const char* w = whyText(needCap);
+  if (last && !strcmp(last, w)) return;
+  if (*w) LOGI(mod, "waiting: %s", w);
+  else if (last) LOGI(mod, "running on ZIGMon radio again");
+  last = w;
 }
 
 inline void attr(JsonArray a, const char* key, const char* label, const char* type, const char* unit = nullptr) {

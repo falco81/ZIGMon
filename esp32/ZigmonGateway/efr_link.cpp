@@ -253,6 +253,14 @@ size_t buildSetRadio(int16_t ddbm, uint8_t antenna, uint8_t* out, size_t cap) {
 }
 
 // ---- answers and events -----------------------------------------------------------------------------
+// (1.1.1) kind, pc, lr, cfsr, hfsr, addr, crumb, count (29 bytes): true when it names a crash
+static bool readCrash(const uint8_t* q, Info::Crash* c) {
+  c->kind = q[0];
+  uint32_t* f[7] = {&c->pc, &c->lr, &c->cfsr, &c->hfsr, &c->addr, &c->crumb, &c->count};
+  for (int i = 0; i < 7; i++) *f[i] = le32(q + 1 + 4 * i);
+  return c->kind != CRASH_NONE && c->kind <= CRASH_WATCHDOG;
+}
+
 bool parseInfo(const uint8_t* p, size_t n, Info* o) {
   if (n < 1 + INFO_BASE_LEN || p[0] != ST_OK) return false;
   memset(o, 0, sizeof *o);
@@ -293,7 +301,10 @@ bool parseInfo(const uint8_t* p, size_t n, Info* o) {
   q++;
   uint32_t* g[7] = {&o->rxZb, &o->zbFcsBad, &o->rxExt, &o->extPartial, &o->auxScheduled, &o->auxMissed, &o->rtSent};
   for (int i = 0; i < 7; i++) { *g[i] = le32(q); q += 4; }
-  o->blePhy = *q;
+  o->blePhy = *q++;
+  if (n < 1 + INFO_LEN + INFO_EXT2_LEN + INFO_EXT3_LEN || q[0] < 3) return true;   // (1.1.1) the third
+  q++;
+  o->hasCrash = readCrash(q, &o->crash);
   return true;
 }
 
@@ -435,7 +446,85 @@ bool parseBoot(const uint8_t* p, size_t n, Boot* o) {
   memcpy(o->ver, p + 1, 3);
   o->resetCause = p[4];
   memcpy(o->pins, p + 5, 4);
+  memset(&o->crash, 0, sizeof o->crash);
+  o->hasCrash = n >= 9 + 29 && readCrash(p + 9, &o->crash);   // (1.1.1)
   return true;
+}
+
+const char* crashName(uint8_t kind) {
+  switch (kind) {
+    case CRASH_HARD: return "a hard fault";
+    case CRASH_MEM: return "a memory fault";
+    case CRASH_BUS: return "a bus fault";
+    case CRASH_USAGE: return "a usage fault";
+    case CRASH_SECURE: return "a secure fault";
+    case CRASH_WATCHDOG: return "the watchdog (the main loop stuck for 0.75 s)";
+  }
+  return "nothing";
+}
+
+const char* requestName(uint8_t t) {
+  switch (t) {
+    case PING: return "PING";
+    case INFO: return "INFO";
+    case SET_RADIO: return "SET_RADIO";
+    case STOP: return "STOP";
+    case UART: return "UART";
+    case BLE_SCAN: return "BLE_SCAN";
+    case BLE_ADV: return "BLE_ADV";
+    case BLE_ADV_STOP: return "BLE_ADV_STOP";
+    case GFSK_CFG: return "GFSK_CFG";
+    case GFSK_RX: return "GFSK_RX";
+    case GFSK_TX: return "GFSK_TX";
+    case ENERGY: return "ENERGY";
+    case SELFTEST: return "SELFTEST";
+    case ZB_RX: return "ZB_RX";
+    case RANGE: return "RANGE";
+  }
+  return "a request";
+}
+
+void crumbText(uint32_t c, char* out, size_t cap) {
+  if (!cap) return;
+  if ((c & 0xFF00u) == 0x0100u) {
+    const char* n = requestName((uint8_t)c);
+    if (strcmp(n, "a request") != 0) snprintf(out, cap, "handling %s", n);
+    else snprintf(out, cap, "handling request 0x%02X", (unsigned)(c & 0xFF));
+    return;
+  }
+  const char* w = c == 0x0001 ? "reading the UART" : c == 0x0002 ? "taking received packets" : c == 0x0010 ? "advertising"
+                : c == 0x0011 ? "sending GFSK" : c == 0x0012 ? "an energy sweep" : c == 0x0013 ? "the range test"
+                : c == 0x0014 ? "an extended advertisement" : c == 0x0015 ? "the receive schedule" : c == 0x0020 ? "starting" : nullptr;
+  if (w) snprintf(out, cap, "%s", w);
+  else snprintf(out, cap, "step 0x%04X", (unsigned)c);
+}
+
+void resetCauseText(uint8_t cause, char* out, size_t cap) {
+  static const char* const kBits[8] = {"power on", "pin", "EM4 wake-up", "watchdog", "watchdog 1", "lockup", "system request",
+                                       "brown-out"};
+  if (!cap) return;
+  out[0] = 0;
+  size_t n = 0;
+  for (int b = 0; b < 8; b++) {
+    if (!(cause & (1u << b))) continue;
+    int w = snprintf(out + n, cap - n, "%s%s", n ? ", " : "", kBits[b]);
+    if (w < 0 || (size_t)w >= cap - n) break;
+    n += (size_t)w;
+  }
+  if (!n) snprintf(out, cap, "0x%02X", cause);
+}
+
+void crashText(const Info::Crash& c, char* out, size_t cap) {
+  char crumb[40];
+  crumbText(c.crumb, crumb, sizeof crumb);
+  if (c.kind == CRASH_WATCHDOG && !c.pc)
+    snprintf(out, cap, "%s, while %s (crash %u)", crashName(c.kind), crumb, (unsigned)c.count);
+  else if (c.kind == CRASH_WATCHDOG)
+    snprintf(out, cap, "%s at pc 0x%08X lr 0x%08X, while %s (crash %u)", crashName(c.kind), (unsigned)c.pc, (unsigned)c.lr, crumb,
+             (unsigned)c.count);
+  else
+    snprintf(out, cap, "%s at pc 0x%08X lr 0x%08X (CFSR 0x%08X HFSR 0x%08X addr 0x%08X), while %s (crash %u)", crashName(c.kind),
+             (unsigned)c.pc, (unsigned)c.lr, (unsigned)c.cfsr, (unsigned)c.hfsr, (unsigned)c.addr, crumb, (unsigned)c.count);
 }
 
 bool parseAdv(const uint8_t* p, size_t n, Adv* o) {

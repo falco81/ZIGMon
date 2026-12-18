@@ -37,6 +37,9 @@ typedef struct {
   /* (1.1.0) */
   uint32_t zbFcsBad, auxScheduled, auxMissed;
   uint8_t blePhy;          /* ZR_PHY_* the BLE receiver is on, 0 none */
+  /* (1.1.1) what ended the run before this one, when it was a fault or the watchdog (zr_proto.h ZR_CRASH_*) */
+  uint8_t crashKind;
+  uint32_t crashPc, crashLr, crashCfsr, crashHfsr, crashAddr, crashCrumb, crashCount;
 } zr_hwinfo_t;
 
 typedef struct {
@@ -52,6 +55,10 @@ void zh_delay_us(uint32_t us);
 bool zh_uart_send(const uint8_t* p, size_t n);   /* false: no room (the frame is dropped whole) */
 void zh_set_flow(bool on);
 void zh_info(zr_hwinfo_t* out);
+/* (1.1.1) what the main loop is doing now (ZR_CRUMB_*), kept where a fault or the watchdog's warning finds it */
+void zh_crumb(uint32_t c);
+/* (1.1.1) the watchdog fed, from a loop that may run long on purpose (GFSK repeats, the self-test's receive) */
+void zh_feed(void);
 
 void zh_idle(void);
 /* Receive BLE advertising channel 37, 38 or 39 (its whitening and CRC) on the 1M PHY or (1.1.0) the coded one

@@ -77,6 +77,7 @@ class Blelr : public Module {
 
   void loop() override {
     uint32_t now = (uint32_t)millis();
+    radiosub::logWhy(MOD, efr::CAP_BLE_EXT, why_);   // (1.5.1)
     if (now - tickAt_ < 250) return;
     tickAt_ = now;
     static efr::AdvExt buf[8];
@@ -158,6 +159,7 @@ class Blelr : public Module {
   Set set_;
   size_t nAdv_ = 0;
   uint32_t cursor_ = 0, tickAt_ = 0, stateAt_ = 0, total_ = 0, coded_ = 0;
+  const char* why_ = nullptr;   // (1.5.1) what the log said last about the radio
   uint32_t minS_ = 0, minN_ = 0, perMin_ = 0;
 
   static Adv* advs() {

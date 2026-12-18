@@ -534,6 +534,20 @@
     S.poll = setInterval(() => { if (!document.hidden && $('#sheet').hidden && !isBusy($('#view'))) fn(); }, ms || 2500);
   }
 
+  // (1.5.1) the web log's history, in this browser only: per gateway (its id), the lines and the number of the next one
+  const LOG_KEEP = 3000;
+  function logHistory(id) {
+    const key = 'zgw-log-' + (id || 'gw');
+    if (S.logHist && S.logHist.key === key) return S.logHist;
+    let saved = null;
+    try { saved = JSON.parse(localStorage.getItem(key) || 'null'); } catch (e) { saved = null; }
+    S.logHist = { key, lines: saved && Array.isArray(saved.lines) ? saved.lines.slice(-LOG_KEEP).map(String) : [], next: saved && Number.isFinite(saved.next) ? saved.next : 0 };
+    return S.logHist;
+  }
+  function logHistorySave(lh) {
+    try { localStorage.setItem(lh.key, JSON.stringify({ lines: lh.lines, next: lh.next })); } catch (e) { /* full or blocked: memory only */ }
+  }
+
   async function logout() {
     try { await api('/logout', {}); } catch (e) { /* gone anyway */ }
     S.csrf = '';
@@ -1517,10 +1531,44 @@
     const lvl = h('select', ['error', 'warn', 'info', 'debug'].map((l) => { const o = h('option', { value: l }, l); if (l === s.log_level) o.selected = true; return o; }));
     lvl.addEventListener('change', () => api('/system/log', { level: lvl.value }).then(() => toast('Log level: ' + lvl.value, 'ok'), fail));
     const log = h('div.log');
-    for (const line of s.log || []) {
+    // (1.5.1) the log as this browser has kept it: the gateway holds only its last lines; every new one is fetched
+    // (GET /log?since=N) and kept here, in this browser only (memory and localStorage), up to LOG_KEEP lines
+    const lh = logHistory(s.id);
+    const logInfo = h('span.small.dim');
+    const drawLine = (line) => {
       const m = line.match(/^\s*[\d.:]+[ap]? ([EWID]) /);
-      log.appendChild(h('div' + (m ? '.' + m[1] : ''), line));
-    }
+      return h('div' + (line.startsWith('\u2014 ') ? '.mark' : m ? '.' + m[1] : ''), line);
+    };
+    for (const line of lh.lines) log.appendChild(drawLine(line));
+    const pullLog = async () => {
+      let r;
+      try { r = await api('/log?since=' + lh.next); } catch (e) { return; }
+      if (token !== S.pageToken || !r || !Array.isArray(r.lines)) return;
+      const add = [];
+      if (lh.next && (r.next < lh.next)) add.push('\u2014 the gateway restarted \u2014');
+      else if (lh.next && r.first > lh.next) add.push('\u2014 ' + (r.first - lh.next) + ' line' + (r.first - lh.next === 1 ? '' : 's') + ' gone from the gateway before this browser fetched them \u2014');
+      if (lh.next && r.next < lh.next && r.first > 0) add.push('\u2014 ' + r.first + ' earlier lines gone \u2014');
+      for (const l of r.lines) add.push(String(l));
+      lh.next = r.next;
+      if (!add.length) { logHistorySave(lh); return; }
+      const atEnd = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
+      for (const l of add) { lh.lines.push(l); log.appendChild(drawLine(l)); }
+      const drop = lh.lines.length - LOG_KEEP;
+      if (drop > 0) { lh.lines.splice(0, drop); for (let i = 0; i < drop && log.firstChild; i++) log.removeChild(log.firstChild); }
+      logHistorySave(lh);
+      patch(logInfo, lh.lines.length + ' lines kept in this browser');
+      if (atEnd) log.scrollTop = log.scrollHeight;
+    };
+    const logSave = h('button.small', { type: 'button', title: 'The lines this browser has kept, as a text file', onclick: () => {
+      const a = h('a', { href: URL.createObjectURL(new Blob([lh.lines.join('\n') + '\n'], { type: 'text/plain' })), download: (s.hostname || 'gateway') + '-log.txt' });
+      document.body.appendChild(a); a.click(); a.remove();
+    } }, icon('download'), 'Save log');
+    const logClear = h('button.small', { type: 'button', title: 'Forget the lines kept in this browser (the gateway keeps its own)', onclick: () => {
+      lh.lines = []; logHistorySave(lh); clear(log); patch(logInfo, '0 lines kept in this browser');
+    } }, 'Forget');
+    patch(logInfo, lh.lines.length + ' lines kept in this browser');
+    pullLog();
+    startPoll(() => { if (token === S.pageToken) pullLog(); }, 3000);
     const reboot = h('button', { onclick: async () => {
       if (!await confirmSheet('Reboot the gateway?', 'It is back in about 10 seconds. Running BLE jobs are dropped.', 'Reboot')) return;
       withBusy(reboot, async () => { await api('/system/reboot', {}); toast('Rebooting...', 'ok'); setTimeout(boot, 12000); });
@@ -1545,7 +1593,7 @@
       s.board ? [section('Board'), boardCard(s.board)] : null,
       section('Settings'), h('div.grid.g2', names, pwForm),
       h('div#recovery13'),
-      section('Log', lvl), log,
+      section('Log', h('span.row', logInfo, logSave, logClear, lvl)), log,
       section('Power and reset'), h('div.card.danger-zone',
         h('div.zone', h('div', h('div.t', 'Restart'), h('div.help', 'Reboot: back in about 10 seconds; running BLE jobs are dropped.' + (ident ? ' Identify blinks the status LED for 10 s, to find this board.' : ''))),
           h('div.row', ident, reboot)),
@@ -5187,7 +5235,7 @@
     ui.badge = h('span.badge.plain');
     ui.note = h('div.efr-note');
     ui.kv = liveKv([['runs', 'Runs'], ['bl', 'Bootloader'], ['temp', 'Temperature'], ['tx', 'TX power'], ['up', 'Up'], ['pins', 'UART pins'],
-      ['can', 'Can'], ['radio', 'Radio'], ['ble', 'BLE'], ['rx', 'Received'], ['link', 'Link']]);
+      ['can', 'Can'], ['radio', 'Radio'], ['crash', 'Last crash'], ['ble', 'BLE'], ['rx', 'Received'], ['link', 'Link']]);
     ui.check = h('button', { onclick: (e) => efrPost(ctx, 'check', {}, e.currentTarget, 'Checking the EFR32 again') }, icon('refresh'), 'Check again');
     ui.blb = h('button.hide-phone', { onclick: (e) => efrPost(ctx, 'bootloader', {}, e.currentTarget, 'Reading the bootloader') }, icon('chip'), 'Bootloader version');
     return h('div.card.efr-status', h('h2', icon('radio'), 'EFR32MG26', h('span.right', ui.badge)), ui.note, ui.kv.el,
@@ -5212,6 +5260,7 @@
     ui.kv.set('radio', have && r ? (r.rail_init ? 'set-up stopped at step ' + r.rail_init + (r.rail_init_step ? ' (' + r.rail_init_step + ')' : '') : 'RAIL up') + ' · ' + r.state + ' · RF path ' + r.rf_path +
       (r.pa_status ? ' · PA not configured (' + r.pa_status + ')' : '') + (r.hfxo_ready ? '' : ' · HFXO not ready') +
       (r.last_error_step ? ' · last error: ' + r.last_error_step + ' ' + efrStatus(r.last_error, r.last_error_name) : '') : '');
+    ui.kv.set('crash', have && r && r.last_crash ? r.last_crash : '');   // (1.5.1) what ended the radio's run before this one
     ui.kv.set('ble', have ? Number(i.rx_adv || 0).toLocaleString() + ' adverts to the scanner · the ESP32\'s own scan ' + (sc.esp_scan ? 'on' : 'off') : '');
     ui.kv.set('rx', have && rx ? rx.packets + ' packets (' + rx.crc_failed + ' CRC failed, ' + rx.queue_lost + ' lost) · ' + rx.filtered + ' filtered, ' +
       rx.duplicates + ' repeats, ' + rx.not_adverts + ' not adverts · ' + rx.starts + ' RX starts, ' + rx.rail_events + ' radio events' : '');

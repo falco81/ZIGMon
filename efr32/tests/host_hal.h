@@ -34,6 +34,10 @@ typedef struct {
   int selftests;
   uint8_t selftestCh;
   uint16_t selftestMs;
+  /* (1.1.1) the crumb the app left last, and the crash record zh_info reports */
+  uint32_t crumb, crumbs;
+  uint8_t crashKind;
+  uint32_t crashPc, crashCrumb, crashCount;
 } host_t;
 
 extern host_t H;

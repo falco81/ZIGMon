@@ -60,6 +60,7 @@ class Radiohist : public Module {
 
   void loop() override {
     uint32_t now = (uint32_t)millis();
+    radiosub::logWhy(MOD, efr::CAP_ENERGY, why_);   // (1.5.1)
     if (now - tickAt_ < SAMPLE_MS) return;
     tickAt_ = now;
     if (*radiosub::whyText(0)) return;
@@ -148,6 +149,7 @@ class Radiohist : public Module {
 
  private:
   uint32_t tickAt_ = 0, emitAt_ = 0, lastSweeps_ = 0;
+  const char* why_ = nullptr;   // (1.5.1) what the log said last about the radio
   radiohist::Sample last_;
   bool have_ = false;
 
