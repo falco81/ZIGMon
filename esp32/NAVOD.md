@@ -1957,6 +1957,10 @@ hlídací časovač (watchdog), který po 0,75 s zapíše, kde se rádio zaseklo
 radio 1.1.1 restarted after …“) a stránka EFR32 radio to ukáže jako *Last crash*. Log na stránce System si prohlížeč drží
 déle (až 3000 řádků, jen v prohlížeči; *Save log* ho uloží do souboru) a řádky se už nezkracují na 120 znaků (s PSRAM až 224).
 
+**ZIGMon radio 1.1.3** (firmware brány 1.5.3) opravuje zapnutí Zigbee monitoru a testu dosahu: rádio odmítlo režim
+802.15.4 (`RAIL_IEEE802154_Init failed with invalid parameter`), protože dostalo nevyplněné přechody stavů. Do té doby
+hlásily položky Zigbee monitoru v ZIGMonu, že jsou offline.
+
 **ZIGMon radio 1.1.2** (firmware brány 1.5.2) opravuje nekonečné resety rádia 1.1.0 a 1.1.1. Rádio nepadalo: odpověď na dotaz,
 který zapíná příjem Zigbee (ZB_RX), měla číslo, které brána čte jako „rádio se restartovalo“. Odpověď tak nikdy nedostala
 a rádio resetovala. ZB_RX i dotaz testu dosahu (RANGE) mají nová čísla. Aktualizujte bránu i rádio; při smíšených verzích

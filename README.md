@@ -2387,7 +2387,12 @@ H&T Gen3 and a Plug M Gen3 over `shellies/`:
 * a polled sensor, GET and POST webhook pushes, and a push carrying nothing usable
 * the installer's dry run
 
-Current version: **5.76.2**
+Current version: **5.76.3**
+
+5.76.3 — ZIGMon radio 1.1.3: the Zigbee monitor and the range test start. ESP32 gateway firmware 1.5.3.
+
+- **Switching the Zigbee monitor on** made the radio refuse its Zigbee (802.15.4) mode: the log said `RAIL_IEEE802154_Init failed with invalid parameter (0x21)`. The mode's settings left the radio's state transitions empty, which the radio refuses. Its items in ZIGMon (Zigbee devices heard, network open for joining, Zigbee traffic) then showed as offline problems. The transitions are now set, so the monitor, Green Power and the range test can receive.
+- Tests: the test radio now refuses empty transitions the way the chip does; the old code fails its Zigbee-mode tests.
 
 5.76.2 — ZIGMon radio 1.1.2: the radio's endless resets found and fixed. ESP32 gateway firmware 1.5.2.
 

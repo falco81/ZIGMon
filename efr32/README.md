@@ -55,6 +55,14 @@ has run, so a low version never locks out SMLIGHT's own firmware or a downgrade)
 (`GW_FW_VERSION`) is bumped separately; a new radio image changes the gateway's sources (`efr32_fw.h`), so both
 images in `esp32/dist/` are rebuilt with it.
 
+### 1.1.3 (802.15.4 mode starts: the Zigbee monitor and the range test work)
+
+Found with 1.1.2 on the SLZB-06Mg26U: switching the Zigbee monitor on logged `RAIL_IEEE802154_Init failed with invalid
+parameter (0x21)`. With auto-ack off, RAIL applies the config's four state transitions as given, and they were left at 0
+(`RAIL_RF_STATE_INACTIVE`), which RAIL refuses. They are now RX after a receive and IDLE after a send (the same as the other
+modes), with the documented ack timeout. The test RAIL now refuses an invalid transition the way the chip does, so the old
+code fails its 802.15.4 tests.
+
 ### 1.1.2 (ZB_RX and RANGE renumbered: the radio stops being reset)
 
 The cause of 1.1.0's silence, found with 1.1.1's log on the SLZB-06Mg26U: no fault and no watchdog (the reset cause was

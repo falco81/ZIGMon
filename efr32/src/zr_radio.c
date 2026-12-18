@@ -451,6 +451,14 @@ static int mode154(void) {
     memset(&c, 0, sizeof c);
     c.addresses = NULL;
     c.ackConfig.enable = false;
+    /* (1.1.3) with auto-ack off RAIL_IEEE802154_Init applies all four transitions: left at 0 (RAIL_RF_STATE_INACTIVE)
+     * it fails with RAIL_STATUS_INVALID_PARAMETER - the ones transitions() sets: back to RX after a receive, IDLE after
+     * a send */
+    c.ackConfig.ackTimeout = 672;
+    c.ackConfig.rxTransitions.success = RAIL_RF_STATE_RX;
+    c.ackConfig.rxTransitions.error = RAIL_RF_STATE_RX;
+    c.ackConfig.txTransitions.success = RAIL_RF_STATE_IDLE;
+    c.ackConfig.txTransitions.error = RAIL_RF_STATE_IDLE;
     c.timings.idleToRx = 100;
     c.timings.idleToTx = 100;
     c.timings.rxToTx = 192;

@@ -108,8 +108,23 @@ uint16_t RAIL_SetTxFifo(RAIL_Handle_t h, uint8_t* addr, uint16_t initLength, uin
   handle(h, "RAIL_SetTxFifo");
   return size;
 }
-RAIL_Status_t RAIL_SetRxTransitions(RAIL_Handle_t h, const RAIL_StateTransitions_t* t) { return handle(h, "RAIL_SetRxTransitions") ? 0 : RAIL_STATUS_INVALID_CALL; }
-RAIL_Status_t RAIL_SetTxTransitions(RAIL_Handle_t h, const RAIL_StateTransitions_t* t) { return handle(h, "RAIL_SetTxTransitions") ? 0 : RAIL_STATUS_INVALID_CALL; }
+/* (1.1.3) RAIL's rule: after RX success goes to TX, RX or IDLE and error to RX or IDLE; after TX both go to RX or IDLE -
+ * anything else (RAIL_RF_STATE_INACTIVE, a zeroed struct) is RAIL_STATUS_INVALID_PARAMETER on the real chip */
+static bool rxIdle(RAIL_RadioState_t s) { return s == RAIL_RF_STATE_RX || s == RAIL_RF_STATE_IDLE; }
+static bool rxTransOk(const RAIL_StateTransitions_t* t) {
+  return t && (rxIdle(t->success) || t->success == RAIL_RF_STATE_TX) && rxIdle(t->error);
+}
+static bool txTransOk(const RAIL_StateTransitions_t* t) { return t && rxIdle(t->success) && rxIdle(t->error); }
+RAIL_Status_t RAIL_SetRxTransitions(RAIL_Handle_t h, const RAIL_StateTransitions_t* t) {
+  if (!handle(h, "RAIL_SetRxTransitions")) return RAIL_STATUS_INVALID_CALL;
+  if (!rxTransOk(t)) { violation("RAIL_SetRxTransitions with an invalid state"); return RAIL_STATUS_INVALID_PARAMETER; }
+  return 0;
+}
+RAIL_Status_t RAIL_SetTxTransitions(RAIL_Handle_t h, const RAIL_StateTransitions_t* t) {
+  if (!handle(h, "RAIL_SetTxTransitions")) return RAIL_STATUS_INVALID_CALL;
+  if (!txTransOk(t)) { violation("RAIL_SetTxTransitions with an invalid state"); return RAIL_STATUS_INVALID_PARAMETER; }
+  return 0;
+}
 RAIL_Status_t RAIL_SetStateTiming(RAIL_Handle_t h, RAIL_StateTiming_t* t) {
   if (!handle(h, "RAIL_SetStateTiming")) return RAIL_STATUS_INVALID_CALL;
   if (!idleNow()) violation("RAIL_SetStateTiming while the radio is not idle");
@@ -348,6 +363,11 @@ RAIL_Status_t RAIL_IEEE802154_Init(RAIL_Handle_t h, const RAIL_IEEE802154_Config
   if (!idleNow()) violation("RAIL_IEEE802154_Init while the radio is not idle");
   if (R.bleOn) violation("RAIL_IEEE802154_Init in BLE mode");
   if (R.ieeeOn) violation("RAIL_IEEE802154_Init twice (RAIL_IEEE802154_Deinit first)");
+  /* (1.1.3) with auto-ack off it applies the config's transitions as they are (RAIL_ConfigAutoAck) */
+  if (!c->ackConfig.enable && (!rxTransOk(&c->ackConfig.rxTransitions) || !txTransOk(&c->ackConfig.txTransitions))) {
+    violation("RAIL_IEEE802154_Init with auto-ack off and an invalid transition (a zeroed one is INACTIVE)");
+    return RAIL_STATUS_INVALID_PARAMETER;
+  }
   R.ieeeOn = true;
   R.promiscuous = c->promiscuousMode;
   R.autoAck = c->ackConfig.enable;
