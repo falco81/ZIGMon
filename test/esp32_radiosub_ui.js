@@ -89,6 +89,28 @@ const NAMES = {zbmon: 'Zigbee monitor', rfguard: 'Interference guard', gpower: '
     ok(/Porch light/.test(await p.evaluate(() => document.body.innerText)), W + 'the device shows its new name');
     const [dl] = await Promise.all([p.waitForEvent('download', {timeout: 8000}).catch(() => null), click(p, 'Capture (pcap)')]);
     ok(dl && /\.pcap$/.test(dl.suggestedFilename()), W + 'the capture downloads as .pcap');
+    // (1.5.4) names from ZIGMon, never a broken one; a device's own page of what was heard
+    const cardsTxt = await p.evaluate(() => Array.from(document.querySelectorAll('.rs-dev')).map((c) => c.innerText));
+    ok(!cardsTxt.some((t) => /\uFFFD|Device [^0j]/.test(t)), W + 'no broken device name: ' + JSON.stringify(cardsTxt.map((t) => t.split('\n')[0])));
+    ok(cardsTxt.some((t) => /PIR-Chodba/.test(t) && /ZIGMon/.test(t)), W + 'a name from ZIGMon, marked so');
+    ok(cardsTxt.some((t) => /Temp-Venek/.test(t) && /a4:c1:38:00:00:00:6a:10 \(ZIGMon\)/.test(t)), W + 'paired by its short address: ZIGMon\'s IEEE, marked so');
+    const zt = await p.evaluate(() => { const c = Array.from(document.querySelectorAll('.rs-dev')).find((x) => /PIR-Chodba/.test(x.innerText)); const t = c && c.querySelector('input.toggle'); return t ? [t.disabled, t.checked] : null; });
+    ok(zt && zt[0] && zt[1], W + 'on ZIGMon\'s list: known, its switch does not move: ' + JSON.stringify(zt));
+    for (const [who, want] of [['Hall plug', ['The last 30 minutes', 'Frames', 'Network layer', 'Its links', 'Room to join it', 'Passed on for others']],
+                               ['Bedroom sensor', ['Parent', 'Hall plug', 'Power', 'a battery', 'asleep between polls', 'Frame counter']]]) {
+      ok(await p.evaluate((n) => { const c = Array.from(document.querySelectorAll('.rs-dev')).find((x) => x.innerText.includes(n)); if (c) c.click(); return !!c; }, who), W + who + ': its card opens');
+      await p.waitForFunction(() => document.querySelector('#sheet .panel.zd .zd-body .zd-box'), null, {timeout: 6000}).catch(() => {});
+      await wait(400);
+      const zd = await p.evaluate(() => { const pn = document.querySelector('#sheet .panel.zd'); return pn ? {t: pn.innerText, bars: pn.querySelectorAll('.zd-min rect').length,
+        line: !!pn.querySelector('.zd-min path'), w: pn.scrollWidth - pn.clientWidth} : null; });
+      ok(zd && want.every((x) => zd.t.includes(x)), W + who + ': its page has ' + want.join(', ') + (zd ? '' : ' (no page)') + (zd ? ' - missing: ' + want.filter((x) => !zd.t.includes(x)).join(', ') : ''));
+      ok(zd && zd.bars >= 10 && zd.line, W + who + ': the 30 minutes drawn (bars and the signal)');
+      ok(zd && /heard on the air/.test(zd.t) && zd.w <= 1, W + who + ': says it is all heard, fits its sheet');
+      await p.screenshot({path: cfg.shots + '/subs-zbmon-detail-' + who.replace(/ /g, '-') + '-' + vw[2] + '.png'});
+      await wide('the device page');
+      await p.keyboard.press('Escape');
+      await wait(300);
+    }
     // Green Power: pairing, Add by SrcID (a bad one refused; the key gone from the page after)
     await p.goto(cfg.base + '/#/m/gpower');
     await p.waitForFunction(() => /Hall switch/.test(document.body.innerText), null, {timeout: 10000});
@@ -143,6 +165,28 @@ const NAMES = {zbmon: 'Zigbee monitor', rfguard: 'Interference guard', gpower: '
     await p.waitForFunction(() => /Interference on channel 15/.test(document.body.innerText), null, {timeout: 10000}).catch(() => {});
     ok(/Interference on channel 15/.test(await p.evaluate(() => document.body.innerText)), W + 'the guard says interference on 15');
     ok(await p.evaluate(() => document.querySelectorAll('.rg-ch').length) === 16, W + 'all 16 channels compared');
+    // (1.5.4) Bluetooth long range and the Zigbee monitor / Green Power cannot run together
+    await p.goto(cfg.base + '/#/m/efr32radio');
+    await p.waitForFunction(() => document.querySelectorAll('.sub-card').length === 6, null, {timeout: 10000});
+    await wait(300);
+    const lr = await p.evaluate(() => { const c = document.querySelector('.sub-card[href="#/m/blelr"]'); return c ? {clash: c.classList.contains('clash'), t: c.innerText} : null; });
+    ok(lr && lr.clash && /Waiting: Zigbee monitor has the receiver/.test(lr.t), W + 'both on from before: Bluetooth long range waits, its card says so: ' + JSON.stringify(lr));
+    const post = (path, body) => p.evaluate(([a, b]) => fetch(a, {method: 'POST', headers: {'Content-Type': 'application/json', 'X-CSRF': 'c'.repeat(32)}, body: b}).then((x) => x.status), [path, body]);
+    await post('/api/m/blelr/enabled', '{"enabled":false}');
+    ok(await post('/api/m/blelr/enabled', '{"enabled":true}') === 409, W + 'switched on again beside the monitor: refused');
+    await p.goto(cfg.base + '/#/m/blelr');
+    await p.waitForFunction(() => document.querySelector('.mod-switch'), null, {timeout: 10000});
+    await wait(500);
+    const bs = await p.evaluate(() => ({dis: document.querySelector('.mod-switch input.toggle').disabled, t: document.querySelector('.mod-switch').innerText}));
+    ok(bs.dis && /Cannot run with Zigbee monitor/.test(bs.t), W + 'its switch rests and says with which: ' + bs.t.slice(0, 160));
+    await p.screenshot({path: cfg.shots + '/subs-clash-' + vw[2] + '.png'});
+    await post('/api/m/zbmon/enabled', '{"enabled":false}');
+    await post('/api/m/gpower/enabled', '{"enabled":false}');
+    ok(await post('/api/m/blelr/enabled', '{"enabled":true}') === 200, W + 'with the monitor and Green Power off: it runs');
+    ok(await post('/api/m/zbmon/enabled', '{"enabled":true}') === 409, W + 'and now the monitor is refused beside it');
+    await post('/api/m/blelr/enabled', '{"enabled":false}');
+    await post('/api/m/zbmon/enabled', '{"enabled":true}');
+    await post('/api/m/gpower/enabled', '{"enabled":true}');
     // EFR32 radio off: a submodule cannot be switched on
     await p.goto(cfg.base + '/#/m/efr32radio');
     await p.waitForFunction(() => document.querySelector('.mod-switch input.toggle'), null, {timeout: 10000});
@@ -157,6 +201,8 @@ const NAMES = {zbmon: 'Zigbee monitor', rfguard: 'Interference guard', gpower: '
     ok(r === 409, W + 'and the gateway refuses it: ' + r);
     await p.evaluate(() => fetch('/api/m/efr32radio/enabled', {method: 'POST', headers: {'Content-Type': 'application/json', 'X-CSRF': 'c'.repeat(32)}, body: '{"enabled":true}'}));
     await p.evaluate(() => fetch('/api/m/zbmon/enabled', {method: 'POST', headers: {'Content-Type': 'application/json', 'X-CSRF': 'c'.repeat(32)}, body: '{"enabled":true}'}));
+    await p.evaluate(() => fetch('/api/m/blelr/settings', {method: 'POST', headers: {'Content-Type': 'application/json', 'X-CSRF': 'c'.repeat(32)},
+      body: '{"enabled":true}'}));   // the mock's own way back to "both on from before"
     ok(!errors.length, W + 'page errors: ' + errors.join(' | '));
     await ctx.close();
   }

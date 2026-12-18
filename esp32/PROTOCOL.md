@@ -2479,7 +2479,7 @@ says `"zigbee_names": 1` (and `radio_modes`) gets them:
 
 | Endpoint | Body / answer |
 |---|---|
-| `POST /zigmon/v1/zigbee-names` (signed) | `{"v":1,"devices":[{"ieee":"0x00158d0001a2b3c4","name":"Kitchen plug","type":"router"\|"coordinator"\|"end"}]}` → `{"ok":true,"kept","skipped","dropped","max":256}`; 400 bad JSON or no list, 503 no memory |
+| `POST /zigmon/v1/zigbee-names` (signed) | `{"v":1,"devices":[{"ieee":"0x00158d0001a2b3c4","name":"Kitchen plug","type":"router"\|"coordinator"\|"end","nwk":4660}]}` → `{"ok":true,"kept","skipped","dropped","max":256}`; 400 bad JSON or no list, 503 no memory. (ZIGMon 5.77, firmware 1.5.4) `nwk` (optional): the device's short address from Zigbee2MQTT, so the Zigbee monitor names a device it has not heard the IEEE address of yet; the coordinator is in the list too (`nwk` 0). Older firmware ignores it. |
 
 - The list replaces the one before (at most 256, each name at most 39 bytes; an entry without a valid EUI64 or a name
   is skipped). Kept in PSRAM only - never in NVS or a configuration backup - and forgotten on unpair.

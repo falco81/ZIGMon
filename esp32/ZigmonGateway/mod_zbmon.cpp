@@ -21,6 +21,7 @@
 #include "core_log.h"
 #include "core_mem.h"
 #include "core_sys.h"
+#include "core_zbnames.h"
 #include "radio_sub.h"
 #include "zb_frame.h"
 #include "zbmon_logic.h"
@@ -129,16 +130,24 @@ class Zbmon : public Module {
     for (size_t i = 0; i < n; i++) take(buf[i], s);
     if (n) lastFrameS_ = s;
     mon().tick(s);
+    uint32_t zg = zbnames::gen();   // (1.5.4) ZIGMon sent its list: the devices on it are known now
+    if (zg != namesGen_) {
+      namesGen_ = zg;
+      mon().recheckKnown();
+    }
     search(now, s);
     emitAlerts();
     if (now - stateAt_ >= 30000) {   // the sensors, every 30 s
       stateAt_ = now;
       events::emitEntity(E_DEV, "state");
       events::emitEntity(E_TRAF, "state");
+      events::emitEntity(E_PERMIT, "state");   // (1.5.4) with the others: ZIGMon hears it is back (it only changed)
     }
-    bool open = permitOpen();
-    if (open != permitSent_) {
-      permitSent_ = open;
+    // (1.5.4) on a change of its value or of whether it can be told at all: before, only the value counted, so after
+    // the radio came back a closed network stayed "offline" in ZIGMon (closed before, closed after: nothing sent)
+    uint8_t permit = !*radiosub::whyText(efr::CAP_ZB_RX) && channel() ? (permitOpen() ? 2 : 1) : 0;
+    if (permit != permitSent_) {
+      permitSent_ = permit;
       events::emitEntity(E_PERMIT, "state");
     }
   }
@@ -304,6 +313,7 @@ class Zbmon : public Module {
 
   int webCall(const char* nm, bool post, JsonObjectConst in, JsonObject out, String& err) override {
     if (!strcmp(nm, "status")) { statusJson(out); return 200; }
+    if (!strcmp(nm, "device")) return deviceJson(in, out, err);   // (1.5.4) GET or POST {pan, addr}
     if (!post) { err = "POST"; return 405; }
     if (!strcmp(nm, "learn")) {   // every device of our network heard so far becomes known
       mon().learnAll();
@@ -315,6 +325,7 @@ class Zbmon : public Module {
       uint64_t ieee;
       if (!zb::parseIeee(in["ieee"] | "", &ieee)) { err = "ieee: 8 bytes, as 00:12:4b:00:01:02:03:04"; return 400; }
       bool on = in["known"] | true;
+      if (!on && zbnames::has(ieee)) { err = "it is on ZIGMon's Zigbee list: known while it is there"; return 409; }
       if (on ? !mon().addKnown(ieee) && !mon().isKnown(ieee) : !mon().removeKnown(ieee)) { err = on ? "the known list is full" : "not in the known list"; return 409; }
       saveKnown();
       return 200;
@@ -364,7 +375,8 @@ class Zbmon : public Module {
   uint32_t alertSent_ = 0, alertCount_ = 0, lastAlertS_ = 0, lastWarnS_ = 0;
   uint8_t lastAlertKind_ = 0;
   char lastAlertText_[112] = "";
-  bool permitSent_ = false;
+  uint32_t namesGen_ = 0;   // (1.5.4) zbnames::gen() last seen
+  uint8_t permitSent_ = 0;   // (1.5.4) 0 cannot tell, 1 closed, 2 open
   uint8_t searchI_ = 0;
   uint32_t searchAt_ = 0, lastFrameS_ = 0;
   uint32_t searchFrames_[16];
@@ -398,6 +410,7 @@ class Zbmon : public Module {
     c.alertScan = set_.alertScan;
     c.alertForeign = set_.alertForeign;
     c.stormJoins = set_.alertStorm ? 5 : 0;
+    c.alsoKnown = zbnames::has;   // (1.5.4) a device on ZIGMon's Zigbee list is known: no "new device" alert for it
   }
 
   void save() {
@@ -431,6 +444,147 @@ class Zbmon : public Module {
       if (names()[i].ieee == ieee) return names()[i].name;
     return "";
   }
+  // (1.5.4) its name: the one given here, else ZIGMon's (by the IEEE address heard, or - in our network, no IEEE heard
+  // yet - by its short address, which ZIGMon knows from Zigbee2MQTT). Which says where it came from; "zigmon": it is
+  // on ZIGMon's list; "zigmon_ieee" / "zigmon_type": what ZIGMon says of it, kept apart from what was heard.
+  void nameJson(const zbmon::Dev& d, uint16_t my, JsonObject x) {
+    char zn[zbnames::NAME_LEN] = "";
+    uint8_t zt = 0;
+    uint64_t zi = 0;
+    bool inZ = d.ieee ? zbnames::lookup(d.ieee, zn, sizeof zn, &zt)
+                      : d.pan == my && d.addr != 0xFFFE && zbnames::lookupNwk(d.addr, zn, sizeof zn, &zi, &zt);
+    const char* own = d.ieee ? nameOf(d.ieee) : "";
+    if (*own) {
+      x["name"] = own;
+      x["name_from"] = "gateway";
+    } else if (inZ) {
+      x["name"] = (const char*)zn;
+      x["name_from"] = "zigmon";
+    }
+    x["zigmon"] = inZ;
+    if (inZ && zi) {
+      char e[24];
+      zb::ieeeStr(zi, e);
+      x["zigmon_ieee"] = (const char*)e;
+    }
+    if (inZ && *zbnames::typeName(zt)) x["zigmon_type"] = zbnames::typeName(zt);
+  }
+
+  // (1.5.4) one device, everything its own frames told (never ZIGMon's data, but its name and whether it is on its list)
+  int deviceJson(JsonObjectConst in, JsonObject o, String& err) {
+    long pan = in["pan"] | -1L, addr = in["addr"] | -1L;
+    if (pan < 0 || pan > 0xFFFF || addr < 0 || addr > 0xFFFF) { err = "pan, addr: numbers"; return 400; }
+    const zbmon::Dev* d = mon().find((uint16_t)pan, (uint16_t)addr);
+    if (!d) { err = "not heard (any more)"; return 404; }
+    uint32_t s = nowS();
+    uint16_t my = mon().myPan();
+    char b[24];
+    snprintf(b, sizeof b, "0x%04x", d->addr);
+    if (d->addr == 0xFFFE) o["addr"] = "joining";
+    else o["addr"] = (const char*)b;
+    snprintf(b, sizeof b, "0x%04x", d->pan);
+    o["pan"] = (const char*)b;
+    o["mine"] = d->pan == my;
+    if (d->ieee) {
+      zb::ieeeStr(d->ieee, b);
+      o["ieee"] = (const char*)b;
+    }
+    nameJson(*d, my, o);
+    o["known"] = d->known;
+    o["role"] = zbmon::roleName(d->role);
+    o["channel"] = channel();
+    o["first"] = d->firstS;
+    o["ago"] = s - d->lastS;
+    o["age"] = s - d->firstS;
+    o["frames"] = d->frames;
+    o["bytes"] = d->bytes;
+    o["avg_bytes"] = d->frames ? d->bytes / d->frames : 0;
+    o["gap_s"] = d->gapN ? d->gapSumS / d->gapN : 0;
+    o["rssi"] = (d->rssi8 >= 0 ? d->rssi8 + 4 : d->rssi8 - 4) / 8;
+    o["rssi_min"] = d->frames ? d->rssiMin : 0;
+    o["rssi_max"] = d->frames ? d->rssiMax : 0;
+    o["lqi"] = d->lqi;
+    o["retries"] = d->retries;
+    o["ack_req"] = d->ackReq;
+    o["acked"] = d->acked;
+    o["joins"] = d->joins;
+    JsonObject t = o["types"].to<JsonObject>();
+    t["data"] = d->nData;
+    t["command"] = d->nCmd;
+    t["beacon"] = d->nBeacon;
+    t["poll"] = d->nPoll;
+    t["broadcast"] = d->nBcast;
+    JsonObject n = o["nwk"].to<JsonObject>();
+    n["secured"] = d->nSecured;
+    n["plain"] = d->nPlain;
+    n["relayed"] = d->nRelayed;
+    if (d->haveCounter) {
+      n["counter"] = d->nwkCounter;
+      n["key_seq"] = d->keySeq;
+    }
+    if (d->pollTo != 0xFFFF) {
+      snprintf(b, sizeof b, "0x%04x", d->pollTo);
+      JsonObject p = o["parent"].to<JsonObject>();
+      p["addr"] = (const char*)b;
+      linkName(d->pan, d->pollTo, p);
+    }
+    JsonArray hops = o["hops"].to<JsonArray>();
+    for (size_t i = 0; i < zbmon::PEERS && d->peer[i].n; i++) {
+      JsonObject h = hops.add<JsonObject>();
+      snprintf(b, sizeof b, "0x%04x", d->peer[i].addr);
+      h["addr"] = (const char*)b;
+      h["frames"] = d->peer[i].n;
+      linkName(d->pan, d->peer[i].addr, h);
+    }
+    if (d->haveCap) {
+      JsonObject c = o["joined_as"].to<JsonObject>();
+      c["router"] = zbmon::capFfd(d->cap);
+      c["mains"] = zbmon::capMains(d->cap);
+      c["rx_idle"] = zbmon::capRxIdle(d->cap);
+      c["secure"] = zbmon::capSecure(d->cap);
+    }
+    if (d->haveBeacon) {
+      JsonObject c = o["beacon"].to<JsonObject>();
+      c["router_room"] = d->routerRoom;
+      c["end_room"] = d->endRoom;
+      c["depth"] = d->depth;
+    }
+    uint8_t fr[zbmon::MINUTES];
+    int8_t rs[zbmon::MINUTES];
+    zbmon::Monitor::minutes(*d, s, zbmon::MINUTES, fr, rs);
+    JsonArray mf = o["minutes_frames"].to<JsonArray>();
+    JsonArray mr = o["minutes_rssi"].to<JsonArray>();
+    for (size_t i = 0; i < zbmon::MINUTES; i++) {
+      mf.add(fr[i]);
+      if (rs[i]) mr.add(rs[i]);
+      else mr.add(nullptr);
+    }
+    // the alerts that name it
+    JsonArray al = o["alerts"].to<JsonArray>();
+    static zbmon::Alert buf[zbmon::MAX_ALERTS];
+    size_t na = mon().alertsAfter(0, buf, zbmon::MAX_ALERTS);
+    for (size_t i = na; i-- > 0;) {
+      bool me = (d->ieee && buf[i].ieee == d->ieee) || (buf[i].pan == d->pan && buf[i].addr == d->addr);
+      if (!me) continue;
+      JsonObject x = al.add<JsonObject>();
+      x["kind"] = zbmon::kindName(buf[i].kind);
+      x["warn"] = zbmon::kindIsWarning(buf[i].kind);
+      x["text"] = buf[i].text;
+      x["at"] = buf[i].atS;
+    }
+    return 200;
+  }
+  // a short address it talks to, named when the monitor knows it (its own name, or ZIGMon's)
+  void linkName(uint16_t pan, uint16_t addr, JsonObject o) {
+    const zbmon::Dev* p = mon().find(pan, addr);
+    if (p) {
+      nameJson(*p, mon().myPan(), o);
+      o["role"] = zbmon::roleName(p->role);
+    } else {
+      o["zigmon"] = false;
+    }
+  }
+
   bool setName(uint64_t ieee, const char* n) {
     Name* t = names();
     if (!t) return false;
@@ -702,15 +856,17 @@ class Zbmon : public Module {
       char a[8], p[8], e[24];
       snprintf(a, sizeof a, "0x%04x", d.addr);
       snprintf(p, sizeof p, "0x%04x", d.pan);
-      x["addr"] = d.addr == 0xFFFE ? "joining" : a;
+      // (1.5.4) not `cond ? "joining" : a`: a char[8] beside the literal's const char[8] makes that an array reference,
+      // which ArduinoJson takes for a string literal and keeps by pointer - every row then showed a dead stack buffer
+      if (d.addr == 0xFFFE) x["addr"] = "joining";
+      else x["addr"] = (const char*)a;
       x["pan"] = p;
       x["mine"] = d.pan == my;
       if (d.ieee) {
         zb::ieeeStr(d.ieee, e);
         x["ieee"] = e;
-        const char* nm = nameOf(d.ieee);
-        if (*nm) x["name"] = nm;
       }
+      nameJson(d, my, x);
       x["known"] = d.known;
       x["role"] = zbmon::roleName(d.role);
       x["frames"] = d.frames;

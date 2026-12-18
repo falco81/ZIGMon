@@ -2387,7 +2387,18 @@ H&T Gen3 and a Plug M Gen3 over `shellies/`:
 * a polled sensor, GET and POST webhook pushes, and a push carrying nothing usable
 * the installer's dry run
 
-Current version: **5.76.3**
+Current version: **5.77.0**
+
+5.77.0 — The Zigbee monitor: names from ZIGMon, a page of everything heard of each device, and radio submodules that cannot run together. ESP32 gateway firmware 1.5.4.
+
+- **Every device showed as "Device ???"**: the line with its short address kept a pointer to a buffer that was gone by the time the page was sent. Fixed; a test now finds that pattern anywhere in the firmware.
+- **Names from ZIGMon**: ZIGMon now sends each Zigbee device's short address with its name (from Zigbee2MQTT), and the coordinator. The monitor names a device by the IEEE address it heard, or by its short address before it hears that. The page marks such a name "ZIGMon", and a device on ZIGMon's list counts as known: no "new device" alert for it.
+- **A device's own page**: click a device for everything the gateway heard of it on the air. Signal and link quality, the share acknowledged, how often it talks, the last 30 minutes minute by minute, its frames by type, NWK security (the frame counter, the key), what it routes for others, its parent and next hops, and what it said of itself when it joined (router or end device, mains or battery, sleepy). Nothing is decrypted, and nothing but the name comes from ZIGMon.
+- **"Zigbee network open for joining – said it went offline"** stayed in ZIGMon after the radio came back: the entity was only sent again when its value changed. It is now sent when it can be told again, and every 30 s with the others.
+- **"Gone" devices after an upgrade** (the coordinator's address, `name:Coordinator`): what was recorded under the coordinator's name or address before Zigbee2MQTT's list arrived now goes to the coordinator's record, or away when there is none. Existing ones go the next time the list arrives.
+- **Submodules that cannot run together**: they share one receiver in turns. Bluetooth long range doubles the Bluetooth turn, so beside the Zigbee monitor or Green Power the Zigbee channel got well under half of the time, and a Green Power press could be lost. They now exclude each other: the second one is refused and its switch shows why. If both were on before, Bluetooth long range waits. Green Power also gets long Zigbee turns (about 4/5 of the time), and a Green Power channel apart from the monitor's is refused.
+- Smaller: chart times over a short span show seconds instead of the same minute four times; a chart with one point shows a dot; the radio mode card no longer says "Runs" twice.
+
 
 5.76.3 — ZIGMon radio 1.1.3: the Zigbee monitor and the range test start. ESP32 gateway firmware 1.5.3.
 

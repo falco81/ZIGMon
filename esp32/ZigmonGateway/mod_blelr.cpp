@@ -15,6 +15,7 @@
 #include "core_events.h"
 #include "core_log.h"
 #include "core_mem.h"
+#include "core_registry.h"
 #include "core_sys.h"
 #include "radio_sub.h"
 
@@ -77,7 +78,7 @@ class Blelr : public Module {
 
   void loop() override {
     uint32_t now = (uint32_t)millis();
-    radiosub::logWhy(MOD, efr::CAP_BLE_EXT, why_);   // (1.5.1)
+    radiosub::logWhyText(MOD, whyNow(), why_);   // (1.5.1)
     if (now - tickAt_ < 250) return;
     tickAt_ = now;
     static efr::AdvExt buf[8];
@@ -108,7 +109,7 @@ class Blelr : public Module {
   CommandResult command(const char*, const char*, JsonObjectConst) override { return CommandResult::fail(400, "it only listens"); }
 
   void overview(JsonObject out) override {
-    const char* why = radiosub::whyText(efr::CAP_BLE_EXT);
+    const char* why = whyNow();
     char t[120];
     if (*why) { snprintf(t, sizeof t, "Waiting: %s", why); out["level"] = "warn"; }
     else {
@@ -154,6 +155,17 @@ class Blelr : public Module {
   }
 
   static void needs(RadioNeeds& n);
+  // (1.5.4, radio_clash.h) what keeps it from listening: the radio's state, or the Zigbee monitor / Green Power on
+  const char* whyNow() {
+    Module* c = registry::yields(this) ? registry::clashWith(this) : nullptr;
+    if (c) {
+      snprintf(waitWhy_, sizeof waitWhy_, "%s needs the EFR32's receiver nearly all the time - switch it off to run this",
+               c->name());
+      return waitWhy_;
+    }
+    return radiosub::whyText(efr::CAP_BLE_EXT);
+  }
+  char waitWhy_[120] = "";
 
  private:
   Set set_;
@@ -228,7 +240,7 @@ class Blelr : public Module {
     return c;
   }
   void fill(JsonObject st) {
-    bool ok = !*radiosub::whyText(efr::CAP_BLE_EXT);
+    bool ok = !*whyNow();
     Counts c = counts();
     st["available"] = ok;
     st["busy"] = false;
@@ -241,7 +253,7 @@ class Blelr : public Module {
   }
   static const char* phyName(uint8_t p) { return p == efr::PHY_CODED ? "coded" : p == efr::PHY_2M ? "2M" : "1M"; }
   void statusJson(JsonObject o) {
-    o["why"] = radiosub::whyText(efr::CAP_BLE_EXT);
+    o["why"] = whyNow();
     o["coded_on"] = set_.coded && (efr32::caps() & efr::CAP_BLE_CODED);
     o["coded_can"] = (efr32::caps() & efr::CAP_BLE_CODED) != 0;
     o["total"] = total_;
@@ -293,7 +305,7 @@ Blelr& blelrMod() {
 
 void Blelr::needs(RadioNeeds& n) {
   Blelr& b = blelrMod();
-  if (!b.enabled()) return;
+  if (!b.enabled() || registry::yields(&b)) return;   // (1.5.4) waits while the Zigbee monitor / Green Power run
   n.bleExt |= (uint8_t)(1 | (b.set_.coded ? 2 : 0));
 }
 

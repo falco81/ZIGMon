@@ -216,9 +216,80 @@ static void testMonitor() {
   CHECK(alerts().size() <= zbmon::MAX_ALERTS && alerts().back().seq == g_m.alertSeq());
 }
 
+// (1.5.4) a data request: an end device polls its parent
+static std::vector<uint8_t> poll(uint8_t seq, uint16_t pan, uint16_t src, uint16_t parent) {
+  std::vector<uint8_t> v;
+  put16(v, (uint16_t)(0x0003 | 0x20 | 0x40 | 0x0800 | 0x8000));   // command, ack request, PAN comp, short / short
+  v.push_back(seq);
+  put16(v, pan);
+  put16(v, parent);
+  put16(v, src);
+  v.push_back(0x04);
+  return v;
+}
+
+static bool knownByZigmon(uint64_t ieee) { return ieee == 0x00124B00000000EEull; }
+
+// (1.5.4) what a device's own frames tell: types, its parent, next hops, NWK security, its join, beacon, the minutes
+static void testDetail() {
+  g_m.reset(1000);
+  g_m.cfg().learnS = 0;
+  g_m.cfg().alsoKnown = nullptr;
+  uint32_t t = 1800000000u;   // a unix time: minute 30000000
+  feed(beacon(1, PAN, 0x0000, false, EXT), t);
+  // an end device 0x2222 polls 0x0000 twice and sends two secured data frames to it, one a minute later
+  feed(poll(10, PAN, 0x2222, 0x0000), t + 1, -70);
+  feed(poll(11, PAN, 0x2222, 0x0000), t + 11, -70);
+  feed(data(12, PAN, 0x2222, 0x0000, true, 0x2222, 0x0000, true, 0x00124B00000000E1ull), t + 21, -66);
+  feed(data(13, PAN, 0x2222, 0x0000, true, 0x2222, 0x0000, true, 0x00124B00000000E1ull), t + 81, -50);
+  const zbmon::Dev* e = g_m.find(PAN, 0x2222);
+  CHECK(e && e->nPoll == 2 && e->pollTo == 0x0000 && e->nCmd == 2 && e->nData == 2 && e->nSecured == 2 && e->nPlain == 0);
+  CHECK(e && e->haveCounter && e->nwkCounter == 1 && e->keySeq == 0 && e->ieee == 0x00124B00000000E1ull);
+  CHECK(e && e->peer[0].addr == 0x0000 && e->peer[0].n == 4 && e->peer[1].n == 0);
+  CHECK(e && e->gapN == 3 && e->gapSumS == 80);
+  // the minutes: 3 frames in the first (avg -68 or so), 1 in the next, the rest empty
+  uint8_t fr[5];
+  int8_t rs[5];
+  zbmon::Monitor::minutes(*e, t + 81, 5, fr, rs);
+  uint32_t m0 = (t + 1) / 60, m1 = (t + 81) / 60;
+  CHECK(m1 == m0 + 1 && fr[4] == 1 && rs[4] == -50 && fr[3] == 3 && rs[3] <= -66 && rs[3] >= -70 && fr[2] == 0 && rs[2] == 0);
+  // much later: what is older than the ring is gone
+  zbmon::Monitor::minutes(*e, t + 81 + 60 * 40, 5, fr, rs);
+  CHECK(fr[0] == 0 && fr[4] == 0);
+  // a router 0x3333 relays for 0x2222 (NWK source differs from the MAC sender) and sends a broadcast, unsecured
+  feed(data(20, PAN, 0x3333, 0x0000, true, 0x2222, 0x0000, true, 0x00124B00000000E3ull), t + 90);
+  feed(data(21, PAN, 0x3333, 0xFFFF, false, 0x3333, 0xFFFC, false, 0), t + 91);
+  feed(data(22, PAN, 0x3333, 0x1111, true, 0x3333, 0x1111, true, 0x00124B00000000E3ull), t + 92);
+  const zbmon::Dev* r = g_m.find(PAN, 0x3333);
+  CHECK(r && r->nRelayed == 1 && r->nBcast == 1 && r->nPlain == 1 && r->nSecured == 2 && r->role == zbmon::R_ROUTER);
+  CHECK(r && r->peer[0].addr == 0x0000 && r->peer[0].n == 1 && r->peer[1].addr == 0x1111 && r->pollTo == 0xFFFF);
+  // a router's beacon: room for routers and end devices, its depth
+  feed(beacon(2, PAN, 0x3333, false, EXT), t + 93);
+  r = g_m.find(PAN, 0x3333);
+  CHECK(r && r->haveBeacon && r->routerRoom && r->endRoom && r->depth == 0 && r->nBeacon == 1);
+  // a join: its capability byte (FFD, mains, receiver on when idle)
+  feed(assocReq(30, PAN, 0x00124B00000000E4ull), t + 100);
+  const zbmon::Dev* j = g_m.findIeee(0x00124B00000000E4ull);
+  CHECK(j && j->haveCap && zbmon::capFfd(j->cap) && zbmon::capMains(j->cap) && zbmon::capRxIdle(j->cap) && !zbmon::capSecure(j->cap));
+  // ZIGMon's list counts as known: no new-device alert for its devices, and the ones heard before become known
+  uint32_t seq0 = g_m.alertSeq();
+  feed(data(40, PAN, 0x4444, 0x0000, true, 0x4444, 0x0000, true, 0x00124B00000000EEull), t + 110);
+  CHECK(countKind(zbmon::K_NEW_DEVICE, seq0) == 1 && !g_m.find(PAN, 0x4444)->known);
+  g_m.cfg().alsoKnown = knownByZigmon;
+  g_m.recheckKnown();
+  CHECK(g_m.find(PAN, 0x4444)->known && g_m.isKnown(0x00124B00000000EEull) && g_m.knownCount() == 0 + g_m.knownCount());
+  seq0 = g_m.alertSeq();
+  feed(data(41, PAN, 0x4445, 0x0000, true, 0x4445, 0x0000, true, 0x00124B00000000EEull), t + 111);
+  CHECK(countKind(zbmon::K_NEW_DEVICE, seq0) == 0 && g_m.find(PAN, 0x4445)->known);
+  CHECK(!g_m.addKnown(0x00124B00000000EEull));   // already known by ZIGMon: not taken into the gateway's own list
+  CHECK(!g_m.find(PAN, 0x9999));
+  g_m.cfg().alsoKnown = nullptr;
+}
+
 int main() {
   testFrames();
   testMonitor();
+  testDetail();
   printf("\nZigbee monitor: %d passed, %d failed\n", g_pass, g_fail);
   return g_fail ? 1 : 0;
 }

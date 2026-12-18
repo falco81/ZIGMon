@@ -33,8 +33,9 @@ inline const char* whyText(uint16_t needCap) {
 
 // (1.5.1) the log says when a submodule starts waiting for the radio (and why) and when it runs again - once per change,
 // `last` being the submodule's own memory of what it said (a pointer to its last whyText, nullptr at first)
-inline void logWhy(const char* mod, uint16_t needCap, const char*& last) {
-  const char* w = whyText(needCap);
+inline void logWhyText(const char* mod, const char* w, const char*& last);
+inline void logWhy(const char* mod, uint16_t needCap, const char*& last) { logWhyText(mod, whyText(needCap), last); }
+inline void logWhyText(const char* mod, const char* w, const char*& last) {
   if (last && !strcmp(last, w)) return;
   if (*w) LOGI(mod, "waiting: %s", w);
   else if (last) LOGI(mod, "running on ZIGMon radio again");

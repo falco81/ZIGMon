@@ -22,6 +22,10 @@ void factoryResetAll();
 size_t count();
 Module* at(size_t i);
 Module* find(const char* id);
+// (1.5.4, radio_clash.h) the module that is on and keeps m from running with it (nullptr none); whether m, on with such
+// a module, gives way to it (Bluetooth long range waits for the Zigbee monitor and Green Power)
+Module* clashWith(Module* m);
+bool yields(Module* m);
 // The module that owns "<module>.<item>" (by prefix), or nullptr. A module that is off owns none.
 Module* ownerOf(const char* entityId);
 

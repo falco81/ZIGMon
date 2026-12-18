@@ -48,7 +48,69 @@ void Monitor::reset(uint32_t nowS) {
 bool Monitor::isKnown(uint64_t ieee) const {
   for (size_t i = 0; i < nKnown_; i++)
     if (known_[i] == ieee) return true;
-  return false;
+  return ieee && cfg_.alsoKnown && cfg_.alsoKnown(ieee);
+}
+
+void Monitor::recheckKnown() {
+  for (size_t i = 0; i < nDev_; i++)
+    if (dev_[i].ieee && !dev_[i].known && isKnown(dev_[i].ieee)) dev_[i].known = true;
+}
+
+const Dev* Monitor::find(uint16_t pan, uint16_t addr) const {
+  for (size_t i = 0; i < nDev_; i++)
+    if (dev_[i].pan == pan && dev_[i].addr == addr) return &dev_[i];
+  return nullptr;
+}
+
+// the ring: a frame at minute m; the slots of the minutes skipped since the newest are emptied first
+static void ringAt(Dev* d, uint32_t s, int8_t rssi) {
+  uint32_t m = s / 60;
+  if (!d->minAt || m >= d->minAt + MINUTES) {   // first, or the whole ring is older: all of it emptied
+    memset(d->minFrames, 0, sizeof d->minFrames);
+    memset(d->minRssi, 0, sizeof d->minRssi);
+    d->minAt = m;
+  } else if (m > d->minAt) {   // the minutes skipped since the newest: emptied
+    for (uint32_t k = d->minAt + 1; k <= m; k++) {
+      d->minFrames[k % MINUTES] = 0;
+      d->minRssi[k % MINUTES] = 0;
+    }
+    d->minAt = m;
+  } else if (m + MINUTES <= d->minAt) {
+    return;   // older than the ring (the clock stepped back): not kept
+  }
+  size_t slot = (size_t)(m % MINUTES);
+  uint8_t k = d->minFrames[slot];
+  if (k < 255) d->minFrames[slot] = (uint8_t)(k + 1);
+  int v = k ? d->minRssi[slot] + (rssi - d->minRssi[slot]) / (k + 1) : rssi;
+  d->minRssi[slot] = (int8_t)(v ? v : -1);   // 0 means "no frame"
+}
+
+void Monitor::minutes(const Dev& d, uint32_t nowS, size_t n, uint8_t* frames, int8_t* rssi) {
+  if (n > MINUTES) n = MINUTES;
+  uint32_t now = nowS / 60;
+  for (size_t i = 0; i < n; i++) {
+    uint32_t m = now - (uint32_t)(n - 1 - i);
+    bool in = d.minAt && m <= d.minAt && m + MINUTES > d.minAt && now >= (uint32_t)(n - 1 - i);
+    frames[i] = in ? d.minFrames[m % MINUTES] : 0;
+    rssi[i] = in ? d.minRssi[m % MINUTES] : 0;
+  }
+}
+
+static void peerAdd(Dev* d, uint16_t to) {
+  size_t i = 0;
+  for (; i < PEERS && d->peer[i].n && d->peer[i].addr != to; i++) {}
+  if (i == PEERS) {   // full: the least used goes
+    i = PEERS - 1;
+    d->peer[i].addr = to;
+    d->peer[i].n = 0;
+  }
+  if (!d->peer[i].n) d->peer[i].addr = to;
+  if (d->peer[i].n < 65535) d->peer[i].n++;
+  for (; i > 0 && d->peer[i].n > d->peer[i - 1].n; i--) {   // the busiest first
+    Peer t = d->peer[i];
+    d->peer[i] = d->peer[i - 1];
+    d->peer[i - 1] = t;
+  }
 }
 
 bool Monitor::addKnown(uint64_t ieee) {
@@ -136,6 +198,7 @@ Dev* Monitor::alloc(uint16_t pan, uint16_t addr, uint32_t s) {
   d->firstS = d->lastS = s;
   d->rssiMin = 127;
   d->rssiMax = -128;
+  d->pollTo = 0xFFFF;
   if (addr == 0x0000) d->role = R_COORDINATOR;
   return d;
 }
@@ -234,6 +297,21 @@ void Monitor::feed(const Frame& f) {
     }
     if (f.rssi < d->rssiMin) d->rssiMin = f.rssi;
     if (f.rssi > d->rssiMax) d->rssiMax = f.rssi;
+    if (d->frames && f.s > d->lastS) {   // (1.5.4) the gap since its last frame (an hour at most counted)
+      uint32_t g = f.s - d->lastS;
+      d->gapSumS += g < 3600 ? g : 3600;
+      d->gapN++;
+    }
+    ringAt(d, f.s, f.rssi);
+    if (m.type == F_DATA) d->nData++;
+    else if (m.type == F_CMD) d->nCmd++;
+    else if (m.type == F_BEACON) d->nBeacon++;
+    if (m.dstMode == A_SHORT && m.dst16 == BROADCAST) d->nBcast++;
+    else if (m.dstMode == A_SHORT) peerAdd(d, m.dst16);
+    if (m.type == F_CMD && m.cmd == 0x04 && m.dstMode == A_SHORT && m.dst16 != BROADCAST) {
+      d->nPoll++;
+      d->pollTo = m.dst16;   // a data request goes to its parent
+    }
     d->frames++;
     d->bytes += f.n;
     if (d->silentSaid) d->silentSaid = false;
@@ -277,6 +355,12 @@ void Monitor::feed(const Frame& f) {
         n->permitJoin = false;   // the coordinator says it is closed
       }
     }
+    if (d && b.zigbee) {   // (1.5.4) its room for joiners and its depth in the tree
+      d->haveBeacon = true;
+      d->routerRoom = b.routerCapacity;
+      d->endRoom = b.endDeviceCapacity;
+      d->depth = b.depth;
+    }
     if (d && d->role != R_COORDINATOR) d->role = R_ROUTER;   // only routers and the coordinator send beacons
     return;
   }
@@ -292,6 +376,10 @@ void Monitor::feed(const Frame& f) {
         j = alloc(jp, 0xFFFE, f.s);
         j->ieee = ieee;
         j->known = isKnown(ieee);
+      }
+      if ((size_t)m.hdrLen + 1 < f.n) {   // (1.5.4) what it says of itself: router or not, mains, sleepy
+        j->cap = f.d[m.hdrLen + 1];
+        j->haveCap = true;
       }
       j->lastS = f.s;
       j->rssi8 = (int16_t)(f.rssi * 8);
@@ -324,6 +412,16 @@ void Monitor::feed(const Frame& f) {
     Nwk w;
     if (!parseNwk(p, pn, &w)) return;
     if (d && w.hasSecSrc64) learnIeee(d, w.secSrc64, f.s);   // NWK security is per hop: the MAC sender's address
+    if (d) {   // (1.5.4)
+      if (w.security) d->nSecured++;
+      else d->nPlain++;
+      if (w.src16 != m.src16) d->nRelayed++;
+      if (w.security && w.secParsed && (!w.hasSecSrc64 || w.secSrc64 == d->ieee || !d->ieee)) {
+        d->nwkCounter = w.counter;
+        d->keySeq = w.keySeq;
+        d->haveCounter = true;
+      }
+    }
     if (w.hasSrc64 && pan != 0xFFFF) learnIeee(devOf(pan, w.src16, f.s, true), w.src64, f.s);
     if (d && w.src16 != m.src16 && d->role == R_UNKNOWN) d->role = R_ROUTER;   // it relays
     if (!w.security && w.type == N_CMD && w.cmd == 0x06 && pan != 0xFFFF) {

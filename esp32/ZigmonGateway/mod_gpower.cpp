@@ -155,7 +155,11 @@ class Gpower : public Module {
     const char* why = radiosub::whyText(efr::CAP_ZB_RX);
     char t[120];
     if (*why) { snprintf(t, sizeof t, "Waiting: %s", why); out["level"] = "warn"; }
-    else if (pairUntil_) { snprintf(t, sizeof t, "Pairing on channel %u: press or hold the switch now", (unsigned)channel()); out["level"] = "info"; }
+    else if (set_.channel && zbmonChannel() && zbmonChannel() != set_.channel) {   // (1.5.4) two channels: turns
+      snprintf(t, sizeof t, "Channel %u, the Zigbee monitor's is %u: the radio takes turns between them and presses get lost",
+               (unsigned)set_.channel, (unsigned)zbmonChannel());
+      out["level"] = "warn";
+    } else if (pairUntil_) { snprintf(t, sizeof t, "Pairing on channel %u: press or hold the switch now", (unsigned)channel()); out["level"] = "info"; }
     else if (!nDev_) { snprintf(t, sizeof t, "No switch yet: pair one"); out["level"] = "ok"; }
     else { snprintf(t, sizeof t, "%u switch%s on channel %u", (unsigned)nDev_, nDev_ == 1 ? "" : "es", (unsigned)channel()); out["level"] = "ok"; }
     out["text"] = t;
@@ -186,6 +190,12 @@ class Gpower : public Module {
     if (!in["channel"].isNull()) {
       if (!irrf::jsonLong(in["channel"], &x) || (x && (x < 11 || x > 26))) { err = "channel: 0 or 11 to 26"; return false; }
       s.channel = (uint8_t)x;
+      // (1.5.4) not another channel than the Zigbee monitor's while it runs: the receiver would take turns between them
+      if (s.channel && s.channel != set_.channel && zbmonChannel() && zbmonChannel() != s.channel) {
+        err = String("channel: the Zigbee monitor listens on ") + zbmonChannel() +
+              " - another channel makes the radio take turns and presses get lost (choose its, or switch the monitor off)";
+        return false;
+      }
     }
     radiosub::readBool(in, "events", &s.events, err);
     if (err.length()) return false;
@@ -492,6 +502,9 @@ void Gpower::needs(RadioNeeds& n) {
   Gpower& g = gpowerMod();
   if (!g.enabled()) return;
   n.zbMask |= (uint16_t)(1u << (g.channel() - 11));
+  // (1.5.4) long 802.15.4 turns: a switch sends each press a few times within milliseconds, so a press that falls
+  // into the Bluetooth turn is lost - with 400 ms against Bluetooth's ~90 ms the receiver is on Zigbee 4/5 of the time
+  if (n.zbDwellMs < 400) n.zbDwellMs = 400;
 }
 
 }  // namespace

@@ -31,7 +31,7 @@ command line for testing:
 """
 
 # Bumped by hand with every change to this file.
-__version__ = '5.76.3'
+__version__ = "5.77.0"
 # (5.44) the level of the system parts this version needs install.sh to have
 # put in - the same number as SYSTEM_LEVEL in install.sh, which writes it to
 # /etc/zigmon-system.json. Raised by a release whose system parts must be put
@@ -14964,8 +14964,19 @@ class EspGateways(object):
             if not name:
                 continue
             kind = str(dev.get('kind') or '')
-            out.append({'ieee': did.lower(), 'name': name,
-                        'type': 'router' if kind == 'Router' else 'coordinator' if kind == 'Coordinator' else 'end'})
+            one = {'ieee': did.lower(), 'name': name,
+                   'type': 'router' if kind == 'Router' else 'coordinator' if kind == 'Coordinator' else 'end'}
+            nwk = (getattr(self, '_zb_nwk', None) or {}).get(did.lower())
+            if nwk is not None:
+                one['nwk'] = nwk          # (5.77, PROTOCOL.md 21) its short address
+            out.append(one)
+        # (5.77) the coordinator too (no device row of its own here): the monitor hears it most, as 0x0000
+        coord = str((getattr(self, 'bridge', None) or {}).get('coordinator_ieee') or '').lower()
+        if re.match(r'^0x[0-9a-f]{16}$', coord) and not any(x['ieee'] == coord for x in out):
+            gw = self.store.device('gw:coordinator') or {}
+            out.append({'ieee': coord, 'type': 'coordinator', 'nwk': 0,
+                        'name': esp_words(gw.get('alias') or gw.get('name') or
+                                          (self.bridge.get('coordinator_name') or 'Coordinator'), 39)})
         out.sort(key=lambda x: (x['name'].lower(), x['ieee']))
         return out[:self.ESP_ZBNAMES_MOST]
 
@@ -25222,12 +25233,17 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                 # entry can stand in for it. Point its name at that one record
                 # so its own reports do not create a second, silent copy.
                 self.names[name] = 'gw:coordinator'
-                stray = self.store.device('name:' + name)
-                if stray is not None and not stray.get('removed'):
-                    self.store.mark_removed('name:' + name)
-                    self.live.pop('name:' + name, None)
-                    log('folded the stray "%s" record into the coordinator' % name)
+                # (5.77) what was recorded under its name (a report before this list, after a restart) or under its
+                # address goes to the coordinator's record too. Marked removed, it stayed in the database with no
+                # device to show it: a "gone" device in the leftovers list after every upgrade.
+                for stray_id in ('name:' + name, ieee):
+                    self._fold_into_coordinator(stray_id, name)
                 continue
+            nwk = d.get('network_address')
+            if isinstance(nwk, int) and not isinstance(nwk, bool) and 0 <= nwk < 0xFFF8:
+                # (5.77) its short address, for the ESP gateways' Zigbee monitor: it names a device it hears
+                # before it has heard its IEEE address. In memory only, from each list the bridge sends.
+                self.__dict__.setdefault('_zb_nwk', {})[ieee.lower()] = nwk
             definition = d.get('definition') or {}
             dev = {
                 'id': ieee, 'name': name, 'source': 'zigbee',
@@ -25276,6 +25292,27 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                 self.say_event('device', 'removed from the network', 'warn', dev['id'], about='zigbee_left',
                                title='A device left the Zigbee network')
                 self._left_network.append(time.time())
+
+    def _fold_into_coordinator(self, stray_id, name):
+        """(5.77) A record under the coordinator's name or address: its rows moved to the coordinator's record
+        when there is one, dropped otherwise, and the record itself gone. Nothing when there is nothing."""
+        with self.store.lock:
+            has_row = self.store.db.execute('SELECT 1 FROM devices WHERE id=?', (stray_id,)).fetchone() is not None
+            rows = has_row or any(self.store.db.execute('SELECT 1 FROM %s WHERE device=? LIMIT 1' % t,
+                                                        (stray_id,)).fetchone()
+                                  for t in ('samples', 'samples_hourly', 'events', 'snapshots'))
+        if not rows:
+            return False
+        if self.store.device('gw:coordinator') is not None:
+            self.migrate(stray_id, 'gw:coordinator')
+        else:
+            self.store._drop_device_rows(stray_id)
+            with self.store.lock:
+                self.store.db.execute('DELETE FROM devices WHERE id=?', (stray_id,))
+            self.store._forget_device(stray_id)
+        self.live.pop(stray_id, None)
+        log('folded the stray "%s" record (%s) into the coordinator' % (name, stray_id))
+        return True
 
     def migrate(self, old_id, new_id):
         """Fold one device row into another: rename when the target does not

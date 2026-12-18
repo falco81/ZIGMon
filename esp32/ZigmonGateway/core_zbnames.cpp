@@ -17,13 +17,9 @@ namespace zbnames {
 
 namespace {
 
-struct Entry {
-  char eui[17];
-  char name[NAME_LEN];
-};
-
 Entry* g_e = nullptr;       // bigAlloc'd (PSRAM); swapped whole under g_mx
 size_t g_n = 0;
+uint32_t g_gen = 0;
 SemaphoreHandle_t g_mx = nullptr;
 
 void lock() {
@@ -52,12 +48,17 @@ void push(const uint8_t* body, size_t len, https::Response& r) {
     const char* name = o["name"].as<const char*>();
     if (o.isNull() || !name || !*name || !normEui(ieee, e[n].eui)) { skipped++; continue; }
     copyStr(e[n].name, sizeof e[n].name, name);
+    e[n].ieee = euiValue(e[n].eui);
+    long nwk = o["nwk"].is<long>() ? o["nwk"].as<long>() : -1;
+    e[n].nwk = nwk >= 0 && nwk < 0xFFF8 ? (uint16_t)nwk : NO_NWK;
+    e[n].type = typeOf(o["type"].as<const char*>());
     n++;
   }
   lock();
   Entry* old = g_e;
   g_e = e;
   g_n = n;
+  g_gen++;
   unlock();
   bigFree(old);
   LOGI("zbnames", "ZIGMon's Zigbee names: %u kept, %u skipped, %u over the %u allowed", (unsigned)n, (unsigned)skipped,
@@ -85,6 +86,38 @@ bool nameOf(const char* eui, char* out, size_t cap) {
   return hit;
 }
 
+bool lookup(uint64_t ieee, char* name, size_t cap, uint8_t* type) {
+  lock();
+  const Entry* x = findIeee(g_e, g_n, ieee);
+  if (x) {
+    if (name && cap) copyStr(name, cap, x->name);
+    if (type) *type = x->type;
+  }
+  unlock();
+  return x != nullptr;
+}
+
+bool lookupNwk(uint16_t nwk, char* name, size_t cap, uint64_t* ieee, uint8_t* type) {
+  lock();
+  const Entry* x = findNwk(g_e, g_n, nwk);
+  if (x) {
+    if (name && cap) copyStr(name, cap, x->name);
+    if (ieee) *ieee = x->ieee;
+    if (type) *type = x->type;
+  }
+  unlock();
+  return x != nullptr;
+}
+
+bool has(uint64_t ieee) { return lookup(ieee, nullptr, 0, nullptr); }
+
+uint32_t gen() {
+  lock();
+  uint32_t g = g_gen;
+  unlock();
+  return g;
+}
+
 size_t count() {
   lock();
   size_t n = g_n;
@@ -97,6 +130,7 @@ void forget() {
   Entry* old = g_e;
   g_e = nullptr;
   g_n = 0;
+  g_gen++;
   unlock();
   bigFree(old);
 }

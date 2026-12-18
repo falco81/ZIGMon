@@ -1957,6 +1957,16 @@ hlídací časovač (watchdog), který po 0,75 s zapíše, kde se rádio zaseklo
 radio 1.1.1 restarted after …“) a stránka EFR32 radio to ukáže jako *Last crash*. Log na stránce System si prohlížeč drží
 déle (až 3000 řádků, jen v prohlížeči; *Save log* ho uloží do souboru) a řádky se už nezkracují na 120 znaků (s PSRAM až 224).
 
+**Firmware brány 1.5.4** (ZIGMon 5.77): Zigbee monitor bere jména ze ZIGMonu – podle IEEE adresy, a dokud ji neslyšel,
+podle krátké síťové adresy ze Zigbee2MQTT (jméno má štítek *ZIGMon*). Zařízení ze seznamu ZIGMonu je známé a nevyvolá
+upozornění „nové zařízení“. Kliknutím na zařízení se otevře jeho stránka: vše, co brána sama zachytila ze vzduchu – signál,
+kvalita linky, potvrzené rámce, jak často mluví, posledních 30 minut, typy rámců, zabezpečení NWK (čítač rámců, klíč), co
+předává za jiné, jeho rodič a sousedé a co o sobě řeklo při připojení (router nebo koncové zařízení, síť nebo baterie,
+spící). Nic se nedešifruje. **Bluetooth long range** nejde zapnout zároveň se Zigbee monitorem nebo Green Power: všechny
+potřebují přijímač skoro pořád a Bluetooth long range by Zigbee kanálu nechal méně než polovinu času (stisk vypínače Green
+Power by se mohl ztratit). Druhý se odmítne a jeho přepínač řekne proč; když byly zapnuté oba už dřív, Bluetooth long range
+čeká. Green Power dostává dlouhé úseky příjmu Zigbee (asi 4/5 času).
+
 **ZIGMon radio 1.1.3** (firmware brány 1.5.3) opravuje zapnutí Zigbee monitoru a testu dosahu: rádio odmítlo režim
 802.15.4 (`RAIL_IEEE802154_Init failed with invalid parameter`), protože dostalo nevyplněné přechody stavů. Do té doby
 hlásily položky Zigbee monitoru v ZIGMonu, že jsou offline.

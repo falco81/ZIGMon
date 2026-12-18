@@ -22,6 +22,14 @@ static const size_t MAX_KNOWN = 128;
 enum Role : uint8_t { R_UNKNOWN = 0, R_COORDINATOR, R_ROUTER, R_END_DEVICE };
 const char* roleName(uint8_t r);   // "unknown", "coordinator", "router", "end device"
 
+// (1.5.4) where a device's unicast frames go (the MAC next hop), counted
+struct Peer {
+  uint16_t addr;
+  uint16_t n;
+};
+static const size_t PEERS = 4;
+static const size_t MINUTES = 30;   // the per-minute ring of a device's frames and signal
+
 struct Dev {
   uint16_t pan, addr;      // the PAN and the short (NWK) address
   uint64_t ieee;           // 0: not learned yet
@@ -38,7 +46,28 @@ struct Dev {
   bool stormSaid, silentSaid;
   uint8_t lastSeq;
   uint32_t lastUs;         // the radio time of its last frame (a retry: the same seq soon after)
+  // (1.5.4) what else its frames tell, all from what the radio heard (never from ZIGMon):
+  uint32_t nData, nCmd, nBeacon, nPoll, nBcast;   // MAC frame types; data requests (an end device polling its parent)
+  uint32_t nSecured, nPlain, nRelayed;            // NWK: secured / not, and frames it passed on for another device
+  uint32_t nwkCounter;     // the NWK security frame counter last heard (it only grows: a reset device starts over)
+  uint8_t keySeq;          // the network key's sequence number it uses
+  bool haveCounter;
+  uint16_t pollTo;         // the device it polls: its parent (0xFFFF not heard)
+  Peer peer[PEERS];        // its next hops, the busiest first
+  uint8_t cap;             // the capability byte of its association request (haveCap)
+  bool haveCap;
+  bool haveBeacon, routerRoom, endRoom;   // its beacon: room for routers / end devices to join, its depth
+  uint8_t depth;
+  uint32_t gapSumS, gapN;  // the seconds between its frames: the average gap
+  uint32_t minAt;          // the minute (unix s / 60) the ring's newest slot holds
+  uint8_t minFrames[MINUTES];   // frames each minute (255 at most), slot = minute % MINUTES
+  int8_t minRssi[MINUTES];      // their average signal (dBm), 0 no frame
 };
+// the capability byte, in words
+inline bool capFfd(uint8_t c) { return c & 0x02; }        // a full-function device (it can route)
+inline bool capMains(uint8_t c) { return c & 0x04; }      // mains powered
+inline bool capRxIdle(uint8_t c) { return c & 0x08; }     // its receiver is on when idle (not sleepy)
+inline bool capSecure(uint8_t c) { return c & 0x40; }
 
 struct Net {
   uint16_t pan;
@@ -81,6 +110,8 @@ struct Cfg {
   bool alertScan = false;      // beacon requests (noisy: every phone app that looks for networks)
   bool alertForeign = true;
   uint16_t learnS = 600;       // the first minutes after a start with no known list: every device is learned
+  // (1.5.4) a device on this other list counts as known too (ZIGMon's Zigbee devices); nullptr: none
+  bool (*alsoKnown)(uint64_t ieee) = nullptr;
 };
 
 struct Frame {
@@ -117,6 +148,11 @@ class Monitor {
   size_t devCount() const { return nDev_; }
   const Dev& dev(size_t i) const { return dev_[i]; }
   const Dev* findIeee(uint64_t ieee) const;
+  const Dev* find(uint16_t pan, uint16_t addr) const;   // (1.5.4)
+  // (1.5.4) a device's frames and signal for each of the last `n` (<= MINUTES) minutes up to nowS, oldest first
+  static void minutes(const Dev& d, uint32_t nowS, size_t n, uint8_t* frames, int8_t* rssi);
+  // (1.5.4) a known device again after alsoKnown changed (ZIGMon sent its list): devices it holds become known
+  void recheckKnown();
   size_t netCount() const { return nNet_; }
   const Net& net(size_t i) const { return net_[i]; }
   uint16_t myPan() const;   // the effective one (0xFFFF: none yet)

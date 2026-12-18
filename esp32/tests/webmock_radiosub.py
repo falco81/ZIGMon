@@ -59,7 +59,14 @@ class Subs:
             _dev('0x77e3', '00:17:88:01:00:00:77:e3', 'router', -70, 170, 230, 200, 196, 2, 12, known=False),
             _dev('joining', '00:0d:6f:00:00:00:99:01', 'unknown', -79, 0, 3, 0, 0, 0, 300, known=False, joins=6),
             _dev('0x0001', None, 'router', -91, 40, 12, 0, 0, 0, 900, known=False, mine=False, pan='0x7f20'),
+            # (1.5.4) named by ZIGMon: one by the IEEE address heard, one by its short address (no IEEE heard yet)
+            dict(_dev('0x2d4e', '00:15:8d:00:0b:00:2d:4e', 'end device', -68, 172, 140, 60, 58, 2, 8, name='PIR-Chodba'),
+                 name_from='zigmon', zigmon=True, zigmon_type='end device'),
+            dict(_dev('0x6a10', None, 'end device', -74, 150, 22, 10, 9, 1, 40, known=False, name='Temp-Venek'),
+                 name_from='zigmon', zigmon=True, zigmon_ieee='a4:c1:38:00:00:00:6a:10', zigmon_type='end device'),
         ]
+        for d in self.devs[:3]:
+            d.update(name_from='gateway' if d['name'] != 'Coordinator' else 'zigmon', zigmon=d['name'] == 'Coordinator')
         self.alerts = [
             {'kind': 'new_device', 'warn': True, 'text': 'A device not seen before: 00:17:88:01:00:00:77:e3 (0x77e3) on PAN 0x1a62',
              'at': now - 420, 'ieee': '00:17:88:01:00:00:77:e3'},
@@ -92,7 +99,22 @@ class Subs:
         ov = {'text': 'Switched off', 'level': 'off'} if not on else ({'text': 'Waiting: EFR32 radio is off', 'level': 'warn'} if not ready else
                                                                        {'text': 'Interference on channel 15: -74 dBm', 'level': 'warn'})
         out.append({'id': 'rfguard', 'name': 'Interference guard', 'version': '1.0.0', 'icon': 'shield', 'parent': 'efr32radio', 'enabled': on, 'overview': ov})
+        # (1.5.4, radio_clash.h) Bluetooth long range and the 802.15.4 listeners cannot run together
+        names = {e['id']: e['name'] for e in out}
+        for e in out:
+            other = self.clash(e['id'])
+            if other:
+                e.update(clash=other, clash_name=names[other], waits=bool(self.on[e['id']] and e['id'] == 'blelr'))
         return out
+
+    PAIRS = (('blelr', 'zbmon'), ('blelr', 'gpower'))
+
+    def clash(self, mid):
+        for a, b in self.PAIRS:
+            other = b if a == mid else a if b == mid else None
+            if other and self.on[other]:
+                return other
+        return None
 
     def why(self):
         if not self.efr.on:
@@ -120,6 +142,11 @@ class Subs:
             want = bool(body.get('enabled'))
             if want and not self.efr.on:
                 return 409, {'ok': False, 'error': ENABLED_PARENT_MSG % next(e['name'] for e in self.entries() if e['id'] == mid)}
+            other = self.clash(mid)
+            if want and not self.on[mid] and other:
+                names = {e['id']: e['name'] for e in self.entries()}
+                return 409, {'ok': False, 'error': '%s and %s cannot run together: both need the EFR32\'s receiver nearly all the time. '
+                             'Switch %s off first.' % (names[mid], names[other], names[other])}
             self.on[mid] = want
             return 200, {'ok': True, 'enabled': want, 'reboot': False}
         if p == '/m/%s/settings' % mid and body is not None:
@@ -139,7 +166,34 @@ class Subs:
             return getattr(self, mid)(p[len('/m/%s/x/' % mid):], body)
         return 404, {'ok': False, 'error': 'not found'}
 
+    def zb_detail(self, body):
+        """(1.5.4) one device: everything heard of it"""
+        pan = '0x%04x' % int(body.get('pan', -1)) if isinstance(body.get('pan'), int) else ''
+        addr = 'joining' if body.get('addr') == 0xFFFE else '0x%04x' % int(body.get('addr', -1)) if isinstance(body.get('addr'), int) else ''
+        d = next((x for x in self.devs if x['pan'] == pan and x['addr'] == addr), None)
+        if not d:
+            return 404, {'ok': False, 'error': 'not heard (any more)'}
+        end = d['role'] == 'end device'
+        fr = [0 if (i * 7) % 5 == 0 else (2 + (i * 3) % 6 if end else 9 + (i * 5) % 11) for i in range(30)]
+        rs = [None if not f else d['rssi'] + ((i * 7) % 9) - 4 for i, f in enumerate(fr)]
+        out = dict(d, channel=15, age=7200, bytes=d['frames'] * 31, avg_bytes=31, gap_s=12 if end else 3,
+                   types={'data': int(d['frames'] * .55), 'command': int(d['frames'] * .4), 'beacon': 0 if end else 14,
+                          'poll': int(d['frames'] * .38) if end else 0, 'broadcast': 3 if end else 41},
+                   nwk={'secured': int(d['frames'] * .5), 'plain': 2, 'relayed': 0 if end else 118,
+                        **({'counter': 48213, 'key_seq': 0} if d.get('ieee') else {})},
+                   hops=[{'addr': '0x0000', 'frames': int(d['frames'] * .6), 'name': 'Coordinator', 'name_from': 'zigmon', 'zigmon': True, 'role': 'coordinator'}]
+                   + ([] if end else [{'addr': '0x8f0a', 'frames': 37, 'name': 'Bedroom sensor', 'name_from': 'gateway', 'zigmon': False, 'role': 'end device'}]),
+                   minutes_frames=fr, minutes_rssi=rs, alerts=[a for a in self.alerts if a.get('ieee') and a.get('ieee') == d.get('ieee')])
+        if end:
+            out['parent'] = {'addr': '0x5c21', 'name': 'Hall plug', 'name_from': 'gateway', 'zigmon': False, 'role': 'router'}
+            out['joined_as'] = {'router': False, 'mains': False, 'rx_idle': False, 'secure': False}
+        else:
+            out['beacon'] = {'router_room': True, 'end_room': True, 'depth': 1}
+        return 200, dict(out, ok=True)
+
     def zbmon(self, call, body):
+        if call == 'device':
+            return self.zb_detail(body or {})
         if call == 'status':
             why = self.why()
             searching = bool(self.searching) and not why

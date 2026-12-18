@@ -27,6 +27,7 @@
 #include "../ZigmonGateway/yeelock_fast.h"
 #include "../ZigmonGateway/yeelock_proto.h"
 #include "../ZigmonGateway/core_zbnames_eui.h"
+#include "../ZigmonGateway/radio_clash.h"
 
 using namespace gw;
 
@@ -243,6 +244,45 @@ static void testYeelock() {
     CHECK(!zbnames::normEui("0x00158d0001a2b3c4ff", k));
     CHECK(!zbnames::normEui("0x00158d0001a2b3zz", k));
     CHECK(!zbnames::normEui(nullptr, k));
+    // (1.5.4) the Zigbee monitor's pairing: by IEEE, by the short address (only a unique one), the type
+    zbnames::Entry e[3] = {};
+    const char* eu[3] = {"00158D0001A2B3C4", "403802FFFEE21A7A", "00124B0000000001"};
+    uint16_t nw[3] = {0x1234, 0x0000, 0x1234};
+    for (int i = 0; i < 3; i++) {
+      strcpy(e[i].eui, eu[i]);
+      e[i].ieee = zbnames::euiValue(e[i].eui);
+      e[i].nwk = nw[i];
+    }
+    e[1].type = zbnames::typeOf("coordinator");
+    CHECK(e[0].ieee == 0x00158D0001A2B3C4ull && e[1].ieee == 0x403802FFFEE21A7Aull);
+    CHECK(zbnames::findIeee(e, 3, 0x403802FFFEE21A7Aull) == &e[1] && !zbnames::findIeee(e, 3, 0) && !zbnames::findIeee(e, 3, 7));
+    CHECK(zbnames::findNwk(e, 3, 0x0000) == &e[1] && !zbnames::findNwk(e, 3, 0x1234));   // two have 0x1234: neither
+    e[2].nwk = zbnames::NO_NWK;
+    CHECK(zbnames::findNwk(e, 3, 0x1234) == &e[0] && !zbnames::findNwk(e, 3, zbnames::NO_NWK) && !zbnames::findNwk(e, 3, 0xFFFC));
+    CHECK(e[1].type == zbnames::T_COORDINATOR && zbnames::typeOf("router") == zbnames::T_ROUTER &&
+          zbnames::typeOf("end") == zbnames::T_END && zbnames::typeOf("x") == zbnames::T_UNKNOWN && zbnames::typeOf(nullptr) == 0);
+    CHECK(strcmp(zbnames::typeName(zbnames::T_END), "end device") == 0 && !*zbnames::typeName(0));
+  }
+  // (1.5.4) radio submodules that cannot run together
+  {
+    static const char* on[4];
+    static size_t nOn;
+    auto isOn = [](const char* id) {
+      for (size_t i = 0; i < nOn; i++)
+        if (!strcmp(on[i], id)) return true;
+      return false;
+    };
+    nOn = 0;
+    CHECK(!radioclash::with("blelr", isOn) && !radioclash::with("zbmon", isOn) && !radioclash::yields("blelr", isOn));
+    on[nOn++] = "zbmon";
+    on[nOn++] = "rfguard";
+    CHECK(radioclash::with("blelr", isOn) && !strcmp(radioclash::with("blelr", isOn), "zbmon"));
+    CHECK(!radioclash::with("gpower", isOn) && !radioclash::with("rfguard", isOn) && !radioclash::with("rangetest", isOn));
+    on[nOn++] = "blelr";   // both on (from before the rule): Bluetooth long range gives way, the monitor does not
+    CHECK(radioclash::yields("blelr", isOn) && !radioclash::yields("zbmon", isOn) && !strcmp(radioclash::with("zbmon", isOn), "blelr"));
+    nOn = 0;
+    on[nOn++] = "gpower";
+    CHECK(!strcmp(radioclash::with("blelr", isOn), "gpower") && !radioclash::with(nullptr, isOn) && !radioclash::with("blelr", nullptr));
   }
   // (1.3.5) a lock not reached keeps the address it is known at; reached, the one it was reached at
   CHECK(strcmp(yeelock::keptAddr(false, "", "aa:bb:cc:dd:ee:ff"), "aa:bb:cc:dd:ee:ff") == 0);

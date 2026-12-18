@@ -4468,20 +4468,132 @@
     for (const d of list) {
       const dl = d.ack_req ? Math.round(d.acked * 100 / d.ack_req) : null;
       const lq = Math.round((d.lqi || 0) * 100 / 255);
-      const rename = h('button.icon-btn', { title: 'Name it', onclick: () => zbmonName(ctx, d) }, icon('edit'));
-      const kn = d.ieee ? h('input.toggle', { type: 'checkbox', checked: !!d.known, title: d.known ? 'In the known list' : 'Not in the known list', 'aria-label': 'Known' }) : null;
-      if (kn) kn.addEventListener('change', () => withBusy(null, async () => { await api('/m/zbmon/x/known', { ieee: d.ieee, known: kn.checked }); zbmonRefresh(ctx, true); }));
-      add(ui.devs, h('div.card.rs-dev' + (d.ieee && !d.known ? '.unknown' : ''),
+      const rename = h('button.icon-btn', { title: 'Name it', onclick: (e) => { e.stopPropagation(); zbmonName(ctx, d); } }, icon('edit'));
+      // (1.5.4) a device on ZIGMon's Zigbee list is known while it is there: its switch says so and does not move
+      const kn = d.ieee ? h('input.toggle', { type: 'checkbox', checked: !!d.known, disabled: !!d.zigmon,
+        title: d.zigmon ? "On ZIGMon's Zigbee list: known while it is there" : d.known ? 'In the known list' : 'Not in the known list', 'aria-label': 'Known' }) : null;
+      if (kn) {
+        kn.addEventListener('click', (e) => e.stopPropagation());
+        kn.addEventListener('change', () => withBusy(null, async () => { await api('/m/zbmon/x/known', { ieee: d.ieee, known: kn.checked }); zbmonRefresh(ctx, true); }));
+      }
+      const idLine = d.ieee || (d.zigmon_ieee ? d.zigmon_ieee + ' (ZIGMon)' : 'IEEE not heard yet');
+      const card = h('div.card.rs-dev.zd-open' + (d.ieee && !d.known ? '.unknown' : ''), { tabindex: 0, role: 'button', title: 'Everything heard of it',
+        onclick: () => zbmonDetail(ctx, d), onkeydown: (e) => { if (e.key === 'Enter') zbmonDetail(ctx, d); } },
         h('div.rs-dev-top', h('span.rs-role.' + d.role.replace(/ /g, '-'), icon(d.role === 'coordinator' ? 'home' : d.role === 'router' ? 'mesh' : d.role === 'end device' ? 'leaf' : 'box')),
-          h('div', { style: 'min-width:0;flex:1' }, h('div.rs-t', d.name || (d.addr === 'joining' ? 'Joining device' : 'Device ' + d.addr)),
-            h('div.rs-m.mono', (d.ieee || 'IEEE not heard yet') + ' · ' + d.addr)), d.ieee ? rename : null),
+          h('div', { style: 'min-width:0;flex:1' }, h('div.rs-t', d.name || (d.addr === 'joining' ? 'Joining device' : 'Device ' + d.addr),
+              d.name_from === 'zigmon' ? h('span.zd-src', { title: "The name ZIGMon gave it" }, 'ZIGMon') : null),
+            h('div.rs-m.mono', idLine + ' · ' + d.addr)), d.ieee ? rename : null),
         h('div.rs-dev-mid',
           h('div.rs-cell', h('span.rs-l', 'Signal'), h('span.rs-x', bars(d.rssi), h('b', d.rssi + ' dBm')), h('span.rs-l2', d.rssi_min + ' … ' + d.rssi_max)),
           h('div.rs-cell', h('span.rs-l', 'Link quality'), h('span.rs-x', rsMeter(lq, lq > 70 ? 'ok' : lq > 40 ? 'warn' : 'crit'), h('b', String(d.lqi)))),
           h('div.rs-cell', h('span.rs-l', 'Delivered'), h('span.rs-x', dl === null ? h('b.dim', '—') : [rsMeter(dl, dl > 95 ? 'ok' : dl > 80 ? 'warn' : 'crit'), h('b', dl + ' %')]), h('span.rs-l2', d.retries + ' retries'))),
         h('div.rs-dev-foot', badge(d.role, d.role === 'unknown' ? 'plain' : 'info'), d.mine ? null : badge('PAN ' + d.pan, 'plain'), d.joins ? badge(d.joins + ' joins', d.joins > 2 ? 'warn' : 'plain') : null,
-          h('span.dim.small', d.frames + ' frames · ' + rsAgo(d.ago) + ' ago'), h('div.spacer'), kn ? h('label.rs-known', kn, h('span', 'Known')) : null)));
+          h('span.dim.small', d.frames + ' frames · ' + rsAgo(d.ago) + ' ago'), h('div.spacer'),
+          kn ? h('label.rs-known', { onclick: (e) => e.stopPropagation() }, kn, h('span', d.zigmon ? 'In ZIGMon' : 'Known')) : null));
+      add(ui.devs, card);
     }
+  }
+
+  // (1.5.4) one device: everything this gateway heard of it on the air - nothing taken from ZIGMon but its name and
+  // whether it is on ZIGMon's list. Refreshed while open.
+  function zbmonDetail(ctx, d0) {
+    const key = { pan: parseInt(d0.pan, 16), addr: d0.addr === 'joining' ? 0xFFFE : parseInt(d0.addr, 16) };
+    openSheet((p, close) => {
+      p.classList.add('zd');
+      const head = h('div.zd-head'), tiles = h('div.rs-tiles.zd-tiles'), body = h('div.zd-body');
+      const tS = rsTile('Signal'), tL = rsTile('Link quality'), tD = rsTile('Delivered'), tG = rsTile('Talks every');
+      add(tiles, [tS.el, tL.el, tD.el, tG.el]);
+      const note = h('p.zd-note', icon('radio'), h('span', 'All of this is what the gateway heard on the air on its own: frames, addresses, signal. ' +
+        'Nothing is decrypted and nothing comes from ZIGMon, but the name.'));
+      add(p, [head, note, tiles, body, h('div.actions', h('button', { type: 'button', onclick: close }, 'Close'))]);
+      let alive = true, sig = '';
+      const stop = () => { alive = false; };
+      const mo = new MutationObserver(() => { if (!p.isConnected) { stop(); mo.disconnect(); } });
+      mo.observe(document.body, { childList: true, subtree: true });
+      const kvBox = (title, ic, rows) => {
+        const shown = rows.filter((r) => r && r[1] !== undefined && r[1] !== null && r[1] !== '');
+        if (!shown.length) return null;
+        return h('div.zd-box', h('h3', icon(ic), title), h('dl.kv', shown.flatMap(([k, v, hint]) => [h('dt', k), h('dd', v, hint ? h('span.dim.small', ' ' + hint) : null)])));
+      };
+      const who = (x) => x ? (x.name ? x.name + ' · ' : '') + x.addr + (x.role && x.role !== 'unknown' ? ' (' + x.role + ')' : '') : '';
+      const typeBars = (t, all) => {
+        const rows = [['Data', t.data, 'e'], ['MAC commands', t.command, 'a'], ['… of them polls', t.poll, 'b'], ['Beacons', t.beacon, 'f'], ['Broadcasts', t.broadcast, 'd']];
+        return h('div.zd-bars', rows.filter((r) => r[1]).map(([k, n, c]) => h('div.zd-bar',
+          h('span.zd-bl', k), h('span.zd-bt', h('i.' + c, { style: 'width:' + Math.max(2, Math.round(n * 100 / Math.max(1, all))) + '%' })), h('b', String(n)))));
+      };
+      const minutes = (fr, rs) => {
+        const W = 600, H = 104, B = 2, n = fr.length, bw = W / n, top = Math.max(1, ...fr);
+        const ns = 'http://www.w3.org/2000/svg';
+        const el = (tag, at) => { const e = document.createElementNS(ns, tag); for (const k in at) e.setAttribute(k, at[k]); return e; };
+        const svg = el('svg', { viewBox: '0 0 ' + W + ' ' + H, class: 'zd-min', preserveAspectRatio: 'none', role: 'img' });
+        fr.forEach((v, i) => { if (v) svg.appendChild(el('rect', { x: (i * bw + 1).toFixed(1), y: (H - B - (H - B - 8) * v / top).toFixed(1), width: (bw - 2).toFixed(1), height: ((H - B - 8) * v / top).toFixed(1), rx: 2, class: 'zd-mb' })); });
+        let path = '', pen = false;
+        rs.forEach((v, i) => {
+          if (v === null) { pen = false; return; }
+          const y = 6 + (H - B - 12) * (1 - (Math.max(-100, Math.min(-20, v)) + 100) / 80);
+          path += (pen ? 'L' : 'M') + (i * bw + bw / 2).toFixed(1) + ' ' + y.toFixed(1);
+          pen = true;
+        });
+        if (path) svg.appendChild(el('path', { d: path, class: 'zd-ml' }));
+        return h('div.zd-box.zd-wide', h('h3', icon('wave'), 'The last 30 minutes', h('span.right.zd-leg', h('i.zd-k1'), 'frames a minute', h('i.zd-k2'), 'signal')), svg,
+          h('div.zd-axis', h('span', '30 min ago'), h('span', '15 min'), h('span', 'now')));   // in HTML: the SVG stretches, its text would too
+      };
+      const draw = (x) => {
+        const s1 = JSON.stringify(x);
+        if (s1 === sig) return;
+        sig = s1;
+        const role = x.role || 'unknown';
+        clear(head);
+        add(head, [h('span.rs-role.' + role.replace(/ /g, '-'), icon(role === 'coordinator' ? 'home' : role === 'router' ? 'mesh' : role === 'end device' ? 'leaf' : 'box')),
+          h('div.zd-hm', h('h2', x.name || (x.addr === 'joining' ? 'Joining device' : 'Device ' + x.addr),
+              x.name_from === 'zigmon' ? h('span.zd-src', 'ZIGMon') : x.name_from === 'gateway' ? h('span.zd-src', 'named here') : null),
+            h('div.mono.dim', (x.ieee || 'IEEE not heard yet') + ' · ' + x.addr + ' · PAN ' + x.pan + (x.channel ? ' · channel ' + x.channel : '')),
+            h('div.zd-badges', badge(role, role === 'unknown' ? 'plain' : 'info'), x.mine ? badge('your network', 'ok') : badge('another network', 'warn'),
+              x.zigmon ? badge("on ZIGMon's list", 'ok') : x.known ? badge('known', 'ok') : x.ieee ? badge('not known', 'warn') : null,
+              x.joins ? badge(x.joins + ' joins', x.joins > 2 ? 'warn' : 'plain') : null))]);
+        const dl = x.ack_req ? Math.round(x.acked * 100 / x.ack_req) : null;
+        tS.set(x.rssi + ' dBm', x.rssi_min + ' … ' + x.rssi_max + ' dBm', rsSig(x.rssi));
+        tL.set(String(x.lqi), Math.round(x.lqi * 100 / 255) + ' % of the best', x.lqi > 180 ? 'ok' : x.lqi > 100 ? 'warn' : 'crit');
+        tD.set(dl === null ? '—' : dl + ' %', x.ack_req ? x.acked + ' of ' + x.ack_req + ' acknowledged · ' + x.retries + ' retries' : 'nothing asked for an ack yet', dl === null ? '' : dl > 95 ? 'ok' : dl > 80 ? 'warn' : 'crit');
+        tG.set(x.gap_s ? rsAgo(x.gap_s).replace('now', '< 5 s') : '—', x.frames + ' frames · heard ' + rsAgo(x.ago) + (x.ago < 5 ? '' : ' ago'));
+        const t = x.types || {}, n = x.nwk || {}, all = x.frames || 1;
+        const secPct = n.secured + n.plain ? Math.round(n.secured * 100 / (n.secured + n.plain)) : null;
+        const ja = x.joined_as, bc = x.beacon;
+        clear(body);
+        add(body, [minutes(x.minutes_frames || [], x.minutes_rssi || []),
+          h('div.zd-box', h('h3', icon('gauge'), 'Frames'), typeBars(t, all),
+            h('div.dim.small.zd-foot', x.frames + ' in all · ' + x.bytes + ' bytes · ' + x.avg_bytes + ' bytes each on average')),
+          kvBox('Network layer', 'lock', [
+            ['Secured', secPct === null ? '—' : secPct + ' %', secPct === null ? '' : n.secured + ' secured, ' + n.plain + ' in the clear'],
+            ['Passed on for others', n.relayed ? String(n.relayed) : '0', n.relayed ? 'it routes' : ''],
+            ['Frame counter', n.counter !== undefined ? n.counter.toLocaleString() : '', 'only grows; it starts over when the device is reset'],
+            ['Network key', n.key_seq !== undefined ? 'sequence ' + n.key_seq : '']]),
+          kvBox('Its links', 'mesh', [
+            ['Parent', x.parent ? who(x.parent) : '', x.parent ? 'the device it polls for its messages' : ''],
+            ...(x.hops || []).map((hp, i) => [i ? '' : 'Sends to', who(hp), hp.frames + ' frames'])]),
+          kvBox('What it said of itself', 'info', ja || bc ? [
+            ja ? ['Joined as', ja.router ? 'a router (full-function)' : 'an end device'] : null,
+            ja ? ['Power', ja.mains ? 'mains' : 'a battery'] : null,
+            ja ? ['Receiver', ja.rx_idle ? 'on while idle' : 'asleep between polls'] : null,
+            bc ? ['Room to join it', (bc.router_room ? 'routers' : '') + (bc.router_room && bc.end_room ? ' and ' : '') + (bc.end_room ? 'end devices' : '') || 'none'] : null,
+            bc ? ['Depth in the tree', String(bc.depth)] : null] : [['', 'Nothing yet: a device says this when it joins, a router in its beacons.']]),
+          kvBox('Heard', 'clock', [
+            ['First', fmtDT(x.first)], ['For', rsAgo(x.age).replace('now', 'a moment')], ['Last', rsAgo(x.ago) + (x.ago < 5 ? '' : ' ago')]]),
+          (x.alerts || []).length ? h('div.zd-box.zd-wide', h('h3', icon('alert'), 'Alerts about it'),
+            (x.alerts || []).slice(0, 10).map((a) => h('div.rs-row.rs-alert' + (a.warn ? '.warn' : ''), h('span.rs-ic', icon(ALERT_ICON[a.kind] || 'info')),
+              h('div.rs-main', h('div.rs-t', a.text), h('div.rs-m', fmtDT(a.at) + ' · ' + a.kind.replace(/_/g, ' ')))))) : null]);
+      };
+      const load = async () => {
+        if (!alive) return;
+        try {
+          draw(await api('/m/zbmon/x/device', key));
+        } catch (e) {
+          if (!sig) { clear(body); add(body, h('div.empty', icon('radio'), e.message || 'Not heard any more.')); }
+        }
+        if (alive) setTimeout(load, 3000);
+      };
+      load();
+    });
   }
   function zbmonName(ctx, d) {
     openSheet((p, close) => {
@@ -4519,7 +4631,7 @@
     for (let i = 0; i < 4; i++) {
       const x = x0 + (x1 - x0) * i / 3;
       const t = el('text', { x: X(x), y: H - 6, 'text-anchor': i === 0 ? 'start' : i === 3 ? 'end' : 'middle', class: 'rs-ch-lab' });
-      t.textContent = fmtTime(Math.round(x), false);
+      t.textContent = fmtTime(Math.round(x), x1 - x0 < 600 ? true : false);   // (1.5.4) a short span: with seconds, not 4x the same minute
       svg.appendChild(t);
     }
     for (const s of series) {
@@ -4532,6 +4644,10 @@
         pen = true;
       });
       if (!d) continue;
+      if (first === last) {   // (1.5.4) one point so far: a dot, not an invisible line
+        svg.appendChild(el('circle', { cx: X(xs[first]).toFixed(1), cy: Y(s.vals[first]).toFixed(1), r: 3, class: 'rs-ch-dot ' + s.cls }));
+        continue;
+      }
       if (s.area && first !== null) svg.appendChild(el('path', { d: d + 'L' + X(xs[last]).toFixed(1) + ' ' + (H - B) + 'L' + X(xs[first]).toFixed(1) + ' ' + (H - B) + 'Z', class: 'rs-ch-area ' + s.cls }));
       svg.appendChild(el('path', { d, class: 'rs-ch-line ' + s.cls + (s.dash ? ' dash' : '') }));
     }
@@ -4858,7 +4974,7 @@
       });
       g.putImageData(img, 0, 0);
       const axis = h('div.rh-axis', [25, 20, 15, 11].map((ch) => h('span', { style: 'top:' + ((26 - ch + 0.5) * 100 / 16) + '%' }, String(ch))));
-      const times = h('div.rh-times', [0, 1, 2, 3].map((i) => h('span', fmtTime(xs[0] + (xs[xs.length - 1] - xs[0]) * i / 3, false))));
+      const times = h('div.rh-times', [0, 1, 2, 3].map((i) => h('span', fmtTime(xs[0] + (xs[xs.length - 1] - xs[0]) * i / 3, xs[xs.length - 1] - xs[0] < 600 ? true : false))));
       add(el, [h('div.rh-plot', axis, cv), times]);
     };
     map(ui.noiseMap, 6, 'noise');
@@ -5373,7 +5489,7 @@
     ui.mBadge = h('span.badge.plain');
     ui.mTitle = h('div.efr-mode-name');
     ui.mState = h('div.efr-note');
-    ui.mKv = liveKv([['runs', 'Runs'], ['image', 'Image'], ['chip', 'Chip'], ['bl', 'Bootloader'], ['uart', 'UART'], ['zpins', 'UART (ZIGMon radio)'], ['ipins', 'UART (the image)']]);
+    ui.mKv = liveKv([['runs', 'Firmware'], ['image', 'Image'], ['chip', 'Chip'], ['bl', 'Bootloader'], ['uart', 'UART'], ['zpins', 'UART (ZIGMon radio)'], ['ipins', 'UART (the image)']]);
     ui.mPins = h('div', { hidden: true });   // (1.3.2) the image's UART pins do not fit the board's wiring
     ui.mOff = h('div', { hidden: true });
     add(ui.mOff, banner('info', 'info', h('b', 'ZIGMon radio\'s features are off in this mode: '),
@@ -7396,6 +7512,14 @@
     } else if (m.parent && !m.parent_on) {
       sub.textContent = '';
       add(sub, ['Resting: ', h('a', { href: '#/m/' + m.parent }, m.parent_name || m.parent), ' is off, so it gets no radio time. Its state and settings are kept.']);
+    } else if (m.clash && !on) {   // (1.5.4) another submodule that is on needs the receiver it would need
+      t.disabled = true;
+      t.title = 'Cannot run with ' + m.clash_name;
+      sub.textContent = '';
+      add(sub, ['Cannot run with ', h('a', { href: '#/m/' + m.clash }, m.clash_name), ': both need the EFR32\'s receiver nearly all the time. Switch that off first.']);
+    } else if (m.clash && m.waits) {
+      sub.textContent = '';
+      add(sub, ['Waiting: ', h('a', { href: '#/m/' + m.clash }, m.clash_name), ' needs the EFR32\'s receiver nearly all the time, so this one gets none. Switch one of them off.']);
     }
     const bar = h('div.card.mod-switch' + (on ? '' : '.mod-off'),
       h('div.ent-icon.' + (on ? 'on' : 'none'), icon(m.icon || 'box')),
@@ -7413,10 +7537,15 @@
       const on = c.enabled !== false, ov = c.overview || {};
       const t = moduleToggle(c, () => render());
       if (!parentOn && !on) { t.disabled = true; t.title = 'Switch this module on first'; }
-      const card = h('a.card.sub-card' + (on ? '' : '.off'), { href: '#/m/' + c.id },
+      // (1.5.4) cannot run beside a submodule that is on: its switch rests, the card says with which
+      const blocked = c.clash && !on, waits = c.clash && on && c.waits;
+      if (blocked) { t.disabled = true; t.title = 'Cannot run with ' + c.clash_name; }
+      const card = h('a.card.sub-card' + (on ? '' : '.off') + (blocked || waits ? '.clash' : ''), { href: '#/m/' + c.id },
         h('div.sub-top', h('div.ent-icon.' + (on ? 'on' : 'none'), icon(c.icon || 'box')), h('div.sub-name', c.name), h('div.spacer'), t),
-        h('div.sub-text', ov.text || (on ? 'On' : 'Off')),
-        h('div.sub-foot', ov.level && on ? h('span.dot.' + ov.level) : null, h('span', on ? (parentOn ? 'Open' : 'Resting') : 'Off'), icon('chevron')));
+        h('div.sub-text', blocked ? 'Cannot run with ' + c.clash_name + ': both need the receiver nearly all the time'
+          : waits ? 'Waiting: ' + c.clash_name + ' has the receiver' : ov.text || (on ? 'On' : 'Off')),
+        h('div.sub-foot', (blocked || waits) ? h('span.dot.warn') : ov.level && on ? h('span.dot.' + ov.level) : null,
+          h('span', on ? (parentOn ? (waits ? 'Waiting' : 'Open') : 'Resting') : 'Off'), icon('chevron')));
       grid.appendChild(card);
     }
     wrap.appendChild(grid);

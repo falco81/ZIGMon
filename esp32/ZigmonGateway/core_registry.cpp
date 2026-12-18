@@ -1,6 +1,8 @@
 // ZIGMon ESP32 Gateway - the module registry.
 #include "core_registry.h"
 
+#include "radio_clash.h"
+
 #include <Preferences.h>
 
 #include "core_console.h"
@@ -113,6 +115,18 @@ void beginAll() {
   }
 }
 
+static bool isOnById(const char* id) {
+  Module* m = find(id);
+  return m && m->enabled();
+}
+
+Module* clashWith(Module* m) {   // (1.5.4, radio_clash.h)
+  const char* other = m ? radioclash::with(m->id(), isOnById) : nullptr;
+  return other ? find(other) : nullptr;
+}
+
+bool yields(Module* m) { return m && radioclash::yields(m->id(), isOnById); }
+
 int setEnabled(Module* m, bool on, const char* by, bool* reboot, String& err) {
   *reboot = false;
   if (!m) { err = "unknown module"; return 404; }
@@ -122,6 +136,14 @@ int setEnabled(Module* m, bool on, const char* by, bool* reboot, String& err) {
     Module* p = find(m->parent());
     if (!p || !p->enabled()) {
       err = String("switch on ") + (p ? p->name() : m->parent()) + " first: " + m->name() + " runs on it";
+      return 409;
+    }
+  }
+  if (on && !m->enabled()) {   // (1.5.4) two radio submodules that cannot share the receiver
+    Module* o = clashWith(m);
+    if (o) {
+      err = String(m->name()) + " and " + o->name() +
+            " cannot run together: both need the EFR32's receiver nearly all the time. Switch " + o->name() + " off first.";
       return 409;
     }
   }

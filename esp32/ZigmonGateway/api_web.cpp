@@ -162,6 +162,16 @@ void moduleOverview(Module* m, JsonObject o) {
   }
 }
 
+// (1.5.4, radio_clash.h) another radio submodule that is on and cannot run with this one: the page greys its switch
+// ("clash"), and when both are on (from before the rule) says this one waits ("waits")
+static void clashJson(Module* m, JsonObject o) {
+  Module* c = registry::clashWith(m);
+  if (!c) return;
+  o["clash"] = c->id();
+  o["clash_name"] = c->name();
+  o["waits"] = m->enabled() && registry::yields(m);
+}
+
 void overview(Ctx& c) {
   JsonDocument d(jsonAlloc());
   JsonObject g = d["gateway"].to<JsonObject>();
@@ -204,6 +214,7 @@ void overview(Ctx& c) {
     o["version"] = m->version();
     o["icon"] = m->icon();
     if (m->parent()) o["parent"] = m->parent();   // (1.5.0) a submodule: drawn under its parent
+    clashJson(m, o);
     moduleOverview(m, o);
   }
   jobs::recent(d["jobs"].to<JsonArray>(), 6);
@@ -547,6 +558,7 @@ void modulesList(Ctx& c) {
     o["version"] = m->version();
     o["icon"] = m->icon();
     if (m->parent()) o["parent"] = m->parent();   // (1.5.0) a submodule: drawn under its parent
+    clashJson(m, o);
     moduleOverview(m, o);
   }
   ok(*c.r, d);
@@ -566,6 +578,7 @@ void moduleGet(Ctx& c, Module* m) {
     mo["parent_name"] = p ? p->name() : m->parent();
     mo["parent_on"] = p && p->enabled();
   }
+  clashJson(m, mo);
   if (m->description()) mo["description"] = m->description();
   bool want = registry::wantEnabled(m);
   if (want != m->enabled()) mo["pending"] = want ? "on" : "off";
