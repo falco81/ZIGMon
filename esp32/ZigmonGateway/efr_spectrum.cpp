@@ -51,6 +51,17 @@ void Spectrum::add(const Energy& e, uint32_t nowS) {
   lastS_ = nowS;
 }
 
+void Spectrum::addBusy(const Energy& e) {
+  for (uint8_t k = 0; k < e.n; k++) {
+    unsigned b = (unsigned)e.start + (unsigned)e.step * k;
+    if (b >= BINS) break;
+    uint16_t v = (uint16_t)(e.busy[k] > 100 ? 800 : e.busy[k] * 8);
+    busy_[b] = haveBusy_[b] ? (uint16_t)(busy_[b] + ((int)v - (int)busy_[b]) / 4) : v;
+    haveBusy_[b] = true;
+  }
+  busySweeps_++;
+}
+
 int8_t Spectrum::level(uint8_t b) const {
   if (b >= BINS || !have_[b]) return FLOOR;
   int v = lvl_[b] >= 0 ? (lvl_[b] + 2) / 4 : -((-lvl_[b] + 2) / 4);

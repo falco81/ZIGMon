@@ -473,6 +473,16 @@ void dispatch(const efr::Frame& f) {
       free(e);
       return;
     }
+    case efr::EV_BUSY: {   // (1.5.1, ZIGMon radio 1.1.1) a full sweep's busy %, apart
+      efr::Energy* e = (efr::Energy*)malloc(sizeof(efr::Energy));
+      if (!e) return;
+      if (efr::parseBusy(f.payload, f.len, e)) {
+        Lock l;
+        efrSpec().addBusy(*e);
+      }
+      free(e);
+      return;
+    }
     case efr::EV_BOOT: {
       efr::Boot b;
       if (efr::parseBoot(f.payload, f.len, &b)) {

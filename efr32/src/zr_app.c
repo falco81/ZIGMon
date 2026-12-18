@@ -868,11 +868,17 @@ static void sweep(uint32_t now) {
   e[2] = S.enK;
   memcpy(e + 3, S.enBins, 2u * S.enK);
   size_t len = 3u + 2u * S.enK;
-  if (S.enBusyDbm) {   /* (1.1.0) the busy % after the bins */
+  bool apart = S.enBusyDbm && len + S.enK > ZR_MAX_PAYLOAD;   /* (1.1.1) 1.1.0 dropped such a sweep whole */
+  if (S.enBusyDbm && !apart) {   /* (1.1.0) the busy % after the bins */
     memcpy(e + len, S.enBusy84, S.enK);
     len += S.enK;
   }
   event(ZR_EV_ENERGY, e, len);
+  if (apart) {   /* (1.1.1) the busy % in an event of its own, right after */
+    e[2] = S.enK;
+    memcpy(e + 3, S.enBusy84, S.enK);
+    event(ZR_EV_BUSY, e, 3u + S.enK);
+  }
   S.enBusy = false;
   if (S.enPeriod) S.enNext = zh_ms() + S.enPeriod;
   else S.enOn = false;

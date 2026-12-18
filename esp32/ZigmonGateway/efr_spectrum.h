@@ -21,6 +21,7 @@ class Spectrum {
   void clear();
   // One sweep (any start and step: the bins it covers are updated, the others keep their value).
   void add(const Energy& e, uint32_t nowS);
+  void addBusy(const Energy& e);   // (ZIGMon radio 1.1.1) EV_BUSY: the busy % of the sweep just added
   uint32_t sweeps() const { return sweeps_; }
   uint32_t lastS() const { return lastS_; }
 

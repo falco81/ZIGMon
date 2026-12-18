@@ -84,6 +84,9 @@
    probe's number), i8 rssi, u8 lqi (here), i8 rssi_far, u8 lqi_far (what the answerer heard of the probe; 127/0 none),
    u8 id[4] (the other side's), i16 tx_ddbm_far (0x7FFF none)                                                          */
 #define ZR_EV_RANGE 0xC8
+/* (1.1.1) the busy % of a sweep whose bins and busy % do not fit one EV_ENERGY (more than 82 bins: 3 + 3 x 84 > 250):
+   u8 start, u8 step, u8 n, n x u8 busy % - right after that sweep's EV_ENERGY (sent then without them)              */
+#define ZR_EV_BUSY 0xC9
 
 #define ZR_ANSWER(t) ((uint8_t)((t) | 0x80u))
 #define ZR_IS_EVENT(t) ((t) >= 0xC0u)

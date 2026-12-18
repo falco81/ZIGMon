@@ -1819,6 +1819,11 @@ extended advertisement, the receive schedule, `0x0020` starting. The gateway wri
 radio 1.1.1 restarted after a bus fault at pc 0x... while handling SET_RADIO"), its reset cause with every "is up", the
 request it gave up on, and a RAIL step that failed; the EFR32 radio page shows it as *Last crash*.
 
+**EV_BUSY** (0xC9, ZIGMon radio 1.1.1): a sweep with a busy threshold over more than 82 bins (the gateway's whole-band
+spectrum, 84) does not fit one frame with its busy % (3 + 3 x 84 > 250); 1.1.0 dropped such a sweep whole, so the
+spectrum and the Interference guard got nothing. Now its EV_ENERGY carries the bins alone and EV_BUSY follows right after:
+u8 start, u8 step, u8 n, n x u8 busy %.
+
 **The log in the web UI** (gateway firmware 1.5.1): `GET /api/log?since=N` answers `{"lines":[...],"first":F,"next":X}` -
 the lines written since line N (every line has a number, counting from the gateway's start; at most 300). The System page
 fetches the new lines every 3 s and keeps up to 3000 in the browser (localStorage, per gateway); the gateway keeps only

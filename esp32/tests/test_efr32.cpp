@@ -1232,6 +1232,28 @@ static void testRadio110() {
   }
   CHECK(got && e->n == 26 && e->hasBusy && e->busy[17] == 62 && e->busy[0] == 1);
   CHECK(efr::buildEnergy(true, 0, 83, 1, 400, 0, p, sizeof p) == 8);
+  // (1.1.1) the whole band with busy %: the bins in EV_ENERGY, the busy % in EV_BUSY right after - both reach the spectrum
+  n = efr::buildEnergy(true, 0, 83, 1, 400, 0, p, sizeof p, -80);
+  a = req(efr::ENERGY, p, n);
+  CHECK(a && a->payload[0] == efr::ST_OK);
+  bool gotE = false, gotB = false;
+  efr::Energy* bz = new efr::Energy();
+  for (int i = 0; i < 200 && !(gotE && gotB); i++) {
+    g_in.clear();
+    tickMs(1);
+    for (const auto& f : g_in) {
+      if (f.type == efr::EV_ENERGY) gotE = efr::parseEnergy(f.payload, f.len, e);
+      if (f.type == efr::EV_BUSY) gotB = efr::parseBusy(f.payload, f.len, bz);
+    }
+  }
+  CHECK(gotE && e->n == 84 && !e->hasBusy && gotB && bz->n == 84 && bz->hasBusy && bz->busy[37] == 62 && bz->busy[0] == 1);
+  {
+    efr::Spectrum sp;
+    sp.add(*e, 1000);
+    sp.addBusy(*bz);
+    CHECK(sp.hasBusy() && sp.busy(37) > 0 && sp.busy(37) >= sp.busy(0));
+  }
+  delete bz;
   delete e;
   // RANGE: an answerer, a probe heard, its answer and the event back
   const uint8_t id[4] = {9, 8, 7, 6}, any[4] = {0, 0, 0, 0};

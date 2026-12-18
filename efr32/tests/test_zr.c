@@ -695,6 +695,16 @@ static void testOccupancy(void) {
   e = NULL;
   for (int i = 0; i < 50 && !e; i++) { run(1); collect(); e = find(ZR_EV_ENERGY); }
   CHECK(e && e->len == 3 + 2 * 16);
+  /* (1.1.1) the whole band (84 bins) with busy %: 3 + 3 x 84 is more than a frame holds - 1.1.0 dropped the sweep;
+   * now the bins in EV_ENERGY and the busy % right after in EV_BUSY */
+  const uint8_t all[9] = {1, 0, 83, 1, 0x90, 0x01, 0, 0, (uint8_t)-80};
+  CHECK(ask(ZR_ENERGY, all, 9) == ZR_ST_OK);
+  e = NULL;
+  const zr_frame_t* bz = NULL;
+  for (int i = 0; i < 200 && !e; i++) { run(1); collect(); e = find(ZR_EV_ENERGY); bz = find(ZR_EV_BUSY); }
+  CHECK(e && e->payload[2] == 84 && e->len == 3 + 2 * 84);
+  CHECK(bz && bz->payload[0] == 0 && bz->payload[1] == 1 && bz->payload[2] == 84 && bz->len == 3 + 84 && bz->payload[3 + 37] == 62);
+  CHECK(e && bz && (uint8_t)(bz->seq - e->seq) == 1);   /* right after it */
 }
 
 /* (1.1.1) what ended the run before: in BOOT after the pins and in INFO's third extension; the main loop leaves crumbs */

@@ -573,6 +573,17 @@ bool parseEnergy(const uint8_t* p, size_t n, Energy* o) {
   return true;
 }
 
+bool parseBusy(const uint8_t* p, size_t n, Energy* o) {
+  if (n < 3 || !p[1] || !p[2] || p[2] > SWEEP_MAX || n < 3u + p[2]) return false;
+  o->start = p[0];
+  o->step = p[1];
+  o->n = p[2];
+  if ((unsigned)o->start + (unsigned)o->step * (o->n - 1u) > CH_MAX) return false;
+  for (uint8_t i = 0; i < o->n; i++) o->busy[i] = p[3 + i] > 100 ? 100 : p[3 + i];
+  o->hasBusy = true;
+  return true;
+}
+
 bool parseZb(const uint8_t* p, size_t n, Zb* o) {
   if (n < 9 || p[0] < ZB_CH_MIN || p[0] > ZB_CH_MAX || p[8] > MAX_ZB_FRAME || n < 9u + p[8]) return false;
   o->ch = p[0];

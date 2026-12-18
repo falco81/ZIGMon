@@ -67,6 +67,8 @@ test here shows why. 1.1.1 changes no radio behaviour and adds the means to find
   (about 1.1 s) - writes where the code was stuck (the interrupted PC), at the highest interrupt priority.
 - **Crumbs**: what the main loop is doing (a request being handled, its steps), written to the backup RAM as it goes.
 - The record goes out in BOOT and INFO's third extension (esp32/PROTOCOL.md 14.10); the gateway logs it once per crash.
+- **Fixed**: an energy sweep of the whole band with busy % (84 bins) did not fit a frame and was dropped whole - the
+  spectrum and the Interference guard got nothing from 1.1.0. Its busy % now follows in an event of its own (EV_BUSY).
 
 ### 1.1.0 (the Zigbee band, extended BLE advertising, busy %, the range test)
 

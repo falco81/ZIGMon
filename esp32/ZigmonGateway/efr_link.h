@@ -30,6 +30,7 @@ enum Type : uint8_t {
   ZB_RX = 0x40, RANGE = 0x41,   // (ZIGMon radio 1.1.0)
   EV_BOOT = 0xC0, EV_ADV = 0xC1, EV_TXDONE = 0xC2, EV_GFSK = 0xC3, EV_ENERGY = 0xC4, EV_LOG = 0xC5,
   EV_ZB = 0xC6, EV_ADV_EXT = 0xC7, EV_RANGE = 0xC8,   // (ZIGMon radio 1.1.0)
+  EV_BUSY = 0xC9,   // (ZIGMon radio 1.1.1) a full sweep's busy %, apart from its EV_ENERGY
 };
 inline uint8_t answerOf(uint8_t t) { return (uint8_t)(t | 0x80); }
 inline bool isEvent(uint8_t t) { return t >= 0xC0; }
@@ -174,7 +175,10 @@ struct Info {
   bool hasCrash;
   struct Crash { uint8_t kind; uint32_t pc, lr, cfsr, hfsr, addr, crumb, count; } crash;
 };
-bool parseInfo(const uint8_t* p, size_t n, Info* out);   // p: the answer's payload, status first
+bool parseInfo(const uint8_t* p, size_t n, Info* out);
+// (ZIGMon radio 1.1.1) EV_BUSY into an Energy's busy part (start, step, n, busy; hasBusy): the bins of the EV_ENERGY before
+struct Energy;
+bool parseBusy(const uint8_t* p, size_t n, Energy* o);   // p: the answer's payload, status first
 // tx_ddbm as the page may show it: false for "not set" (TX_UNSET, or RAIL's minimum 0x8000 a 1.0.0 radio sent)
 inline bool txKnown(int16_t ddbm) { return ddbm != TX_UNSET && ddbm > -400 && ddbm < 400; }
 // "RAIL_Init", "RAIL_ConfigCal", ... for the step of a last_error (step << 24 | status), "" for none
