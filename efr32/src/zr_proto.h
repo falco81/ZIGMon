@@ -29,6 +29,12 @@
 #define ZR_MAX_WIRE (ZR_MAX_RAW + ZR_MAX_RAW / 254u + 2u)
 
 /* ---- requests (ESP32 -> EFR32) and their answers (type | 0x80) ---------------------------------- */
+/* A request's type is below 0x40: its answer (0x80..0xBF) is then never read as an event (0xC0..0xFF). 1.1.0 and 1.1.1 had
+ * ZB_RX at 0x40 and RANGE at 0x41, answered as 0xC0 (EV_BOOT) and 0xC1 (EV_ADV): the gateway never saw those answers and
+ * reset the radio. From 1.1.2 they are 0x38 and 0x39, under capability bits of their own (0x0100 and 0x1000 are retired, so
+ * a 1.5.0 / 1.5.1 gateway never sends 0x40 / 0x41 to a newer radio); a request at 0x40 or above gets no answer. */
+#define ZR_REQ_MAX 0x3Fu
+#define ZR_IS_REQUEST(t) ((t) <= ZR_REQ_MAX)
 #define ZR_PING 0x01        /* any bytes (<= 64)            -> status, the same bytes                */
 #define ZR_INFO 0x02        /* -                            -> status, zr_info (see ZR_INFO_LEN)      */
 #define ZR_SET_RADIO 0x03   /* i16 tx_ddbm, u8 antenna      -> status, i16 the power set             */
@@ -55,13 +61,13 @@
 /* (1.1.0) the Zigbee band (IEEE 802.15.4, 2.4 GHz O-QPSK), received promiscuously - nothing is acknowledged, nothing sent:
  *   ZR_ZB_RX: u8 on, u16 dwell_ms, u8 n, n channels (11..26), [u8 flags: bit 0 also frames whose FCS failed]
  * It shares the radio with BLE and GFSK receive in slices (dwell_ms x n each turn), as they share it with each other. */
-#define ZR_ZB_RX 0x40
+#define ZR_ZB_RX 0x38       /* (1.1.2; 0x40 in 1.1.0 and 1.1.1) */
 /* (1.1.0) the range test, on an 802.15.4 channel (11..26) with frames of our own (PAN 0x5A47, never a Zigbee network's):
  *   ZR_RANGE: u8 mode (0 off, 1 send probes, 2 answer probes, 3 listen), u8 ch, u16 count, u16 interval_ms, u8 id[4] (ours),
  *             u8 peer[4] (send / listen: only this peer's; 0.0.0.0 any)
  * Sending: each probe is followed by up to ZR_RANGE_WAIT_MS of receive for the answer. Answering and listening share the
  * radio with the other receivers (a slice on ch). */
-#define ZR_RANGE 0x41
+#define ZR_RANGE 0x39       /* (1.1.2; 0x41 in 1.1.0 and 1.1.1) */
 
 /* ---- events (EFR32 -> ESP32) -------------------------------------------------------------------- */
 #define ZR_EV_BOOT 0xC0     /* u8 proto, u8 ver[3], u8 reset_cause, u8 pins[4]                      */
@@ -136,11 +142,13 @@
 #define ZR_CAP_2M 0x0020
 #define ZR_CAP_FLOW 0x0040
 #define ZR_CAP_TEMP 0x0080
-#define ZR_CAP_ZB_RX 0x0100      /* (1.1.0) ZB_RX, EV_ZB                                                */
+/* 0x0100: retired (1.1.0 / 1.1.1's ZB_RX at 0x40) */
+#define ZR_CAP_ZB_RX 0x2000      /* (1.1.2) ZB_RX at 0x38, EV_ZB                                        */
 #define ZR_CAP_OCCUPANCY 0x0200  /* (1.1.0) ENERGY's busy threshold, EV_ENERGY's busy % per bin       */
 #define ZR_CAP_BLE_EXT 0x0400    /* (1.1.0) BLE_SCAN's ext flags: extended advertising (AuxPtr), EV_ADV_EXT */
 #define ZR_CAP_BLE_CODED 0x0800  /* (1.1.0) ... and the coded PHY (long range) on the primary channels */
-#define ZR_CAP_RANGE 0x1000      /* (1.1.0) RANGE, EV_RANGE                                             */
+/* 0x1000: retired (1.1.0 / 1.1.1's RANGE at 0x41) */
+#define ZR_CAP_RANGE 0x4000      /* (1.1.2) RANGE at 0x39, EV_RANGE                                     */
 
 /* active (INFO) */
 #define ZR_ACT_BLE_SCAN 0x01

@@ -2387,7 +2387,13 @@ H&T Gen3 and a Plug M Gen3 over `shellies/`:
 * a polled sensor, GET and POST webhook pushes, and a push carrying nothing usable
 * the installer's dry run
 
-Current version: **5.76.1**
+Current version: **5.76.2**
+
+5.76.2 — ZIGMon radio 1.1.2: the radio's endless resets found and fixed. ESP32 gateway firmware 1.5.2.
+
+- **The cause, from 1.1.1's log**: the radio never crashed. The request that switches on the Zigbee receiver (ZB_RX) had a number whose answer the gateway reads as *the radio restarted*; it never saw the answer, called the request unanswered and reset the radio - about every 2 s. The range test's request had the same flaw. **ZIGMon radio 1.1.2** and **gateway firmware 1.5.2** give both new numbers; a request can no longer be answered with an event's number, and tests on both sides check every one.
+- Mixed versions stay safe: a gateway of 1.5.0 / 1.5.1 sees no Zigbee receiver or range test on radio 1.1.2 and does not ask for them; gateway 1.5.2 asks a 1.1.0 / 1.1.1 radio for neither. Update both, then the radio's submodules work.
+
 
 5.76.1 — ZIGMon radio 1.1.1 says why it stops; the gateway's log whole and kept longer in the browser. ESP32 gateway firmware 1.5.1.
 

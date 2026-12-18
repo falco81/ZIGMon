@@ -1784,16 +1784,16 @@ Everything is additive: a 1.0.x radio has none of the caps below, and the gatewa
 
 | Cap (INFO caps) | What it adds |
 |---|---|
-| 0x0100 ZB_RX | request 0x40 ZB_RX, event 0xC6 ZB |
+| 0x2000 ZB_RX (1.1.2; 0x0100 in 1.1.0 / 1.1.1) | request 0x38 ZB_RX, event 0xC6 ZB |
 | 0x0200 OCCUPANCY | ENERGY's optional busy_dbm byte; EV_ENERGY then ends with n bytes of busy % (samples at or above it) |
 | 0x0400 BLE_EXT | BLE_SCAN's optional ext byte, bit 0: follow AuxPtr chains (secondary 1M / 2M / coded); event 0xC7 ADV_EXT |
 | 0x0800 BLE_CODED | ext bit 1: also listen on the coded PHY on the primary channels, every other dwell |
-| 0x1000 RANGE | request 0x41 RANGE, event 0xC8 RANGE |
+| 0x4000 RANGE (1.1.2; 0x1000 in 1.1.0 / 1.1.1) | request 0x39 RANGE, event 0xC8 RANGE |
 
 | Request | Payload | Answer after the status |
 |---|---|---|
-| 0x40 ZB_RX | on, dwell_ms u16, n, channels[n] (11-26), [flags: bit 0 also frames whose FCS failed] | - |
-| 0x41 RANGE | mode (0 off, 1 send probes, 2 answer, 3 listen), ch (11-26), count u16, interval_ms u16, id[4], peer[4] (0.0.0.0 any) | - |
+| 0x38 ZB_RX | on, dwell_ms u16, n, channels[n] (11-26), [flags: bit 0 also frames whose FCS failed] | - |
+| 0x39 RANGE | mode (0 off, 1 send probes, 2 answer, 3 listen), ch (11-26), count u16, interval_ms u16, id[4], peer[4] (0.0.0.0 any) | - |
 
 | Event | Payload |
 |---|---|
@@ -1818,6 +1818,13 @@ the UART, `0x0002` taking received packets, `0x0010`-`0x0015` advertising, GFSK 
 extended advertisement, the receive schedule, `0x0020` starting. The gateway writes it to its log once per crash ("ZIGMon
 radio 1.1.1 restarted after a bus fault at pc 0x... while handling SET_RADIO"), its reset cause with every "is up", the
 request it gave up on, and a RAIL step that failed; the EFR32 radio page shows it as *Last crash*.
+
+**A request's type is below 0x40** (ZIGMon radio 1.1.2, gateway firmware 1.5.2), so its answer (type | 0x80) is never
+read as an event (0xC0 and up). 1.1.0 and 1.1.1 had ZB_RX at 0x40 and RANGE at 0x41: their answers came back as 0xC0
+(BOOT) and 0xC1 (ADV), the gateway took them for events, called the request unanswered and reset the radio - over and over
+(the radio itself never crashed: its reset cause was the gateway's pin). From 1.1.2 they are 0x38 and 0x39 under the new
+caps 0x2000 and 0x4000; 0x0100 and 0x1000 are retired, so a 1.5.0 / 1.5.1 gateway never sends 0x40 / 0x41 to a newer radio,
+and a 1.5.2 gateway asks a 1.1.0 / 1.1.1 radio for neither. The radio answers no request at 0x40 or above.
 
 **EV_BUSY** (0xC9, ZIGMon radio 1.1.1): a sweep with a busy threshold over more than 82 bins (the gateway's whole-band
 spectrum, 84) does not fit one frame with its busy % (3 + 3 x 84 > 250); 1.1.0 dropped such a sweep whole, so the

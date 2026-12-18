@@ -55,6 +55,18 @@ has run, so a low version never locks out SMLIGHT's own firmware or a downgrade)
 (`GW_FW_VERSION`) is bumped separately; a new radio image changes the gateway's sources (`efr32_fw.h`), so both
 images in `esp32/dist/` are rebuilt with it.
 
+### 1.1.2 (ZB_RX and RANGE renumbered: the radio stops being reset)
+
+The cause of 1.1.0's silence, found with 1.1.1's log on the SLZB-06Mg26U: no fault and no watchdog (the reset cause was
+always the gateway's pin) - ZB_RX was request **0x40**, so its answer was **0xC0**, BOOT's type. The gateway read the answer
+as an event, waited for an answer that never came, and after 3 tries reset the radio; RANGE (0x41, answered as 0xC1 = ADV)
+had the same flaw. Now:
+
+- **ZB_RX is 0x38 and RANGE 0x39**, under capability bits of their own (0x2000, 0x4000). 0x0100 and 0x1000 are retired, so a
+  gateway of 1.5.0 or 1.5.1 never sends the old types to 1.1.2 (it sees neither capability).
+- A request at 0x40 or above is not answered at all (`ZR_IS_REQUEST`), so no answer can be read as an event.
+- Tests: every request's answer is checked to be apart from the events, on both sides.
+
 ### 1.1.1 (what ended the last run: a fault or the watchdog)
 
 1.1.0 answered PING and INFO on the SLZB-06Mg26U and then stopped answering within about a second, again and again; no

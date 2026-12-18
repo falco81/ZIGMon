@@ -740,6 +740,7 @@ static void stopAll(void) {
 }
 
 static void request(const zr_frame_t* f) {
+  if (!ZR_IS_REQUEST(f->type)) return;   /* (1.1.2) an answer to it would read as an event: none */
   zh_crumb(ZR_CRUMB_REQUEST | f->type);
   const uint8_t* p = f->payload;
   uint8_t n = f->len;

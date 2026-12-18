@@ -104,7 +104,10 @@ static const efr::Frame* req(uint8_t type, const uint8_t* p, size_t n) {
   g_in.clear();
   pump();
   for (const auto& f : g_in)
-    if (f.type == efr::answerOf(type) && f.seq == (uint8_t)(g_seq - 1)) return &f;
+    if (f.type == efr::answerOf(type) && f.seq == (uint8_t)(g_seq - 1)) {
+      CHECK(!efr::isEvent(f.type));   // (1.5.2) the gateway's reader would take it for an event: the call never sees it
+      return &f;
+    }
   return nullptr;
 }
 static void tickMs(uint32_t ms) {
@@ -1156,6 +1159,34 @@ static void testRadioCrash() {
   CHECK(strcmp(efr::requestName(efr::ZB_RX), "ZB_RX") == 0 && strcmp(efr::requestName(0x7E), "a request") == 0);
 }
 
+// (1.5.2) ZIGMon radio 1.1.0 / 1.1.1 answered ZB_RX (0x40) as 0xC0 - EV_BOOT's type: the gateway took the answer for the
+// radio restarting, called ZB_RX unanswered and reset the radio over and over. Every request's answer now stays apart.
+static void testAnswersApart() {
+  printf("every request's answer apart from the events; 1.1.0 / 1.1.1's ZB_RX and RANGE never sent\n");
+  const uint8_t types[] = {efr::PING, efr::INFO, efr::SET_RADIO, efr::STOP, efr::UART, efr::BLE_SCAN, efr::BLE_ADV, efr::BLE_ADV_STOP,
+                           efr::GFSK_CFG, efr::GFSK_RX, efr::GFSK_TX, efr::ENERGY, efr::SELFTEST, efr::ZB_RX, efr::RANGE};
+  for (uint8_t t : types) CHECK(efr::isRequest(t) && !efr::isEvent(efr::answerOf(t)));
+  CHECK(efr::ZB_RX == 0x38 && efr::RANGE == 0x39);
+  CHECK(!efr::isRequest(0x40) && !efr::isRequest(0x41) && efr::isEvent(efr::answerOf(0x40)));
+  // a 1.1.0 / 1.1.1 radio says 0x0100 and 0x1000: neither counts as ZB_RX or RANGE here
+  const uint16_t old = 0x0001 | 0x0002 | 0x0004 | 0x0008 | 0x0100 | 0x0200 | 0x0400 | 0x0800 | 0x1000;
+  CHECK(!(old & efr::CAP_ZB_RX) && !(old & efr::CAP_RANGE) && (old & efr::CAP_OCCUPANCY));
+  // ZIGMon radio itself: no answer to a request at 0x40 (what a 1.5.0 / 1.5.1 gateway sends as ZB_RX)
+  memset(&H, 0, sizeof H);
+  zr_init();
+  g_in.clear();
+  pump();
+  const uint8_t zb[5] = {1, 100, 0, 1, 15};
+  uint8_t w[efr::MAX_WIRE];
+  size_t m = efr::frameBuild(0x40, g_seq++, zb, sizeof zb, w, sizeof w);
+  for (size_t i = 0; i < m; i++) zr_uart_byte(w[i]);
+  g_in.clear();
+  pump();
+  CHECK(g_in.empty());
+  const efr::Frame* a = req(efr::ZB_RX, zb, sizeof zb);
+  CHECK(a && a->type == 0xB8 && a->len == 1 && a->payload[0] == efr::ST_OK);
+}
+
 static void testRadio110() {
   printf("ZIGMon radio 1.1.0: 802.15.4, extended advertising, occupancy and the range test - both sides agree\n");
   CHECK(efr::ZB_RX == ZR_ZB_RX && efr::RANGE == ZR_RANGE && efr::EV_ZB == ZR_EV_ZB && efr::EV_ADV_EXT == ZR_EV_ADV_EXT &&
@@ -1290,6 +1321,7 @@ int main(int argc, char** argv) {
   testQuietFloor();
   testLrBackend();
   testRadio110();
+  testAnswersApart();
   testRadioCrash();
   printf("\nEFR32: %d passed, %d failed\n", g_pass, g_fail);
   return g_fail ? 1 : 0;

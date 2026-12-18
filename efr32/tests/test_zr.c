@@ -52,6 +52,7 @@ static void send(uint8_t type, const uint8_t* p, size_t n) {
 }
 /* a request, and its answer's status */
 static int ask(uint8_t type, const uint8_t* p, size_t n) {
+  CHECK(!ZR_IS_EVENT(ZR_ANSWER(type)));   /* (1.1.2) the gateway reads 0xC0.. as events: the answer would be lost */
   H.outN = 0;
   send(type, p, n);
   collect();
@@ -196,7 +197,7 @@ static void testBootPingInfo(void) {
   send(ZR_INFO, NULL, 0);
   collect();
   CHECK(find(ZR_ANSWER(ZR_INFO)) != NULL);
-  CHECK(ask(0x7E, NULL, 0) == ZR_ST_UNKNOWN);
+  CHECK(ask(0x3E, NULL, 0) == ZR_ST_UNKNOWN);
   CHECK(ask(ZR_SET_RADIO, (const uint8_t[]){0xC8, 0x00, 0x02}, 3) == ZR_ST_BAD_ARG);   /* RF path 2: there is none */
   CHECK(ask(ZR_SET_RADIO, (const uint8_t[]){0x64, 0x00, 0x01}, 3) == ZR_ST_OK && H.rfPath == 1);   /* (1.0.1) path 1 */
   /* (1.0.1) a radio that takes no power: the answer and INFO say "not set", never RAIL's minimum */
@@ -790,6 +791,30 @@ static void testRange(void) {
   CHECK(!(zr_stats().active & ZR_ACT_RANGE));
 }
 
+/* (1.1.2) every request's answer is apart from the events; one at 0x40 or above is not answered at all */
+static void testAnswerTypes(void) {
+  printf("answers apart from events\n");
+  const uint8_t req[] = {ZR_PING, ZR_INFO, ZR_SET_RADIO, ZR_STOP, ZR_UART, ZR_BLE_SCAN, ZR_BLE_ADV, ZR_BLE_ADV_STOP,
+                         ZR_GFSK_CFG, ZR_GFSK_RX, ZR_GFSK_TX, ZR_ENERGY, ZR_SELFTEST, ZR_ZB_RX, ZR_RANGE};
+  for (size_t i = 0; i < sizeof req; i++) {
+    CHECK(ZR_IS_REQUEST(req[i]));
+    CHECK(!ZR_IS_EVENT(ZR_ANSWER(req[i])));
+  }
+  CHECK(ZR_ZB_RX == 0x38 && ZR_RANGE == 0x39);
+  CHECK(ZR_CAP_ZB_RX == 0x2000 && ZR_CAP_RANGE == 0x4000);   /* 1.5.0 / 1.5.1 gateways look for 0x0100 / 0x1000 */
+  zr_hwinfo_t hw;
+  zh_info(&hw);
+  CHECK(!(hw.caps & 0x0100u) && !(hw.caps & 0x1000u));
+  CHECK((hw.caps & (ZR_CAP_ZB_RX | ZR_CAP_RANGE)) == (ZR_CAP_ZB_RX | ZR_CAP_RANGE));
+  for (unsigned t = 0x40; t < 0x80; t++) {   /* what a 1.5.0 / 1.5.1 gateway's ZB_RX or RANGE would get: nothing */
+    H.outN = 0;
+    uint8_t zb[5] = {1, 100, 0, 1, 15};
+    send((uint8_t)t, zb, sizeof zb);
+    collect();
+    CHECK(g_nGot == 0);
+  }
+}
+
 int main(void) {
   testCrc();
   testCobs();
@@ -808,6 +833,7 @@ int main(void) {
   testExtended();
   testOccupancy();
   testRange();
+  testAnswerTypes();
   printf("\n%d passed, %d failed\n", g_pass, g_fail);
   return g_fail ? 1 : 0;
 }

@@ -27,13 +27,15 @@ enum Type : uint8_t {
   BLE_SCAN = 0x10, BLE_ADV = 0x11, BLE_ADV_STOP = 0x12,
   GFSK_CFG = 0x20, GFSK_RX = 0x21, GFSK_TX = 0x22,
   ENERGY = 0x30, SELFTEST = 0x31,
-  ZB_RX = 0x40, RANGE = 0x41,   // (ZIGMon radio 1.1.0)
+  // (ZIGMon radio 1.1.2) 0x40 / 0x41 in 1.1.0 and 1.1.1, whose answers (0xC0 / 0xC1) read as events: never sent to them
+  ZB_RX = 0x38, RANGE = 0x39,
   EV_BOOT = 0xC0, EV_ADV = 0xC1, EV_TXDONE = 0xC2, EV_GFSK = 0xC3, EV_ENERGY = 0xC4, EV_LOG = 0xC5,
   EV_ZB = 0xC6, EV_ADV_EXT = 0xC7, EV_RANGE = 0xC8,   // (ZIGMon radio 1.1.0)
   EV_BUSY = 0xC9,   // (ZIGMon radio 1.1.1) a full sweep's busy %, apart from its EV_ENERGY
 };
 inline uint8_t answerOf(uint8_t t) { return (uint8_t)(t | 0x80); }
 inline bool isEvent(uint8_t t) { return t >= 0xC0; }
+inline bool isRequest(uint8_t t) { return t <= 0x3F; }   // its answer is never an event's type
 
 enum Status : uint8_t { ST_OK = 0, ST_BAD_LEN, ST_BAD_ARG, ST_UNSUPPORTED, ST_BUSY, ST_RADIO, ST_UNKNOWN };
 const char* statusName(int st);   // "ok", "bad length", ... ; "no answer" for -1
@@ -42,7 +44,9 @@ enum Cap : uint16_t {
   CAP_BLE_RX = 0x0001, CAP_BLE_TX = 0x0002, CAP_GFSK = 0x0004, CAP_ENERGY = 0x0008,
   CAP_250K = 0x0010, CAP_2M = 0x0020, CAP_FLOW = 0x0040, CAP_TEMP = 0x0080,
   // (ZIGMon radio 1.1.0)
-  CAP_ZB_RX = 0x0100, CAP_OCCUPANCY = 0x0200, CAP_BLE_EXT = 0x0400, CAP_BLE_CODED = 0x0800, CAP_RANGE = 0x1000,
+  CAP_OCCUPANCY = 0x0200, CAP_BLE_EXT = 0x0400, CAP_BLE_CODED = 0x0800,
+  // (ZIGMon radio 1.1.2) ZB_RX and RANGE at their new types; 1.1.0 / 1.1.1's 0x0100 and 0x1000 are not used
+  CAP_ZB_RX = 0x2000, CAP_RANGE = 0x4000,
 };
 static const size_t INFO_BASE_LEN = 1 + 3 + 2 + 4 + 2 + 2 + 1 + 1 + 4 * 5 + 1 + 4 + 1 + 1 + 4 + 2;
 // (ZIGMon radio 1.0.1) INFO's extension after the base (zr_proto.h); a 1.0.0 radio sends the base only

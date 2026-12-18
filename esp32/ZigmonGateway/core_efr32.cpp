@@ -344,6 +344,7 @@ void logRadioInfo(const efr::Info& i) {
 
 int call(uint8_t type, const uint8_t* p, size_t n, efr::Frame* ans, uint32_t timeoutMs = efr::TIMEOUT_MS,
          uint8_t tries = efr::RETRIES, bool* retried = nullptr) {
+  if (!efr::isRequest(type)) return efr::ST_BAD_ARG;   // (1.5.2) its answer would read as an event
   uint8_t w[efr::MAX_WIRE];
   uint8_t seq = g_seq++;
   size_t m = efr::frameBuild(type, seq, p, n, w, sizeof w);
