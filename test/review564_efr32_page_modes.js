@@ -46,7 +46,7 @@ function look() {
         await p.waitForTimeout(1800);   // two polls: the mode's cards patched
         const t = await p.evaluate(look);
         ok(!t.wide, W + 'the page is wider than the screen');
-        ok(!/It does not run ZIGMon radio|not ZIGMon's radio firmware|now: nothing answers|Runs\s*nothing answers/.test(t.all) || name === 'zigmon',
+        ok(!/It does not run ZIGMon radio|not ZIGMon's radio firmware|now: nothing answers|(?:Runs|Firmware)\s*nothing answers/.test(t.all) || name === 'zigmon',
            W + 'the "not ZIGMon radio" alarm in a chosen mode');
         if (name === 'zigmon') {
           ok(t.status && t.diag && t.spec, W + 'ZIGMon radio: its status, diagnostics and spectrum shown');
@@ -58,7 +58,7 @@ function look() {
         if (name.startsWith('router')) {
           ok(!t.status && !t.diag && !t.spec && !t.bridge, W + 'the router: ZIGMon radio\'s cards, the spectrum and the bridge hidden');
           ok(t.router && t.tables && t.console, W + 'the router\'s cards shown');
-          ok(/Runs\s*Zigbee router \(EmberZNet\)/.test(t.mode), W + 'the header says what runs: ' + t.mode.slice(0, 300));
+          ok(/Firmware\s*Zigbee router \(EmberZNet\)/.test(t.mode), W + 'the header says what runs: ' + t.mode.slice(0, 300));
           ok(/Image\s*EmberZNet router 8\.0\.3\.0/.test(t.mode), W + 'the header names the image: ' + t.mode.slice(0, 300));
           ok(t.fwVer === 'EmberZNet router 8.0.3.0', W + 'the firmware card names the image: ' + t.fwVer);
           ok(/Installed the Zigbee router: 304 KB written/.test(t.fw), W + 'the install said as the mode\'s: ' + t.fw.slice(0, 300));
@@ -108,7 +108,7 @@ function look() {
           await p.waitForTimeout(1500);
         }
         if (name === 'router_assumed') {
-          ok(/Runs\s*Zigbee router \(EmberZNet\), assumed/.test(t.mode), W + 'assumed: ' + t.mode.slice(0, 300));
+          ok(/Firmware\s*Zigbee router \(EmberZNet\), assumed/.test(t.mode), W + 'assumed: ' + t.mode.slice(0, 300));
           ok(/Console silent/.test(t.routerT) && /Its console does not answer/.test(t.routerT), W + 'the router card says its console is silent');
           ok(/Router · assumed/.test(t.mode), W + 'the badge');
           // the console silent: Send and the raw listen still work (the admin's diagnostics); Identify needs the console
