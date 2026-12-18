@@ -7326,15 +7326,6 @@
     const sub = h('div.ent-sub', on ? 'Switch it off to stop it completely: no task, no radio time, no memory, no entities' + (pins ? ', no pins' : '') + '.' : offText);
     let t;
     if (!own) t = moduleToggle(m);
-    if (m.parent && !m.parent_on && !on) {   // (1.5.0) its parent is off: it cannot be switched on
-      t.disabled = true;
-      t.title = 'Switch on ' + (m.parent_name || m.parent) + ' first';
-      sub.textContent = '';
-      add(sub, ['It runs on ', h('a', { href: '#/m/' + m.parent }, m.parent_name || m.parent), ', which is off: switch that on first. Its settings below are kept.']);
-    } else if (m.parent && !m.parent_on) {
-      sub.textContent = '';
-      add(sub, ['Resting: ', h('a', { href: '#/m/' + m.parent }, m.parent_name || m.parent), ' is off, so it gets no radio time. Its state and settings are kept.']);
-    }
     else {
       t = h('input.toggle', { type: 'checkbox', checked: on, title: m.name + ': ' + (on ? 'on' : 'off'), 'aria-label': m.name + ' on/off' });
       t.addEventListener('change', async () => {
@@ -7346,6 +7337,16 @@
           await ctx.own.set(want);
         } catch (e) { fail(e); t.checked = !want; t.disabled = false; } finally { t.classList.remove('busy'); barSync(ctx); }
       });
+    }
+    // (1.5.0) a submodule whose parent is off: it cannot be switched on, and the bar says why
+    if (m.parent && !m.parent_on && !on) {
+      t.disabled = true;
+      t.title = 'Switch on ' + (m.parent_name || m.parent) + ' first';
+      sub.textContent = '';
+      add(sub, ['It runs on ', h('a', { href: '#/m/' + m.parent }, m.parent_name || m.parent), ', which is off: switch that on first. Its settings below are kept.']);
+    } else if (m.parent && !m.parent_on) {
+      sub.textContent = '';
+      add(sub, ['Resting: ', h('a', { href: '#/m/' + m.parent }, m.parent_name || m.parent), ' is off, so it gets no radio time. Its state and settings are kept.']);
     }
     const bar = h('div.card.mod-switch' + (on ? '' : '.mod-off'),
       h('div.ent-icon.' + (on ? 'on' : 'none'), icon(m.icon || 'box')),

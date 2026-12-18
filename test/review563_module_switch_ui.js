@@ -32,10 +32,11 @@ function layout() {
   const kids = b ? Array.from(b.children).map((k) => k.className) : [];
   const r = b && b.getBoundingClientRect(), tr = t && t.getBoundingClientRect();
   const masters = Array.from(view.querySelectorAll('input[type=checkbox]')).filter((x) => {
+    // (1.5.0) a submodule's card on its parent's page has its own switch: that is the submodule's, not another master
     // (its aria-label or its title, each on its own: "Wi-Fi sniffer on/off" with the title "Wi-Fi sniffer: off")
     const ls = [x.getAttribute('aria-label') || '', x.title || ''].map((v) => v.trim());
     const l = ls.join(' ');
-    return !(b && b.contains(x)) && (ls.some((v) => / on or off$/.test(v) || / on\/off$/.test(v) || /^[^:]+: (on|off)$/.test(v) && !!name.trim() && v.startsWith(name.trim())) || x.closest('h2 .right')) &&
+    return !(b && b.contains(x)) && !x.closest('.sub-card') && (ls.some((v) => / on or off$/.test(v) || / on\/off$/.test(v) || /^[^:]+: (on|off)$/.test(v) && !!name.trim() && v.startsWith(name.trim())) || x.closest('h2 .right')) &&
       !/second led|led2|link led/i.test(l) && !x.closest('.ent-card, .item, .lr-key, .grid .card .ent-head');
   }).map((x) => x.getAttribute('aria-label') || x.outerHTML.slice(0, 80));
   const banners = Array.from(view.querySelectorAll('.banner')).map((x) => x.textContent).filter((x) => / is off\./.test(x));
@@ -74,6 +75,11 @@ async function onePage(b, port, state, mod, vw) {
       const why = state === 'slzb' ? /^The SLZB-06Mg26U has no free GPIO header: set the pins/ : /^Set the pins below first/;
       ok(why.test(L.sub), W + 'off without pins, the bar says "' + L.sub + '"');
       ok(await p.evaluate(() => document.querySelector('.mod-switch').classList.contains('mod-blocked')), W + 'no mod-blocked state');
+    } else if (mod.parentOff) {
+      // (1.5.0) a submodule of a module that is off: the switch is disabled, the bar says why and links to it
+      ok(L.disabled, W + 'its parent is off, the toggle is not disabled');
+      ok(/^It runs on .+, which is off: switch that on first/.test(L.sub), W + 'its parent is off, the bar says "' + L.sub + '"');
+      return;
     } else {
       ok(!L.disabled, W + 'the toggle is disabled');
       ok(on ? /^Switch it off to stop it completely/.test(L.sub) : /^Off: it does not run/.test(L.sub), W + 'the bar\'s line: "' + L.sub + '"');
@@ -142,7 +148,8 @@ async function onePage(b, port, state, mod, vw) {
       for (const id of PAGES.concat(state === 'slzb' ? ['efr32radio'] : [])) ok(mods.some((m) => m.id === id), state + ': no module page ' + id + ' to check');
       for (const m of mods) {
         for (const vw of ['desktop', 'phone']) {
-          await onePage(b, port, state, {id: m.id, name: m.name, on: m.enabled !== false}, vw);
+          await onePage(b, port, state, {id: m.id, name: m.name, on: m.enabled !== false,
+            parentOff: !!m.parent && m.enabled === false && !(mods.find((x) => x.id === m.parent) || {}).enabled}, vw);
         }
       }
     }
