@@ -12839,6 +12839,10 @@ class EspGateways(object):
                         'gone': len([g for g in (r.get('gone') or {}).values() if not (g or {}).get('module_off')]),
                         'kept_off': len([g for g in (r.get('gone') or {}).values() if (g or {}).get('module_off')])})
             for eid, g in sorted((r.get('gone') or {}).items()):
+                # (5.77.5) switched off on purpose: kept (its history, back when the module is on) but no card of
+                # its own on the dashboard - the gateway's window lists it, with Remove
+                if (g or {}).get('module_off'):
+                    continue
                 dev = self.store.device(self.esp_device_id(r['id'], eid)) or {}
                 if not dev or dev.get('removed'):
                     continue
@@ -13527,6 +13531,7 @@ class EspGateways(object):
             self._esp_put(rows)
         self._esp_learn_words([row])
         self._esp_sync_devices(row)
+        self._esp_fold_moved()      # (5.77.5) a thing moved here from another gateway: one device, its history
         new = [e for e in self.esp_entities(row) if e['id'] not in before]
         gone = [e for eid, e in before.items() if eid not in seen]
         self._esp_mark_gone(row)
@@ -13578,6 +13583,7 @@ class EspGateways(object):
             row['use'] = kept
             self._esp_put(rows)
         self._esp_sync_devices(row)
+        self._esp_fold_moved()      # (5.77.5) a thing moved here from another gateway: one device, its history
         try:
             self._esp_full_state(row)
         except EspError:
@@ -13817,6 +13823,52 @@ class EspGateways(object):
             return bool(g.get('module_off') or g.get('module') in self.ESP_RADIO_LISTENERS)
         return any(m.get('id') in self.ESP_RADIO_LISTENERS and any(e.get('id') == got[1] for e in m.get('entities') or [])
                    for m in (row.get('described') or {}).get('modules') or [])
+
+    def _esp_fold_moved(self):
+        """(5.77.5) A thing one gateway keeps as gone (its module switched off there, or taken away) that another
+        gateway now has in use under the same entity id and module - a lock moved to a new gateway: the old record's
+        history goes onto the new one and the old record goes, instead of a second card waiting to be removed by
+        hand. Returns how many were folded."""
+        moved = []
+        with self._esp_lock:
+            rows = self.esp_rows()
+            # only a lock - a thing with an identity of its own (its serial number, its keys), moved by importing it on
+            # the other gateway - and only under the same name: two gateways may well each have an led.status or the
+            # same remote's entity id, and their histories are not one
+            live = {}
+            for r in rows:
+                for e in self.esp_used(r):
+                    if e.get('type') == 'lock':
+                        live.setdefault((e['id'], e.get('module'), str(e.get('name') or '').strip().lower()), r)
+            changed = False
+            for r in rows:
+                gone = dict(r.get('gone') or {})
+                for eid, g in list(gone.items()):
+                    if (g or {}).get('type') != 'lock':
+                        continue
+                    other = live.get((eid, (g or {}).get('module'), str((g or {}).get('name') or '').strip().lower()))
+                    if other is None or other['id'] == r['id']:
+                        continue
+                    old_id, new_id = self.esp_device_id(r['id'], eid), self.esp_device_id(other['id'], eid)
+                    if old_id == new_id or self.store.device(new_id) is None:
+                        continue
+                    gone.pop(eid)
+                    moved.append((old_id, new_id, (g or {}).get('name') or eid, r, other))
+                    changed = True
+                r['gone'] = gone
+            if changed:
+                self._esp_put(rows)
+        for old_id, new_id, name, r, other in moved:
+            if self.store.device(old_id) is not None:
+                self.migrate(old_id, new_id)
+            self.live.pop(old_id, None)
+            log('%s moved from gateway %s to %s: one device now, with its history' % (
+                name, r.get('name') or r['id'], other.get('name') or other['id']))
+            self.store.add_event('device', '%s moved from ESP32 gateway %s to %s (its history with it)' % (
+                name, r.get('name') or r['id'], other.get('name') or other['id']), 'info', new_id)
+        if moved:
+            self.bump()
+        return len(moved)
 
     def _esp_mark_gone(self, row):
         """(5.59.4) Each entity the gateway no longer describes: its device kept, offline."""

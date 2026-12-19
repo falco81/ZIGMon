@@ -499,8 +499,8 @@ try:
     code, out = switch('ir', False)
     check(code == 200 and out.get('module') == {'id': 'ir', 'enabled': False} and not hall.modules_on['ir'], 'ir off: %s %r'
           % (code, out))
-    e = ents().get(AC) or {}
-    check(e.get('gone') is True and e.get('module_off') is True, 'the AC not gone: %r' % e)
+    # (5.77.5) kept while its module is off: no card of its own on the dashboard - the gateway's window lists it
+    check(AC not in ents(), 'the AC kept with no card of its own: %r' % ents().get(AC))
     g = gwv() or {}
     gone = {x['id']: x for x in g.get('gone') or []}
     check(gone.get('ir.ac_ac_living_room', {}).get('module_off') is True and 'ir.tv_power' in gone, 'the gone list: %r' % gone)
@@ -520,7 +520,10 @@ try:
           'still gone: %r' % (gwv() or {}).get('gone'))
     code, out = switch('blesense', False)
     check(code == 200 and out.get('reboot') is True, 'blesense off: %s %r' % (code, out))
-    check(until(lambda: (ents().get(LIVING) or {}).get('module_off') is True, 12), 'the thermometer not gone after the restart')
+    # (5.77.5) kept while blesense is off: on the gateway's kept list, no card of its own
+    check(until(lambda: LIVING not in ents() and any(x.get('module_off') and LIVING.endswith(':' + x['id'])
+                                                     for x in (gwv() or {}).get('gone') or []), 12),
+          'the thermometer not kept after the restart')
     check('temperature' in keys(LIVING), 'the thermometer\'s history lost')
 
     # a firmware without the switch
