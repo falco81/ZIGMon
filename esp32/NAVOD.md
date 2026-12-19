@@ -1957,7 +1957,16 @@ hlídací časovač (watchdog), který po 0,75 s zapíše, kde se rádio zaseklo
 radio 1.1.1 restarted after …“) a stránka EFR32 radio to ukáže jako *Last crash*. Log na stránce System si prohlížeč drží
 déle (až 3000 řádků, jen v prohlížeči; *Save log* ho uloží do souboru) a řádky se už nezkracují na 120 znaků (s PSRAM až 224).
 
-**Firmware brány 1.5.9** (ZIGMon 5.77.5): zámky Tuya se zapnutým **Security V2** (karta zámku to řekne). Přihlašují
+**Firmware brány 1.6.0** (ZIGMon 5.78.0): nový modul **Bluetooth proxy** (ve výchozím stavu vypnutý). Brána mluví
+nativním API ESPHome na portu 6053 a ohlásí se jako `_esphomelib._tcp`, takže ji Home Assistant přidá jako zařízení
+ESPHome (*Settings → Devices & services*, objeví se sama, nebo *Add integration → ESPHome* s adresou brány) a používá
+její Bluetooth: vysílání, která brána slyší, a spojení se zařízeními (služby, čtení, zápis, notifikace). Tak se
+dá třeba zámek Tuya přidat do integrace Tuya BLE, i když má Home Assistant Bluetooth daleko. Nastavení: port, počet
+spojení (1–3), aktivní sken (ve výchozím stavu zapnutý: zámky Tuya s protokolem 4 posílají svou identitu jen
+v odpovědi na aktivní sken) a volitelné heslo API (posílá se po síti nešifrovaně). Zámek, se kterým mluví Home
+Assistant přes proxy, by brána neměla zároveň ovládat svým modulem zámků.
+
+**Firmware brány 1.5.9** (ZIGMon 5.78.0): zámky Tuya se zapnutým **Security V2** (karta zámku to řekne). Přihlašují
 se klíčem z celého local_key a **Security V2 key** zámku (`sec_key`, 16 znaků), zprávy nesou příznaky 14 a 15. Klíč
 zadáš v úpravě zámku (tajný jako local_key: v záloze zapečetěný, na stránce jen jeho konec), nebo ho přinese soubor
 s klíči (`sec_key` / `secKey`). Oficiální cloudové API Tuya ho nedává; má ho jen vlastní účet aplikace Smart Life.

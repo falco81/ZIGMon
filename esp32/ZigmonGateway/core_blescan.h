@@ -38,6 +38,9 @@ void unsubscribe(Listener* l);
 // the listeners' own scan stays passive.
 void learn(uint16_t seconds, bool active = false);
 uint32_t learnLeftS();
+// (1.6.0) Scan responses all the time, while any listener is subscribed: the Bluetooth proxy (mod_bleproxy) - Home
+// Assistant's Tuya BLE finds a protocol-4 device only by the identity in its scan response. Off: passive again.
+void setActive(bool on);
 
 // (1.3.0) Full radio time while Ethernet carries the gateway and Wi-Fi is idle (core_bleduty.h): off by
 // default; kept in NVS (namespace zgw, "ble_full"). The blesense and blepresence settings both show it.

@@ -31,7 +31,7 @@ command line for testing:
 """
 
 # Bumped by hand with every change to this file.
-__version__ = '5.77.5'
+__version__ = '5.78.0'
 # (5.44) the level of the system parts this version needs install.sh to have
 # put in - the same number as SYSTEM_LEVEL in install.sh, which writes it to
 # /etc/zigmon-system.json. Raised by a release whose system parts must be put
@@ -27087,6 +27087,8 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
             if dev.get('source') in self.NOTIFIER_OVERVIEW_SKIP or did.startswith('name:') \
                     or dev.get('enabled') is False:
                 continue
+            if did.startswith('esp:') and self._esp_module_off(did):   # (5.78.0) off on purpose, not offline
+                continue
             try:
                 seen = self.describe(dev, self.live.get(did))
             except Exception:                                    # noqa: BLE001
@@ -28963,6 +28965,9 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
         for dev in self.store.devices():
             did = str(dev.get('id') or '')
             if dev.get('source') in self.NOTIFIER_OVERVIEW_SKIP or did.startswith('name:') or dev.get('enabled') is False:
+                continue
+            # (5.78.0) a gateway's thing kept while its module is switched off there: off on purpose, not offline
+            if did.startswith('esp:') and self._esp_module_off(did):
                 continue
             try:
                 seen = self.describe(dev, self.live.get(did))

@@ -359,6 +359,8 @@ void statusJson(JsonObject o) {
 
 // ---- mDNS, loop -----------------------------------------------------------------------------
 
+static void (*g_mdnsExtra)() = nullptr;
+
 void restartMdns() {
   if (g_mdns) {
     MDNS.end();
@@ -376,8 +378,11 @@ void restartMdns() {
   MDNS.addServiceTxt("zigmon-gw", "tcp", "id", gatewayId());
   MDNS.addServiceTxt("zigmon-gw", "tcp", "v", "1");
   MDNS.addServiceTxt("zigmon-gw", "tcp", "fw", GW_FW_VERSION);
+  if (g_mdnsExtra) g_mdnsExtra();
   LOGI("mdns", "%s.local", config::net().hostname);
 }
+
+void setMdnsExtra(void (*fn)()) { g_mdnsExtra = fn; }
 
 // (Ethernet) Wi-Fi joins and leaves by the priority (core_ethlogic.h, Chooser).
 static void choose() {

@@ -164,6 +164,11 @@ echo
 "$CXX" -std=gnu++17 -O1 $WARN -Werror -g $SAN \
   "$here/test_tuyalock.cpp" "$sketch/tuyalock_proto.cpp" "$sketch/core_aesccm.cpp" "$sketch/tuyalock_cloudlogic.cpp" \
   "$here/shim_crypto.cpp" "$sketch/core_crypto_portable.cpp" "$sketch/core_util.cpp" -o "$out/tuyalock"
+# (1.6.0) the Bluetooth proxy's protocol (the ESPHome API): framing, login, slots, advertisements
+echo
+"$CXX" -std=gnu++17 -O1 $WARN -Werror -g $SAN \
+  "$here/test_bleproxy.cpp" "$sketch/bleproxy_api.cpp" -o "$out/bleproxy"
+"$out/bleproxy"
 # (1.5.0) the EFR32 radio's submodules: Zigbee frames and the Zigbee monitor
 echo
 "$CXX" -std=gnu++17 -O1 $WARN -Werror -g $SAN "$here/test_zbmon.cpp" "$sketch/zb_frame.cpp" "$sketch/zbmon_logic.cpp" -o "$out/zbmon"

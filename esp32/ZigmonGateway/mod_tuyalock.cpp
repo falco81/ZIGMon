@@ -106,7 +106,7 @@ struct Lock {
   uint32_t lastBatteryMs;
   char heard[64];      // the datapoints it reported last ("8=95 47=1")
   bool secV2On;        // (1.5.8) its protocol-4 advertisement says Security V2 is on (a key the cloud import lacks)
-  char version[40];    // "device 1.2, protocol 3.1"
+  char version[48];    // "device 1.2, protocol 3.1, Security V2"
 };
 
 // (1.5.7) addrType of an address that came from the Tuya cloud or by hand: its type is not known yet, so a job
@@ -1312,7 +1312,7 @@ void TuyaLock::runAction(const char* lockId, Act act, const char* job) {
   t->battery = -1;
   t->lockId = lockId;
   NimBLEClient* cl = nullptr;
-  char version[40] = {0}, heard[64] = {0};
+  char version[48] = {0}, heard[64] = {0};
 
   do {
     for (int attempt = 0; attempt < 2 && !cl; attempt++) {

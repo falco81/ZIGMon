@@ -40,9 +40,21 @@ class NimBLEAttValue {
 class NimBLERemoteCharacteristic;
 typedef std::function<void(NimBLERemoteCharacteristic* pBLERemoteCharacteristic, uint8_t* pData, size_t length,
                            bool isNotify)> notify_callback;
+class NimBLERemoteDescriptor {
+ public:
+  const NimBLEUUID& getUUID() const;
+  uint16_t getHandle() const;
+  NimBLEAttValue readValue(time_t* timestamp = nullptr);
+  bool writeValue(const uint8_t* data, size_t length, bool response = false) const;
+};
 class NimBLERemoteCharacteristic {
  public:
   NimBLEUUID getUUID() const;
+  uint16_t getHandle() const;
+  bool canBroadcast() const;
+  bool canIndicate() const;
+  const std::vector<NimBLERemoteDescriptor*>& getDescriptors(bool refresh = false) const;
+  bool unsubscribe(bool response = true) const;
   bool canRead() const;
   bool canWrite() const;
   bool canWriteNoResponse() const;
@@ -54,6 +66,7 @@ class NimBLERemoteCharacteristic {
 class NimBLERemoteService {
  public:
   const NimBLEUUID& getUUID() const;
+  uint16_t getStartHandle() const;
   NimBLERemoteCharacteristic* getCharacteristic(const NimBLEUUID& uuid) const;
   const std::vector<NimBLERemoteCharacteristic*>& getCharacteristics(bool refresh = false) const;
 };
@@ -66,6 +79,7 @@ class NimBLEClient {
   int getRssi() const;
   NimBLERemoteService* getService(const NimBLEUUID& uuid);
   const std::vector<NimBLERemoteService*>& getServices(bool refresh = false);
+  uint16_t getMTU() const;
 };
 class NimBLEAdvertisedDevice {
  public:

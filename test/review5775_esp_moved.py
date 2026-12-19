@@ -72,6 +72,15 @@ check(new_id in ents, 'the lock on the new gateway: its card')
 g = next(x for x in d.esp_dashboard()['gateways'] if x['id'] == OLD)
 check(g['kept_off'] == 2, 'the old gateway still counts what it keeps: %r' % g['kept_off'])
 
+print('the desktop app\'s offline list: not what is switched off on purpose')
+d._esp_mark_gone(d.esp_row(OLD))
+rows = [(x['name'], x.get('via')) for x in d._ntf_topic_offline().get('devices') or []]
+check(('Bluetooth 5 advertisers', 'GW-Old') not in rows and ('Front', 'GW-Old') not in rows, 'module off: not offline: %r' % rows)
+check(('TV-Power', 'GW-Old') in rows, 'gone by itself: offline: %r' % rows)
+o = d.notifier_overview()
+off = [x.get('name') for x in (o.get('offline') or {}).get('list') or o.get('offline_list') or []] if isinstance(o, dict) else []
+check('Bluetooth 5 advertisers' not in str(o), 'the tray does not count it either')
+
 print('the moved lock: folded into the new gateway\'s, with its history')
 n = d._esp_fold_moved()
 d.store.flush()

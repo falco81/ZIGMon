@@ -13,6 +13,8 @@ void begin();          // TZ, Wi-Fi up (station), connects if configured
 void loop();           // reconnects, starts mDNS/NTP on a new IP, logs changes, safe-apply timer
 void apply();          // reconnects with config::net() as it is (no safe apply)
 void restartMdns();
+// (1.6.0) A module's own mDNS services (the Bluetooth proxy's _esphomelib._tcp), added again on every mDNS restart.
+void setMdnsExtra(void (*fn)());
 
 bool configured();
 // (Ethernet) on the network: Ethernet or Wi-Fi has an address. ip() is the address of the one that
