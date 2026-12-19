@@ -328,12 +328,47 @@ static void testCloud() {
   CHECK(cloudDevice("Skrin", DID, LK, UUID, "ms", &d) && !d.mac[0]);
 }
 
+// (1.5.8) an advertisement in words, for the debug log
+static void testDescribe() {
+  char out[160];
+  // flags, a name, manufacturer data of company 0x004C, a service list with 0x180F
+  const uint8_t a[] = {0x02, 0x01, 0x06, 0x05, 0x09, 'L', 'o', 'c', 'k', 0x04, 0xFF, 0x4C, 0x00, 0x01, 0x03, 0x03, 0x0F, 0x18};
+  describeAdv(a, sizeof a, out, sizeof out);
+  CHECK(strstr(out, "name 'Lock'") != nullptr);
+  CHECK(strstr(out, "mfr 004C") != nullptr);
+  CHECK(strstr(out, "svc 180F") != nullptr);
+  CHECK(strstr(out, "tuya?") == nullptr);
+  CHECK(strstr(out, "raw 020106") != nullptr);
+  // Tuya's company id, or its 0xFD50 service data: marked
+  const uint8_t t1[] = {0x05, 0xFF, 0xD0, 0x07, 0x00, 0x03};
+  describeAdv(t1, sizeof t1, out, sizeof out);
+  CHECK(strncmp(out, "tuya? ", 6) == 0 && strstr(out, "mfr 07D0") != nullptr);
+  const uint8_t t2[] = {0x05, 0x16, 0x50, 0xFD, 0x41, 0x00};
+  describeAdv(t2, sizeof t2, out, sizeof out);
+  CHECK(strncmp(out, "tuya? ", 6) == 0 && strstr(out, "svcdata FD50") != nullptr);
+  // a broken length, a tiny buffer, nothing: no overrun, always terminated
+  const uint8_t bad[] = {0x1F, 0x09, 'x'};
+  describeAdv(bad, sizeof bad, out, sizeof out);
+  CHECK(strstr(out, "raw 1f0978") != nullptr);
+  char small[8];
+  memset(small, 'Z', sizeof small);
+  describeAdv(a, sizeof a, small, sizeof small);
+  CHECK(strlen(small) < sizeof small);
+  describeAdv(nullptr, 0, out, sizeof out);
+  CHECK(strcmp(out, "raw ") == 0);
+  // a name with odd bytes: printable only
+  const uint8_t nm[] = {0x04, 0x09, 'a', 0x01, 'b'};
+  describeAdv(nm, sizeof nm, out, sizeof out);
+  CHECK(strstr(out, "name 'a.b'") != nullptr);
+}
+
 int main() {
   testPrimitives();
   testFrames();
   testSession();
   testAdvAndMapping();
   testCloud();
+  testDescribe();
   printf("\nTuya locks: %d checks passed, %d failed\n", g_pass, g_fail);
   return g_fail ? 1 : 0;
 }

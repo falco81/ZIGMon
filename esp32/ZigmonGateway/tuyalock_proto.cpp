@@ -672,5 +672,63 @@ bool validUuid(const char* s) { return printable(s, 4, 32); }
 bool validLocalKey(const char* s) { return printable(s, 6, 32); }
 bool validDevId(const char* s) { return printable(s, 4, 32); }
 
+// ---- (1.5.8) an advertisement in words ------------------------------------------------------------------------------
+void describeAdv(const uint8_t* p, size_t n, char* out, size_t cap) {
+  if (!out || !cap) return;
+  out[0] = 0;
+  size_t o = 0;
+  auto put = [&](const char* s) {
+    while (*s && o + 1 < cap) out[o++] = *s++;
+    out[o] = 0;
+  };
+  char tmp[48];
+  bool tuya = false;
+  char name[24] = {0};
+  char mfr[40] = {0}, svc[48] = {0}, lst[48] = {0};
+  size_t i = 0;
+  while (p && i + 1 < n) {
+    size_t len = p[i];
+    if (!len || i + 1 + len > n) break;
+    uint8_t type = p[i + 1];
+    const uint8_t* d = p + i + 2;
+    size_t dl = len - 1;
+    if ((type == 0x08 || type == 0x09) && !name[0]) {
+      size_t k = 0;
+      for (size_t j = 0; j < dl && k + 1 < sizeof name; j++) name[k++] = (d[j] >= 0x20 && d[j] < 0x7F) ? (char)d[j] : '.';
+      name[k] = 0;
+    } else if (type == 0xFF && dl >= 2) {
+      unsigned c = d[0] | (d[1] << 8);
+      if (c == 0x07D0) tuya = true;
+      snprintf(tmp, sizeof tmp, "%s%04X", mfr[0] ? "," : "", c);
+      if (strlen(mfr) + strlen(tmp) < sizeof mfr) strcat(mfr, tmp);
+    } else if (type == 0x16 && dl >= 2) {
+      unsigned u = d[0] | (d[1] << 8);
+      if (u == 0xA201 || u == 0xFD50) tuya = true;
+      snprintf(tmp, sizeof tmp, "%s%04X", svc[0] ? "," : "", u);
+      if (strlen(svc) + strlen(tmp) < sizeof svc) strcat(svc, tmp);
+    } else if ((type == 0x02 || type == 0x03) && dl >= 2) {
+      for (size_t j = 0; j + 1 < dl; j += 2) {
+        unsigned u = d[j] | (d[j + 1] << 8);
+        if (u == 0xA201 || u == 0xFD50 || u == 0x1910) tuya = true;
+        snprintf(tmp, sizeof tmp, "%s%04X", lst[0] ? "," : "", u);
+        if (strlen(lst) + strlen(tmp) < sizeof lst) strcat(lst, tmp);
+      }
+    }
+    i += 1 + len;
+  }
+  if (tuya) put("tuya? ");
+  if (name[0]) { put("name '"); put(name); put("' "); }
+  if (mfr[0]) { put("mfr "); put(mfr); put(" "); }
+  if (svc[0]) { put("svcdata "); put(svc); put(" "); }
+  if (lst[0]) { put("svc "); put(lst); put(" "); }
+  put("raw ");
+  static const char* hx = "0123456789abcdef";
+  for (size_t j = 0; p && j < n && o + 2 < cap; j++) {
+    out[o++] = hx[p[j] >> 4];
+    out[o++] = hx[p[j] & 15];
+  }
+  out[o] = 0;
+}
+
 }  // namespace tuyalock
 }  // namespace gw

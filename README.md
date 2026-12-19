@@ -2389,9 +2389,10 @@ H&T Gen3 and a Plug M Gen3 over `shellies/`:
 
 Current version: **5.77.4**
 
-5.77.4 — No Zigbee "device" that is not there after a restart.
+5.77.4 — No Zigbee "device" that is not there after a restart; a Tuya lock that is not found says what was heard. ESP32 gateway firmware 1.5.8.
 
 - **A device named by an address, "never reported", after a server restart**: a message that arrived before Zigbee2MQTT's device list (one the broker kept for a device that is gone, or a topic under an address) was filed under a placeholder, and when the list came, a placeholder whose name the list did not know stayed on the Devices page for good. Now, when the list comes, a placeholder under the coordinator's address goes to the coordinator, one under a listed device's address goes to that device, and any other is dropped (the log says so); before the list, a topic under a known device's address is that device.
+- **A Tuya lock not found**: the gateway's debug log now lists every Bluetooth device the scan heard, strongest first - its address and address type, signal, name, manufacturer companies, service UUIDs ("tuya?" for anything of Tuya's: company 0x07D0, service 0xA201 or 0xFD50) and the advertisement's raw bytes. Standing by the lock, it is the one at the top, whatever it advertises; its address goes into the lock's *Edit*. The message on the lock also says when its Bluetooth address is not known.
 
 5.77.3 — A Tuya lock imported from the cloud is found by its Bluetooth address. ESP32 gateway firmware 1.5.7.
 

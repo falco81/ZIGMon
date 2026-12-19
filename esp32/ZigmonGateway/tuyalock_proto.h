@@ -150,6 +150,10 @@ struct Adv {
 Adv readAdv(const uint8_t* svcA201, size_t svcLen, const uint8_t* mfr, size_t mfrLen);
 // The same from an advertisement's raw bytes (AD structures [length][type][data], scan response included).
 Adv readAdvPayload(const uint8_t* p, size_t n);
+// (1.5.8) One advertisement in words, for the debug log when a lock is not found: its name, the companies of its
+// manufacturer data, the 16-bit UUIDs of its service data and service lists, "tuya?" when anything of it is Tuya's
+// (company 0x07D0, service 0xA201 or 0xFD50), then its raw bytes in hex, as many as fit. Always NUL-terminated.
+void describeAdv(const uint8_t* p, size_t n, char* out, size_t cap);
 
 // ---- what opens a lock ---------------------------------------------------------------------------------
 enum Preset : uint8_t {

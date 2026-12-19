@@ -993,6 +993,12 @@ static bool bleScan(TuyaLock* self, uint32_t seconds, const char* wantUuid, cons
   size_t nt = 0;
   bool got = false;
   if (heard) *heard = (size_t)res.getCount();
+  // (1.5.8) a lock looked for: every device heard is described, and when the lock is not among them they go to the
+  // debug log, strongest first - standing by the lock, it is the one at the top, whatever it advertises
+  struct Heard { int rssi; uint8_t type; char addr[18]; char desc[160]; };
+  const size_t MAX_HEARD = 40;
+  Heard* all = wantUuid ? (Heard*)malloc(sizeof(Heard) * MAX_HEARD) : nullptr;
+  size_t nAll = 0;
   for (int i = 0; i < (int)res.getCount(); i++) {
     auto&& dev = res.getDevice(i);
     auto& d = nb::deref(dev);
@@ -1001,6 +1007,13 @@ static bool bleScan(TuyaLock* self, uint32_t seconds, const char* wantUuid, cons
     nb::payload(d, &p, &n, 0);
     Adv a = readAdvPayload(p, n);
     std::string ad = d.getAddress().toString();
+    if (all && nAll < MAX_HEARD) {
+      Heard& h = all[nAll++];
+      h.rssi = d.getRSSI();
+      h.type = d.getAddress().getType();
+      copyStr(h.addr, sizeof h.addr, ad.c_str());
+      describeAdv(p, n, h.desc, sizeof h.desc);
+    }
     bool byAddr = knownAddr && knownAddr[0] && strcasecmp(ad.c_str(), knownAddr) == 0;
     if (!a.tuya && !byAddr) continue;
     Found f;
@@ -1018,6 +1031,19 @@ static bool bleScan(TuyaLock* self, uint32_t seconds, const char* wantUuid, cons
     if ((a.tuya || byAddr) && nt < MAX_FOUND) tmp[nt++] = f;
   }
   if (tuyaHeard) *tuyaHeard = nt;
+  if (all && !got) {
+    LOGD(MOD_ID, "the lock (uuid %s%s%s) was not among the %u device(s) heard; all of them, strongest first:",
+         wantUuid, knownAddr && knownAddr[0] ? ", address " : ", no address known", knownAddr ? knownAddr : "",
+         (unsigned)nAll);
+    for (size_t k = 0; k < nAll; k++) {
+      size_t best = k;
+      for (size_t j = k + 1; j < nAll; j++)
+        if (all[j].rssi > all[best].rssi) best = j;
+      if (best != k) { Heard t = all[k]; all[k] = all[best]; all[best] = t; }
+      LOGD(MOD_ID, "  %d dBm %s (%s) %s", all[k].rssi, all[k].addr, all[k].type ? "random" : "public", all[k].desc);
+    }
+  }
+  free(all);
   scan->clearResults();
   self->scanDone(tmp, nt);
   return got;
@@ -1182,7 +1208,9 @@ void TuyaLock::runAction(const char* lockId, Act act, const char* job) {
                 (tuyaN ? String((unsigned)tuyaN) + " of them Tuya, not this one: right uuid? Import it again (it brings "
                                                     "the lock's Bluetooth address), or pick it in Scan"
                        : String("none of them Tuya: in range (5-10 m)? awake - touch the lock, then try again")) +
-                (lc.known[0] ? String("; looked for ") + lc.known : String("")) + ")";
+                (lc.known[0] ? String("; looked for ") + lc.known
+                             : String("; no Bluetooth address known for it - Import it again, or set it in Edit")) +
+                "; every device heard is in the debug log)";
           logFound();
           problem = P_NOT_FOUND;
           break;
