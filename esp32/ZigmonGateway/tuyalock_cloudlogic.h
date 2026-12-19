@@ -42,6 +42,7 @@ struct CloudDevice {
   char category[17];
   char mac[18];       // (1.5.7) the lock's Bluetooth address, "aa:bb:cc:dd:ee:ff" ("" = not known)
   char check[29];     // (1.5.8) its ble_unlock_check (base64, checked; "" = not known): a secret like the key
+  char sec[17];       // (1.5.9) its Security V2 key, when the source has one (16 characters; "" = none): a secret
   bool lock;          // a lock category
 };
 

@@ -170,6 +170,38 @@ bool loginKey(const char* localKey, Keys* k) {
   return true;
 }
 
+bool validSecKey(const char* s) {
+  if (!s || strlen(s) != 16) return false;
+  for (; *s; s++)
+    if (*s <= ' ' || *s > '~') return false;
+  return true;
+}
+
+bool loginKeyV2(const char* localKey, const char* secKey, Keys* k) {
+  memset(k, 0, sizeof *k);
+  if (!localKey || !validSecKey(secKey)) return false;
+  size_t n = strlen(localKey);
+  if (n < 6 || n > 32) return false;
+  uint8_t b[48];
+  memcpy(b, localKey, n);
+  memcpy(b + n, secKey, 16);
+  md5(b, n + 16, k->login);
+  k->v2 = true;
+  wipe(b, sizeof b);
+  return true;
+}
+
+void sessionKeyV2(const char* localKey, const char* secKey, const uint8_t srand[6], Keys* k) {
+  size_t n = strlen(localKey);
+  uint8_t b[54];
+  memcpy(b, localKey, n);
+  memcpy(b + n, secKey, 16);
+  memcpy(b + n + 16, srand, 6);
+  md5(b, n + 22, k->session);
+  k->haveSession = true;
+  wipe(b, sizeof b);
+}
+
 void sessionKey(const char* localKey, const uint8_t srand[6], Keys* k) {
   uint8_t b[12];
   memcpy(b, localKey, 6);
@@ -199,7 +231,7 @@ size_t buildMessage(const Keys& k, uint32_t seq, uint32_t respTo, uint16_t code,
   uint16_t c = crc16(p, 12 + len);
   p[12 + len] = (uint8_t)(c >> 8);
   p[13 + len] = (uint8_t)c;
-  out[0] = info ? 4 : 5;
+  out[0] = k.v2 ? (info ? 14 : 15) : (info ? 4 : 5);
   memcpy(out + 1, iv, 16);
   aes::cbcEncrypt(info ? k.login : k.session, iv, p, padded, p);
   return 17 + padded;
@@ -254,7 +286,8 @@ int Reassembler::feed(const uint8_t* d, size_t n) {
 bool openMessage(const Keys& k, const uint8_t* msg, size_t n, Frame* f) {
   memset(f, 0, sizeof *f);
   if (n < 17 + 16 || (n - 17) % 16 || n > MAX_MSG) return false;
-  const uint8_t* key = msg[0] == 4 ? k.login : msg[0] == 5 && k.haveSession ? k.session : nullptr;
+  const uint8_t* key = (msg[0] == 4 || msg[0] == 14) ? k.login
+                       : (msg[0] == 5 || msg[0] == 15) && k.haveSession ? k.session : nullptr;
   if (!key) return false;
   uint8_t raw[MAX_MSG];
   size_t rl = n - 17;
@@ -656,14 +689,21 @@ void dpsText(const Dp* dps, size_t n, char* out, size_t cap) {
   }
 }
 
-bool Session::begin(const char* uuid, const char* localKey, const char* devId, uint8_t protoFromAdv, RandFn rnd) {
+bool Session::begin(const char* uuid, const char* localKey, const char* devId, uint8_t protoFromAdv, RandFn rnd,
+                    const char* secKey) {
   end();
+  if (secKey && *secKey && !validSecKey(secKey)) return false;
   if (!validUuid(uuid) || !validLocalKey(localKey) || !validDevId(devId) || !rnd) return false;
   if (strlen(uuid) + 6 + strlen(devId) > PAIR_LEN) return false;
   strcpy(uuid_, uuid);
   strcpy(key_, localKey);
   strcpy(dev_, devId);
-  loginKey(key_, &keys_);
+  if (secKey && *secKey) {
+    strcpy(sec_, secKey);
+    loginKeyV2(key_, sec_, &keys_);
+  } else {
+    loginKey(key_, &keys_);
+  }
   proto_ = protoFromAdv ? protoFromAdv : 2;
   rnd_ = rnd;
   return true;
@@ -674,6 +714,7 @@ void Session::end() {
   wipe(key_, sizeof key_);
   wipe(uuid_, sizeof uuid_);
   wipe(dev_, sizeof dev_);
+  wipe(sec_, sizeof sec_);
   memset(&info_, 0, sizeof info_);
   in_.reset();
   seq_ = 1;
@@ -747,7 +788,8 @@ Got Session::feed(const uint8_t* d, size_t n, const LocalTime& now, Packets* rep
     g.respTo = f->respTo;
     if (f->code == DEVICE_INFO) {
       if (parseDeviceInfo(f->data, f->len, &info_)) {
-        sessionKey(key_, info_.srand, &keys_);
+        if (keys_.v2) sessionKeyV2(key_, sec_, info_.srand, &keys_);
+        else sessionKey(key_, info_.srand, &keys_);
         proto_ = info_.protoMajor ? info_.protoMajor : proto_;
         g.result = 0;
       } else {

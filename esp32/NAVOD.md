@@ -1957,6 +1957,11 @@ hlídací časovač (watchdog), který po 0,75 s zapíše, kde se rádio zaseklo
 radio 1.1.1 restarted after …“) a stránka EFR32 radio to ukáže jako *Last crash*. Log na stránce System si prohlížeč drží
 déle (až 3000 řádků, jen v prohlížeči; *Save log* ho uloží do souboru) a řádky se už nezkracují na 120 znaků (s PSRAM až 224).
 
+**Firmware brány 1.5.9** (ZIGMon 5.77.5): zámky Tuya se zapnutým **Security V2** (karta zámku to řekne). Přihlašují
+se klíčem z celého local_key a **Security V2 key** zámku (`sec_key`, 16 znaků), zprávy nesou příznaky 14 a 15. Klíč
+zadáš v úpravě zámku (tajný jako local_key: v záloze zapečetěný, na stránce jen jeho konec), nebo ho přinese soubor
+s klíči (`sec_key` / `secKey`). Oficiální cloudové API Tuya ho nedává; má ho jen vlastní účet aplikace Smart Life.
+
 **Firmware brány 1.5.8** (ZIGMon 5.77.4): když brána zámek Tuya nenajde, zapíše do logu (úroveň debug) všechna
 Bluetooth zařízení, která sken slyšel, od nejsilnějšího: adresu, typ adresy, signál, jméno, výrobce, služby a surová
 data reklamy. Když stojíš u zámku, je to zařízení nahoře; jeho adresu pak zadáš v úpravě zámku (**Bluetooth address**).

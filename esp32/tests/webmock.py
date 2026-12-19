@@ -274,6 +274,7 @@ TUYA_SCHEMA = {
              'options': [{'value': 'auto', 'label': 'Auto (timed check when known, else empty)'}, {'value': 'empty', 'label': 'Empty (no bytes)'},
                          {'value': 'time', 'label': 'Timed check (the check code + the time now)'}, {'value': 'stored', 'label': 'Stored check (the check code + its stored key)'},
                          {'value': 'bool', 'label': 'Boolean true (as up to 1.5.7)'}]},
+            {'key': 'sec_key', 'label': 'Security V2 key', 'type': 'secret', 'max': 16, 'help': "sec_key: 16 characters. Leave empty to keep it, \"-\" to forget it."},
             {'key': 'unlock_check', 'label': 'Unlock check', 'type': 'secret', 'max': 28, 'help': "The lock's ble_unlock_check from the Tuya cloud. Leave empty to keep it, \"-\" to forget it."},
             {'key': 'unlock_dp', 'label': 'Custom: unlock DP', 'type': 'number', 'min': 0, 'max': 255, 'help': 'Only with Custom: the datapoint that opens the lock.'},
             {'key': 'battery_dp', 'label': 'Battery DP', 'type': 'number', 'min': 0, 'max': 255, 'help': 'residual_electricity, usually 8; 0 = none.'}],

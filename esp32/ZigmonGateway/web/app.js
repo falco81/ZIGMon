@@ -823,6 +823,9 @@
         let ck = str(v.ble_unlock_check || '');
         if (!ck && Array.isArray(v.status)) for (const x of v.status) if (x && x.code === 'ble_unlock_check') ck = str(x.value);
         if (/^[A-Za-z0-9+/]{26}==$/.test(ck)) out[out.length - 1].ble_unlock_check = ck;
+        // (1.5.9) its Security V2 key (secKey in the Smart Life app's own data), only 16 printable characters
+        const sk = str(v.sec_key || v.secKey || '');
+        if (/^[\x21-\x7e]{16}$/.test(sk)) out[out.length - 1].sec_key = sk;
       }
       for (const k of Object.keys(v)) if (v[k] && typeof v[k] === 'object') walk(v[k], depth + 1);
     };

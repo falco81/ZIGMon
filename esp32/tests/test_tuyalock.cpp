@@ -450,6 +450,49 @@ static void testV4AndUnlock71() {
   s.end();
 }
 
+// (1.5.9) Security V2: keys from the whole local_key and the sec_key, flags 14/15 (vectors: Python's hashlib)
+static void testSecurityV2() {
+  CHECK(validSecKey("SECKEYfake012345") && !validSecKey("short") && !validSecKey("SECKEY fake01234") && !validSecKey(nullptr));
+  Keys k;
+  CHECK(loginKeyV2("0123456789abcdef", "SECKEYfake012345", &k) && k.v2 && !k.haveSession);
+  uint8_t want[16];
+  unhex("992fc3a7ec2203224de78031de32b98c", want);
+  CHECK(memcmp(k.login, want, 16) == 0);
+  const uint8_t sr[6] = {1, 2, 3, 4, 5, 6};
+  sessionKeyV2("0123456789abcdef", "SECKEYfake012345", sr, &k);
+  unhex("05f958495ac47fc1f2c9f47fe9aaff82", want);
+  CHECK(k.haveSession && memcmp(k.session, want, 16) == 0);
+  CHECK(!loginKeyV2("0123456789abcdef", "bad", &k));
+  // frames: flag 14 for device info, 15 after; and they open again
+  uint8_t iv[16], msg[64];
+  memset(iv, 3, sizeof iv);
+  CHECK(loginKeyV2("0123456789abcdef", "SECKEYfake012345", &k));
+  size_t n = buildMessage(k, 1, 0, DEVICE_INFO, nullptr, 0, iv, msg, sizeof msg);
+  CHECK(n && msg[0] == 14);
+  Frame f;
+  CHECK(openMessage(k, msg, n, &f) && f.code == DEVICE_INFO && f.flag == 14 && f.crcOk);
+  sessionKeyV2("0123456789abcdef", "SECKEYfake012345", sr, &k);
+  n = buildMessage(k, 2, 0, DEVICE_STATUS, nullptr, 0, iv, msg, sizeof msg);
+  CHECK(n && msg[0] == 15 && openMessage(k, msg, n, &f) && f.code == DEVICE_STATUS);
+  // the classic login is unchanged
+  Keys c;
+  CHECK(loginKey("0123456789abcdef", &c) && !c.v2);
+  n = buildMessage(c, 1, 0, DEVICE_INFO, nullptr, 0, iv, msg, sizeof msg);
+  CHECK(n && msg[0] == 4);
+  // a session given a sec_key logs in with flag 14; a bad one is refused
+  Session s;
+  auto rnd = [](void* o, size_t m) { memset(o, 7, m); };
+  CHECK(s.begin("tuyaab12cd34ef56", "0123456789abcdef", "bf0123456789abcd", 4, rnd, "SECKEYfake012345"));
+  Packets p;
+  uint32_t seq;
+  CHECK(s.info(&p, &seq) && p.pk[0][3] == 14);
+  s.end();
+  CHECK(!s.begin("tuyaab12cd34ef56", "0123456789abcdef", "bf0123456789abcd", 4, rnd, "bad"));
+  CHECK(s.begin("tuyaab12cd34ef56", "0123456789abcdef", "bf0123456789abcd", 4, rnd, ""));
+  CHECK(s.info(&p, &seq) && p.pk[0][3] == 4);
+  s.end();
+}
+
 int main() {
   testPrimitives();
   testFrames();
@@ -458,6 +501,7 @@ int main() {
   testCloud();
   testDescribe();
   testV4AndUnlock71();
+  testSecurityV2();
   printf("\nTuya locks: %d checks passed, %d failed\n", g_pass, g_fail);
   return g_fail ? 1 : 0;
 }

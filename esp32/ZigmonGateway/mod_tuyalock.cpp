@@ -16,6 +16,7 @@
 #include <NimBLEDevice.h>
 #include "core_nimble.h"
 #include <Preferences.h>
+#include <stddef.h>
 #include <time.h>
 
 #include "freertos/FreeRTOS.h"
@@ -84,6 +85,7 @@ struct Lock {
   uint8_t u71;         // (1.5.8) what DP 71 carries (Unlock71)
   bool haveCheck;      // (1.5.8) the cloud's ble_unlock_check, decoded: a secret like the key
   uint8_t check[19];
+  char sec[17];        // (1.5.9) the Security V2 key (sec_key): a secret like the key ("" = none)
   // runtime
   uint8_t decided;     // P_AUTO: what the lock's reports decided (0 = not yet)
   uint8_t proto;       // from its advertisement (0 unknown)
@@ -131,7 +133,9 @@ struct Extra {     // (1.5.8) NVS "c<n>", beside the lock's "l<n>": what opens i
   uint8_t u71;
   uint8_t haveCheck;
   uint8_t check[19];
+  char sec[17];    // (1.5.9) the Security V2 key; a 1.5.8 record ends before it
 };
+static const size_t EXTRA_V1 = offsetof(Extra, sec);
 
 struct Settings {
   uint8_t ver;
@@ -341,6 +345,11 @@ class TuyaLock : public Module {
     opt(uo, "time", "Timed check (the check code + the time now)");
     opt(uo, "stored", "Stored check (the check code + its stored key)");
     opt(uo, "bool", "Boolean true (as up to 1.5.7)");
+    JsonObject sk = text(it, "sec_key", "Security V2 key", 16, false, nullptr,
+                         "sec_key: 16 characters. Only a lock with Tuya's Security V2 switched on needs it (the lock "
+                         "card says so); Tuya's cloud projects do not hand it out - the Smart Life app's own account "
+                         "data has it as secKey. Leave empty to keep it, \"-\" to forget it.");
+    sk["type"] = "secret";
     JsonObject uc = text(it, "unlock_check", "Unlock check", 28, false, nullptr,
                          "The lock's ble_unlock_check from the Tuya cloud (28 characters of base64; the cloud import "
                          "fills it in). Leave empty to keep it, \"-\" to forget it.");
@@ -460,6 +469,8 @@ class TuyaLock : public Module {
         o["unlock_check"] = "not set";
       }
       if (l.secV2On) o["security_v2"] = true;
+      char sm[16];
+      o["sec_key"] = l.sec[0] ? maskSecret(l.sec, sm, sizeof sm) : "not set";
       o["entity"] = entityId(l);
       o["problem"] = kProblemNames[l.problem];
       o["in_range"] = foundUuid(l.uuid) != nullptr || foundAddr(l.addr) != nullptr;
@@ -517,6 +528,12 @@ class TuyaLock : public Module {
     uint8_t ck[19];
     bool newCheck = false, forget = false;
     if (!okC) { err = "unlock check: 28 characters of base64"; return false; }
+    bool okS;
+    const char* secIn = jstr(in, "sec_key", 32, &okS);
+    if (!okS || (*secIn && strcmp(secIn, "-") != 0 && !validSecKey(secIn))) {
+      err = "Security V2 key: 16 characters, no spaces";
+      return false;
+    }
     if (strcmp(ckIn, "-") == 0) forget = true;
     else if (*ckIn) {
       if (!decodeUnlockCheck(ckIn, ck)) { err = "unlock check: not a Tuya ble_unlock_check (28 characters of base64)"; return false; }
@@ -552,6 +569,8 @@ class TuyaLock : public Module {
     l->u71 = (uint8_t)u71;
     if (newCheck) { memcpy(l->check, ck, sizeof ck); l->haveCheck = true; }
     else if (forget) { secureZero(l->check, sizeof l->check); l->haveCheck = false; }
+    if (strcmp(secIn, "-") == 0) { secureZero(l->sec, sizeof l->sec); keyChanged = true; }
+    else if (*secIn && strcmp(secIn, l->sec) != 0) { copyStr(l->sec, sizeof l->sec, secIn); keyChanged = true; }
     secureZero(ck, sizeof ck);
     copyStr(l->name, sizeof l->name, nm);
     copyStr(l->uuid, sizeof l->uuid, uuid);
@@ -928,9 +947,13 @@ class TuyaLock : public Module {
       l.available = true;
       secureZero(&r, sizeof r);
       char ck[4] = {'c', (char)('0' + i), 0};
-      if (p.getBytesLength(ck) == sizeof(Extra)) {
+      size_t xl = p.getBytesLength(ck);
+      if (xl == sizeof(Extra) || xl == EXTRA_V1) {
         Extra x;
-        p.getBytes(ck, &x, sizeof x);
+        memset(&x, 0, sizeof x);
+        p.getBytes(ck, &x, xl);
+        x.sec[sizeof x.sec - 1] = 0;
+        if (validSecKey(x.sec)) copyStr(l.sec, sizeof l.sec, x.sec);
         if (x.ver == 1 && x.u71 <= U71_BOOL) {
           l.u71 = x.u71;
           l.haveCheck = x.haveCheck != 0;
@@ -970,13 +993,14 @@ class TuyaLock : public Module {
       p.putBytes(k, &r, sizeof r);
       secureZero(&r, sizeof r);
       char ck[4] = {'c', (char)('0' + n), 0};
-      if (l.u71 || l.haveCheck) {
+      if (l.u71 || l.haveCheck || l.sec[0]) {
         Extra x;
         memset(&x, 0, sizeof x);
         x.ver = 1;
         x.u71 = l.u71;
         x.haveCheck = l.haveCheck;
         if (l.haveCheck) memcpy(x.check, l.check, sizeof x.check);
+        copyStr(x.sec, sizeof x.sec, l.sec);
         p.putBytes(ck, &x, sizeof x);
         secureZero(&x, sizeof x);
       } else if (p.isKey(ck)) {
@@ -1178,6 +1202,7 @@ struct LockCopy {
   uint8_t u71;            // (1.5.8) what DP 71 carries, and the lock's cloud check (wiped after the job)
   bool haveCheck, secV2On;
   uint8_t check[19];
+  char sec[17];
 };
 
 // One job's connection: writes requests, waits for their answers, answers the lock, gathers its reports.
@@ -1270,6 +1295,7 @@ void TuyaLock::runAction(const char* lockId, Act act, const char* job) {
     lc.haveCheck = l->haveCheck;
     lc.secV2On = l->secV2On;
     if (l->haveCheck) memcpy(lc.check, l->check, sizeof lc.check);
+    copyStr(lc.sec, sizeof lc.sec, l->sec);
     lc.scanS = set_.scanS;
     lc.connS = set_.connS;
   }
@@ -1356,7 +1382,10 @@ void TuyaLock::runAction(const char* lockId, Act act, const char* job) {
     t->w = w;
     t->resp = !w->canWriteNoResponse();
     t->map = &lc.map;
-    if (!t->s.begin(lc.uuid, lc.key, lc.dev, lc.proto ? lc.proto : 2, randomIv)) {
+    // (1.5.9) Security V2 when the lock says it is on and its key is known (else the classic login: a lock that
+    // only supports it keeps the classic one until the app provisions it)
+    bool useV2 = lc.sec[0] && lc.secV2On;
+    if (!t->s.begin(lc.uuid, lc.key, lc.dev, lc.proto ? lc.proto : 2, randomIv, useV2 ? lc.sec : nullptr)) {
       msg = "the uuid, device id or local_key can't be used";
       problem = P_WRONG_KEY;
       break;
@@ -1369,19 +1398,30 @@ void TuyaLock::runAction(const char* lockId, Act act, const char* job) {
     if (!infoOk && !t->bad && cl->isConnected()) {
       // (1.5.8) the second try: the request as the Tuya app sends it (marker 2, capacity 243), which TuyaOS lock
       // firmware answers when it ignores the first (ha_tuya_ble's "v2_app" profile, from app captures)
-      LOGD(MOD_ID, "%s: no answer to device info (protocol %u), trying the app's request", lc.name, (unsigned)lc.proto);
+      LOGD(MOD_ID, "%s: no answer to device info (protocol %u, %s login), trying the app's request", lc.name,
+           (unsigned)lc.proto, useV2 ? "Security V2" : "classic");
       infoOk = t->s.info(&p, &seq, true) && t->exchange(&p, seq, ANSWER_MS, &ans) && t->s.haveSession();
     }
+    if (!infoOk && !t->bad && !useV2 && lc.sec[0] && cl->isConnected()) {
+      // (1.5.9) a key known but the lock did not say V2 is on (no advertisement seen yet): the V2 login too
+      LOGD(MOD_ID, "%s: no answer to the classic login, trying Security V2", lc.name);
+      useV2 = true;
+      if (t->s.begin(lc.uuid, lc.key, lc.dev, lc.proto ? lc.proto : 2, randomIv, lc.sec))
+        infoOk = t->s.info(&p, &seq) && t->exchange(&p, seq, ANSWER_MS, &ans) && t->s.haveSession();
+    }
     if (!infoOk) {
-      msg = t->bad ? "the lock answered, but not to this local_key (WRONG local_key?)"
-            : lc.secV2On ? "no answer to the device info request: this lock has Tuya's Security V2 switched on, which "
-                           "needs a key the cloud import does not give (not supported yet)"
-                         : "no answer to the device info request";
+      msg = t->bad ? (useV2 ? "the lock answered, but not to these keys (WRONG local_key or Security V2 key?)"
+                            : "the lock answered, but not to this local_key (WRONG local_key?)")
+            : lc.secV2On && !lc.sec[0]
+                ? "no answer: this lock has Tuya's Security V2 switched on - it needs its Security V2 key (sec_key) in Edit"
+            : useV2 ? "no answer to the device info request (Security V2 login): is the Security V2 key right?"
+                    : "no answer to the device info request";
       problem = t->bad ? P_WRONG_KEY : P_PROTOCOL;
       break;
     }
     const DeviceInfo& di = t->s.deviceInfo();
-    snprintf(version, sizeof version, "device %u.%u, protocol %u.%u", di.devMajor, di.devMinor, di.protoMajor, di.protoMinor);
+    snprintf(version, sizeof version, "device %u.%u, protocol %u.%u%s", di.devMajor, di.devMinor, di.protoMajor,
+             di.protoMinor, useV2 ? ", Security V2" : "");
     // 2. pairing: uuid, the key's start and the device id prove who we are
     if (!t->s.pair(&p, &seq) || !t->exchange(&p, seq, ANSWER_MS, &ans)) {
       msg = t->bad ? "the lock rejected the keys (WRONG local_key?)" : "no answer to the pairing request";
@@ -1477,6 +1517,7 @@ void TuyaLock::runAction(const char* lockId, Act act, const char* job) {
   secureZero(lc.key, sizeof lc.key);
   secureZero(lc.dev, sizeof lc.dev);
   secureZero(lc.check, sizeof lc.check);
+  secureZero(lc.sec, sizeof lc.sec);
   if (cl) {
     if (cl->isConnected()) cl->disconnect();
     NimBLEDevice::deleteClient(cl);
@@ -1624,8 +1665,11 @@ int TuyaLock::cloudTake(JsonArrayConst devs, String& err) {
   for (JsonObjectConst o : devs) {
     if ((size_t)n >= CLOUD_MAX) break;
     if (cloudDevice(o["name"] | "", o["id"] | "", o["local_key"] | "", o["uuid"] | "", o["category"] | "", &got[n],
-                    o["mac"] | "", o["ble_unlock_check"] | (const char*)nullptr))
+                    o["mac"] | "", o["ble_unlock_check"] | (const char*)nullptr)) {
+      const char* sk = o["sec_key"] | "";
+      if (validSecKey(sk)) copyStr(got[n].sec, sizeof got[n].sec, sk);
       n++;
+    }
   }
   if (!n) {
     bigFree(got);
@@ -1714,6 +1758,7 @@ int TuyaLock::cloudImport(const char* const* ids, size_t n, String& err) {
     d["device_id"] = c.id;
     if (c.mac[0]) d["mac"] = c.mac;
     if (c.check[0]) d["unlock_check"] = c.check;   // (1.5.8) sealed in NVS like the key
+    if (c.sec[0]) d["sec_key"] = c.sec;             // (1.5.9) the Security V2 key, the same
     String id, e;
     bool ok = itemSave(l ? l->id : nullptr, d.as<JsonObjectConst>(), id, e);
     d.clear();

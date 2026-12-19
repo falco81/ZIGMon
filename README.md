@@ -2387,7 +2387,11 @@ H&T Gen3 and a Plug M Gen3 over `shellies/`:
 * a polled sensor, GET and POST webhook pushes, and a push carrying nothing usable
 * the installer's dry run
 
-Current version: **5.77.4**
+Current version: **5.77.5**
+
+5.77.5 — Tuya locks with Security V2. ESP32 gateway firmware 1.5.9.
+
+- **Security V2** (TuyaOS lock firmware that has switched it on: the lock card says so, from its FD50 advertisement): the login key is MD5 of the whole local_key and the lock's 16-character `sec_key`, the session key the same with the lock's random, and frames carry flags 14 and 15 instead of 4 and 5 (TuyaOpen's ble_cryption.c, as the Home Assistant Tuya BLE integration does). The lock's *Edit* has a **Security V2 key** field (a secret like the local_key: sealed in NVS and in backups, only its end shown); a key file's `sec_key` / `secKey` goes on too, and the cloud import takes it if a project's answer ever has it. Tuya's documented cloud API does not hand it out - the Smart Life app's own account data has it - so the gateway asks for it rather than logging into the app. With a key known but no V2 flag seen yet, the classic login is tried first, then Security V2.
 
 5.77.4 — No Zigbee "device" that is not there after a restart; a Tuya lock that is not found says what was heard. ESP32 gateway firmware 1.5.8.
 

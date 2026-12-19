@@ -60,10 +60,18 @@ struct Keys {
   uint8_t login[16];
   uint8_t session[16];
   bool haveSession;
+  bool v2;   // (1.5.8) Security V2: flags 14/15, keys from the whole local_key and the sec_key
 };
 // local_key: its first 6 characters are used (false when it is shorter).
 bool loginKey(const char* localKey, Keys* k);
 void sessionKey(const char* localKey, const uint8_t srand[6], Keys* k);
+// (1.5.8) Security V2 (TuyaOS firmware that switched it on: FD50 frame control byte 1 bit 0x08): the login key is
+// MD5(local_key + sec_key), the session key MD5(local_key + sec_key + srand) - the whole local_key, and the device's
+// 16-character sec_key (TuyaOpen ble_cryption.c; ha_tuya_ble security.py). Frames carry flag 14 (device info) and
+// 15 (the rest) instead of 4 and 5.
+bool validSecKey(const char* s);   // 16 printable characters, no spaces
+bool loginKeyV2(const char* localKey, const char* secKey, Keys* k);
+void sessionKeyV2(const char* localKey, const char* secKey, const uint8_t srand[6], Keys* k);
 
 // ---- frames --------------------------------------------------------------------------------------------
 // The encrypted message (flag | IV | ciphertext) of one frame: DEVICE_INFO with the login key, the rest with the
@@ -241,7 +249,9 @@ class Session {
  public:
   typedef void (*RandFn)(void* out, size_t n);
   // False when a value can't be used (see validUuid etc.). protoFromAdv: the version the advertisement said (2 if none).
-  bool begin(const char* uuid, const char* localKey, const char* devId, uint8_t protoFromAdv, RandFn rnd);
+  // secKey: the Security V2 key (nullptr or "": the classic login).
+  bool begin(const char* uuid, const char* localKey, const char* devId, uint8_t protoFromAdv, RandFn rnd,
+             const char* secKey = nullptr);
   void end();   // wipes the keys
 
   // A request: DEVICE_INFO, PAIR (built from the keys), DEVICE_STATUS, or datapoints (DPS, or DPS_V4 when
@@ -264,7 +274,7 @@ class Session {
   bool request(uint16_t code, const uint8_t* data, size_t len, Packets* out, uint32_t* seq);
   bool send(uint16_t code, uint32_t respTo, const uint8_t* data, size_t len, Packets* out, uint8_t marker = 0);
   Keys keys_;
-  char uuid_[33], key_[33], dev_[33];
+  char uuid_[33], key_[33], dev_[33], sec_[17];
   uint8_t proto_ = 2;
   uint32_t seq_ = 1, dpSn_ = 1;
   DeviceInfo info_;

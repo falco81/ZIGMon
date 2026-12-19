@@ -219,6 +219,8 @@ int cloudFetch(const char* region, const char* id, const char* secret, CloudDevi
         JsonObject one = fr[k][0].to<JsonObject>();
         one["id"] = true; one["name"] = true; one["local_key"] = true; one["uuid"] = true; one["category"] = true;
         one["mac"] = true;
+        one["sec_key"] = true;   // (1.5.9) not in Tuya's documented answer: taken if a project ever gives it
+        one["secKey"] = true;
         one["status"][0]["code"] = true;   // (1.5.8) a lock's ble_unlock_check is one of its status items
         one["status"][0]["value"] = true;
       }
@@ -239,6 +241,8 @@ int cloudFetch(const char* region, const char* id, const char* secret, CloudDevi
         if ((size_t)count >= max) break;
         if (cloudDevice(o["name"] | "", o["id"] | "", o["local_key"] | "", o["uuid"] | "", o["category"] | "",
                         &out[count], o["mac"] | "")) {
+          const char* sk = o["sec_key"] | (o["secKey"] | "");
+          if (validSecKey(sk)) copyStr(out[count].sec, sizeof out[count].sec, sk);
           for (JsonObjectConst st : o["status"].as<JsonArrayConst>())
             if (strcmp(st["code"] | "", "ble_unlock_check") == 0 && st["value"].is<const char*>())
               cloudCheck(&out[count], st["value"].as<const char*>());
