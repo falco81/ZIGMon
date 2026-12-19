@@ -571,7 +571,7 @@ class Proxy : public Module, public bleproxy::Backend, public blescan::Listener 
     MDNS.addServiceTxt("esphomelib", "tcp", "version", "2025.12.0");
     MDNS.addServiceTxt("esphomelib", "tcp", "platform", "ESP32");
     MDNS.addServiceTxt("esphomelib", "tcp", "network", net::activeName());
-    MDNS.addServiceTxt("esphomelib", "tcp", "friendly_name", config::net().name);
+    MDNS.addServiceTxt("esphomelib", "tcp", "friendly_name", (const char*)config::net().name);
     MDNS.addServiceTxt("esphomelib", "tcp", "project_name", "zigmon.gateway");
     MDNS.addServiceTxt("esphomelib", "tcp", "project_version", GW_FW_VERSION);
   }
@@ -646,7 +646,7 @@ class Proxy : public Module, public bleproxy::Backend, public blescan::Listener 
           setsockopt(cs, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
           const uint8_t* ip = (const uint8_t*)&a.sin_addr.s_addr;
           snprintf(client_, sizeof client_, "%u.%u.%u.%u", ip[0], ip[1], ip[2], ip[3]);
-          clients_++;
+          clients_ = clients_ + 1;
           bleproxy::Info info = {config::net().hostname, config::net().name, mac, bt, model, GW_FW_VERSION,
                                  set_.password, set_.slots};
           srv = new bleproxy::Server(this, info);
@@ -668,7 +668,7 @@ class Proxy : public Module, public bleproxy::Backend, public blescan::Listener 
         bleadv::Advert ad;
         while (xQueueReceive(g_adv, &ad, 0) == pdTRUE) {
           srv->advert(ad.mac, ad.addrType, ad.rssi, ad.data, ad.len);
-          advSent_++;
+          advSent_ = advSent_ + 1;
         }
         if (now - lastFlush >= 100) { lastFlush = now; srv->flushAdverts(); }
         if (conns_ && now - lastCheck >= 2000) { lastCheck = now; submit(new Op(Op::CHECK, 0)); }
