@@ -816,6 +816,9 @@
         seen.add(did);
         out.push({ name: str(v.name || v.device_name || '').slice(0, 40), id: did.slice(0, 32), local_key: key.slice(0, 32),
           uuid: str(v.uuid || '').slice(0, 32), category: str(v.category || '').slice(0, 16) });
+        // (1.5.7) the lock's Bluetooth address, only when it is one (six hex bytes): it finds the lock by address
+        const mac = str(v.mac || v.mac_address || v.bt_mac || '');
+        if (/^[0-9a-f]{2}([:-]?[0-9a-f]{2}){5}$/i.test(mac)) out[out.length - 1].mac = mac;
       }
       for (const k of Object.keys(v)) if (v[k] && typeof v[k] === 'object') walk(v[k], depth + 1);
     };
@@ -7846,7 +7849,7 @@
     if (item.sn !== undefined) return 'S/N ' + item.sn + ' · key ' + keyShort(item.key);
     if (item.uuid !== undefined) {
       const opens = item.preset === 'auto' ? (item.decided ? 'auto: ' + item.decided : 'auto') : item.preset;
-      return item.uuid + ' · key ' + keyShort(item.local_key) + (opens ? ' · ' + opens : '');
+      return item.uuid + (item.mac ? ' · ' + item.mac : '') + ' · key ' + keyShort(item.local_key) + (opens ? ' · ' + opens : '');
     }
     return item.entity || item.id;
   }
@@ -7955,7 +7958,7 @@
           });
         });
       }
-      // (1.4.1) A key file: read here, in the browser; only each device's name, id, local_key, uuid and category go on.
+      // (1.4.1) A key file: read here, in the browser; only each device's name, id, local_key, uuid, category and Bluetooth address go on.
       function fileTab(el, im) {
         const file = h('input', { type: 'file', accept: '.json,application/json,text/plain', hidden: true });
         const text = h('textarea.mono', { rows: 6, placeholder: 'or paste the file here', spellcheck: 'false', autocomplete: 'off' });

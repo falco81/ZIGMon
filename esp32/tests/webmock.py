@@ -262,6 +262,7 @@ TUYA_SCHEMA = {
             {'key': 'name', 'label': 'Name', 'type': 'text', 'max': 40, 'required': True, 'placeholder': 'Bedroom drawer'},
             {'key': 'id', 'label': 'ID', 'type': 'slug', 'max': 20, 'create_only': True, 'help': 'Part of the entity id tuyalock.<id>. Leave empty to derive it from the name.'},
             {'key': 'uuid', 'label': 'UUID', 'type': 'text', 'max': 32, 'required': True, 'placeholder': 'tuya...', 'help': "The lock's uuid. Scan fills it in from the lock's advertisement; the Tuya cloud lists it too."},
+            {'key': 'mac', 'label': 'Bluetooth address', 'type': 'text', 'max': 17, 'placeholder': 'aa:bb:cc:dd:ee:ff', 'help': "Optional: the lock's Bluetooth address (the Tuya cloud's \"mac\"; the import fills it in). With it the gateway finds the lock by its address, also when its advertisement does not give the uuid away."},
             {'key': 'local_key', 'label': 'Local key', 'type': 'secret', 'max': 32, 'required': True, 'help': 'local_key from the Tuya cloud (iot.tuya.com: a cloud project linked to your Smart Life account). Leave empty to keep the stored key.'},
             {'key': 'device_id', 'label': 'Device ID', 'type': 'secret', 'max': 32, 'required': True, 'help': 'The lock\'s device id ("id" in the Tuya cloud, "Virtual ID" in Smart Life). Leave empty to keep it.'},
             {'key': 'preset', 'label': 'Opens with', 'type': 'select', 'help': 'Which datapoint opens the lock. Auto picks by what the lock reports when it is checked; a check shows the datapoints it heard.',
@@ -326,7 +327,8 @@ TUYA_CLOUD = [{'name': 'Kitchen drawer', 'id': 'bf00fakecloud0001', 'local_key':
               {'name': 'Desk plug', 'id': 'bf00fakecloud0003', 'local_key': 'fakecloudkey0003', 'uuid': 'tuyafakeplug003', 'category': 'cz'}]
 TUYA_LOCKS = [{'id': 'box', 'name': 'Bedroom box', 'uuid': 'tuyafake0001box', 'local_key': 'set (..9f)', 'device_id': 'set (..x1)',
                'preset': 'auto', 'decided': 'unlock_check', 'heard': '8=95 21=0', 'version': 'device 1.2, protocol 3.1',
-               'unlock_dp': 0, 'battery_dp': 8, 'entity': 'tuyalock.box', 'problem': '', 'in_range': True}]
+               'unlock_dp': 0, 'battery_dp': 8, 'entity': 'tuyalock.box', 'problem': '', 'in_range': True,
+               'mac': 'dc:23:4f:0a:1b:2c'}]
 TUYA_FOUND = [
     {'sn': 'tuyafake0001box', 'label': 'tuyafake0001box', 'detail': '-60 dBm, protocol 3, paired', 'rssi': -60, 'known': True,
      'known_as': 'Bedroom box', 'fill': {'uuid': 'tuyafake0001box'}},

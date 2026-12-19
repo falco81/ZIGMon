@@ -1957,6 +1957,11 @@ hlídací časovač (watchdog), který po 0,75 s zapíše, kde se rádio zaseklo
 radio 1.1.1 restarted after …“) a stránka EFR32 radio to ukáže jako *Last crash*. Log na stránce System si prohlížeč drží
 déle (až 3000 řádků, jen v prohlížeči; *Save log* ho uloží do souboru) a řádky se už nezkracují na 120 znaků (s PSRAM až 224).
 
+**Firmware brány 1.5.7** (ZIGMon 5.77.3): zámek Tuya importovaný z cloudu brána hledá i podle jeho Bluetooth
+adresy. Import ji čte z cloudu Tuya (*factory-infos*). Zámek importovaný dřív ji dostane, když ho importuješ znovu.
+V úpravě zámku je na ni pole **Bluetooth address**. Když brána zámek nenajde, napíše, kolik slyšela zařízení Tuya,
+a log vypíše každé slyšené zařízení Tuya s adresou, uuid a signálem.
+
 **Firmware brány 1.5.6** (ZIGMon 5.77.2): v Zigbee monitoru už pod **Not known** nejsou tvoje zařízení, která monitor
 pojmenoval ze seznamu ZIGMonu podle krátké adresy – zařízení ze seznamu ZIGMonu je známé. Karta **Networks around** ukazuje
 sítě Zigbee kolem tebe na všech kanálech: **Survey now** projde ostatní kanály hned (každý 2 s, asi 30 s mimo tvůj kanál),

@@ -40,13 +40,18 @@ struct CloudDevice {
   char key[33];       // local_key ("" = the source had none)
   char uuid[33];      // "" = not known (Scan finds it)
   char category[17];
+  char mac[18];       // (1.5.7) the lock's Bluetooth address, "aa:bb:cc:dd:ee:ff" ("" = not known)
   bool lock;          // a lock category
 };
+
+// (1.5.7) A Bluetooth address as the cloud or a key file writes it ("AABBCCDDEEFF", "aa:bb:..", "aa-bb-..")
+// to NimBLE's form "aa:bb:cc:dd:ee:ff". False for anything else, and for all zeros or all ones.
+bool normMac(const char* in, char out[18]);
 
 // One device from the cloud or a file, checked: false when its id is unusable. A bad local_key or
 // uuid is dropped (left ""), a name that is empty or not clean text becomes "Tuya <last 4 of id>".
 bool cloudDevice(const char* name, const char* id, const char* key, const char* uuid, const char* category,
-                 CloudDevice* out);
+                 CloudDevice* out, const char* mac = nullptr);
 
 // "last_row_key=...&size=20" etc.: the associated-users device list's path for one page.
 // rowKey may be null or "". Returns false when it does not fit (or rowKey is not a plain token).

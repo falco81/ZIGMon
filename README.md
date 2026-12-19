@@ -2387,7 +2387,13 @@ H&T Gen3 and a Plug M Gen3 over `shellies/`:
 * a polled sensor, GET and POST webhook pushes, and a push carrying nothing usable
 * the installer's dry run
 
-Current version: **5.77.2**
+Current version: **5.77.3**
+
+5.77.3 — A Tuya lock imported from the cloud is found by its Bluetooth address. ESP32 gateway firmware 1.5.7.
+
+- **"Lock not found" after the import**: the gateway found a Tuya lock only by the uuid in its advertisement, which it decrypts - a lock whose advertisement does not give it away was never found, however close. The cloud import now also reads each lock's Bluetooth address (Tuya's *factory-infos*, as the Home Assistant Tuya BLE integration does) and the gateway looks for the lock by that address too, keeping the address type the scan saw. A lock already imported gets its address by importing it again; a key file's `mac` goes on as well (only a real six-byte address), and the lock's *Edit* has a **Bluetooth address** field for it by hand.
+- **Why it was not found**: "lock not found" now says how many of the Bluetooth devices heard were Tuya devices - none (out of range or asleep: touch it) or some, but not this one (import it again for its address) - and the log lists every Tuya device heard with its address, the uuid it gave away (or that it did not) and its signal.
+- A Tuya advertisement that flags its product id as raw bytes gives its uuid away too.
 
 5.77.2 — The Zigbee networks around you, and a simpler Wi-Fi sniffer setting. ESP32 gateway firmware 1.5.6.
 
