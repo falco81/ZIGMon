@@ -59,6 +59,9 @@ class Subs:
             _dev('0x77e3', '00:17:88:01:00:00:77:e3', 'router', -70, 170, 230, 200, 196, 2, 12, known=False),
             _dev('joining', '00:0d:6f:00:00:00:99:01', 'unknown', -79, 0, 3, 0, 0, 0, 300, known=False, joins=6),
             _dev('0x0001', None, 'router', -91, 40, 12, 0, 0, 0, 900, known=False, mine=False, pan='0x7f20'),
+            # (1.5.6) a neighbour's network on channel 20, found by the survey
+            _dev('0x0000', None, 'coordinator', -82, 90, 30, 0, 0, 0, 120, known=False, mine=False, pan='0x5a5a'),
+            _dev('0x6b01', None, 'end device', -88, 60, 9, 0, 0, 0, 130, known=False, mine=False, pan='0x5a5a'),
             # (1.5.4) named by ZIGMon: one by the IEEE address heard, one by its short address (no IEEE heard yet)
             dict(_dev('0x2d4e', '00:15:8d:00:0b:00:2d:4e', 'end device', -68, 172, 140, 60, 58, 2, 8, name='PIR-Chodba'),
                  name_from='zigmon', zigmon=True, zigmon_type='end device'),
@@ -206,8 +209,12 @@ class Subs:
                          'counters': {'frames': 48211, 'fcs_bad': 37, 'per_min': 214, 'airtime': 4, 'beacons': 120, 'data': 30100,
                                       'acks': 17000, 'commands': 990, 'green_power': 12, 'lost': 0, 'captured': 400},
                          'networks': [{'pan': '0x1a62', 'ext_pan': 'dd:dd:dd:dd:dd:dd:dd:01', 'channel': 15, 'frames': 47000, 'beacons': 110, 'ago': 1,
-                                       'permit_join': True, 'coordinator': True, 'mine': True},
-                                      {'pan': '0x7f20', 'channel': 15, 'frames': 12, 'beacons': 0, 'ago': 900, 'permit_join': False, 'coordinator': False, 'mine': False}],
+                                       'permit_join': True, 'coordinator': True, 'mine': True, 'devices': len(mine), 'rssi': -40},
+                                      {'pan': '0x7f20', 'channel': 15, 'frames': 12, 'beacons': 0, 'ago': 900, 'permit_join': False, 'coordinator': False, 'mine': False,
+                                       'devices': 1, 'rssi': -91},
+                                      {'pan': '0x5a5a', 'channel': 20, 'frames': 39, 'beacons': 2, 'ago': 120, 'permit_join': False, 'coordinator': True, 'mine': False,
+                                       'devices': 2, 'rssi': -82}],
+                         'survey': {'on': bool(self.zb_set.get('survey')), 'every_min': 15, 'now': 0, 'ago': 125},
                          'devices': self.devs if not why else mine[:0], 'alerts': self.alerts if not why else []}
         if body is None:
             return 405, {'ok': False, 'error': 'POST'}
@@ -237,6 +244,8 @@ class Subs:
         if call == 'search':
             self.searching = 3
             return 200, {'ok': True}
+        if call == 'survey':
+            return 200, {'ok': True, 'now': 11}
         if call == 'pcap':
             pcap = bytes.fromhex('d4c3b2a1020004000000000000000000800000' + 'c3000000') + bytes(16) + bytes(20)
             off = int(body.get('offset', 0))

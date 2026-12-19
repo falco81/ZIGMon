@@ -371,6 +371,19 @@ class Sniff:
                 if a['bssid'] == body.get('bssid'):
                     a['trusted'] = body.get('trusted', True)
             return 200, {'ok': True, 'trusted': body.get('trusted', True)}
+        if p == '/m/wifisniff/x/own':   # (PROTOCOL.md 18.5) what ZIGMon sent, as the firmware's x/own lists it
+            if not self.own:
+                return 200, {'ok': True, 'have': False}
+            heard = [a['bssid'].upper() for a in sorted(self.aps, key=lambda a: -a['rssi']) if a.get('own')]
+            return 200, {'ok': True, 'have': True, 'ago': self.own['ago'], 'ssids': self.own['ssid_list'],
+                         'aps': [{'name': 'Hall AP', 'mac': '04:00:5E:10:20:30'}, {'name': 'Attic AP', 'mac': '04:00:5E:10:20:32'}],
+                         'heard': heard, 'channels': self.own['channels']}
+        if p == '/m/wifisniff/x/own_refresh' and body is not None:
+            return 200, {'ok': True}
+        if p == '/m/wifisniff/x/clear_alerts' and body is not None:   # (1.5.5)
+            n = len(self.alerts)
+            self.alerts = []
+            return 200, {'ok': True, 'cleared': n}
         if p == '/m/wifisniff/x/clear' and body is not None:
             self.aps, self.clients, self.alerts = [], [], []
             return 200, {'ok': True}

@@ -4334,6 +4334,8 @@
     return h('span.rs-meter' + (tone ? '.' + tone : ''), h('i', { style: 'width:' + p + '%' }));
   }
   function rsSig(rssi) { return rssi > -65 ? 'ok' : rssi > -80 ? 'warn' : 'crit'; }
+  // (1.5.6) "… ago" said once: "just now" under 5 s (not "now ago")
+  function rsAgoT(s) { return s < 5 ? 'just now' : rsAgo(s) + ' ago'; }
   function rsAgo(s) { return s < 5 ? 'now' : s < 90 ? s + ' s' : s < 5400 ? Math.round(s / 60) + ' min' : s < 172800 ? Math.round(s / 3600) + ' h' : Math.round(s / 86400) + ' d'; }
   // a download handed out in base64 pieces by x/<call> {offset}
   async function rsDownload(id, call, name, type, btn) {
@@ -4361,7 +4363,7 @@
 
   // -- the Zigbee monitor --------------------------------------------------------------------------------------------
   function zbmonPage(page, ctx) {
-    ctx.zb = { st: null, sig: {}, sort: 'signal', filter: 'mine' };
+    ctx.zb = { st: null, sig: {}, sort: 'signal', filter: 'mine', net: null };
     const ui = ctx.zbUi = {};
     ui.why = h('div');
     ui.tDev = rsTile('Devices');
@@ -4384,6 +4386,12 @@
       h('div.rs-tiles', ui.tDev.el, ui.tRate.el, ui.tAir.el, ui.tLink.el), ui.acts);
     ui.alerts = h('div.rs-list');
     ui.nets = h('div.rs-list');
+    // (1.5.6) the networks around: a survey of the other channels now and then (Settings), or now; a network picked
+    // filters the devices to its own
+    ui.survey = h('div.zb-survey');
+    ui.surveyBtn = h('button.small.ghost', { type: 'button', title: 'Each other Zigbee channel for 2 s now (about 30 s away from yours)',
+      onclick: (e) => post('survey', {}, e.currentTarget, 'Surveying the other channels: about 30 s') }, icon('search'), 'Survey now');
+    ui.netChip = h('div.zb-netchip', { hidden: true });
     ui.devs = h('div.rs-devs');
     ui.count = h('span.small.dim');
     const seg = (key, opts) => h('div.seg', opts.map(([v, l]) => {
@@ -4393,11 +4401,12 @@
     }));
     ui.sortSeg = seg('sort', [['signal', 'Signal'], ['seen', 'Last heard'], ['frames', 'Busiest'], ['name', 'Name']]);
     ui.filtSeg = seg('filter', [['mine', 'My network'], ['unknown', 'Not known'], ['all', 'All']]);
+    for (const b of ui.filtSeg.children) b.addEventListener('click', () => { ctx.zb.net = null; zbmonDraw(ctx, true); });
     add(page, [ui.why, hero,
       h('div.grid.g2.rs-two',
         h('div.card', h('h2', icon('alert'), 'Alerts', h('span.right', h('button.small.ghost', { onclick: (e) => post('clear_alerts', {}, e.currentTarget) }, 'Clear'))), ui.alerts),
-        h('div.card', h('h2', icon('globe'), 'Networks on the channel'), ui.nets)),
-      section('Devices', ui.count, ui.filtSeg, ui.sortSeg), ui.devs]);
+        h('div.card', h('h2', icon('globe'), 'Networks around', h('span.right', ui.surveyBtn)), ui.survey, ui.nets)),
+      section('Devices', ui.count, ui.filtSeg, ui.sortSeg), ui.netChip, ui.devs]);
     zbmonRefresh(ctx, true);
   }
   async function zbmonRefresh(ctx, force) {
@@ -4446,28 +4455,57 @@
           a.ieee && a.kind === 'new_device' ? h('button.small', { onclick: (e) => withBusy(e.currentTarget, async () => { await api('/m/zbmon/x/known', { ieee: a.ieee, known: true }); toast('Known now', 'ok'); zbmonRefresh(ctx, true); }) }, 'It is mine') : null));
       }
     }
-    // the networks
-    const nSig = JSON.stringify((st.networks || []).map((n) => [n.pan, n.frames, n.permit_join, n.ext_pan]));
+    // the networks around (1.5.6): ours first, then by signal; a click filters the devices to that network
+    const nets = (st.networks || []).slice().sort((x, y) => (y.mine - x.mine) || ((y.rssi ?? -200) - (x.rssi ?? -200)) || (y.frames - x.frames));
+    const sv = st.survey || {};
+    patch(ui.survey, sv.now ? 'Surveying: channel ' + sv.now + ' now…'
+      : sv.on ? 'Every ' + sv.every_min + ' min the other channels are surveyed' + (sv.ago != null ? ' · last ' + rsAgoT(sv.ago) : '') + (sv.next_in != null ? ' · next in ' + rsAgo(sv.next_in) : '')
+      : (sv.ago != null ? 'Surveyed ' + rsAgoT(sv.ago) + ' · ' : '') + 'Only your channel is listened to. Survey now, or every few minutes in Settings.');
+    ui.survey.classList.toggle('on', !!sv.now);
+    ui.surveyBtn.disabled = !!sv.now || !st.channel || !!st.why;
+    const nSig = JSON.stringify(nets.map((n) => [n.pan, n.channel, n.frames, n.permit_join, n.ext_pan, n.devices, n.rssi, Math.round(n.ago / 30)])) + ctx.zb.net;
     if (force || nSig !== ctx.zb.sig.n) {
       ctx.zb.sig.n = nSig;
       clear(ui.nets);
-      if (!(st.networks || []).length) add(ui.nets, h('div.rs-empty', icon('globe'), st.searching ? 'Searching the channels…' : 'Nothing heard yet.'));
-      for (const n of st.networks || []) {
-        add(ui.nets, h('div.rs-row', h('span.rs-ic' + (n.mine ? '.on' : ''), icon(n.mine ? 'home' : 'globe')),
-          h('div.rs-main', h('div.rs-t', 'PAN ' + n.pan + (n.mine ? ' · yours' : '')),
-            h('div.rs-m', (n.ext_pan ? 'Extended ' + n.ext_pan + ' · ' : '') + n.frames + ' frames · ' + n.beacons + ' beacons · ' + rsAgo(n.ago) + ' ago')),
-          n.permit_join ? badge('Open for joining', 'warn') : n.coordinator ? badge('Coordinator heard', 'ok') : null));
+      if (!nets.length) add(ui.nets, h('div.rs-empty', icon('globe'), st.searching ? 'Searching the channels…' : 'Nothing heard yet.'));
+      for (const n of nets) {
+        const sel = ctx.zb.net === n.pan + '/' + n.channel;
+        const row = h('div.rs-row.zb-net' + (sel ? '.sel' : '') + (n.mine ? '.mine' : ''), { tabindex: 0, role: 'button', 'aria-pressed': String(sel),
+          title: sel ? 'Show every network\'s devices again' : 'Show only this network\'s devices' },
+          h('span.rs-ic' + (n.mine ? '.on' : ''), icon(n.mine ? 'home' : 'globe')),
+          h('div.rs-main', h('div.rs-t', 'PAN ' + n.pan, n.mine ? h('span.zb-yours', 'yours') : null),
+            h('div.rs-m', 'Channel ' + n.channel + ' · ' + (n.devices || 0) + ' device' + (n.devices === 1 ? '' : 's') + (n.rssi != null ? ' · strongest ' + n.rssi + ' dBm' : '') +
+              ' · ' + n.frames + ' frames · ' + rsAgoT(n.ago) + (n.ext_pan ? ' · ext ' + n.ext_pan : ''))),
+          n.permit_join ? badge('Open for joining', 'warn') : n.coordinator ? badge('Coordinator heard', 'ok') : null);
+        const pick = () => { ctx.zb.net = sel ? null : n.pan + '/' + n.channel; if (ctx.zb.net) ctx.zb.filter = 'all'; zbmonDraw(ctx, true); };
+        row.addEventListener('click', pick);
+        row.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pick(); } });
+        add(ui.nets, row);
       }
     }
     // the devices
     let list = (st.devices || []).slice();
     if (ctx.zb.filter === 'mine') list = list.filter((d) => d.mine);
     if (ctx.zb.filter === 'unknown') list = list.filter((d) => !(d.known || d.zigmon));   // (1.5.6) ZIGMon's devices are known
+    // (1.5.6) one network picked in Networks around: its devices only
+    const picked = ctx.zb.net ? nets.find((n) => n.pan + '/' + n.channel === ctx.zb.net) : null;
+    if (ctx.zb.net && !picked) ctx.zb.net = null;
+    if (picked) list = list.filter((d) => d.pan === picked.pan);
+    ui.netChip.hidden = !picked;
+    if (picked && ui.netChip.dataset.v !== ctx.zb.net) {
+      ui.netChip.dataset.v = ctx.zb.net;
+      clear(ui.netChip);
+      add(ui.netChip, [icon(picked.mine ? 'home' : 'globe'), h('span', 'Network PAN ' + picked.pan + ' · channel ' + picked.channel + (picked.mine ? ' · yours' : '')),
+        h('button.icon-btn', { type: 'button', title: 'Every network again', 'aria-label': 'Every network again', onclick: () => { ctx.zb.net = null; zbmonDraw(ctx, true); } }, icon('x'))]);
+    }
+    if (!picked) delete ui.netChip.dataset.v;
+    const chOf = {};
+    for (const n of nets) if (!(n.pan in chOf) || n.mine) chOf[n.pan] = n.channel;
     const nm = (d) => (d.name || d.ieee || d.addr || '').toLowerCase();
     const sorts = { signal: (a, b) => b.rssi - a.rssi, seen: (a, b) => a.ago - b.ago, frames: (a, b) => b.frames - a.frames, name: (a, b) => nm(a) < nm(b) ? -1 : 1 };
     list.sort(sorts[ctx.zb.sort] || sorts.signal);
     patch(ui.count, list.length + ' shown');
-    const dSig = JSON.stringify(list.map((d) => [d.addr, d.ieee, d.name, d.known, d.rssi, d.lqi, d.frames, d.acked, d.retries, d.role, Math.round(d.ago / 10)])) + ctx.zb.sort + ctx.zb.filter;
+    const dSig = JSON.stringify(list.map((d) => [d.addr, d.ieee, d.name, d.known, d.rssi, d.lqi, d.frames, d.acked, d.retries, d.role, Math.round(d.ago / 10)])) + ctx.zb.sort + ctx.zb.filter + ctx.zb.net;
     if (!force && dSig === ctx.zb.sig.d) return;
     if (isBusy(ui.devs)) return;
     ctx.zb.sig.d = dSig;
@@ -4495,8 +4533,8 @@
           h('div.rs-cell', h('span.rs-l', 'Signal'), h('span.rs-x', bars(d.rssi), h('b', d.rssi + ' dBm')), h('span.rs-l2', d.rssi_min + ' … ' + d.rssi_max)),
           h('div.rs-cell', h('span.rs-l', 'Link quality'), h('span.rs-x', rsMeter(lq, lq > 70 ? 'ok' : lq > 40 ? 'warn' : 'crit'), h('b', String(d.lqi)))),
           h('div.rs-cell', h('span.rs-l', 'Delivered'), h('span.rs-x', dl === null ? h('b.dim', '—') : [rsMeter(dl, dl > 95 ? 'ok' : dl > 80 ? 'warn' : 'crit'), h('b', dl + ' %')]), h('span.rs-l2', d.retries + ' retries'))),
-        h('div.rs-dev-foot', badge(d.role, d.role === 'unknown' ? 'plain' : 'info'), d.mine ? null : badge('PAN ' + d.pan, 'plain'), d.joins ? badge(d.joins + ' joins', d.joins > 2 ? 'warn' : 'plain') : null,
-          h('span.dim.small', d.frames + ' frames · ' + rsAgo(d.ago) + ' ago'), h('div.spacer'),
+        h('div.rs-dev-foot', badge(d.role, d.role === 'unknown' ? 'plain' : 'info'), d.mine ? null : badge('PAN ' + d.pan + (chOf[d.pan] ? ' · ch ' + chOf[d.pan] : ''), 'plain'), d.joins ? badge(d.joins + ' joins', d.joins > 2 ? 'warn' : 'plain') : null,
+          h('span.dim.small', d.frames + ' frames · ' + rsAgoT(d.ago)), h('div.spacer'),
           kn ? h('label.rs-known', { onclick: (e) => e.stopPropagation() }, kn, h('span', d.zigmon ? 'In ZIGMon' : 'Known')) : null));
       add(ui.devs, card);
     }
@@ -4805,7 +4843,7 @@
       const card = h('div.card.rs-dev.gp-card' + (flash.has(d.srcid) ? '.flash' : ''),
         h('div.rs-dev-top', h('span.rs-role.router', icon('leaf')), h('div', { style: 'min-width:0;flex:1' }, h('div.rs-t', d.name), h('div.rs-m.mono', d.srcid + ' · ' + d.kind)),
           h('button.icon-btn', { title: 'Rename, key', onclick: () => gpowerEditSheet(ctx, d) }, icon('edit'))),
-        h('div.gp-last', h('div.gp-press', d.presses ? d.last.replace(/_/g, ' ') : '—'), h('div.rs-m', d.presses ? d.presses + ' presses · ' + rsAgo(d.ago) + ' ago' : 'not pressed yet')),
+        h('div.gp-last', h('div.gp-press', d.presses ? d.last.replace(/_/g, ' ') : '—'), h('div.rs-m', d.presses ? d.presses + ' presses · ' + rsAgoT(d.ago) : 'not pressed yet')),
         d.mic_fail ? banner('warn', 'key', d.key === 'none' ? 'It sends encrypted: add its key (on its label or QR code).' : 'Its frames do not open with this key: check the key.') : null,
         h('div.rs-dev-foot', badge(d.security === 'encrypted' ? 'Encrypted' : d.security === 'signed' ? 'Signed' : 'Unsecured', d.security === 'none' ? 'plain' : 'info'), keyB,
           d.presses ? h('span.small.dim', h('span', bars(d.rssi)), ' ' + d.rssi + ' dBm') : null, h('div.spacer'), h('span.small.dim.mono', d.entity)));
@@ -4814,7 +4852,7 @@
     ui.heardCard.hidden = !(st.heard || []).length;
     clear(ui.heard);
     for (const x of st.heard || []) {
-      add(ui.heard, h('div.rs-row', h('span.rs-ic', icon('leaf')), h('div.rs-main', h('div.rs-t.mono', x.srcid), h('div.rs-m', x.frames + ' frames · ' + (x.last === 'encrypted' ? '' : x.last.replace(/_/g, ' ') + ' · ') + x.security + ' · ' + rsAgo(x.ago) + ' ago' + (x.commissioning ? ' · sent its commissioning' : ''))),
+      add(ui.heard, h('div.rs-row', h('span.rs-ic', icon('leaf')), h('div.rs-main', h('div.rs-t.mono', x.srcid), h('div.rs-m', x.frames + ' frames · ' + (x.last === 'encrypted' ? '' : x.last.replace(/_/g, ' ') + ' · ') + x.security + ' · ' + rsAgoT(x.ago) + (x.commissioning ? ' · sent its commissioning' : ''))),
         h('button.small', { onclick: () => gpowerAddSheet(ctx, x.srcid) }, icon('plus'), 'Add')));
     }
   }
@@ -4933,7 +4971,7 @@
           h('div.rs-cell', h('span.rs-l', 'Data'), h('span.rs-x', h('b', a.bytes + ' B')), h('span.rs-l2', a.tx_power !== undefined ? 'TX ' + a.tx_power + ' dBm' : 'TX power not sent'))),
         h('div.lr5-hex.mono', a.data ? a.data.replace(/(..)/g, '$1 ').trim() + (a.bytes > 32 ? ' …' : '') : ''),
         h('div.rs-dev-foot', a.connectable ? badge('Connectable', 'info') : badge('Broadcast', 'plain'), a.cut ? badge('Cut to fit', 'warn') : null,
-          a.sid !== undefined ? h('span.small.dim', 'set ' + a.sid) : null, h('span.small.dim', a.count + ' heard · ' + rsAgo(a.ago) + ' ago'))));
+          a.sid !== undefined ? h('span.small.dim', 'set ' + a.sid) : null, h('span.small.dim', a.count + ' heard · ' + rsAgoT(a.ago)))));
     }
   }
 
@@ -5113,7 +5151,7 @@
     ui.chart.querySelectorAll('.rs-ch-lab').forEach((t) => { if (!/^-?\d+$/.test(t.textContent)) t.textContent = ''; });
     clear(ui.heard);
     if (!(st.heard || []).length) add(ui.heard, h('div.rs-empty', icon('radio'), 'No probe heard here yet.'));
-    for (const p of st.heard || []) add(ui.heard, h('div.rs-row', h('span.rs-ic.on', icon('target')), h('div.rs-main', h('div.rs-t.mono', p.id), h('div.rs-m', p.probes + ' probes · ' + p.rssi_min + ' … ' + p.rssi_max + ' dBm · ' + rsAgo(p.ago) + ' ago')),
+    for (const p of st.heard || []) add(ui.heard, h('div.rs-row', h('span.rs-ic.on', icon('target')), h('div.rs-main', h('div.rs-t.mono', p.id), h('div.rs-m', p.probes + ' probes · ' + p.rssi_min + ' … ' + p.rssi_max + ' dBm · ' + rsAgoT(p.ago))),
       h('span.rs-x', bars(p.rssi), h('b', p.rssi + ' dBm'))));
   }
 
@@ -7312,43 +7350,71 @@
       ph('watch_channels', (ownList.channels || []).join(','));
     };
     const loadOwn = async () => { try { ownList = await api('/m/wifisniff/x/own'); hints(); } catch (e) { /* the box says what came */ } return ownList; };
-    const fillBtn = h('button.small', { type: 'button', title: 'Your SSIDs, the access points of yours heard here and their channels into the fields below - check them, then Save settings',
-      onclick: (e) => withBusy(e.currentTarget, async () => {
-        const o = await loadOwn();
-        if (!o || !o.have) { toast('Nothing from ZIGMon yet - press Ask ZIGMon now first', 'warn'); return; }
-        const set = (k, v) => { const el = field(k); if (el) { el.value = v; flash(el); el.dispatchEvent(new Event('input', { bubbles: true })); } };
-        const ssids = (o.ssids || []).slice(0, 16);
+    // (1.5.6) one choice instead of three buttons: where your networks and access points come from.
+    //  - From ZIGMon (UniFi): the two fields stay empty, so what ZIGMon sends applies by itself and stays current (saved
+    //    at once); the fields show it, greyed.
+    //  - My own list: the fields filled in from ZIGMon to start from, then edited and saved; it stays as typed.
+    // ZIGMon sends your network on its own every few minutes; "Refresh now" only asks it to read UniFi at once.
+    const OWN_KEYS = ['watch_ssids', 'trusted_bssids'];
+    const ownMode = () => OWN_KEYS.some((k) => { const el = field(k); return el && el.value.trim(); }) ? 'own' : 'zigmon';
+    const segZ = h('button', { type: 'button', 'data-v': 'zigmon' }, icon('shield'), 'From ZIGMon (UniFi)');
+    const segO = h('button', { type: 'button', 'data-v': 'own' }, icon('edit'), 'My own list');
+    const seg = h('div.seg.ws-ownseg', { role: 'group', 'aria-label': 'Where your networks come from' }, segZ, segO);
+    const modeHelp = h('div.help.ws-ownhelp');
+    const showMode = () => {
+      const m = ownMode(), have = !!(ownList && ownList.have);
+      segZ.classList.toggle('on', m === 'zigmon');
+      segO.classList.toggle('on', m === 'own');
+      for (const k of OWN_KEYS) { const el = field(k); if (el) { el.readOnly = m === 'zigmon'; el.classList.toggle('ws-from-zigmon', m === 'zigmon'); } }
+      patch(modeHelp, m === 'zigmon'
+        ? (have ? 'Your networks and access points come from ZIGMon (UniFi) and stay current by themselves: nothing to keep up to date here. Recommended.'
+          : 'Waiting for ZIGMon: until it sends your network (UniFi in ZIGMon\'s Settings), the gateway\'s own Wi-Fi and the access points heard in the first 10 minutes count as yours.')
+        : 'Your own list below wins over ZIGMon\'s and stays as typed: a new access point or SSID in UniFi is not picked up. Edit it, then Save settings.');
+    };
+    segZ.addEventListener('click', (e) => withBusy(e.currentTarget, async () => {
+      if (ownMode() === 'zigmon') return;
+      for (const k of OWN_KEYS) { const el = field(k); if (el) { el.value = ''; flash(el); } }
+      hints();
+      showMode();
+      form.requestSubmit(save);   // saved at once: there is nothing to check
+    }));
+    segO.addEventListener('click', () => {
+      if (ownMode() === 'own') return;
+      const o = ownList;
+      const set = (k, v) => { const el = field(k); if (el) { el.readOnly = false; el.value = v; flash(el); el.dispatchEvent(new Event('input', { bubbles: true })); } };
+      if (o && o.have) {
         let trust = '';
         for (const b of o.heard || []) {
           const nx = trust ? trust + ', ' + b : b;
           if (nx.length > 300 || nx.split(',').length > 16) break;
           trust = nx;
         }
-        set('watch_ssids', ssids.join(', '));
+        set('watch_ssids', (o.ssids || []).slice(0, 16).join(', '));
         set('trusted_bssids', trust);
-        set('watch_channels', (o.channels || []).join(','));
-        toast('Filled in from UniFi: ' + ssids.length + ' SSID' + (ssids.length === 1 ? '' : 's') + ', ' + (trust ? trust.split(',').length : 0) +
-          ' access point' + (trust.split(',').length === 1 ? '' : 's') + ' heard here' + ((o.channels || []).length ? ', channels ' + o.channels.join(', ') : '') +
-          ' \u2014 check them, then Save settings', 'ok');
-      }) }, icon('download'), 'Fill in from UniFi');
-    const autoBtn = h('button.small.ghost', { type: 'button', title: 'Empties Your networks and Trusted access points: your network from ZIGMon then applies by itself and stays current',
-      onclick: () => {
-        for (const k of ['watch_ssids', 'trusted_bssids']) { const el = field(k); if (el) { el.value = ''; flash(el); } }
-        hints();
-        toast('Emptied: your network from ZIGMon applies by itself and stays current \u2014 Save settings', 'ok');
-      } }, icon('shield'), 'Follow UniFi by itself');
-    const askBtn = h('button.small.ghost', { type: 'button', title: 'Asks ZIGMon to read your UniFi controller and send your network again now',
+        toast('Filled in from ZIGMon to start from \u2014 edit, then Save settings', 'ok');
+      } else {
+        const el = field('watch_ssids');
+        if (el) { el.readOnly = false; el.focus(); }
+        toast('Type your SSIDs (and your access points\' BSSIDs), then Save settings', 'ok');
+      }
+      segZ.classList.remove('on');
+      segO.classList.add('on');
+      for (const k of OWN_KEYS) { const el = field(k); if (el) { el.readOnly = false; el.classList.remove('ws-from-zigmon'); } }
+      patch(modeHelp, 'Your own list below wins over ZIGMon\'s and stays as typed: a new access point or SSID in UniFi is not picked up. Edit it, then Save settings.');
+    });
+    for (const k of OWN_KEYS) { const el = field(k); if (el) el.addEventListener('input', () => { if (!el.readOnly) { segZ.classList.toggle('on', ownMode() === 'zigmon'); segO.classList.toggle('on', ownMode() === 'own' || !segZ.classList.contains('on')); } }); }
+    const askBtn = h('button.small.ghost', { type: 'button', title: 'ZIGMon sends your network every few minutes by itself; this asks it to read UniFi and send it now',
       onclick: (e) => withBusy(e.currentTarget, async () => {
         await api('/m/wifisniff/x/own_refresh', {});
         toast('ZIGMon asked: it reads UniFi and sends your network within a minute', 'ok');
-        setTimeout(loadOwn, 20000);
-      }) }, icon('refresh'), 'Ask ZIGMon now');
-    const tools = h('div.row.ws-owntools', fillBtn, autoBtn, askBtn);
-    loadOwn();
+        setTimeout(async () => { await loadOwn(); showMode(); }, 20000);
+      }) }, icon('refresh'), 'Refresh now');
+    const tools = h('div.ws-owntools', h('div.ws-ownrow', seg, askBtn), modeHelp);
+    loadOwn().then(showMode);
+    showMode();
     return { el: h('div.card.ws-card', h('h2', icon('cog'), 'Settings'), own.el, tools, form), update: (d, st) => {
       own.update(st.own);
-      fillBtn.disabled = !(st.own && st.own.have);
-      if (st.own && st.own.have && (!ownList || !ownList.have || ownList.ago > (st.own.ago || 0) + 30)) loadOwn();
+      if (st.own && st.own.have && (!ownList || !ownList.have || ownList.ago > (st.own.ago || 0) + 30)) loadOwn().then(showMode);
     } };
   }
   // (1.3.0) "Add from heard devices": the stations the sniffer heard (x/clients - on this gateway only, for the admin;

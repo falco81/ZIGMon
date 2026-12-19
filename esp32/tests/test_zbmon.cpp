@@ -88,9 +88,10 @@ static std::vector<uint8_t> ack(uint8_t seq) { return {0x02, 0x00, seq}; }
 
 static zbmon::Monitor g_m;
 static uint32_t g_us = 1000;
+static uint8_t g_ch = 15;   // (1.5.6) the channel the frames come on
 static void feed(const std::vector<uint8_t>& v, uint32_t s, int8_t rssi = -60, uint8_t lqi = 200, bool ok = true, uint32_t dUs = 5000) {
   g_us += dUs;
-  zbmon::Frame f{15, rssi, lqi, ok, g_us, s, v.data(), (uint8_t)v.size()};
+  zbmon::Frame f{g_ch, rssi, lqi, ok, g_us, s, v.data(), (uint8_t)v.size()};
   g_m.feed(f);
 }
 static std::vector<zbmon::Alert> alerts(uint32_t after = 0) {
@@ -295,10 +296,56 @@ static void testDetail() {
   g_m.cfg().alsoKnown = nullptr;
 }
 
+// (1.5.6) the survey: networks heard on other channels are listed, never ours, and do not count as our traffic
+static void testSurvey() {
+  printf("Zigbee monitor: the networks surveyed on other channels\n");
+  g_m.reset(5000);
+  g_m.setMyChannel(15);
+  g_ch = 15;
+  feed(beacon(1, PAN, 0x0000, false, EXT), 5001);
+  feed(data(2, PAN, 0x1234, 0x0000, false, 0x1234, 0x0000, true, 0x00124B0001020304ull), 5002);
+  CHECK(g_m.myPan() == PAN);
+  uint32_t seq0 = g_m.alertSeq();
+  // a busier network with a coordinator on channel 20: listed, not ours, no "another network on the channel"
+  const uint16_t OTHER = 0x5A5A;
+  g_ch = 20;
+  for (int i = 0; i < 12; i++) feed(data((uint8_t)(10 + i), OTHER, 0x0000, 0x2222, false, 0x0000, 0x2222, true, 0x00124B00BBBBBB00ull), 5003);
+  feed(data(30, OTHER, 0x2222, 0x0000, false, 0x2222, 0x0000, true, 0x00124B00BBBBBB22ull), 5003);
+  CHECK(g_m.myPan() == PAN);
+  CHECK(countKind(zbmon::K_FOREIGN, seq0) == 0);
+  // the same PAN ID on another channel: another network, not ours
+  feed(data(40, PAN, 0x0000, 0x3333, false, 0x0000, 0x3333, true, 0x00124B00CCCCCC00ull), 5004);
+  size_t mine = 0, other = 0, samePanElsewhere = 0;
+  for (size_t i = 0; i < g_m.netCount(); i++) {
+    const zbmon::Net& n = g_m.net(i);
+    if (n.pan == PAN && n.ch == 15) mine++;
+    if (n.pan == OTHER && n.ch == 20) other++;
+    if (n.pan == PAN && n.ch == 20) samePanElsewhere++;
+  }
+  CHECK(mine == 1 && other == 1 && samePanElsewhere == 1 && g_m.netCount() == 3);
+  CHECK(g_m.myPan() == PAN);
+  // traffic a minute: ours only
+  g_ch = 15;
+  feed(data(50, PAN, 0x1234, 0x0000, false, 0x1234, 0x0000, true, 0x00124B0001020304ull), 5005);
+  g_m.tick(5060);   // a minute after the reset: 3 frames of ours (the 14 on channel 20 not)
+  CHECK(g_m.perMinute() == 3);
+  // a network on another channel on its own, before ours is known: the monitor does not take it as ours once told
+  zbmon::Monitor m2;
+  m2.reset(100);
+  m2.setMyChannel(25);
+  zbmon::Frame f{11, -50, 200, true, 10, 101, nullptr, 0};
+  auto v = data(1, OTHER, 0x0000, 0x2222, false, 0x0000, 0x2222, true, 0x00124B00BBBBBB00ull);
+  f.d = v.data(); f.n = (uint8_t)v.size();
+  for (int i = 0; i < 5; i++) m2.feed(f);
+  CHECK(m2.myPan() == 0xFFFF && m2.netCount() == 1);
+  g_ch = 15;
+}
+
 int main() {
   testFrames();
   testMonitor();
   testDetail();
+  testSurvey();
   printf("\nZigbee monitor: %d passed, %d failed\n", g_pass, g_fail);
   return g_fail ? 1 : 0;
 }

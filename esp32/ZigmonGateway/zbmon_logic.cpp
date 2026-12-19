@@ -159,6 +159,7 @@ uint16_t Monitor::myPan() const {
   const Net* best = nullptr;
   for (size_t i = 0; i < nNet_; i++) {
     const Net& n = net_[i];
+    if (myCh_ && n.ch != myCh_) continue;   // (1.5.6) a network surveyed on another channel is never ours
     if (!best || (n.hasCoordinator && !best->hasCoordinator) || (n.hasCoordinator == best->hasCoordinator && n.frames > best->frames))
       best = &n;
   }
@@ -166,8 +167,8 @@ uint16_t Monitor::myPan() const {
 }
 
 Net* Monitor::netOf(uint16_t pan, uint8_t ch, uint32_t s, bool make) {
-  for (size_t i = 0; i < nNet_; i++)
-    if (net_[i].pan == pan) return &net_[i];
+  for (size_t i = 0; i < nNet_; i++)   // (1.5.6) a PAN on its channel: the same PAN ID elsewhere is another network
+    if (net_[i].pan == pan && (!ch || net_[i].ch == ch)) return &net_[i];
   if (!make) return nullptr;
   Net* n;
   if (nNet_ < MAX_NET) {
@@ -195,11 +196,14 @@ Dev* Monitor::alloc(uint16_t pan, uint16_t addr, uint32_t s) {
   Dev* d;
   if (nDev_ < MAX_DEV) {
     d = &dev_[nDev_++];
-  } else {   // full: an unknown device heard longest ago goes first, then any
+  } else {   // full: (1.5.6) another network's device heard longest ago goes first, then an unknown one, then any
     d = nullptr;
-    for (int pass = 0; pass < 2 && !d; pass++)
-      for (size_t i = 0; i < nDev_; i++)
-        if ((pass || !dev_[i].known) && (!d || dev_[i].lastS < d->lastS)) d = &dev_[i];
+    uint16_t my = myPan();
+    for (int pass = 0; pass < 3 && !d; pass++)
+      for (size_t i = 0; i < nDev_; i++) {
+        bool may = pass == 2 || (pass == 1 ? !dev_[i].known : (my != 0xFFFF && dev_[i].pan != my));
+        if (may && (!d || dev_[i].lastS < d->lastS)) d = &dev_[i];
+      }
   }
   memset(d, 0, sizeof *d);
   d->pan = pan;
@@ -268,8 +272,12 @@ void Monitor::join(Dev* d, uint32_t s, const char* how) {
 void Monitor::feed(const Frame& f) {
   frames_++;
   if (!f.fcsOk) { fcsBad_++; return; }
-  winFrames_++;
-  winAirUs_ += airtimeUs((size_t)f.n + 2);
+  // (1.5.6) traffic and airtime: of our channel only (not the networks surveyed elsewhere)
+  bool home = !myCh_ || f.ch == myCh_;
+  if (home) {
+    winFrames_++;
+    winAirUs_ += airtimeUs((size_t)f.n + 2);
+  }
   Mac m;
   if (!parseMac(f.d, f.n, &m)) return;
   if (m.type < 6) byType_[m.type]++;
@@ -287,7 +295,7 @@ void Monitor::feed(const Frame& f) {
     n->frames++;
     n->lastS = f.s;
     n->ch = f.ch;
-    if (n->frames == 5 && cfg_.alertForeign && myPan() != 0xFFFF && pan != myPan()) {
+    if (n->frames == 5 && home && cfg_.alertForeign && myPan() != 0xFFFF && pan != myPan()) {
       char t[112];
       snprintf(t, sizeof t, "Another Zigbee network on channel %u: PAN 0x%04x", (unsigned)f.ch, pan);
       alert(K_FOREIGN, f.s, pan, 0xFFFF, 0, t);

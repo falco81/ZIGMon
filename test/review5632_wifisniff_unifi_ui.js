@@ -75,6 +75,28 @@ async function run(b, vw) {
     ok(os && os.shown && /^Your network from ZIGMon \(UniFi\): 2 SSIDs, 2 access points, updated/.test(os.text), W + 'Settings shows the line: ' + JSON.stringify(os));
     ok(!await p.evaluate(wide), W + 'Settings: nothing wider than the window');
     await p.screenshot({path: cfg.shots + '/settings-' + vw[2] + '.png', fullPage: true});
+    // (1.5.6) one choice instead of Fill in / Follow / Ask: where your networks come from
+    const src = () => {
+      const seg = document.querySelector('#view .ws-ownseg');
+      const f = (k) => document.querySelector('#view [data-key="' + k + '"]');
+      const btns = Array.from(document.querySelectorAll('#view .ws-owntools button')).map((b) => b.textContent.trim());
+      return seg ? {on: (seg.querySelector('button.on') || {}).textContent || '', btns,
+        ro: !!(f('watch_ssids') && f('watch_ssids').readOnly && f('trusted_bssids').readOnly),
+        ssids: f('watch_ssids') ? f('watch_ssids').value : null, help: (document.querySelector('#view .ws-ownhelp') || {}).textContent || ''} : null;
+    };
+    let sr = await p.evaluate(src);
+    ok(sr && sr.on === 'From ZIGMon (UniFi)' && sr.ro && sr.ssids === '' && /stay current by themselves/.test(sr.help),
+      W + 'Settings: from ZIGMon by default, the fields greyed: ' + JSON.stringify(sr));
+    ok(sr && sr.btns.join('|') === 'From ZIGMon (UniFi)|My own list|Refresh now', W + 'Settings: the choice and Refresh now, nothing else: ' + JSON.stringify(sr && sr.btns));
+    await p.click('#view .ws-ownseg button[data-v="own"]');
+    await wait(300);
+    sr = await p.evaluate(src);
+    ok(sr && sr.on === 'My own list' && !sr.ro && sr.ssids && sr.ssids.length > 0 && /stays as typed/.test(sr.help),
+      W + 'My own list: filled in from ZIGMon to edit: ' + JSON.stringify(sr));
+    await p.click('#view .ws-ownseg button[data-v="zigmon"]');
+    await wait(1500);
+    sr = await p.evaluate(src);
+    ok(sr && sr.on === 'From ZIGMon (UniFi)' && sr.ro && sr.ssids === '', W + 'back to ZIGMon: emptied and greyed: ' + JSON.stringify(sr));
     // without it: no line, nothing marked, nothing cleared
     await tab(p, 'sniffer-alerts', 'security');
     // (1.3.4) without it: a grey line saying nothing came and where it is switched on (in ZIGMon)

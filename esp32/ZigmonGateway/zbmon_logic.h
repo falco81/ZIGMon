@@ -15,7 +15,7 @@ namespace gw {
 namespace zbmon {
 
 static const size_t MAX_DEV = 96;
-static const size_t MAX_NET = 8;
+static const size_t MAX_NET = 16;   // (1.5.6) 16: the networks around, all channels surveyed
 static const size_t MAX_ALERTS = 40;
 static const size_t MAX_KNOWN = 128;
 
@@ -154,6 +154,10 @@ class Monitor {
   // (1.5.4) a known device again after alsoKnown changed (ZIGMon sent its list): devices it holds become known, and
   // their "not seen before" alerts go
   void recheckKnown();
+  // (1.5.6) the channel of our network (0: not known yet): the networks surveyed on other channels never become
+  // "ours", count no traffic or airtime of ours and raise no "another network on the channel"
+  void setMyChannel(uint8_t ch) { myCh_ = ch; }
+  uint8_t myChannel() const { return myCh_; }
   size_t netCount() const { return nNet_; }
   const Net& net(size_t i) const { return net_[i]; }
   uint16_t myPan() const;   // the effective one (0xFFFF: none yet)
@@ -183,6 +187,7 @@ class Monitor {
   Dev dev_[MAX_DEV];
   size_t nDev_ = 0;
   Net net_[MAX_NET];
+  uint8_t myCh_ = 0;
   size_t nNet_ = 0;
   Alert alerts_[MAX_ALERTS];
   size_t nAlert_ = 0, alertHead_ = 0;

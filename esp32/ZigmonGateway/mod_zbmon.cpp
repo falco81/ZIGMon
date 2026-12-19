@@ -61,7 +61,21 @@ struct Set {
   bool alertNew = true, alertJoin = true, alertPermit = true, alertStorm = true, alertScan = false, alertForeign = true;
   uint16_t silentH = 24;
   bool events = true;             // alerts to ZIGMon as events
+  // (1.5.6) the networks around: every surveyMin minutes each other channel for SURVEY_DWELL_MS
+  bool survey = false;
+  uint16_t surveyMin = 15;
 };
+// (1.5.6) the settings as 1.5.0 - 1.5.5 kept them (read once, the new fields their defaults)
+struct SetV1 {
+  uint8_t ver;
+  uint8_t channel, share;
+  bool badFcs;
+  uint16_t myPan;
+  bool alertNew, alertJoin, alertPermit, alertStorm, alertScan, alertForeign;
+  uint16_t silentH;
+  bool events;
+};
+const uint32_t SURVEY_DWELL_MS = 2000;
 
 class Zbmon : public Module {
  public:
@@ -79,7 +93,17 @@ class Zbmon : public Module {
     Preferences p;
     if (p.begin(NVS, true)) {
       Set s;
-      if (p.getBytesLength("set") == sizeof s && p.getBytes("set", &s, sizeof s) == sizeof s && s.ver == 1) set_ = s;
+      size_t len = p.getBytesLength("set");
+      if (len == sizeof s && p.getBytes("set", &s, sizeof s) == sizeof s && s.ver == 1) set_ = s;
+      else if (len == sizeof(SetV1)) {   // (1.5.6) from 1.5.5 and older: what it had, the survey off
+        SetV1 o;
+        if (p.getBytes("set", &o, sizeof o) == sizeof o && o.ver == 1) {
+          s.channel = o.channel; s.share = o.share; s.badFcs = o.badFcs; s.myPan = o.myPan;
+          s.alertNew = o.alertNew; s.alertJoin = o.alertJoin; s.alertPermit = o.alertPermit; s.alertStorm = o.alertStorm;
+          s.alertScan = o.alertScan; s.alertForeign = o.alertForeign; s.silentH = o.silentH; s.events = o.events;
+          set_ = s;
+        }
+      }
       found_ = p.getUChar("fch", 0);
       size_t kn = p.getBytesLength("known") / 8;
       if (kn) {
@@ -138,6 +162,8 @@ class Zbmon : public Module {
       mon().recheckKnown();
     }
     search(now, s);
+    mon().setMyChannel(channel());
+    surveyTick(now, s);
     emitAlerts();
     if (now - stateAt_ >= 30000) {   // the sensors, every 30 s
       stateAt_ = now;
@@ -248,6 +274,11 @@ class Zbmon : public Module {
     irrf::fieldOut(f, "alert_scan", "Alert: beacon requests", "bool", "Something scans for Zigbee networks (often, and mostly harmless).");
     irrf::fieldOut(f, "events", "Alerts to ZIGMon", "bool", "Each alert goes to ZIGMon as an event (zbmon.alert), for its rules and notifications.");
     irrf::fieldOut(f, "bad_fcs", "Keep damaged frames", "bool", "Frames whose checksum failed are counted always; on: kept in the capture too.");
+    // (1.5.6) the networks around
+    irrf::fieldOut(f, "survey", "Survey the other channels", "bool",
+                   "Now and then, each other Zigbee channel for 2 s (about 30 s away from yours): the networks around and their devices, "
+                   "addresses and signal only. Off by default.");
+    radiosub::numField(f, "survey_min", "Survey every", "How often the other channels are visited.", 5, 1440, "min");
   }
   void settingsGet(JsonObject v) override {
     v["channel"] = String(set_.channel);
@@ -267,6 +298,8 @@ class Zbmon : public Module {
     v["alert_scan"] = set_.alertScan;
     v["events"] = set_.events;
     v["bad_fcs"] = set_.badFcs;
+    v["survey"] = set_.survey;
+    v["survey_min"] = set_.surveyMin;
   }
   bool settingsSet(JsonObjectConst in, String& err) override {
     Set s = set_;
@@ -291,9 +324,12 @@ class Zbmon : public Module {
     }
     if (radiosub::readLong(in, "silent_h", 0, 720, &x, err)) s.silentH = (uint16_t)x;
     else if (x == LONG_MIN) return false;
+    if (radiosub::readLong(in, "survey_min", 5, 1440, &x, err)) s.surveyMin = (uint16_t)x;   // (1.5.6)
+    else if (x == LONG_MIN) return false;
     struct { const char* k; bool* d; } B[] = {{"alert_new", &s.alertNew}, {"alert_join", &s.alertJoin}, {"alert_permit", &s.alertPermit},
                                               {"alert_storm", &s.alertStorm}, {"alert_foreign", &s.alertForeign},
-                                              {"alert_scan", &s.alertScan}, {"events", &s.events}, {"bad_fcs", &s.badFcs}};
+                                              {"alert_scan", &s.alertScan}, {"events", &s.events}, {"bad_fcs", &s.badFcs},
+                                              {"survey", &s.survey}};
     for (auto& b : B) {
       radiosub::readBool(in, b.k, b.d, err);
       if (err.length()) return false;
@@ -317,6 +353,13 @@ class Zbmon : public Module {
     if (!strcmp(nm, "status")) { statusJson(out); return 200; }
     if (!strcmp(nm, "device")) return deviceJson(in, out, err);   // (1.5.4) GET or POST {pan, addr}
     if (!post) { err = "POST"; return 405; }
+    if (!strcmp(nm, "survey")) {   // (1.5.6) the other channels now, once (with the survey off too)
+      if (!channel()) { err = "it is still looking for your network's channel"; return 409; }
+      if (*radiosub::whyText(efr::CAP_ZB_RX)) { err = "it waits for the radio"; return 409; }
+      if (!surveyCh_) startSurvey((uint32_t)millis());
+      out["now"] = surveyCh_;
+      return 200;
+    }
     if (!strcmp(nm, "learn")) {   // every device of our network heard so far becomes known
       mon().learnAll();
       saveKnown();
@@ -629,7 +672,7 @@ class Zbmon : public Module {
       }
       return;
     }
-    if (z.ch != channel()) return;
+    if (z.ch != channel() && !(surveyCh_ && z.ch == surveyCh_)) return;   // (1.5.6) or the channel surveyed now
     zbmon::Frame f{z.ch, z.rssi, z.lqi, z.fcsOk, z.timeUs, s, z.d, z.n};
     mon().feed(f);
     if (!z.fcsOk && !set_.badFcs) return;
@@ -688,10 +731,47 @@ class Zbmon : public Module {
     efr32radioRefresh();
   }
 
+  // (1.5.6) a network on our channel (the same PAN ID on another channel is somebody else's)
+  bool ours(const zbmon::Net& n) const { return !channel() || n.ch == channel(); }
+  void startSurvey(uint32_t nowMs) {
+    surveyCh_ = 11;
+    if (surveyCh_ == channel()) surveyCh_++;
+    surveyAt_ = nowMs;
+    LOGI(MOD, "surveying the other channels (2 s each)");
+    efr32radioRefresh();
+  }
+  // away from our channel only when it is known and the radio is ours; back when every other channel had its turn
+  void surveyTick(uint32_t nowMs, uint32_t s) {
+    bool can = channel() && !*radiosub::whyText(efr::CAP_ZB_RX);
+    if (!surveyCh_) {
+      if (!set_.survey || !can) return;
+      if (!nextSurveyMs_) { nextSurveyMs_ = nowMs + 60000u; return; }   // the first one a minute after it found the channel
+      if ((int32_t)(nowMs - nextSurveyMs_) < 0) return;
+      startSurvey(nowMs);
+      return;
+    }
+    if (!can) { surveyCh_ = 0; efr32radioRefresh(); return; }
+    if (nowMs - surveyAt_ < SURVEY_DWELL_MS) return;
+    uint8_t c = (uint8_t)(surveyCh_ + 1);
+    if (c == channel()) c++;
+    if (c > 26) {
+      surveyCh_ = 0;
+      lastSurveyS_ = s;
+      nextSurveyMs_ = nowMs + (uint32_t)set_.surveyMin * 60000u;
+      LOGI(MOD, "survey done: %u networks heard in all", (unsigned)mon().netCount());
+    } else {
+      surveyCh_ = c;
+      surveyAt_ = nowMs;
+    }
+    efr32radioRefresh();
+  }
+  uint8_t surveyCh_ = 0;
+  uint32_t surveyAt_ = 0, nextSurveyMs_ = 0, lastSurveyS_ = 0;
+
   bool permitOpen() const {
     uint16_t my = mon().myPan();
     for (size_t i = 0; i < mon().netCount(); i++)
-      if (mon().net(i).pan == my) return mon().net(i).permitJoin;
+      if (mon().net(i).pan == my && ours(mon().net(i))) return mon().net(i).permitJoin;
     return false;
   }
 
@@ -850,7 +930,28 @@ class Zbmon : public Module {
       x["ago"] = s - n.lastS;
       x["permit_join"] = n.permitJoin;
       x["coordinator"] = n.hasCoordinator;
-      x["mine"] = n.pan == my;
+      x["mine"] = n.pan == my && ours(n);
+      // (1.5.6) its devices heard and their signal (the strongest), for the networks around
+      uint32_t nd = 0;
+      int best = -128;
+      for (size_t k = 0; k < mon().devCount(); k++) {
+        const zbmon::Dev& d = mon().dev(k);
+        if (d.pan != n.pan || d.addr == 0xFFFE || s - d.lastS > 3600) continue;
+        nd++;
+        int r = (d.rssi8 >= 0 ? d.rssi8 + 4 : d.rssi8 - 4) / 8;
+        if (r > best) best = r;
+      }
+      x["devices"] = nd;
+      if (nd) x["rssi"] = best;
+    }
+    JsonObject sv = o["survey"].to<JsonObject>();   // (1.5.6)
+    sv["on"] = set_.survey;
+    sv["every_min"] = set_.surveyMin;
+    sv["now"] = surveyCh_;
+    if (lastSurveyS_) sv["ago"] = s - lastSurveyS_;
+    if (set_.survey && !surveyCh_ && channel() && nextSurveyMs_) {
+      uint32_t ms = (uint32_t)millis();
+      sv["next_in"] = (int32_t)(nextSurveyMs_ - ms) > 0 ? (nextSurveyMs_ - ms) / 1000 : 0;
     }
     JsonArray devs = o["devices"].to<JsonArray>();
     for (size_t i = 0; i < mon().devCount(); i++) {
@@ -953,7 +1054,7 @@ Zbmon& zbmonMod() {
 void Zbmon::needs(RadioNeeds& n) {
   Zbmon& z = zbmonMod();
   if (!z.enabled()) return;
-  uint8_t ch = z.channel() ? z.channel() : z.searchCh();
+  uint8_t ch = z.surveyCh_ ? z.surveyCh_ : z.channel() ? z.channel() : z.searchCh();   // (1.5.6) away on a survey
   n.zbMask |= (uint16_t)(1u << (ch - 11));
   n.zbDwellMs = (uint16_t)(z.set_.share == 0 ? 40 : z.set_.share == 2 ? 400 : 120);
   n.zbBadFcs |= z.set_.badFcs;

@@ -79,6 +79,27 @@ const NAMES = {zbmon: 'Zigbee monitor', rfguard: 'Interference guard', gpower: '
     await wait(300);
     const unknown = await p.evaluate(() => document.querySelectorAll('.rs-dev').length);
     ok(unknown >= 1 && unknown < 7, W + 'only the devices not known: ' + unknown);
+    // (1.5.6) a device ZIGMon names by its short address is known: not under Not known
+    ok(!/Temp-Venek/.test(await p.evaluate(() => Array.from(document.querySelectorAll('.rs-dev')).map((c) => c.innerText).join('|'))),
+      W + 'Not known: no device of ZIGMon\'s list');
+    // (1.5.6) the networks around: yours first and marked, a neighbour's by its channel; a click shows its devices only
+    const nets = await p.evaluate(() => Array.from(document.querySelectorAll('.zb-net')).map((r) => r.innerText.replace(/\s+/g, ' ')));
+    ok(nets.length === 3 && /PAN 0x1a62\s*yours/.test(nets[0]) && !nets.some((t) => /now ago/.test(t)) && nets.some((t) => /PAN 0x5a5a/.test(t) && /Channel 20 · 2 devices/.test(t)),
+      W + 'Networks around: ' + JSON.stringify(nets));
+    ok(/Surveyed .* ago|surveyed/.test(await p.evaluate(() => (document.querySelector('.zb-survey') || {}).textContent || '')), W + 'the survey line');
+    ok(await p.evaluate(() => { const r = Array.from(document.querySelectorAll('.zb-net')).find((x) => /0x5a5a/.test(x.innerText)); if (r) r.click(); return !!r; }), W + 'a neighbour network picked');
+    await wait(300);
+    const picked = await p.evaluate(() => ({cards: Array.from(document.querySelectorAll('.rs-dev')).map((c) => c.innerText),
+      chip: (document.querySelector('.zb-netchip:not([hidden])') || {}).textContent || '', sel: document.querySelectorAll('.zb-net.sel').length}));
+    ok(picked.cards.length === 2 && picked.cards.every((t) => /PAN 0x5a5a · ch 20/.test(t)) && /Network PAN 0x5a5a · channel 20/.test(picked.chip) && picked.sel === 1,
+      W + 'its devices only, the chip says which: ' + JSON.stringify({n: picked.cards.length, chip: picked.chip, sel: picked.sel}));
+    await p.screenshot({path: cfg.shots + '/subs-zbmon-network-' + vw[2] + '.png', fullPage: true});
+    await wide('a network picked');
+    ok(await p.evaluate(() => { const b = document.querySelector('.zb-netchip .icon-btn'); if (b) b.click(); return !!b; }), W + 'the chip clears it');
+    await wait(300);
+    ok(await p.evaluate(() => document.querySelectorAll('.zb-net.sel').length === 0 && document.querySelector('.zb-netchip').hidden), W + 'every network again');
+    ok(await click(p, 'Survey now'), W + 'Survey now');
+    await wait(400);
     await click(p, 'All');
     await wait(300);
     ok(await p.evaluate(() => { const b = document.querySelector('.rs-dev .icon-btn'); if (b) b.click(); return !!b; }), W + 'a device\'s name button');

@@ -2389,9 +2389,12 @@ H&T Gen3 and a Plug M Gen3 over `shellies/`:
 
 Current version: **5.77.2**
 
-5.77.2 — The Zigbee monitor's "Not known" list. ESP32 gateway firmware 1.5.6.
+5.77.2 — The Zigbee networks around you, and a simpler Wi-Fi sniffer setting. ESP32 gateway firmware 1.5.6.
 
+- **The networks around**: the Zigbee monitor can now survey the other Zigbee channels - each for 2 s, about 30 s away from yours - now (*Survey now*) or every few minutes (*Survey the other channels* in its Settings, off by default). **Networks around** lists every network heard on every channel: its PAN ID and channel, how many devices, the strongest signal, its traffic, whether its coordinator was heard or it is open for joining; yours first, marked *yours*. Click a network and the device list shows its devices only (a chip above the list says which, ✕ shows them all again); another network's device carries its PAN and channel. Only what is on the air in the clear is shown - addresses, frames, signal: other people's readings are encrypted with their network key and stay so. A network on another channel never becomes "yours" and raises no "another network on the channel" alert; when the table is full, other networks' devices go first.
 - **Your own devices under "Not known"**: a device the monitor names from ZIGMon's list by its short address (it has not heard its IEEE address yet) counted as not known, so it was listed under both "My network" and "Not known". A device on ZIGMon's list is known now - in the list, on its card and in the count under Devices.
+- **The Wi-Fi sniffer's Settings, simpler**: the three buttons (*Fill in from UniFi*, *Follow UniFi by itself*, *Ask ZIGMon now*) are one choice: **From ZIGMon (UniFi)** - your networks and access points come from ZIGMon and stay current by themselves, the two fields greyed and saved at once (recommended) - or **My own list**, filled in from ZIGMon to start from, then edited and saved. *Refresh now* asks ZIGMon to read UniFi at once (it sends it every few minutes anyway).
+- **"now ago"** on the gateway's pages: "just now".
 
 5.77.1 — The EFR32 radio's listeners are not devices that go offline; the Wi-Fi sniffer's alerts can be cleared. ESP32 gateway firmware 1.5.5.
 

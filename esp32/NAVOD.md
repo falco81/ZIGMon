@@ -1958,7 +1958,12 @@ radio 1.1.1 restarted after …“) a stránka EFR32 radio to ukáže jako *Last
 déle (až 3000 řádků, jen v prohlížeči; *Save log* ho uloží do souboru) a řádky se už nezkracují na 120 znaků (s PSRAM až 224).
 
 **Firmware brány 1.5.6** (ZIGMon 5.77.2): v Zigbee monitoru už pod **Not known** nejsou tvoje zařízení, která monitor
-pojmenoval ze seznamu ZIGMonu podle krátké adresy – zařízení ze seznamu ZIGMonu je známé.
+pojmenoval ze seznamu ZIGMonu podle krátké adresy – zařízení ze seznamu ZIGMonu je známé. Karta **Networks around** ukazuje
+sítě Zigbee kolem tebe na všech kanálech: **Survey now** projde ostatní kanály hned (každý 2 s, asi 30 s mimo tvůj kanál),
+v nastavení monitoru jde zapnout **Survey the other channels** pravidelně. Tvoje síť je označená *yours*; kliknutím na síť se
+seznam zařízení omezí na její zařízení. Ukazuje se jen to, co je ve vzduchu nešifrované (adresy, rámce, signál) – hodnoty cizích
+čidel jsou šifrované klíčem jejich sítě. U Wi-Fi snifferu jsou místo tří tlačítek dvě volby: **From ZIGMon (UniFi)**
+(doporučeno, drží se samo aktuální) nebo **My own list**; **Refresh now** jen požádá ZIGMon o okamžité přečtení UniFi.
 
 **Firmware brány 1.5.5** (ZIGMon 5.77.1): posluchači rádia EFR32 (Zigbee monitor, Bluetooth long range, Interference guard,
 Radio history) se při čekání na rádio, na kanál Zigbee nebo na jiný submodul nehlásí jako offline – jen nemají hodnotu, takže
