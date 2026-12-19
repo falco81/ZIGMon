@@ -2387,7 +2387,13 @@ H&T Gen3 and a Plug M Gen3 over `shellies/`:
 * a polled sensor, GET and POST webhook pushes, and a push carrying nothing usable
 * the installer's dry run
 
-Current version: **5.78.0**
+Current version: **5.78.1**
+
+5.78.1 — No leftover gateway cards on the Sensors page; the Zigbee survey listens longer; a gateway's whole configuration in plain text. ESP32 gateway firmware 1.6.1.
+
+- **The Sensors page** no longer draws an OFFLINE card for what a gateway keeps while its module is switched off there (5.78.0 left it out of the gateway dashboard and the desktop app, but not of the device list the Sensors page draws). And a lock moved to another gateway is folded into that one's by itself, at most once a minute, not only when a gateway describes itself again - no *Detect again* needed. What was taken away (not switched off) still has its card, offline, until it is removed.
+- **Zigbee monitor, networks around**: the survey visited each other channel for 2 s, too short to hear a Zigbee network that mostly keeps quiet (a router's link status comes every 15 s or so, battery devices sleep). Now it goes to one other channel at a time and listens there for 16 s (*Listen on each*, 2-60 s), back on your channel in between; a round of all 15 takes the time set in *A round takes*. *Survey now* walks them all once. It still only listens.
+- **A gateway's whole configuration in plain text**: *System → Backup and restore → Export in plain text* (the admin password again and `plaintext` typed) gives the backup file with every secret unsealed, plus a readable part per module - Wi-Fi passwords, ZIGMon's pairing key, each Tuya lock's local_key, device_id, sec_key and unlock check, each Yeelock's key. ZIGMon's *Device backups* has *download in plain text* too (admin, `plaintext` typed), from the sealed backup it keeps. Restore takes such a file like a sealed one, without a passphrase, and says it is a plain file. Never the TLS private key; every plain export is in the gateway's log and in ZIGMon's events. Whoever has the file has the gateway, the locks and the Wi-Fi.
 
 5.78.0 — A Bluetooth proxy for Home Assistant; Tuya locks with Security V2. ESP32 gateway firmware 1.6.0.
 

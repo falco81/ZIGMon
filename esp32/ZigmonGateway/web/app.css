@@ -710,11 +710,12 @@ input.toggle:disabled { opacity: .45; cursor: default; }
 .sheet .panel { width: 100%; max-width: 560px; max-height: calc(100vh - 40px); overflow: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 18px; box-shadow: var(--shadow); padding: 24px; animation: rise .28s var(--ease); }
 @keyframes rise { from { transform: translateY(18px) scale(.98); opacity: 0; } to { transform: none; opacity: 1; } }
 .sheet h2 { margin: 0 0 6px; font-size: 18px; }
+.sheet h2 svg { width: 20px; height: 20px; vertical-align: -3px; margin-right: 8px; color: var(--warn); }
 .sheet .lead { color: var(--dim); margin: 0 0 20px; font-size: 14px; }
 .sheet .actions { display: flex; gap: 10px; justify-content: flex-end; margin-top: 20px; flex-wrap: wrap; }
 .sheet .tabs { margin-bottom: 18px; }
 
-.toast { position: fixed; left: 50%; bottom: 26px; transform: translateX(-50%); z-index: 40; background: #222a36; border: 1px solid var(--line); color: var(--text); padding: 12px 18px; border-radius: 12px; box-shadow: var(--shadow); font-size: 14px; max-width: calc(100vw - 32px); animation: rise .25s var(--ease); }
+.toast { position: fixed; left: 50%; bottom: 26px; transform: translateX(-50%); z-index: 40; background: #222a36; border: 1px solid var(--line); color: var(--text); padding: 12px 18px; border-radius: 12px; box-shadow: var(--shadow); font-size: 14px; max-width: calc(100vw - 32px); animation: rise .25s var(--ease); pointer-events: none; }
 .toast.crit { border-color: rgba(248, 81, 73, .5); }
 .toast.ok { border-color: rgba(63, 185, 80, .5); }
 /* (1.5.6) its icon, its tint, its fade */

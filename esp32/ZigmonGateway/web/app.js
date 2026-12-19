@@ -8727,12 +8727,14 @@
         close();
       }));
       p.appendChild(h('h2', icon('alert'), 'Export in plain text'));
+      p.appendChild(h('p.lead', 'The whole configuration in one file, every secret readable.'));
       p.appendChild(banner('warn', 'alert', 'The file holds every password and key of this gateway unencrypted - Wi-Fi, the ZIGMon pairing, '
         + 'every lock\'s keys - and each module\'s keys in words. Whoever has it can join the Wi-Fi, pair with the gateway and open '
         + 'the locks. Keep it safe; delete it when done. A restore takes it as it takes a sealed backup.'));
+      p.appendChild(h('div.gap'));
       p.appendChild(fld('Admin password', pw));
       p.appendChild(fld('Type plaintext to confirm', cf));
-      p.appendChild(h('div.card-foot', h('button', { type: 'button', onclick: close }, 'Cancel'), go));
+      p.appendChild(h('div.actions', h('button', { type: 'button', onclick: close }, 'Cancel'), go));
       pw.focus();
     }));
     const file = h('input', { type: 'file', accept: '.json,application/json', hidden: true });

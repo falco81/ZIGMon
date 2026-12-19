@@ -1957,6 +1957,14 @@ hlídací časovač (watchdog), který po 0,75 s zapíše, kde se rádio zaseklo
 radio 1.1.1 restarted after …“) a stránka EFR32 radio to ukáže jako *Last crash*. Log na stránce System si prohlížeč drží
 déle (až 3000 řádků, jen v prohlížeči; *Save log* ho uloží do souboru) a řádky se už nezkracují na 120 znaků (s PSRAM až 224).
 
+**Firmware brány 1.6.1** (ZIGMon 5.78.1): průzkum okolních sítí v **Zigbee monitoru** poslouchá na každém dalším
+kanálu déle: vždy na jednom, 16 s (*Listen on each*, 2–60 s), mezi tím se vrací na tvůj kanál; celé kolo všech 15
+kanálů trvá podle *A round takes*. Dál jen poslouchá. Nový **export celé konfigurace v čitelném textu**: *System →
+Backup and restore → Export in plain text* (znovu heslo správce a napsat `plaintext`). Soubor obsahuje všechna hesla
+a klíče nešifrovaně (Wi-Fi, párování se ZIGMonem, klíče zámků Tuya včetně `sec_key` a Yeelock) a k tomu čitelný
+přehled po modulech. Obnova ho přijme jako běžnou zálohu, jen bez hesla zálohy. Soukromý klíč TLS v něm nikdy není;
+každý takový export se zapíše do logu. Kdo má soubor, ovládne bránu, zámky i Wi-Fi.
+
 **Firmware brány 1.6.0** (ZIGMon 5.78.0): nový modul **Bluetooth proxy** (ve výchozím stavu vypnutý). Brána mluví
 nativním API ESPHome na portu 6053 a ohlásí se jako `_esphomelib._tcp`, takže ji Home Assistant přidá jako zařízení
 ESPHome (*Settings → Devices & services*, objeví se sama, nebo *Add integration → ESPHome* s adresou brány) a používá

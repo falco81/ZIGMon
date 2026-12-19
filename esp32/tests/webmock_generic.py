@@ -382,6 +382,15 @@ def api(p, body, raw=None, query=''):
         return 200, {'ok': True, 'rebooting': True}
     if p == '/backup/info':
         return 200, {'ok': True, 'config_hash': '9f2c41d07a3be55c18d9a0e4b7c6f2a1d3e5f7a9b1c3d5e7f9a1b3c5d7e9f1a3', 'entries': 142, 'upload_cap': 98304, 'format': 1}
+    if p == '/backup/export' and (body or {}).get('plain'):
+        # (1.6.1) the plain export: the admin password again and "plaintext" typed
+        if (body or {}).get('confirm') != 'plaintext':
+            return 400, {'error': 'type plaintext to confirm'}
+        if (body or {}).get('password') != 'correct horse':
+            return 403, {'error': 'wrong password'}
+        return 200, {'zgw_backup': 1, 'plain': True, 'gateway': {'id': 'a1b2c3d4e5f6', 'name': 'Hall gateway', 'fw': '1.6.1', 'board': 'generic'},
+                     'created': NOW(), 'warning': 'Every secret here is in plain text.', 'sections': [], 'secrets_plain': [],
+                     'readable': [{'module': 'gateway', 'items': [{'item': 'Wi-Fi', 'ssid': 'Example', 'password': 'not-a-real-one'}]}]}
     if p == '/backup/export':
         return 200, {'zgw_backup': 1, 'gateway': {'id': 'a1b2c3d4e5f6', 'name': 'Hall gateway', 'fw': '1.3.0', 'board': 'generic'}, 'created': NOW(),
                      'secrets': bool((body or {}).get('secrets')), 'sections': []}
@@ -390,6 +399,9 @@ def api(p, body, raw=None, query=''):
         return 200, {'ok': True, 'received': len(UPLOAD['data'])}
     if p == '/backup/preview':
         pv = preview()
+        if b'"plain": true' in (UPLOAD.get('data') or b'') or b'"plain":true' in (UPLOAD.get('data') or b''):
+            pv['plain'] = True
+            pv['secrets'] = 'open'
         if (body or {}).get('passphrase'):
             pv['secrets'] = 'open' if body['passphrase'] == 'correct horse' else 'wrong'
             if pv['secrets'] == 'open':
