@@ -53,7 +53,7 @@ css = (FW / 'web' / 'app.css').read_text(encoding='utf-8')
 check("b.classList.add('rs-why')" in js and re.search(r'\.banner\.rs-why\s*\{[^}]*margin-bottom', css) is not None,
       'the Waiting banner keeps its room below it')
 check('st.heard_classic' in js and 'The receiver works: ' in js, 'the empty list says whether the receiver hears Bluetooth')
-check('mine.filter((d) => d.known || d.zigmon).length' in js, 'the Devices tile counts the devices known by ZIGMon too, not the gateway\'s own list')
+check('const zbKnown = (d) => !!(d.known || d.zigmon);' in js and 'mine.filter(zbKnown).length' in js, 'the Devices tile counts the devices known by ZIGMon too, not the gateway\'s own list')
 check("/m/wifisniff/x/clear_alerts" in js and 'Clear the alerts?' in js, 'the Alerts card has Clear')
 
 print('ZIGMon: a listener waiting, or a module switched off, is no problem')
