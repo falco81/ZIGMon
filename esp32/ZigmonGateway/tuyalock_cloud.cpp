@@ -218,6 +218,7 @@ int cloudFetch(const char* region, const char* id, const char* secret, CloudDevi
       for (const char* k : {"devices", "list"}) {
         JsonObject one = fr[k][0].to<JsonObject>();
         one["id"] = true; one["name"] = true; one["local_key"] = true; one["uuid"] = true; one["category"] = true;
+        one["mac"] = true;
       }
       JsonDocument d(jsonAlloc());
       DeserializationError e = deserializeJson(d, ans, al, DeserializationOption::Filter(f),
@@ -235,7 +236,7 @@ int cloudFetch(const char* region, const char* id, const char* secret, CloudDevi
       for (JsonObjectConst o : arr) {
         if ((size_t)count >= max) break;
         if (cloudDevice(o["name"] | "", o["id"] | "", o["local_key"] | "", o["uuid"] | "", o["category"] | "",
-                        &out[count]))
+                        &out[count], o["mac"] | ""))
           count++;
       }
       more = d["result"]["has_more"] | false;
@@ -245,38 +246,51 @@ int cloudFetch(const char* region, const char* id, const char* secret, CloudDevi
     }
     if (count < 0) break;
 
-    // The uuid, where the list left it out (locks first; one request for up to 20).
+    // (1.5.7) The uuid and the Bluetooth address of every lock (one request for up to 20): the address finds a
+    // lock whose advertisement does not give its uuid away. Tuya's "factory-infos" lists both; the iot-03 path first
+    // (what the Home Assistant Tuya BLE integration reads), the older one when a project does not have it.
     String ids;
     int asked = 0;
     for (int i = 0; i < count && asked < 20; i++) {
-      if (out[i].uuid[0] || !out[i].lock || !plainId(out[i].id)) continue;
+      if ((out[i].uuid[0] && out[i].mac[0]) || !out[i].lock || !plainId(out[i].id)) continue;
       if (ids.length()) ids += ",";
       ids += out[i].id;
       asked++;
     }
-    if (asked) {
-      String p = String("/v1.0/devices/factory-infos?device_ids=") + ids;
+    for (int tryN = 0; asked && tryN < 2; tryN++) {
+      String p = String(tryN == 0 ? "/v1.0/iot-03/devices/factory-infos?device_ids=" : "/v1.0/devices/factory-infos?device_ids=") + ids;
       st = get(host, p.c_str(), id, secret, token, &ans, &al);
+      bool good = false;
       if (st == 200 && ans) {
         JsonDocument f(jsonAlloc());
         f["success"] = true;
         f["result"][0]["id"] = true;
         f["result"][0]["uuid"] = true;
+        f["result"][0]["mac"] = true;
         JsonDocument d(jsonAlloc());
         if (!deserializeJson(d, ans, al, DeserializationOption::Filter(f), DeserializationOption::NestingLimit(4)) &&
             (d["success"] | false)) {
+          good = true;
           for (JsonObjectConst o : d["result"].as<JsonArrayConst>()) {
             const char* did = o["id"] | "";
             const char* u = o["uuid"] | "";
-            for (int i = 0; i < count; i++)
-              if (!out[i].uuid[0] && strcmp(out[i].id, did) == 0 && validUuid(u)) copyStr(out[i].uuid, sizeof out[i].uuid, u);
+            const char* m = o["mac"] | "";
+            for (int i = 0; i < count; i++) {
+              if (strcmp(out[i].id, did) != 0) continue;
+              if (!out[i].uuid[0] && validUuid(u)) copyStr(out[i].uuid, sizeof out[i].uuid, u);
+              if (!out[i].mac[0]) normMac(m, out[i].mac);
+            }
           }
         }
         d.clear();
       }
       dropAnswer(ans, al);
       ans = nullptr;   // not fatal: Scan finds a lock's uuid too
+      if (good) break;
     }
+    int macs = 0;
+    for (int i = 0; i < count; i++) macs += out[i].lock && out[i].mac[0];
+    if (asked) LOGI("tuyalock", "cloud import: the Bluetooth address of %d lock(s) known", macs);
   } while (false);
   dropAnswer(ans, al);
   secureZero(token, sizeof token);

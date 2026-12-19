@@ -72,13 +72,40 @@ bool isLockCategory(const char* cat) {
   return false;
 }
 
+bool normMac(const char* in, char out[18]) {
+  out[0] = 0;
+  if (!in) return false;
+  uint8_t b[6];
+  size_t nb = 0;
+  int hi = -1;
+  for (const char* p = in; *p; p++) {
+    char c = *p;
+    int v = (c >= '0' && c <= '9') ? c - '0' : (c >= 'a' && c <= 'f') ? c - 'a' + 10 : (c >= 'A' && c <= 'F') ? c - 'A' + 10 : -1;
+    if (v < 0) {
+      if ((c == ':' || c == '-') && hi < 0 && nb > 0 && nb < 6) continue;
+      return false;
+    }
+    if (hi < 0) { hi = v; continue; }
+    if (nb >= 6) return false;
+    b[nb++] = (uint8_t)(hi << 4 | v);
+    hi = -1;
+  }
+  if (nb != 6 || hi >= 0) return false;
+  bool zero = true, ones = true;
+  for (uint8_t x : b) { zero = zero && x == 0; ones = ones && x == 0xFF; }
+  if (zero || ones) return false;
+  snprintf(out, 18, "%02x:%02x:%02x:%02x:%02x:%02x", b[0], b[1], b[2], b[3], b[4], b[5]);
+  return true;
+}
+
 bool cloudDevice(const char* name, const char* id, const char* key, const char* uuid, const char* category,
-                 CloudDevice* out) {
+                 CloudDevice* out, const char* mac) {
   memset(out, 0, sizeof *out);
   if (!id || !validDevId(id) || strlen(id) >= sizeof out->id) return false;
   copyStr(out->id, sizeof out->id, id);
   if (key && validLocalKey(key)) copyStr(out->key, sizeof out->key, key);
   if (uuid && validUuid(uuid)) copyStr(out->uuid, sizeof out->uuid, uuid);
+  if (mac) normMac(mac, out->mac);
   if (category && *category) {
     bool ok = strlen(category) < sizeof out->category;
     for (const char* p = category; ok && *p; p++) ok = (*p >= 'a' && *p <= 'z') || (*p >= '0' && *p <= '9') || *p == '_';

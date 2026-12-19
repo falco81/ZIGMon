@@ -446,7 +446,7 @@ Adv readAdv(const uint8_t* svc, size_t svcLen, const uint8_t* mfr, size_t mfrLen
   a.tuya = true;
   a.bound = (mfr[0] & 0x80) != 0;
   a.proto = mfr[1];
-  if (svc[0] != 0 || mfrLen - 6 < 16) return a;
+  if (svc[0] > 1 || mfrLen - 6 < 16) return a;   // (1.5.7) 1 too: the product id as raw bytes, the same key
   uint8_t key[16], u[16];
   md5(svc + 1, svcLen - 1, key);
   aes::cbcDecrypt(key, key, mfr + 6, 16, u);

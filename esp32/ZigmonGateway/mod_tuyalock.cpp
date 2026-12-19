@@ -100,6 +100,10 @@ struct Lock {
   char version[40];    // "device 1.2, protocol 3.1"
 };
 
+// (1.5.7) addrType of an address that came from the Tuya cloud or by hand: its type is not known yet, so a job
+// scans for it (by the address) before it connects, and keeps the type the scan saw.
+static const uint8_t ADDR_UNTYPED = 0xFF;
+
 struct Persist {   // NVS, version 1
   uint8_t ver;
   char id[24];
@@ -292,6 +296,9 @@ class TuyaLock : public Module {
     i["create_only"] = true;
     text(it, "uuid", "UUID", 32, true, "tuya...",
          "The lock's uuid. Scan fills it in from the lock's advertisement; the Tuya cloud lists it too.");
+    text(it, "mac", "Bluetooth address", 17, false, "aa:bb:cc:dd:ee:ff",
+         "Optional: the lock's Bluetooth address (the Tuya cloud's \"mac\"; the import fills it in). With it the gateway "
+         "finds the lock by its address, also when its advertisement does not give the uuid away.");
     JsonObject k = text(it, "local_key", "Local key", 32, true, nullptr,
                         "local_key from the Tuya cloud (iot.tuya.com: a cloud project linked to your Smart Life account). "
                         "Leave empty to keep the stored key.");
@@ -400,6 +407,7 @@ class TuyaLock : public Module {
       o["id"] = l.id;
       o["name"] = l.name;
       o["uuid"] = l.uuid;
+      if (l.addr[0]) o["mac"] = l.addr;
       char m[16];
       o["local_key"] = l.key[0] ? maskSecret(l.key, m, sizeof m) : "not set";
       char m2[16];
@@ -415,7 +423,7 @@ class TuyaLock : public Module {
       o["battery_dp"] = l.custom.batteryDp;
       o["entity"] = entityId(l);
       o["problem"] = kProblemNames[l.problem];
-      o["in_range"] = foundUuid(l.uuid) != nullptr;
+      o["in_range"] = foundUuid(l.uuid) != nullptr || foundAddr(l.addr) != nullptr;
       if (l.preset == P_AUTO && l.decided) o["decided"] = presetName(l.decided);
       if (l.heard[0]) o["heard"] = l.heard;
       if (l.version[0]) o["version"] = l.version;
@@ -429,6 +437,10 @@ class TuyaLock : public Module {
     const char* key = jstr(in, "local_key", 32, &okK);
     const char* dev = jstr(in, "device_id", 32, &okD);
     const char* wantId = jstr(in, "id", 20, &okI);
+    bool okM;
+    const char* macIn = jstr(in, "mac", 17, &okM);
+    char mac[18] = {0};
+    if (!okM || (*macIn && !normMac(macIn, mac))) { err = "Bluetooth address: six hex bytes, as aa:bb:cc:dd:ee:ff"; return false; }
     if (!okN || !*nm || !isCleanText(nm, 40)) { err = "name: 1 to 40 characters"; return false; }
     if (!okU || !validUuid(uuid)) { err = "uuid: 4 to 32 characters, no spaces"; return false; }
     if (!okK || (*key && !validLocalKey(key))) { err = "local_key: 6 to 32 characters, no spaces"; return false; }
@@ -458,8 +470,10 @@ class TuyaLock : public Module {
     if (*ty) c.dpType = strcmp(ty, "value") == 0 ? DT_VALUE : strcmp(ty, "enum") == 0 ? DT_ENUM : DT_BOOL;
     if (!in["state_reverse"].isNull()) c.stateReverse = in["state_reverse"].as<bool>();
     if (preset == P_CUSTOM && !c.unlockDp) { err = "custom: the unlock DP is required"; return false; }
-    for (auto& o : locks_)
+    for (auto& o : locks_) {
       if (o.used && &o != l && strcmp(o.uuid, uuid) == 0) { err = String("uuid already used by ") + o.name; return false; }
+      if (o.used && &o != l && mac[0] && strcasecmp(o.addr, mac) == 0) { err = String("Bluetooth address already used by ") + o.name; return false; }
+    }
     if (!itemId) {
       char id[24];
       if (*wantId) {
@@ -478,6 +492,11 @@ class TuyaLock : public Module {
     }
     bool keyChanged = *key || *dev || strcmp(l->uuid, uuid) != 0;
     if (strcmp(l->uuid, uuid) != 0) { l->addr[0] = 0; l->proto = 0; }
+    if (mac[0] && strcasecmp(l->addr, mac) != 0) {   // (1.5.7) the address given: the next job looks for it
+      copyStr(l->addr, sizeof l->addr, mac);
+      l->addrType = ADDR_UNTYPED;
+      keyChanged = true;
+    }
     copyStr(l->name, sizeof l->name, nm);
     copyStr(l->uuid, sizeof l->uuid, uuid);
     if (*key) copyStr(l->key, sizeof l->key, key);
@@ -613,6 +632,17 @@ class TuyaLock : public Module {
   void runAction(const char* lockId, Act act, const char* job);
   void runScan(uint32_t seconds);
   void scanDone(const Found* f, size_t n);
+  // (1.5.7) The Tuya devices the scans heard, into the log: which uuid each gave away (or none), its address.
+  void logFound() {
+    Guard g;
+    if (!nFound_) { LOGI(MOD_ID, "no Tuya Bluetooth device heard nearby"); return; }
+    for (size_t i = 0; i < nFound_; i++) {
+      const Found& f = found_[i];
+      Lock* l = f.uuid[0] ? byUuid(f.uuid) : nullptr;
+      LOGI(MOD_ID, "heard a Tuya device: %s, uuid %s, rssi %d dBm, protocol %u%s%s", f.addr,
+           f.uuid[0] ? f.uuid : "not readable", f.rssi, (unsigned)f.proto, l ? ", is " : "", l ? l->name : "");
+    }
+  }
   void emitValue(const char* lockId, Value v);
 
  private:
@@ -676,6 +706,12 @@ class TuyaLock : public Module {
   }
 
  private:
+  const Found* foundAddr(const char* a) const {
+    if (!a || !a[0]) return nullptr;
+    for (size_t i = 0; i < nFound_; i++)
+      if (strcasecmp(found_[i].addr, a) == 0) return &found_[i];
+    return nullptr;
+  }
   const Found* foundUuid(const char* u) const {
     for (size_t i = 0; i < nFound_; i++)
       if (found_[i].uuid[0] && strcmp(found_[i].uuid, u) == 0) return &found_[i];
@@ -697,6 +733,7 @@ class TuyaLock : public Module {
     return nullptr;
   }
   Lock* byUuid(const char* u) {
+    if (!u || !u[0]) return nullptr;
     for (auto& l : locks_)
       if (l.used && strcmp(l.uuid, u) == 0) return &l;
     return nullptr;
@@ -946,7 +983,7 @@ void TuyaLock::emitValue(const char* lockId, Value v) {
 
 // Scans for Tuya advertisements; returns true when the lock with `wantUuid` (or at `knownAddr`) was heard.
 static bool bleScan(TuyaLock* self, uint32_t seconds, const char* wantUuid, const char* knownAddr, Found* hit,
-                    size_t* heard) {
+                    size_t* heard, size_t* tuyaHeard = nullptr) {
   NimBLEScan* scan = NimBLEDevice::getScan();
   scan->setActiveScan(true);
   scan->setInterval(45);
@@ -978,8 +1015,9 @@ static bool bleScan(TuyaLock* self, uint32_t seconds, const char* wantUuid, cons
       got = true;
       if (hit) *hit = f;
     }
-    if (a.tuya && nt < MAX_FOUND) tmp[nt++] = f;
+    if ((a.tuya || byAddr) && nt < MAX_FOUND) tmp[nt++] = f;
   }
+  if (tuyaHeard) *tuyaHeard = nt;
   scan->clearResults();
   self->scanDone(tmp, nt);
   return got;
@@ -989,6 +1027,8 @@ void TuyaLock::scanDone(const Found* f, size_t n) {
   Guard g;
   for (size_t i = 0; i < n; i++) {
     Lock* l = f[i].uuid[0] ? byUuid(f[i].uuid) : nullptr;
+    for (auto& x : locks_)   // (1.5.7) or by the address the cloud gave
+      if (!l && x.used && x.addr[0] && strcasecmp(x.addr, f[i].addr) == 0) l = &x;
     if (l) {
       copyStr(l->addr, sizeof l->addr, f[i].addr);
       l->addrType = f[i].addrType;
@@ -1109,6 +1149,7 @@ void TuyaLock::runAction(const char* lockId, Act act, const char* job) {
     copyStr(lc.addr, sizeof lc.addr, l->addr);
     copyStr(lc.known, sizeof lc.known, l->addr);
     lc.addrType = lc.knownType = l->addrType;
+    if (lc.addrType == ADDR_UNTYPED) lc.addr[0] = 0;   // (1.5.7) from the cloud: scan for it by the address first
     lc.proto = l->proto;
     lc.preset = l->preset;
     lc.map = mapping(*l);
@@ -1134,10 +1175,15 @@ void TuyaLock::runAction(const char* lockId, Act act, const char* job) {
     for (int attempt = 0; attempt < 2 && !cl; attempt++) {
       if (!lc.addr[0]) {
         Found f;
-        size_t heardN = 0;
-        if (!bleScan(this, lc.scanS, lc.uuid, lc.known, &f, &heardN)) {
-          msg = String("lock not found (heard ") + String((unsigned)heardN) +
-                " Bluetooth devices, not this lock: in range? awake - touch it? right uuid?)";
+        size_t heardN = 0, tuyaN = 0;
+        if (!bleScan(this, lc.scanS, lc.uuid, lc.known, &f, &heardN, &tuyaN)) {
+          // (1.5.7) what the scan did hear says which way to look: no Tuya device at all is range or sleep
+          msg = String("lock not found (heard ") + String((unsigned)heardN) + " Bluetooth devices, " +
+                (tuyaN ? String((unsigned)tuyaN) + " of them Tuya, not this one: right uuid? Import it again (it brings "
+                                                    "the lock's Bluetooth address), or pick it in Scan"
+                       : String("none of them Tuya: in range (5-10 m)? awake - touch the lock, then try again")) +
+                (lc.known[0] ? String("; looked for ") + lc.known : String("")) + ")";
+          logFound();
           problem = P_NOT_FOUND;
           break;
         }
@@ -1289,7 +1335,7 @@ void TuyaLock::runAction(const char* lockId, Act act, const char* job) {
       if (l->pending) l->pending--;
       l->available = reached;
       bool save1 = false;
-      if (reached && strcmp(l->addr, lc.addr) != 0) {
+      if (reached && (strcmp(l->addr, lc.addr) != 0 || l->addrType != lc.addrType)) {
         copyStr(l->addr, sizeof l->addr, lc.addr);
         l->addrType = lc.addrType;
         save1 = true;
@@ -1415,7 +1461,9 @@ int TuyaLock::cloudTake(JsonArrayConst devs, String& err) {
   int n = 0;
   for (JsonObjectConst o : devs) {
     if ((size_t)n >= CLOUD_MAX) break;
-    if (cloudDevice(o["name"] | "", o["id"] | "", o["local_key"] | "", o["uuid"] | "", o["category"] | "", &got[n])) n++;
+    if (cloudDevice(o["name"] | "", o["id"] | "", o["local_key"] | "", o["uuid"] | "", o["category"] | "", &got[n],
+                    o["mac"] | ""))
+      n++;
   }
   if (!n) {
     bigFree(got);
@@ -1459,7 +1507,8 @@ void TuyaLock::cloudJson(JsonObject out) {
       if (!c.key[0]) o["why"] = "no local_key";
       else if (!c.uuid[0]) o["why"] = "no uuid: scan for it, then add by hand";
       String sub = String(c.category[0] ? c.category : "?") + (c.lock ? " (lock)" : "") + " · " +
-                   (c.uuid[0] ? c.uuid : "no uuid") + " · key " + m;
+                   (c.uuid[0] ? c.uuid : "no uuid") + (c.mac[0] ? String(" · ") + c.mac : String("")) + " · key " + m;
+      if (c.mac[0]) o["mac"] = c.mac;
       o["sub"] = sub;
       Lock* l = c.uuid[0] ? byUuid(c.uuid) : nullptr;
       for (auto& x : locks_)
@@ -1467,6 +1516,7 @@ void TuyaLock::cloudJson(JsonObject out) {
       o["known"] = l != nullptr;
       if (l) o["known_as"] = l->name;
       const Found* f = c.uuid[0] ? foundUuid(c.uuid) : nullptr;
+      if (!f) f = foundAddr(c.mac);
       o["in_range"] = f != nullptr;
       if (f) o["rssi"] = f->rssi;
     }
@@ -1499,6 +1549,7 @@ int TuyaLock::cloudImport(const char* const* ids, size_t n, String& err) {
     d["uuid"] = c.uuid;
     d["local_key"] = c.key;
     d["device_id"] = c.id;
+    if (c.mac[0]) d["mac"] = c.mac;
     String id, e;
     bool ok = itemSave(l ? l->id : nullptr, d.as<JsonObjectConst>(), id, e);
     d.clear();

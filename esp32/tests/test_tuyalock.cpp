@@ -222,6 +222,15 @@ static void testAdvAndMapping() {
     pl[3] = 60;   // a length past the end
     CHECK(!readAdvPayload(pl, n).tuya);
   }
+  {   // (1.5.7) the product id flagged as raw bytes (1): the same key, the uuid read
+    uint8_t svc1[sizeof kAdvSvc];
+    memcpy(svc1, kAdvSvc, sizeof svc1);
+    svc1[0] = 1;
+    Adv c = readAdv(svc1, sizeof svc1, kAdvMfr, sizeof kAdvMfr);
+    CHECK(c.tuya && strcmp(c.uuid, UUID) == 0);
+    svc1[0] = 2;
+    CHECK(!readAdv(svc1, sizeof svc1, kAdvMfr, sizeof kAdvMfr).uuid[0]);
+  }
   Adv none = readAdv(kAdvSvc, sizeof kAdvSvc, kAdvMfr, 6);
   CHECK(!none.tuya);
 
@@ -300,6 +309,23 @@ static void testCloud() {
   CHECK(!cloudDevice("x", "id with space", LK, UUID, "ms", &d));
   CHECK(!cloudDevice("x", nullptr, LK, UUID, "ms", &d));
   CHECK(!cloudDevice("x", "0123456789012345678901234567890123", LK, UUID, "ms", &d));
+
+  // (1.5.7) the lock's Bluetooth address, as the cloud and key files write it
+  char mac[18];
+  CHECK(normMac("DC234F0A1B2C", mac) && strcmp(mac, "dc:23:4f:0a:1b:2c") == 0);
+  CHECK(normMac("dc:23:4f:0a:1b:2c", mac) && strcmp(mac, "dc:23:4f:0a:1b:2c") == 0);
+  CHECK(normMac("DC-23-4F-0A-1B-2C", mac) && strcmp(mac, "dc:23:4f:0a:1b:2c") == 0);
+  CHECK(!normMac("", mac) && !mac[0]);
+  CHECK(!normMac(nullptr, mac));
+  CHECK(!normMac("DC234F0A1B", mac));          // five bytes
+  CHECK(!normMac("DC234F0A1B2C3D", mac));      // seven
+  CHECK(!normMac("DC234F0A1B2", mac));         // an odd digit
+  CHECK(!normMac("dc:23:4f:0a:1b:zz", mac));
+  CHECK(!normMac(":dc234f0a1b2c", mac));
+  CHECK(!normMac("000000000000", mac) && !normMac("ffffffffffff", mac));
+  CHECK(cloudDevice("Skrin", DID, LK, UUID, "ms", &d, "DC234F0A1B2C") && strcmp(d.mac, "dc:23:4f:0a:1b:2c") == 0);
+  CHECK(cloudDevice("Skrin", DID, LK, UUID, "ms", &d, "nonsense") && !d.mac[0] && d.lock);   // dropped, kept
+  CHECK(cloudDevice("Skrin", DID, LK, UUID, "ms", &d) && !d.mac[0]);
 }
 
 int main() {

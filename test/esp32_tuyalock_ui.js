@@ -29,6 +29,7 @@ const click = (p, t) => p.evaluate((t) => {
     const body = await p.evaluate(() => document.body.textContent);
     ok(/Tuya locks/.test(body), W + 'the page names the module');
     ok(/Bedroom box/.test(body) && /tuyafake0001box/.test(body), W + 'the lock\'s card with its uuid');
+    ok(/dc:23:4f:0a:1b:2c/.test(body), W + '(1.5.7) the lock\'s card with its Bluetooth address');
     ok(!/9f\b.*9f|local_key.*[0-9a-f]{16}/.test(body), W + 'no key on the page beyond its last two characters');
     await p.screenshot({path: cfg.shots + '/tuyalock-' + vw[2] + '.png', fullPage: true});
     ok(await click(p, 'Add lock'), W + 'Add lock');
@@ -102,16 +103,18 @@ const click = (p, t) => p.evaluate((t) => {
       {name: 'Garage box', id: 'bf00fakefile0001', key: 'fakefilekey00001', mac: 'aa:bb', uuid: 'tuyafakefile001', category: 'ms', product_id: 'p',
        icon: 'https://x/y.png', mapping: {'1': {code: 'x'}}, ip: '10.0.0.9', version: '3.3'},
       {name: 'Lamp', id: 'bf00fakefile0002', key: 'fakefilekey00002', category: 'dj'},
-      {result: {devices: [{name: 'Shed lock', id: 'bf00fakefile0003', local_key: 'fakefilekey00003', uuid: 'tuyafakefile003', category: 'jtmspro'}]}}]);
+      {result: {devices: [{name: 'Shed lock', id: 'bf00fakefile0003', local_key: 'fakefilekey00003', uuid: 'tuyafakefile003', category: 'jtmspro', mac: 'DC234F0A1B2C'}]}}]);
     await p.evaluate((t) => { document.querySelector('#sheet textarea').value = t; }, devicesJson);
     ok(await click(p, 'Read the file'), W + 'Read the file');
     await p.waitForFunction(() => /Shed lock/.test((document.querySelector('#sheet') || {}).textContent || ''), null, {timeout: 5000});
     posts = (await (await p.request.get(cfg.base + '/api/test/tuya_posts')).json()).posts;
     const kf = posts.filter((x) => x.call === 'keys').pop();
     const keysSent = kf ? kf.body.devices.map((d) => Object.keys(d).sort().join(',')) : [];
-    ok(kf && kf.body.devices.length === 3 && keysSent.every((k) => k === 'category,id,local_key,name,uuid'),
-       W + 'only name, id, local_key, uuid and category go to the gateway: ' + JSON.stringify(keysSent));
-    ok(kf && !JSON.stringify(kf.body).includes('10.0.0.9') && !JSON.stringify(kf.body).includes('aa:bb'), W + 'no address or MAC from the file goes on');
+    const shed = kf ? kf.body.devices.find((d) => d.name === 'Shed lock') : null;
+    ok(kf && kf.body.devices.length === 3 && keysSent.every((k) => k === 'category,id,local_key,name,uuid' || k === 'category,id,local_key,mac,name,uuid'),
+       W + 'only name, id, local_key, uuid, category and a Bluetooth address go to the gateway: ' + JSON.stringify(keysSent));
+    ok(shed && shed.mac === 'DC234F0A1B2C', W + '(1.5.7) a lock\'s Bluetooth address from the file goes on: ' + JSON.stringify(shed));
+    ok(kf && !JSON.stringify(kf.body).includes('10.0.0.9') && !JSON.stringify(kf.body).includes('aa:bb'), W + 'no IP address, and no broken MAC, from the file goes on');
     const fileRows = await p.evaluate(() => Array.from(document.querySelectorAll('#sheet .list label.item')).map((r) => r.textContent));
     ok(fileRows.length === 3 && /Garage box/.test(fileRows[0]) && /Shed lock/.test(fileRows[1]) && /Lamp/.test(fileRows[2]), W + 'the file\'s locks first: ' + JSON.stringify(fileRows));
     await p.screenshot({path: cfg.shots + '/tuyalock-file-' + vw[2] + '.png'});
