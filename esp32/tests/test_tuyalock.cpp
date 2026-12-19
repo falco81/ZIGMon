@@ -448,6 +448,31 @@ static void testV4AndUnlock71() {
   CHECK(s.begin("tuyaab12cd34ef56", "0123456789abcdef", "bf0123456789abcd", 3, [](void* o, size_t k) { memset(o, 7, k); }));
   CHECK(s.info(&p, &seq) && (p.pk[0][h] >> 4) == 3);
   s.end();
+
+  // (1.6.1) as a real protocol-4 lock with Security V2 took it: the write is 0, the sn and the datapoint - 28 bytes for
+  // DP 71's timed check (1.6.0 put a sixth header byte in, and the lock beeped twice and did not answer)
+  Dp u71;
+  memset(&u71, 0, sizeof u71);
+  u71.id = 71; u71.type = DT_RAW; u71.len = 19;
+  memcpy(u71.val, want, 19);
+  uint8_t w[64];
+  size_t wl = encodeDpsV4(&u71, 1, 0x01020304u, w, sizeof w);
+  CHECK(wl == 28 && w[0] == 0 && w[1] == 1 && w[4] == 4 && w[5] == 71 && w[6] == DT_RAW && w[7] == 0 && w[8] == 19 &&
+        memcmp(w + 9, want, 19) == 0);
+  // a report: version, sn, type, mode (7 bytes), then DP 8 (value, 4 bytes) = 100; the ack echoes the 7 and a 0
+  Frame rf;
+  memset(&rf, 0, sizeof rf);
+  rf.code = RECEIVE_DP_V4;
+  const uint8_t rep[] = {0x00, 0x00, 0x00, 0x00, 0x09, 0x00, 0x00, 8, DT_VALUE, 0x00, 0x04, 0x00, 0x00, 0x00, 100};
+  memcpy(rf.data, rep, sizeof rep);
+  rf.len = sizeof rep;
+  Dp got[4];
+  uint8_t ack[8];
+  size_t al = 99;
+  CHECK(readReport(rf, got, 4, ack, &al) == 1 && got[0].id == 8 && got[0].num() == 100);
+  CHECK(al == 8 && memcmp(ack, rep, 7) == 0 && ack[7] == 0);
+  rf.data[5] = 0x80;                                // type bit 7: no ack wanted
+  CHECK(readReport(rf, got, 4, ack, &al) == 1 && al == 0);
 }
 
 // (1.5.9) Security V2: keys from the whole local_key and the sec_key, flags 14/15 (vectors: Python's hashlib)

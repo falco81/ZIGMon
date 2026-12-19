@@ -1968,6 +1968,8 @@ Aktivní průzkum (*Ask on each channel*, ve výchozím stavu vypnutý, potřebu
 dalším kanálu rádio pošle jeden standardní dotaz beacon request a koordinátory a routery v dosahu hned odpoví
 (PAN, jestli je síť otevřená). Nic jiného se neposílá ani nečte. Import klíčů Tuya teď do logu píše, jestli
 u zámku přišel i Security V2 key (nikdy samotné klíče).
+Zámky Tuya s protokolem 4 se teď otevřou: brána do příkazu DP 71 vkládala jeden bajt navíc a zámek ho odmítal
+(dvakrát pípl). Ověřeno proti skutečnému zámku. Brána teď čte i hlášení zámku (baterie).
 
 **Firmware brány 1.6.0** (ZIGMon 5.78.0): nový modul **Bluetooth proxy** (ve výchozím stavu vypnutý). Brána mluví
 nativním API ESPHome na portu 6053 a ohlásí se jako `_esphomelib._tcp`, takže ji Home Assistant přidá jako zařízení

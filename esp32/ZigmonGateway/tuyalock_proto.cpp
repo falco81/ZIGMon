@@ -391,12 +391,13 @@ size_t encodeDpsV3(const Dp* dps, size_t n, uint8_t* out, size_t cap) {
   return p;
 }
 
+// (1.6.1) the header is 0 and the sn, 5 bytes (ha_tuya_ble: pack(">BI", 0, seq)); up to 1.6.0 a sixth byte (0) followed,
+// and a lock refused the command with two beeps and no answer
 size_t encodeDpsV4(const Dp* dps, size_t n, uint32_t sn, uint8_t* out, size_t cap) {
-  if (cap < 6) return 0;
+  if (cap < 5) return 0;
   out[0] = 0;
   put32(out + 1, sn);
-  out[5] = 0;
-  size_t p = 6;
+  size_t p = 5;
   for (size_t i = 0; i < n; i++) {
     if (p + 4 + dps[i].len > cap) return 0;
     out[p++] = dps[i].id;
@@ -461,11 +462,13 @@ int readReport(const Frame& f, Dp* out, size_t max, uint8_t* ack, size_t* ackLen
       return parseDps(d, n, pos, false, out, max);
     case RECEIVE_DP_V4:
     case RECEIVE_TIME_DP_V4:
-      if (n < 6) return -1;
-      memcpy(ack, d, 6);
-      ack[6] = 0;
-      *ackLen = 7;
-      pos = 6;
+      // (1.6.1) a 7-byte header - version, the sn (4), type, mode - and the ack echoes it with a status byte; bit 7 of
+      // the type: no ack wanted (ha_tuya_ble's V4_REPORT_*; up to 1.6.0 six bytes, one too few: no datapoint was read)
+      if (n < 7) return -1;
+      memcpy(ack, d, 7);
+      ack[7] = 0;
+      *ackLen = (d[5] & 0x80) ? 0 : 8;
+      pos = 7;
       if (f.code == RECEIVE_TIME_DP_V4 && !skipTime(d, n, &pos)) return -1;
       return parseDps(d, n, pos, true, out, max);
   }
@@ -797,6 +800,8 @@ Got Session::feed(const uint8_t* d, size_t n, const LocalTime& now, Packets* rep
       }
     } else if (f->code == PAIR) {
       g.result = f->len == 1 ? (f->data[0] == 2 ? 0 : f->data[0]) : -1;   // 2: already paired, fine
+    } else if (f->code == DPS_V4 && f->len >= 6) {
+      g.result = f->data[5];   // (1.6.1) the write's 5-byte header echoed, then its result (a real lock: 0 when it opened)
     } else {
       g.result = f->len == 1 ? f->data[0] : 0;
     }
@@ -816,7 +821,7 @@ Got Session::feed(const uint8_t* d, size_t n, const LocalTime& now, Packets* rep
     } else {
       g.kind = Got::REPORT;
       g.nDps = k;
-      send(f->code, f->seq, ack, al, reply);   // every report is answered, as the app does
+      if (al) send(f->code, f->seq, ack, al, reply);   // answered as the app does; (1.6.1) unless it asks for none
     }
   }
   wipe(f, sizeof *f);
