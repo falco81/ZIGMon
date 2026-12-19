@@ -1,4 +1,4 @@
-"""Driven by test/esp32_bleproxy.py inside a venv with aioesphomeapi: Home Assistant's ESPHome client against the
+"""(Not a test of its own.) Driven by test/esp32_bleproxy.py inside a venv with aioesphomeapi: Home Assistant's ESPHome client against the
 gateway's Bluetooth proxy protocol (esp32/tests/bleproxy_host.cpp, a made-up radio). Prints one line per check."""
 import asyncio
 import sys

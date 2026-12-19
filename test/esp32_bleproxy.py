@@ -68,7 +68,7 @@ if have and exe.exists():
         try:
             line = srv.stdout.readline()
             check(line.startswith('listening'), 'the host proxy listens: %r' % line)
-            r = subprocess.run([str(py), str(HERE / 'test/esp32_bleproxy_client.py'), str(port), pw],
+            r = subprocess.run([str(py), str(HERE / 'esp32/tests/bleproxy_client.py'), str(port), pw],
                                capture_output=True, text=True, timeout=120)
             print(r.stdout.rstrip())
             check(r.returncode == 0 and 'ALL GOOD' in r.stdout,
