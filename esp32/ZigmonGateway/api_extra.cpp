@@ -5,6 +5,7 @@
 //   ZIGMon (signed)          /zigmon/v1/backup/{info,export,chunk,preview,apply,clear}
 #include "api.h"
 
+#include "core_auth.h"
 #include "core_backup.h"
 #include "core_health.h"
 #include "core_json.h"
@@ -83,6 +84,29 @@ void backupRoute(const char* sub, bool post, JsonObjectConst in, const char* who
   if (!post) { https::error(r, 405, "POST expected"); return; }
   if (!strcmp(sub, "/export")) {
     bool secrets = in["secrets"] | false;
+    // (1.6.1) every secret unencrypted: on the web page only with the admin password typed again and "plaintext"; from
+    // ZIGMon with its key for this gateway (it shows it to its administrators only, behind its PIN)
+    bool plain = in["plain"] | false;
+    if (plain) {
+      bool fromZigmon = !strcmp(who, "ZIGMon");
+      if (fromZigmon) {
+        if (!isHex(in["key"] | "", 64)) { https::error(r, 400, "key: 64 hex characters"); return; }
+      } else {
+        if (strcmp(in["confirm"] | "", "plaintext") != 0) { https::error(r, 400, "type plaintext to confirm"); return; }
+        bool okPw;
+        {
+          Guard g;
+          okPw = auth::checkPassword(in["password"] | "");
+        }
+        if (!okPw) { https::error(r, 403, "the admin password is wrong"); return; }
+      }
+      String out;
+      int st = backup::exportJson(true, "", out, err, true);
+      if (st) { https::error(r, st, err.c_str()); return; }
+      LOGW("backup", "a PLAIN export (secrets unencrypted) was taken by %s", who);
+      r.body = out;
+      return;
+    }
     // a passphrase typed by a person, or the 64 hex characters of the key ZIGMon keeps for this gateway
     const char* pass = in["key"].is<const char*>() ? (in["key"] | "") : (in["passphrase"] | "");
     if (in["key"].is<const char*>() && !isHex(pass, 64)) { https::error(r, 400, "key: 64 hex characters"); return; }

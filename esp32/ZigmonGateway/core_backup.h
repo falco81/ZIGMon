@@ -23,7 +23,9 @@ namespace backup {
 
 // The whole file into out (call WITHOUT the gateway lock: the KDF takes seconds). secrets: the sealed
 // part is included, under `pass` (a passphrase, or the 64 hex characters of ZIGMon's key). 0 or a status.
-int exportJson(bool secrets, const char* pass, String& out, String& err);
+// (1.6.1) plain: the secrets as they are, not sealed ("secrets_plain"), with each module's secrets in words ("readable")
+// - for a person who wants to read them; a restore takes such a file too (no passphrase).
+int exportJson(bool secrets, const char* pass, String& out, String& err, bool plain = false);
 // The change hash: SHA-256 over every setting, the secrets included (never the values themselves out),
 // the run-time state (a meter's total, a switch's assumed state) left out. 64 hex + NUL.
 void configHash(char out[65]);

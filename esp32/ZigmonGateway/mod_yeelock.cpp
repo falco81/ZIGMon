@@ -338,6 +338,24 @@ class Yeelock : public Module {
   }
 
   // ---- items (the locks) ---------------------------------------------------------------------
+  // (1.6.1) a plain export: each lock's sign key in words (core_backup.h)
+  void secretsReadable(JsonArray out) override {
+    static const char* hx = "0123456789abcdef";
+    for (auto& l : locks_) {
+      if (!l.used) continue;
+      JsonObject o = out.add<JsonObject>();
+      o["item"] = l.name;
+      o["id"] = l.id;
+      o["sn"] = l.sn;
+      char k[2 * yeelock::KEY_MAX + 1];
+      size_t n = 0;
+      for (size_t i = 0; i < l.keyLen && i < yeelock::KEY_MAX; i++) { k[n++] = hx[l.key[i] >> 4]; k[n++] = hx[l.key[i] & 15]; }
+      k[n] = 0;
+      o["sign_key"] = k;
+      secureZero(k, sizeof k);
+    }
+  }
+
   void itemsGet(JsonArray out) override {
     for (auto& l : locks_) {
       if (!l.used) continue;

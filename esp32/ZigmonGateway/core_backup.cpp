@@ -254,6 +254,17 @@ bool load(JsonDocument& doc, const char* pass, std::vector<Ent>& sealed, const c
   DeserializationError e = deserializeJson(doc, (const char*)g_up, g_upLen, DeserializationOption::NestingLimit(8));
   if (e) { err = String("not a backup: ") + e.c_str(); return false; }
   if ((doc["zgw_backup"] | 0) != 1) { err = "not a gateway backup (no \"zgw_backup\": 1)"; return false; }
+  // (1.6.1) a plain export: its secrets as they are, no passphrase
+  if (doc["secrets_plain"].is<JsonArrayConst>()) {
+    for (JsonVariantConst v : doc["secrets_plain"].as<JsonArrayConst>()) {
+      Ent x;
+      copyStr(x.ns, sizeof x.ns, v["ns"] | "");
+      if (valueIn(v, &x) && namespaceIncluded(x.ns) && classify(x.ns, x.key) == C_SECRET) sealed.push_back(x);
+    }
+    *secrets = "open";
+    LOGW("backup", "a plain (unencrypted) export uploaded for a restore: %u secret(s)", (unsigned)sealed.size());
+    return true;
+  }
   JsonObjectConst s = doc["sealed"].as<JsonObjectConst>();
   if (s.isNull()) return true;
   *secrets = "locked";
@@ -349,8 +360,9 @@ size_t entryCount(size_t* moduleEntries) {
   return n;
 }
 
-int exportJson(bool secrets, const char* pass, String& out, String& err) {
-  if (secrets && !passphraseOk(pass)) { err = "passphrase: 8 to 64 characters (or ZIGMon's key)"; return 400; }
+int exportJson(bool secrets, const char* pass, String& out, String& err, bool plain) {
+  if (plain) secrets = true;
+  if (secrets && !plain && !passphraseOk(pass)) { err = "passphrase: 8 to 64 characters (or ZIGMon's key)"; return 400; }
   JsonDocument doc(jsonAlloc());
   uint32_t created = nowUnix();
   doc["zgw_backup"] = FORMAT;
@@ -402,8 +414,63 @@ int exportJson(bool secrets, const char* pass, String& out, String& err) {
     valueOut(x, sec["entries"].as<JsonArray>().add<JsonObject>());
   }
   doc["secret_entries"] = nSecret;
+  if (plain) {
+    // (1.6.1) the gateway's own secrets in words: its Wi-Fi networks with their passwords, its ZIGMon pairing key
+    JsonArray gw = doc["readable"]["gateway"].to<JsonArray>();
+    auto str = [&](const char* ns, const char* key) -> std::string {
+      const Ent* e = nullptr;
+      for (const Ent& x : all)
+        if (!strcmp(x.ns, ns) && !strcmp(x.key, key)) e = &x;
+      if (!e) return std::string();
+      if (e->type == T_STR) return std::string(e->v.begin(), e->v.end());
+      static const char* hx = "0123456789abcdef";
+      std::string h;
+      for (uint8_t b : e->v) { h += hx[b >> 4]; h += hx[b & 15]; }
+      return h;
+    };
+    std::string ss = str("zgw", "w_ssid");
+    if (!ss.empty()) {
+      JsonObject w = gw.add<JsonObject>();
+      w["item"] = "Wi-Fi";
+      w["ssid"] = ss.c_str();
+      w["password"] = str("zgw", "w_pass").c_str();
+    }
+    for (int i = 2; i <= 9; i++) {
+      char ks[4], kp[4];
+      snprintf(ks, sizeof ks, "s%d", i);
+      snprintf(kp, sizeof kp, "p%d", i);
+      std::string s2 = str("zgw_wifi", ks);
+      if (s2.empty()) continue;
+      JsonObject w = gw.add<JsonObject>();
+      w["item"] = String("Wi-Fi network ") + i;
+      w["ssid"] = s2.c_str();
+      w["password"] = str("zgw_wifi", kp).c_str();
+    }
+    std::string zk = str("zgw", "z_key");
+    if (!zk.empty()) {
+      JsonObject z = gw.add<JsonObject>();
+      z["item"] = "ZIGMon pairing";
+      z["key"] = zk.c_str();
+      z["zigmon"] = str("zgw", "z_name").c_str();
+    }
+    if (!gw.size()) doc["readable"].remove("gateway");
+  }
   for (Ent& x : all) secureZero(x.v.data(), x.v.size());
-  if (secrets) {
+  if (plain) {
+    // (1.6.1) not sealed: every secret as it is stored, and each module's secrets in words
+    doc["plain"] = true;
+    doc["warning"] = "This file holds the gateway's passwords and keys unencrypted. Anybody who has it can join its Wi-Fi, "
+                     "pair with it and open its locks. Keep it safe; delete it when done.";
+    doc["secrets_plain"] = sealed.as<JsonArray>();
+    JsonObject rd = doc["readable"].is<JsonObject>() ? doc["readable"].as<JsonObject>() : doc["readable"].to<JsonObject>();
+    Guard lock;
+    for (size_t i = 0; i < registry::count(); i++) {
+      Module* m = registry::at(i);
+      JsonArray a = rd[m->id()].to<JsonArray>();
+      m->secretsReadable(a);
+      if (!a.size()) rd.remove(m->id());
+    }
+  } else if (secrets) {
     String plain;
     serializeJson(sealed, plain);
     std::vector<uint8_t> buf((const uint8_t*)plain.c_str(), (const uint8_t*)plain.c_str() + plain.length());
@@ -479,6 +546,7 @@ int preview(const char* pass, JsonObject out, String& err) {
   out["same_board"] = board::sameBoard(gwi["board"] | "", board::key());
   out["secrets"] = sec;
   out["secret_entries"] = doc["secret_entries"] | 0;
+  if (doc["secrets_plain"].is<JsonArrayConst>()) out["plain"] = true;   // (1.6.1) an unencrypted export
   JsonArray so = out["sections"].to<JsonArray>();
   uint8_t target = led::buildTarget();
   uint8_t boardId = board::current().id;

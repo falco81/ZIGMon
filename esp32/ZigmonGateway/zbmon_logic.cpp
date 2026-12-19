@@ -481,5 +481,18 @@ void Monitor::tick(uint32_t s) {
   }
 }
 
+uint8_t nextOtherChannel(uint8_t c, uint8_t ours) {
+  for (int k = 0; k < 16; k++) {
+    c = (uint8_t)(c >= 26 || c < 11 ? 11 : c + 1);
+    if (c != ours) return c;
+  }
+  return 0;
+}
+
+uint32_t surveyStepMs(uint16_t roundMin, uint32_t dwellMs) {
+  uint32_t step = (uint32_t)roundMin * 60000u / 15u;
+  return step < 2 * dwellMs ? 2 * dwellMs : step;
+}
+
 }  // namespace zbmon
 }  // namespace gw

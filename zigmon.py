@@ -13829,6 +13829,7 @@ class EspGateways(object):
         gateway now has in use under the same entity id and module - a lock moved to a new gateway: the old record's
         history goes onto the new one and the old record goes, instead of a second card waiting to be removed by
         hand. Returns how many were folded."""
+        self._esp_init()
         moved = []
         with self._esp_lock:
             rows = self.esp_rows()
@@ -13869,6 +13870,16 @@ class EspGateways(object):
         if moved:
             self.bump()
         return len(moved)
+
+    def _esp_kept_off_ids(self):
+        """(5.78.1) The device ids of what the gateways keep while its module is switched off there (not a listener
+        waiting for the radio: that one is in use, only without a value) - read once per status()."""
+        out = set()
+        for r in self.esp_rows():
+            for eid, g in (r.get('gone') or {}).items():
+                if isinstance(g, dict) and g.get('module_off'):
+                    out.add(self.esp_device_id(r['id'], eid))
+        return out
 
     def _esp_mark_gone(self, row):
         """(5.59.4) Each entity the gateway no longer describes: its device kept, offline."""
@@ -66931,7 +66942,17 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                 gw_info[target] = {'model': g.get('model') or '', 'fw': g.get('fw') or '',
                                    'text': described}
         self._gw_info = gw_info
-        devices = [self.describe(d, self.live.get(d['id'])) for d in self.store.devices()]
+        # (5.78.1) a gateway's thing kept while its module is switched off there: no card of its own (the gateway's
+        # window lists it, with Remove); and a lock moved to another gateway folded into that one's, now and then
+        now_m = time.monotonic()
+        if now_m - (getattr(self, '_esp_fold_at', 0) or 0) > 60:
+            self._esp_fold_at = now_m
+            try:
+                self._esp_fold_moved()
+            except Exception as e:                           # noqa: BLE001
+                log('folding moved gateway things: %s' % e, 'debug')
+        kept_off = self._esp_kept_off_ids()
+        devices = [self.describe(d, self.live.get(d['id'])) for d in self.store.devices() if d['id'] not in kept_off]
         order = {'ok': 0, 'warn': 1, 'crit': 2}
         level = 'ok'
         for d in devices:
@@ -83576,13 +83597,101 @@ def espbk_post(d, act, b, by):
     return dict(sbk_view(d), message='restoring the backup of %s onto %s - it restarts, then takes its place' % (old, box['label']))
 
 
+def _espbk_cstr(raw, a, b):
+    """A NUL-terminated string field of a gateway's NVS record."""
+    return raw[a:b].split(b'\0', 1)[0].decode('utf-8', 'replace')
+
+
+def espbk_readable(obj, entries):
+    """(5.78.1) A gateway backup's secrets in words, for a plain download: its Wi-Fi networks with their passwords,
+    its ZIGMon pairing key, every Tuya lock's keys and every Yeelock's sign key - read from the NVS records as the
+    firmware lays them out (mod_tuyalock.cpp Persist / Extra, mod_yeelock.cpp Persist)."""
+    def val(e):
+        v = e.get('v')
+        if e.get('t') == 'str':
+            return str(v or '')
+        if isinstance(v, str):
+            try:
+                return base64.b64decode(v)
+            except ValueError:
+                return b''
+        return v
+    sec = {(e.get('ns'), e.get('k')): e for e in entries if isinstance(e, dict)}
+    norm = {}
+    for sc in obj.get('sections') or []:
+        for e in sc.get('entries') or []:
+            norm[(sc.get('id'), e.get('k'))] = e
+    out = {}
+    gw = []
+    if ('zgw', 'w_ssid') in norm:
+        gw.append({'item': 'Wi-Fi', 'ssid': val(norm[('zgw', 'w_ssid')]),
+                   'password': val(sec[('zgw', 'w_pass')]) if ('zgw', 'w_pass') in sec else ''})
+    for i in range(2, 10):
+        if ('zgw_wifi', 's%d' % i) in norm:
+            gw.append({'item': 'Wi-Fi network %d' % i, 'ssid': val(norm[('zgw_wifi', 's%d' % i)]),
+                       'password': val(sec[('zgw_wifi', 'p%d' % i)]) if ('zgw_wifi', 'p%d' % i) in sec else ''})
+    if ('zgw', 'z_key') in sec:
+        k = val(sec[('zgw', 'z_key')])
+        gw.append({'item': 'ZIGMon pairing', 'key': k.hex() if isinstance(k, bytes) else k,
+                   'zigmon': val(sec[('zgw', 'z_name')]) if ('zgw', 'z_name') in sec else ''})
+    if gw:
+        out['gateway'] = gw
+    tuya, yee = [], []
+    for (ns, k), e in sorted(sec.items(), key=lambda x: (str(x[0][0]), str(x[0][1]))):
+        raw = val(e)
+        if not isinstance(raw, bytes) or not re.match(r'^l\d$', str(k)):
+            continue
+        if ns == 'm_tuyalock' and len(raw) >= 165:
+            one = {'item': _espbk_cstr(raw, 25, 66), 'id': _espbk_cstr(raw, 1, 25), 'uuid': _espbk_cstr(raw, 66, 99),
+                   'device_id': _espbk_cstr(raw, 99, 132), 'local_key': _espbk_cstr(raw, 132, 165)}
+            x = sec.get((ns, 'c' + str(k)[1:]))
+            xr = val(x) if x else b''
+            if isinstance(xr, bytes) and len(xr) >= 22 and xr[0] == 1:
+                if xr[2]:
+                    one['ble_unlock_check'] = base64.b64encode(xr[3:22]).decode()
+                if len(xr) >= 39 and xr[22]:
+                    one['sec_key'] = _espbk_cstr(xr, 22, 39)
+                one['unlock71'] = ['auto', 'empty', 'time', 'stored', 'bool'][xr[1]] if xr[1] <= 4 else str(xr[1])
+            tuya.append(one)
+        elif ns == 'm_yeelock' and len(raw) >= 88:
+            n = min(raw[87], 32)
+            yee.append({'item': _espbk_cstr(raw, 25, 66), 'id': _espbk_cstr(raw, 1, 25), 'sn': _espbk_cstr(raw, 66, 87),
+                        'sign_key': raw[88:88 + n].hex()})
+    if tuya:
+        out['tuyalock'] = tuya
+    if yee:
+        out['yeelock'] = yee
+    return out
+
+
 def espbk_download(d, r, b, by):
     """A gateway's backup to download: its secrets left out, or sealed again under a passphrase given
-    here (the gateway's own page restores it with that passphrase)."""
+    here (the gateway's own page restores it with that passphrase), or (5.78.1) plain - every secret unencrypted and in
+    words, for an administrator who confirms it; the gateway's page restores that too."""
     rows = sbk_rows(d, rid=r['id'], with_data=True)
     obj = json.loads(bytes(rows[0]['data']).decode('utf-8'))
     src = espbk_check_file(obj)['id']
     pw = str(b.get('passphrase') or '')
+    if b.get('plain'):
+        if str(b.get('confirm') or '') != 'plaintext':
+            raise ValueError('type plaintext to confirm')
+        entries = espbk_open(obj, espbk_key(d, src))
+        out = dict(obj)
+        out.pop('sealed', None)
+        out['secrets'] = True
+        out['plain'] = True
+        out['warning'] = ('This file holds the gateway\'s passwords and keys unencrypted. Anybody who has it can join its '
+                          'Wi-Fi, pair with it and open its locks. Keep it safe; delete it when done.')
+        out['secrets_plain'] = entries
+        out['readable'] = espbk_readable(obj, entries)
+        data = json.dumps(out, indent=1).encode('utf-8')
+        d.store.add_event('control', '%s downloaded the configuration backup %d of %s IN PLAIN TEXT (every secret '
+                          'unencrypted)' % (by, r['id'], r.get('name') or r['dev']), 'warn')
+        log('%s downloaded gateway backup %d in plain text' % (by, r['id']), 'warn')
+        safe = re.sub(r'[^A-Za-z0-9._-]', '', str(r['dev']).replace(':', '-'))[:60] or 'esp'
+        return {'ok': True, 'name': 'zigmon-gw-%s-%s-PLAINTEXT.json' % (safe, time.strftime('%Y%m%d-%H%M', time.localtime(r['at']))),
+                'file': base64.b64encode(data).decode('ascii'), 'mime': 'application/json', 'bytes': len(data),
+                'sha256': hashlib.sha256(data).hexdigest()}
     if pw:
         if not 8 <= len(pw) <= 64 or re.search(r'[\x00-\x1f\x7f]', pw):
             raise ValueError('the passphrase: 8 to 64 characters')

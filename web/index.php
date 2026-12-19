@@ -42459,9 +42459,24 @@ function sbkDownloadAsk(x, b) {
         + '(AES-256-GCM): the gateway’s own page restores the file with that passphrase. The download is written into the events, by your name.'));
       var pw = el('input'); pw.type = 'password'; pw.id = 'sbk-dl-pass'; pw.placeholder = 'passphrase (optional, 8+ characters)'; pw.autocomplete = 'new-password';
       body.appendChild(pw);
+      // (5.78.1) every secret unencrypted and in words: Wi-Fi passwords, the pairing key, the locks' keys
+      var px = el('details', 'sbk-plain');
+      px.appendChild(el('summary', '', 'Or: download in plain text (every secret unencrypted)'));
+      px.appendChild(el('p', 'note warn', 'The file holds every password and key of the gateway in plain text - its Wi-Fi, its pairing with ZIGMon, '
+        + 'every lock\u2019s keys - and lists them in words. Whoever has it can join the Wi-Fi and open the locks. The gateway\u2019s own page '
+        + 'restores it without a passphrase. Written into the events, by your name.'));
+      var cf = el('input'); cf.type = 'text'; cf.id = 'sbk-dl-plain'; cf.placeholder = 'type plaintext to confirm'; cf.autocomplete = 'off';
+      px.appendChild(cf);
+      body.appendChild(px);
     }, [{words: 'Cancel', close: true},
         {words: 'Download', cls: 'primary', icon: 'download', close: true, go: function () {
           var pw = ($('sbk-dl-pass') || {}).value || '';
+          var cf = (($('sbk-dl-plain') || {}).value || '').trim();
+          if (cf) {
+            if (cf !== 'plaintext') { toast('Type plaintext to download in plain text', false); return; }
+            post('shellybackup-do', {action: 'download', id: b.id, plain: true, confirm: cf}).then(sbkSave).catch(zoops);
+            return;
+          }
           post('shellybackup-do', {action: 'download', id: b.id, passphrase: pw}).then(sbkSave).catch(zoops);
         }}], 'narrow');
     return;

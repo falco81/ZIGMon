@@ -137,6 +137,10 @@ class Module {
   // Arguments the CLI must echo as '*' (e.g. a sign key). nullptr if none.
   virtual const cli::SecretRule* cliSecrets(size_t* n) { *n = 0; return nullptr; }
 
+  // (1.6.1) For a plain export (core_backup.h) only: this module's secrets in words - each an object such as
+  // {"item": "Front drawer", "local_key": "...", ...}. With the gateway lock. Nothing by default.
+  virtual void secretsReadable(JsonArray out) {}
+
   // ---- factory reset --------------------------------------------------------------------------
   // Default: clears the module's namespace. The core erases all of NVS afterwards anyway.
   virtual void factoryReset();

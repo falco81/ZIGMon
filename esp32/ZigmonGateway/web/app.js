@@ -4475,10 +4475,10 @@
     const nets = (st.networks || []).slice().sort((x, y) => (y.mine - x.mine) || ((y.rssi ?? -200) - (x.rssi ?? -200)) || (y.frames - x.frames));
     const sv = st.survey || {};
     patch(ui.survey, sv.now ? 'Surveying: channel ' + sv.now + ' now…'
-      : sv.on ? 'Every ' + sv.every_min + ' min the other channels are surveyed' + (sv.ago != null ? ' · last ' + rsAgoT(sv.ago) : '') + (sv.next_in != null ? ' · next in ' + rsAgo(sv.next_in) : '')
+      : sv.on ? 'One other channel at a time, ' + (sv.dwell_s || 16) + ' s each: a round every ' + sv.every_min + ' min' + (sv.ago != null ? ' · last round ' + rsAgoT(sv.ago) : '') + (sv.next_in != null ? ' · next channel in ' + rsAgo(sv.next_in) : '')
       : (sv.ago != null ? 'Surveyed ' + rsAgoT(sv.ago) + ' · ' : '') + 'Only your channel is listened to. Survey now, or every few minutes in Settings.');
     ui.survey.classList.toggle('on', !!sv.now);
-    ui.surveyBtn.disabled = !!sv.now || !st.channel || !!st.why;
+    ui.surveyBtn.disabled = !!sv.sweep || !st.channel || !!st.why;
     const nSig = JSON.stringify(nets.map((n) => [n.pan, n.channel, n.frames, n.permit_join, n.ext_pan, n.devices, n.rssi, Math.round(n.ago / 30)])) + ctx.zb.net;
     if (force || nSig !== ctx.zb.sig.n) {
       ctx.zb.sig.n = nSig;
@@ -8706,6 +8706,35 @@
       download13('zigmon-gw-' + (s.hostname || s.id) + '-' + new Date().toISOString().slice(0, 10) + (sec.checked ? '-sealed' : '') + '.json', text);
       toast('Backup downloaded', 'ok');
     }));
+    // (1.6.1) every secret unencrypted, readable: the admin password again and "plaintext" typed
+    const px = h('button.danger', { type: 'button' }, icon('alert'), 'Export in plain text...');
+    px.addEventListener('click', () => openSheet((p, close) => {
+      const pw = h('input', { type: 'password', autocomplete: 'current-password' });
+      const cf = h('input', { type: 'text', autocomplete: 'off', placeholder: 'plaintext', spellcheck: 'false' });
+      const go = h('button.danger', { type: 'button', disabled: true }, icon('disk'), 'Download unencrypted');
+      const ready = () => { go.disabled = !pw.value || cf.value.trim() !== 'plaintext'; };
+      pw.addEventListener('input', ready);
+      cf.addEventListener('input', ready);
+      go.addEventListener('click', () => withBusy(go, async () => {
+        const r = await fetch('/api/backup/export', { method: 'POST', credentials: 'same-origin', cache: 'no-store',
+          headers: { 'Content-Type': 'application/json', 'X-Gw-Csrf': S.csrf || '1' },
+          body: JSON.stringify({ plain: true, password: pw.value, confirm: cf.value.trim() }) });
+        const text = await r.text();
+        pw.value = '';
+        if (!r.ok) { let m = 'HTTP ' + r.status; try { m = JSON.parse(text).error || m; } catch (e) { /* not JSON */ } throw new Error(m); }
+        download13('zigmon-gw-' + (s.hostname || s.id) + '-' + new Date().toISOString().slice(0, 10) + '-PLAINTEXT.json', text);
+        toast('Plain export downloaded - keep it safe', 'warn');
+        close();
+      }));
+      p.appendChild(h('h2', icon('alert'), 'Export in plain text'));
+      p.appendChild(banner('warn', 'alert', 'The file holds every password and key of this gateway unencrypted - Wi-Fi, the ZIGMon pairing, '
+        + 'every lock\'s keys - and each module\'s keys in words. Whoever has it can join the Wi-Fi, pair with the gateway and open '
+        + 'the locks. Keep it safe; delete it when done. A restore takes it as it takes a sealed backup.'));
+      p.appendChild(fld('Admin password', pw));
+      p.appendChild(fld('Type plaintext to confirm', cf));
+      p.appendChild(h('div.card-foot', h('button', { type: 'button', onclick: close }, 'Cancel'), go));
+      pw.focus();
+    }));
     const file = h('input', { type: 'file', accept: '.json,application/json', hidden: true });
     const rs = h('button', { type: 'button', onclick: () => file.click() }, icon('upload'), 'Restore from a file...');
     file.addEventListener('change', () => { if (file.files[0]) restoreFlow(file.files[0]); file.value = ''; });
@@ -8714,7 +8743,7 @@
       h('div.gap'), switchFld(sec, 'Include the secrets', 'Wi-Fi passwords, the admin password, the ZIGMon pairing, the lock keys - sealed with a passphrase (AES-256-GCM).'),
       h('div.inline', fld('Passphrase', pass), fld('Repeat', pass2)),
       kv([['Settings', String(info.entries || '-')], ['Config hash', info.config_hash ? h('span.mono', info.config_hash.slice(0, 16) + '…') : '']]),
-      h('div.card-foot', file, rs, dl));
+      h('div.card-foot', file, rs, px, dl));
   }
   async function restoreFlow(f) {
     if (f.size > 128 * 1024) return toast('Not a gateway backup (too large)', 'crit');
@@ -8766,7 +8795,8 @@
         h('p.lead', 'Of ', h('b', src.name || src.id), ' (' + (src.board || 'generic') + ', firmware ' + (src.fw || '?') + '), made ' + fmtWhen13(src.created) + '. ',
           pv.same_gateway ? 'This gateway.' : 'Another gateway: its pins and its network settings come along.'),
         !pv.same_board ? banner('warn', 'alert', 'Another board profile (' + src.board + ' to ' + pv.board + '): pins this board does not have are flagged below.') : null,
-        pv.secrets !== 'none' ? h('div.inline', fld('Passphrase', pass), h('div.field', h('span', ' '), open)) : h('div.help', 'This backup has no secrets: the gateway keeps its own Wi-Fi password, admin password and lock keys.'),
+        pv.plain ? banner('warn', 'alert', 'A plain (unencrypted) export: its secrets need no passphrase. Delete the file when the restore is done.')
+          : pv.secrets !== 'none' ? h('div.inline', fld('Passphrase', pass), h('div.field', h('span', ' '), open)) : h('div.help', 'This backup has no secrets: the gateway keeps its own Wi-Fi password, admin password and lock keys.'),
         list, fld('Type restore to confirm', typed), h('div.actions', h('button', { type: 'button', onclick: () => { api('/backup/clear', {}).catch(() => {}); close(); } }, 'Cancel'), go)]);
       draw();
     });

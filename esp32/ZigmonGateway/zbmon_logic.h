@@ -210,5 +210,11 @@ class Monitor {
   uint32_t lastTickS_ = 0;
 };
 
+// (1.6.1) The survey of the other channels: the next channel after c that is not ours (11 after 26, and after anything
+// outside 11-26); 0 when there is none. And how long a step of the rotating survey lasts: a round of the 15 other
+// channels in roundMin minutes, at least twice the dwell (as long home as away).
+uint8_t nextOtherChannel(uint8_t c, uint8_t ours);
+uint32_t surveyStepMs(uint16_t roundMin, uint32_t dwellMs);
+
 }  // namespace zbmon
 }  // namespace gw

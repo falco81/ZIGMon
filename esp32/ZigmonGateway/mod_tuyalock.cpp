@@ -34,6 +34,7 @@
 #include "core_sys.h"
 #include "core_cli.h"
 #include "core_util.h"
+#include "backup_logic.h"
 #include "tuyalock_proto.h"
 #include "tuyalock_cloud.h"
 #include "core_worker.h"
@@ -436,6 +437,27 @@ class TuyaLock : public Module {
     set_ = s;
     save();
     return true;
+  }
+
+  // (1.6.1) a plain export: each lock's keys in words (core_backup.h)
+  void secretsReadable(JsonArray out) override {
+    for (auto& l : locks_) {
+      if (!l.used) continue;
+      JsonObject o = out.add<JsonObject>();
+      o["item"] = l.name;
+      o["id"] = l.id;
+      o["uuid"] = l.uuid;
+      if (l.addr[0]) o["mac"] = l.addr;
+      o["device_id"] = l.dev;
+      o["local_key"] = l.key;
+      if (l.sec[0]) o["sec_key"] = l.sec;
+      if (l.haveCheck) {
+        char b[32];
+        if (backup::b64Encode(l.check, sizeof l.check, b, sizeof b)) o["ble_unlock_check"] = b;
+        secureZero(b, sizeof b);
+      }
+      o["unlock71"] = unlock71Name(l.u71);
+    }
   }
 
   // ---- items ---------------------------------------------------------------------------------

@@ -341,7 +341,23 @@ static void testSurvey() {
   g_ch = 15;
 }
 
+// (1.6.1) the survey: one other channel after another, round and round; a step's length
+static void testSurveyRotation() {
+  CHECK(zbmon::nextOtherChannel(10, 26) == 11 && zbmon::nextOtherChannel(0, 11) == 12);
+  CHECK(zbmon::nextOtherChannel(25, 26) == 11 && zbmon::nextOtherChannel(26, 15) == 11);
+  CHECK(zbmon::nextOtherChannel(14, 15) == 16);
+  int visited[27] = {0};
+  uint8_t c = 10;
+  for (int i = 0; i < 15; i++) { c = zbmon::nextOtherChannel(c, 20); visited[c]++; }
+  bool once = visited[20] == 0;
+  for (int k = 11; k <= 26; k++) if (k != 20) once = once && visited[k] == 1;
+  CHECK(once);
+  CHECK(zbmon::surveyStepMs(15, 16000) == 60000);    // a round in 15 min: a channel a minute
+  CHECK(zbmon::surveyStepMs(5, 16000) == 32000);     // never shorter than twice the dwell
+}
+
 int main() {
+  testSurveyRotation();
   testFrames();
   testMonitor();
   testDetail();
