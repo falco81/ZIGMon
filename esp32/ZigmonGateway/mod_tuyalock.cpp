@@ -423,8 +423,9 @@ class TuyaLock : public Module {
     fi["label"] = "Import a key file";
     fi["button"] = "Read the file";
     fi["help"] = "A file with the locks' keys made on a computer: devices.json from `python -m tinytuya wizard`, the "
-                 "JSON the Tuya API Explorer shows for your devices, or the Tuya lock kit's cloud dump. It is read in "
-                 "this browser; only each device's name, id, local_key, uuid and category go to the gateway.";
+                 "JSON the Tuya API Explorer shows for your devices, the Tuya lock kit's cloud dump, Home Assistant's "
+                 "export - or a key listing pasted as text (a name, then id, local_key, sec_key... indented). It is read "
+                 "in this browser; only each device's name, id, keys, uuid, category and address go to the gateway.";
   }
 
   void settingsGet(JsonObject v) override {

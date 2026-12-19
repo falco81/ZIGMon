@@ -831,11 +831,34 @@
   function importsOf(col) { return col.imports && col.imports.length ? col.imports : col.import ? [col.import] : []; }
   // (1.4.1) The Tuya devices in a key file: tinytuya's devices.json / snapshot.json, the Tuya API's answers
   // ({result: [...]}, {result: {devices|list: [...]}}), the lock kit's dump - any object with an id and a key.
+  // (1.6.1) A key listing as text, as a computer's script prints it: a device's name on a line of its own, then its
+  // fields indented ("  local_key   <value>", "-" for none) - read into the same records a JSON file gives.
+  function tuyaKeyText(t) {
+    const FIELDS = ['id', 'local_key', 'sec_key', 'uuid', 'category', 'ble_unlock_check', 'mac'];
+    const out = [];
+    let cur = null;
+    for (const raw of String(t).split(/\r?\n/)) {
+      const line = raw.replace(/\x1b\[[0-9;]*m/g, '');   // a terminal's colours, copied along
+      if (!line.trim()) continue;
+      const m = /^\s+([a-z_]+)\s+(\S+)\s*$/.exec(line);
+      if (m && FIELDS.includes(m[1])) {
+        if (cur && m[2] !== '-') cur[m[1]] = m[2];
+        continue;
+      }
+      if (/^\S/.test(line) && !/^(===|Saved |The file |Some |ble_unlock_check |[A-Za-z]:\\|\$ |> )/.test(line.trim())) {
+        cur = { name: line.trim().slice(0, 40) };
+        out.push(cur);
+      }
+    }
+    const got = out.filter((x) => x.id && x.local_key);
+    return got.length ? got : null;
+  }
   function tuyaKeyFile(t) {
     t = String(t || '').trim();
     if (!t) throw new Error('Choose the file, or paste it');
     let j;
-    try { j = JSON.parse(t); } catch (e) { throw new Error('That is not JSON: choose devices.json or the API Explorer\'s answer'); }
+    try { j = JSON.parse(t); } catch (e) { j = tuyaKeyText(t); }
+    if (!j) throw new Error('That is neither JSON nor a key listing: choose devices.json, the API Explorer\'s answer, or paste the listing');
     const out = [], seen = new Set();
     const str = (v) => (typeof v === 'string' || typeof v === 'number' ? String(v).trim() : '');
     const walk = (v, depth) => {
@@ -8002,7 +8025,7 @@
       // (1.4.1) A key file: read here, in the browser; only each device's name, id, local_key, uuid, category and Bluetooth address go on.
       function fileTab(el, im) {
         const file = h('input', { type: 'file', accept: '.json,application/json,text/plain', hidden: true });
-        const text = h('textarea.mono', { rows: 6, placeholder: 'or paste the file here', spellcheck: 'false', autocomplete: 'off' });
+        const text = h('textarea.mono', { rows: 6, placeholder: 'or paste the file here - or a key listing as a script prints it', spellcheck: 'false', autocomplete: 'off' });
         text.dataset.key = 'keyfile';
         const zt = h('div.t', 'Drop the key file here'), zs = h('div.s', 'or click to choose it · .json');
         const zone = h('label.fw-drop.kf-drop', icon('upload'), zt, zs, file);
