@@ -2387,7 +2387,11 @@ H&T Gen3 and a Plug M Gen3 over `shellies/`:
 * a polled sensor, GET and POST webhook pushes, and a push carrying nothing usable
 * the installer's dry run
 
-Current version: **5.77.1**
+Current version: **5.77.2**
+
+5.77.2 — The Zigbee monitor's "Not known" list. ESP32 gateway firmware 1.5.6.
+
+- **Your own devices under "Not known"**: a device the monitor names from ZIGMon's list by its short address (it has not heard its IEEE address yet) counted as not known, so it was listed under both "My network" and "Not known". A device on ZIGMon's list is known now - in the list, on its card and in the count under Devices.
 
 5.77.1 — The EFR32 radio's listeners are not devices that go offline; the Wi-Fi sniffer's alerts can be cleared. ESP32 gateway firmware 1.5.5.
 

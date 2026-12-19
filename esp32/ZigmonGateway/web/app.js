@@ -4412,7 +4412,9 @@
     if (ctx.zb.sig.why !== st.why) { ctx.zb.sig.why = st.why; clear(ui.why); add(ui.why, rsWhy(st.why)); }
     const c = st.counters || {};
     const mine = (st.devices || []).filter((d) => d.mine && d.addr !== 'joining' && d.ago < 3600);
-    const unknown = mine.filter((d) => d.ieee && !d.known).length;
+    // (1.5.6) known: on the gateway's own list or on ZIGMon's (by its IEEE or its short address)
+    const zbKnown = (d) => !!(d.known || d.zigmon);
+    const unknown = mine.filter((d) => d.ieee && !zbKnown(d)).length;
     if (st.why) { ui.badge.className = 'badge warn'; patch(ui.badge, 'Waiting'); }
     else if (st.searching) { ui.badge.className = 'badge info'; patch(ui.badge, 'Searching'); }
     else { ui.badge.className = 'badge ok'; patch(ui.badge, 'Listening'); }
@@ -4423,7 +4425,7 @@
     if (st.learning) { clear(ui.learn); add(ui.learn, [icon('clock'), h('span', 'Learning: for the first 10 minutes every device heard joins the known list. After that a device not on it raises an alert.')]); }
     // (1.5.5) known: on the gateway's own list, or on ZIGMon's (by its IEEE address or its short address) - not the
     // length of the gateway's own list
-    const knownN = mine.filter((d) => d.known || d.zigmon).length;
+    const knownN = mine.filter(zbKnown).length;
     ui.tDev.set(String(mine.length), unknown ? unknown + ' not known' : knownN + ' known' + (mine.length > knownN ? ' · ' + (mine.length - knownN) + ' not named yet' : ''), unknown ? 'warn' : '');
     ui.tRate.set(String(c.per_min || 0), 'frames / min · ' + (c.frames || 0) + ' in all');
     ui.tAir.set((c.airtime || 0) + ' %', 'of the time, from frames heard', (c.airtime || 0) > 30 ? 'warn' : '');
@@ -4460,7 +4462,7 @@
     // the devices
     let list = (st.devices || []).slice();
     if (ctx.zb.filter === 'mine') list = list.filter((d) => d.mine);
-    if (ctx.zb.filter === 'unknown') list = list.filter((d) => !d.known);
+    if (ctx.zb.filter === 'unknown') list = list.filter((d) => !(d.known || d.zigmon));   // (1.5.6) ZIGMon's devices are known
     const nm = (d) => (d.name || d.ieee || d.addr || '').toLowerCase();
     const sorts = { signal: (a, b) => b.rssi - a.rssi, seen: (a, b) => a.ago - b.ago, frames: (a, b) => b.frames - a.frames, name: (a, b) => nm(a) < nm(b) ? -1 : 1 };
     list.sort(sorts[ctx.zb.sort] || sorts.signal);
@@ -4483,7 +4485,7 @@
         kn.addEventListener('change', () => withBusy(null, async () => { await api('/m/zbmon/x/known', { ieee: d.ieee, known: kn.checked }); zbmonRefresh(ctx, true); }));
       }
       const idLine = d.ieee || (d.zigmon_ieee ? d.zigmon_ieee + ' (ZIGMon)' : 'IEEE not heard yet');
-      const card = h('div.card.rs-dev.zd-open' + (d.ieee && !d.known ? '.unknown' : ''), { tabindex: 0, role: 'button', title: 'Everything heard of it',
+      const card = h('div.card.rs-dev.zd-open' + (d.ieee && !d.known && !d.zigmon ? '.unknown' : ''), { tabindex: 0, role: 'button', title: 'Everything heard of it',
         onclick: () => zbmonDetail(ctx, d), onkeydown: (e) => { if (e.key === 'Enter') zbmonDetail(ctx, d); } },
         h('div.rs-dev-top', h('span.rs-role.' + d.role.replace(/ /g, '-'), icon(d.role === 'coordinator' ? 'home' : d.role === 'router' ? 'mesh' : d.role === 'end device' ? 'leaf' : 'box')),
           h('div', { style: 'min-width:0;flex:1' }, h('div.rs-t', d.name || (d.addr === 'joining' ? 'Joining device' : 'Device ' + d.addr),
