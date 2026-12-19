@@ -31,7 +31,7 @@ command line for testing:
 """
 
 # Bumped by hand with every change to this file.
-__version__ = '5.77.3'
+__version__ = '5.77.4'
 # (5.44) the level of the system parts this version needs install.sh to have
 # put in - the same number as SYSTEM_LEVEL in install.sh, which writes it to
 # /etc/zigmon-system.json. Raised by a release whose system parts must be put
@@ -24682,6 +24682,13 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                 log('ignoring %s: Zigbee2MQTT does not have that device, so this is a message the '
                     'broker kept. Clear it with: mosquitto_pub -r -n -t \'%s\'' % (topic, topic), 'warn')
             return None
+        # (5.77.4) a topic under a known device's address (Zigbee2MQTT uses it before a device is named): that
+        # device, not a placeholder of its own
+        if re.match(r'^0x[0-9a-fA-F]{16}$', name or ''):
+            known = self.store.device(name.lower())
+            if known is not None and known.get('source') == 'zigbee':
+                self.names[name] = known['id']
+                return known['id']
         device_id = 'name:' + name
         self.names[name] = device_id
         if self.store.device(device_id) is None:
@@ -25286,7 +25293,9 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                 # (5.77) what was recorded under its name (a report before this list, after a restart) or under its
                 # address goes to the coordinator's record too. Marked removed, it stayed in the database with no
                 # device to show it: a "gone" device in the leftovers list after every upgrade.
-                for stray_id in ('name:' + name, ieee):
+                # (5.77.4) and a record filed under its address as a name (a message under that topic before
+                # this list, after a restart): the same coordinator, not a device of its own.
+                for stray_id in ('name:' + name, ieee, 'name:' + ieee):
                     self._fold_into_coordinator(stray_id, name)
                 continue
             nwk = d.get('network_address')
@@ -25325,6 +25334,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                 log('device renamed: %s -> %s' % (old_name or '?', name))
                 self.store.add_event('device', 'renamed from "%s" to "%s"' % (old_name or '?', name),
                                      'info', ieee)
+        seen_lower = {i.lower(): i for i in seen}
         for dev in self.store.devices():
             if dev['source'] != 'zigbee':
                 continue
@@ -25334,6 +25344,16 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                 real = self.names.get(dev['name'])
                 if real and real != dev['id'] and not real.startswith('name:'):
                     self.migrate(dev['id'], real)
+                    continue
+                # (5.77.4) filed under a device's address used as a name: that device's own record
+                by_ieee = str(dev['name'] or '').lower()
+                if by_ieee in seen_lower:
+                    self.migrate(dev['id'], seen_lower[by_ieee])
+                    continue
+                # (5.77.4) a name the bridge does not list at all: a message the broker kept for a device that is
+                # gone (or a topic under the coordinator's address). It is no device - before, it stayed on the
+                # Devices page as "never reported" after every restart.
+                self._drop_ghost(dev['id'], dev['name'])
                 continue
             if dev['id'] not in seen:
                 self.store.mark_removed(dev['id'])
@@ -25367,6 +25387,18 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
         self.live.pop(stray_id, None)
         log('folded the stray "%s" record (%s) into the coordinator' % (name, stray_id))
         return True
+
+    def _drop_ghost(self, dev_id, name):
+        """(5.77.4) A "name:" placeholder the bridge list does not know: the record and its rows gone."""
+        self.store.flush()                         # its queued rows first, or they land after the drop
+        self.store._drop_device_rows(dev_id)
+        with self.store.lock:
+            self.store.db.execute('DELETE FROM devices WHERE id=?', (dev_id,))
+        self.store._forget_device(dev_id)
+        self.live.pop(dev_id, None)
+        if self.names.get(name) == dev_id:
+            self.names.pop(name, None)
+        log('dropped "%s": Zigbee2MQTT does not have that device (a message the broker kept)' % name)
 
     def migrate(self, old_id, new_id):
         """Fold one device row into another: rename when the target does not

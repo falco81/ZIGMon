@@ -2387,7 +2387,11 @@ H&T Gen3 and a Plug M Gen3 over `shellies/`:
 * a polled sensor, GET and POST webhook pushes, and a push carrying nothing usable
 * the installer's dry run
 
-Current version: **5.77.3**
+Current version: **5.77.4**
+
+5.77.4 — No Zigbee "device" that is not there after a restart.
+
+- **A device named by an address, "never reported", after a server restart**: a message that arrived before Zigbee2MQTT's device list (one the broker kept for a device that is gone, or a topic under an address) was filed under a placeholder, and when the list came, a placeholder whose name the list did not know stayed on the Devices page for good. Now, when the list comes, a placeholder under the coordinator's address goes to the coordinator, one under a listed device's address goes to that device, and any other is dropped (the log says so); before the list, a topic under a known device's address is that device.
 
 5.77.3 — A Tuya lock imported from the cloud is found by its Bluetooth address. ESP32 gateway firmware 1.5.7.
 
