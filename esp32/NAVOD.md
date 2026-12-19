@@ -1964,6 +1964,10 @@ Backup and restore → Export in plain text* (znovu heslo správce a napsat `pla
 a klíče nešifrovaně (Wi-Fi, párování se ZIGMonem, klíče zámků Tuya včetně `sec_key` a Yeelock) a k tomu čitelný
 přehled po modulech. Obnova ho přijme jako běžnou zálohu, jen bez hesla zálohy. Soukromý klíč TLS v něm nikdy není;
 každý takový export se zapíše do logu. Kdo má soubor, ovládne bránu, zámky i Wi-Fi.
+Aktivní průzkum (*Ask on each channel*, ve výchozím stavu vypnutý, potřebuje **ZIGMon radio 1.1.4**): na každém
+dalším kanálu rádio pošle jeden standardní dotaz beacon request a koordinátory a routery v dosahu hned odpoví
+(PAN, jestli je síť otevřená). Nic jiného se neposílá ani nečte. Import klíčů Tuya teď do logu píše, jestli
+u zámku přišel i Security V2 key (nikdy samotné klíče).
 
 **Firmware brány 1.6.0** (ZIGMon 5.78.0): nový modul **Bluetooth proxy** (ve výchozím stavu vypnutý). Brána mluví
 nativním API ESPHome na portu 6053 a ohlásí se jako `_esphomelib._tcp`, takže ji Home Assistant přidá jako zařízení

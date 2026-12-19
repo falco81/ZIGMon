@@ -55,6 +55,13 @@ has run, so a low version never locks out SMLIGHT's own firmware or a downgrade)
 (`GW_FW_VERSION`) is bumped separately; a new radio image changes the gateway's sources (`efr32_fw.h`), so both
 images in `esp32/dist/` are rebuilt with it.
 
+### 1.1.4 (the Zigbee monitor's active survey)
+
+- `ZR_ZB_BEACON` (0x3A, capability `ZR_CAP_BEACON_REQ` 0x8000): one standard IEEE 802.15.4 beacon request on a channel
+  (FCF 0x0803, PAN and address 0xFFFF, command 0x07; the FCS is the radio's), at most one per 250 ms; the receiver goes
+  to that channel right after it, a whole 802.15.4 slice, so the beacons that answer within milliseconds are heard.
+  Gateway 1.6.1 sends it on each other channel of the survey when *Ask on each channel* is on.
+
 ### 1.1.3 (802.15.4 mode starts: the Zigbee monitor and the range test work)
 
 Found with 1.1.2 on the SLZB-06Mg26U: switching the Zigbee monitor on logged `RAIL_IEEE802154_Init failed with invalid
