@@ -453,7 +453,7 @@ int exportJson(bool secrets, const char* pass, String& out, String& err, bool pl
       z["key"] = zk.c_str();
       z["zigmon"] = str("zgw", "z_name").c_str();
     }
-    if (!gw.size()) doc["readable"].remove("gateway");
+    if (!gw.size()) doc["readable"].as<JsonObject>().remove("gateway");
   }
   for (Ent& x : all) secureZero(x.v.data(), x.v.size());
   if (plain) {

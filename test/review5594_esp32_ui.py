@@ -375,6 +375,12 @@ try:
     if not node_path or not (Path(node_path) / 'playwright').exists():
         check(False, 'no playwright here')
     else:
+        # (5.78.1) a long failure: it ran across the cards beside it
+        lg = {'action': 'open', 'ok': False, 'at': int(time.time()) - 45}
+        lg['msg'] = ('no answer: this lock has Tuya\'s Security V2 switched on - it needs its Security V2 key (sec_key) '
+                     'in Edit (6.5 s) - just touch the lock first')
+        gw.push('yeelock.garage', 'result', last=lg)
+        time.sleep(2)
         (W / 'page.js').write_text((HERE / 'test' / 'review5594_esp32_ui.js').read_text())
         cfg = {'base': 'http://127.0.0.1:%d' % PHP_PORT, 'gwid': GWID, 'front': FRONT, 'gar': GAR, 'gw': GWDEV, 'fan': FAN,
                'lid': LID, 'box': BOX, 'beam': BEAM, 'key': KEY, 'fp': gw.fingerprint}

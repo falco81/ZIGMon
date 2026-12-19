@@ -53,6 +53,15 @@ const ok = (cond, what) => { out.checked++; if (!cond) out.bad.push(what); retur
     if (ok(ga, W + 'no card for the garage box')) {
       ok(/\bcrit\b/.test(ga.cls) && ga.tag === 'crit', W + 'a low battery not said on the card: ' + ga.cls + ' ' + ga.tag);
     }
+    // (5.78.1) a long failure stays inside its card (two lines at most)
+    const longFail = await p.evaluate(id => {
+      const c = document.querySelector('.esp-dev[data-esp="' + id + '"]');
+      const v = c && c.querySelector('.esp-last-r.bad .v');
+      if (!v) return {card: !!c, last: c ? (c.querySelector('.esp-last-r') || {}).className : null};
+      const cr = c.getBoundingClientRect(), vr = v.getBoundingClientRect();
+      return {inside: vr.right <= cr.right + 1 && vr.left >= cr.left - 1 && v.scrollWidth <= v.clientWidth + 1, h: vr.height, text: v.textContent.length};
+    }, cfg.gar);
+    ok(longFail && longFail.inside && longFail.h < 45 && longFail.text > 60, W + 'a long failure runs out of its card: ' + JSON.stringify(longFail));
     const fan = await card(cfg.fan);
     ok(fan && fan.sw && fan.main === 'off' && fan.mainL.toLowerCase() === 'switch', W + 'the switch: ' + JSON.stringify(fan));
     const lid = await card(cfg.lid);

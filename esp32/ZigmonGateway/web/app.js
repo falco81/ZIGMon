@@ -7857,7 +7857,10 @@
     if (item.sn !== undefined) return 'S/N ' + item.sn + ' · key ' + keyShort(item.key);
     if (item.uuid !== undefined) {
       const opens = item.preset === 'auto' ? (item.decided ? 'auto: ' + item.decided : 'auto') : item.preset;
-      return item.uuid + (item.mac ? ' · ' + item.mac : '') + ' · key ' + keyShort(item.local_key) + (opens ? ' · ' + opens : '');
+      // (1.6.1) the Security V2 key too: a lock that has V2 switched on says when it is missing
+      const v2 = item.sec_key && item.sec_key !== 'not set' ? ' · V2 key ' + keyShort(item.sec_key)
+        : item.security_v2 ? ' · no V2 key' : '';
+      return item.uuid + (item.mac ? ' · ' + item.mac : '') + ' · key ' + keyShort(item.local_key) + v2 + (opens ? ' · ' + opens : '');
     }
     return item.entity || item.id;
   }

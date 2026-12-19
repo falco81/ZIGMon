@@ -604,7 +604,10 @@ class TuyaLock : public Module {
     if (keyChanged) l->problem = P_NONE;
     save();
     savedId = l->id;
-    LOGI(MOD_ID, "lock %s %s (uuid %s)", l->id, itemId ? "updated" : "added", l->uuid);   // never the keys
+    // (1.6.1) what it has, never the keys themselves: a lock with Security V2 switched on needs the second one
+    LOGI(MOD_ID, "lock %s %s (uuid %s; local_key %s, Security V2 key %s, unlock check %s)", l->id,
+         itemId ? "updated" : "added", l->uuid, l->key[0] ? "set" : "none", l->sec[0] ? "set" : "none",
+         l->haveCheck ? "set" : "none");
     events::emitEntity(entityId(*l).c_str(), itemId ? "state" : "added");
     if (!itemId || keyChanged) startCheck(*l, nullptr);
     return true;
@@ -1704,7 +1707,10 @@ int TuyaLock::cloudTake(JsonArrayConst devs, String& err) {
   cloudGen_++;
   cloudAt_ = monoS();
   cloudFrom_ = "file";
-  LOGI(MOD_ID, "key file: %d device(s); keys kept in RAM %lu s", n, (unsigned long)CLOUD_KEEP_S);
+  int secs = 0;
+  for (int i = 0; i < n; i++) secs += got[i].sec[0] != 0;
+  LOGI(MOD_ID, "key file: %d device(s), %d with a Security V2 key; keys kept in RAM %lu s", n, secs,
+       (unsigned long)CLOUD_KEEP_S);
   return n;
 }
 
@@ -1736,7 +1742,8 @@ void TuyaLock::cloudJson(JsonObject out) {
       else if (!c.uuid[0]) o["why"] = "no uuid: scan for it, then add by hand";
       String sub = String(c.category[0] ? c.category : "?") + (c.lock ? " (lock)" : "") + " · " +
                    (c.uuid[0] ? c.uuid : "no uuid") + (c.mac[0] ? String(" · ") + c.mac : String("")) + " · key " + m +
-                   (c.lock ? (c.check[0] ? " · unlock check" : " · no unlock check") : "");
+                   (c.lock ? (c.check[0] ? " · unlock check" : " · no unlock check") : "") +
+                   (c.lock ? (c.sec[0] ? " · Security V2 key" : " · no Security V2 key") : "");   // (1.6.1)
       if (c.mac[0]) o["mac"] = c.mac;
       o["sub"] = sub;
       Lock* l = c.uuid[0] ? byUuid(c.uuid) : nullptr;

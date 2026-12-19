@@ -7294,6 +7294,10 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .dev .reading.warn-v .v{color:var(--warn)}
   .dev .reading.esp-last-r .v{font-size:16px;font-weight:650;letter-spacing:0;white-space:nowrap}
   .dev .reading.esp-last-r.ok .v{color:var(--tx)} .dev .reading.esp-last-r.bad .v{color:var(--crit)}
+  /* (5.78.1) a long failure ("no answer: this lock has Tuya's Security V2...") stays in its card: two lines at most, the rest
+     in its tooltip - it ran across the cards beside it */
+  .dev .reading.esp-last-r{min-width:0;max-width:100%}
+  .dev .reading.esp-last-r.bad .v{white-space:normal;font-size:13px;line-height:1.3;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow-wrap:anywhere}
   .dev .reading.esp-text .v{font-size:16px;overflow-wrap:anywhere}
   /* (5.63) a value that is not a figure: a short word kept to its width, a machine id as a chip, a sentence as
      wrapped text (three lines at most), a list as a few small items and "+ n more" - all of it on hover */
