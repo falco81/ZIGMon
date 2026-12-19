@@ -60,6 +60,28 @@ setTimeout(() => { out.bad.push('over 200 s'); console.log(JSON.stringify(out));
       L = await look();
       ok(row('2.4 GHz jamming').on === true && !/changed/.test(row('2.4 GHz jamming').tags), W + 'back to the defaults');
     }
+    // (5.78.1 / 1.6.1) pasting: a JSON line's quotes and comma go, a limited box is not cut, a one-digit box is left alone
+    const pasted = await p.evaluate(() => {
+      const paste = (box, text) => {
+        const dt = new DataTransfer(); dt.setData('text/plain', text);
+        box.focus(); box.setSelectionRange(box.value.length, box.value.length);
+        const ev = new ClipboardEvent('paste', {clipboardData: dt, bubbles: true, cancelable: true});
+        box.dispatchEvent(ev);
+        return ev.defaultPrevented;
+      };
+      const mk = (max, type) => { const i = document.createElement('input'); i.type = type || 'password'; if (max) i.maxLength = max;
+        document.body.appendChild(i); return i; };
+      const a = mk(16), b = mk(0, 'text'), c = mk(1, 'text'), d2 = mk(16);
+      paste(a, '"Ab1xY9=fakeKEy7",');
+      paste(b, '  spaced value  ');
+      const cTook = paste(c, '"123456"');
+      paste(d2, 'Ab1xY9=fakeKEy7!!');
+      const out = {a: a.value, b: b.value, c: cTook, d: d2.value};
+      [a, b, c, d2].forEach((x) => x.remove());
+      return out;
+    });
+    ok(pasted.a === 'Ab1xY9=fakeKEy7' && pasted.b === 'spaced value' && pasted.c === false && pasted.d === 'Ab1xY9=fakeKEy7!!',
+       W + 'pasting: ' + JSON.stringify(pasted));
     const wide = await p.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
     ok(wide <= 1, W + 'nothing wider than the window: ' + wide);
     ok(errors.length === 0, W + 'no page errors: ' + errors.join(' | '));

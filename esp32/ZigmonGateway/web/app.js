@@ -297,6 +297,36 @@
     }, kind === 'crit' ? 6000 : 3200);
   }
   function fail(e) { toast(e && e.message ? e.message : String(e), 'crit'); }
+  /* (5.78.1 / gateway 1.6.1) Pasting always works and never cuts silently: a value copied out of a JSON file
+     ("QY1z...",) loses its double quotes and the comma after them, line breaks in a one-line box become spaces, and a
+     box with a length limit gets the whole cleaned value (the check on saving says when it is too long) - before, a
+     key pasted with its quotes was cut to the limit and looked as if nothing had been pasted. Only plain one-line
+     boxes; a box that handles its own paste (the PIN, the codes) is left alone. */
+  function pasteClean(t) {
+    t = String(t || '').replace(/[\r\n\t]+/g, ' ').trim();
+    if (t.charAt(0) === '"') {
+      t = t.replace(/\s*,$/, '');                                   // "value", as a JSON line has it
+      if (t.length >= 2 && t.charAt(t.length - 1) === '"') t = t.slice(1, -1).trim();
+    }
+    return t;
+  }
+  document.addEventListener('paste', function (e) {
+    var box = e.target;
+    if (e.defaultPrevented || !box || box.tagName !== 'INPUT' || box.readOnly || box.disabled) return;
+    var type = (box.getAttribute('type') || 'text').toLowerCase();
+    if (['text', 'password', 'search', 'url', 'email', 'tel', ''].indexOf(type) < 0) return;
+    var max = box.maxLength > 0 ? box.maxLength : 0;
+    if (max && max < 8) return;
+    var raw = ((e.clipboardData || window.clipboardData) || {getData: function () { return ''; }}).getData('text') || '';
+    var t = pasteClean(raw);
+    if (t === raw && !(max && raw.length + box.value.length > max)) return;   // the browser's own paste does it
+    var a = box.selectionStart, b = box.selectionEnd;
+    if (typeof a !== 'number' || typeof b !== 'number') return;
+    e.preventDefault();
+    box.setRangeText(t, a, b, 'end');
+    box.dispatchEvent(new Event('input', {bubbles: true}));
+  });
+
 
   async function withBusy(btn, fn) {
     if (btn) { btn.classList.add('busy'); btn.disabled = true; }
