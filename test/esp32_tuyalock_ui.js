@@ -103,7 +103,7 @@ const click = (p, t) => p.evaluate((t) => {
       {name: 'Garage box', id: 'bf00fakefile0001', key: 'fakefilekey00001', mac: 'aa:bb', uuid: 'tuyafakefile001', category: 'ms', product_id: 'p',
        icon: 'https://x/y.png', mapping: {'1': {code: 'x'}}, ip: '10.0.0.9', version: '3.3'},
       {name: 'Lamp', id: 'bf00fakefile0002', key: 'fakefilekey00002', category: 'dj'},
-      {result: {devices: [{name: 'Shed lock', id: 'bf00fakefile0003', local_key: 'fakefilekey00003', uuid: 'tuyafakefile003', category: 'jtmspro', mac: 'DC234F0A1B2C'}]}}]);
+      {result: {devices: [{name: 'Shed lock', id: 'bf00fakefile0003', local_key: 'fakefilekey00003', uuid: 'tuyafakefile003', category: 'jtmspro', mac: 'DC234F0A1B2C', status: [{code: 'ble_unlock_check', value: 'AAH//zEyMzQ1Njc4Ad6tvu8AAA=='}, {code: 'residual_electricity', value: 90}]}]}}]);
     await p.evaluate((t) => { document.querySelector('#sheet textarea').value = t; }, devicesJson);
     ok(await click(p, 'Read the file'), W + 'Read the file');
     await p.waitForFunction(() => /Shed lock/.test((document.querySelector('#sheet') || {}).textContent || ''), null, {timeout: 5000});
@@ -111,9 +111,11 @@ const click = (p, t) => p.evaluate((t) => {
     const kf = posts.filter((x) => x.call === 'keys').pop();
     const keysSent = kf ? kf.body.devices.map((d) => Object.keys(d).sort().join(',')) : [];
     const shed = kf ? kf.body.devices.find((d) => d.name === 'Shed lock') : null;
-    ok(kf && kf.body.devices.length === 3 && keysSent.every((k) => k === 'category,id,local_key,name,uuid' || k === 'category,id,local_key,mac,name,uuid'),
+    ok(kf && kf.body.devices.length === 3 && keysSent.every((k) => k === 'category,id,local_key,name,uuid' || k === 'category,id,local_key,mac,name,uuid' || k === 'ble_unlock_check,category,id,local_key,mac,name,uuid'),
        W + 'only name, id, local_key, uuid, category and a Bluetooth address go to the gateway: ' + JSON.stringify(keysSent));
     ok(shed && shed.mac === 'DC234F0A1B2C', W + '(1.5.7) a lock\'s Bluetooth address from the file goes on: ' + JSON.stringify(shed));
+    ok(shed && shed.ble_unlock_check === 'AAH//zEyMzQ1Njc4Ad6tvu8AAA==' && !('status' in shed), W + '(1.5.8) a lock\'s unlock check from its status goes on, nothing else of the status');
+    ok(kf && kf.body.devices.filter((d) => d.ble_unlock_check).length === 1, W + '(1.5.8) only the lock with a check carries one');
     ok(kf && !JSON.stringify(kf.body).includes('10.0.0.9') && !JSON.stringify(kf.body).includes('aa:bb'), W + 'no IP address, and no broken MAC, from the file goes on');
     const fileRows = await p.evaluate(() => Array.from(document.querySelectorAll('#sheet .list label.item')).map((r) => r.textContent));
     ok(fileRows.length === 3 && /Garage box/.test(fileRows[0]) && /Shed lock/.test(fileRows[1]) && /Lamp/.test(fileRows[2]), W + 'the file\'s locks first: ' + JSON.stringify(fileRows));

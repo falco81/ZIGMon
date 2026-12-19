@@ -819,6 +819,10 @@
         // (1.5.7) the lock's Bluetooth address, only when it is one (six hex bytes): it finds the lock by address
         const mac = str(v.mac || v.mac_address || v.bt_mac || '');
         if (/^[0-9a-f]{2}([:-]?[0-9a-f]{2}){5}$/i.test(mac)) out[out.length - 1].mac = mac;
+        // (1.5.8) a lock's ble_unlock_check (a status item, or a field), only when it looks like one: 28 base64 characters
+        let ck = str(v.ble_unlock_check || '');
+        if (!ck && Array.isArray(v.status)) for (const x of v.status) if (x && x.code === 'ble_unlock_check') ck = str(x.value);
+        if (/^[A-Za-z0-9+/]{26}==$/.test(ck)) out[out.length - 1].ble_unlock_check = ck;
       }
       for (const k of Object.keys(v)) if (v[k] && typeof v[k] === 'object') walk(v[k], depth + 1);
     };

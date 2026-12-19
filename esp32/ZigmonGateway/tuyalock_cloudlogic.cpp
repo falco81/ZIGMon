@@ -99,8 +99,9 @@ bool normMac(const char* in, char out[18]) {
 }
 
 bool cloudDevice(const char* name, const char* id, const char* key, const char* uuid, const char* category,
-                 CloudDevice* out, const char* mac) {
+                 CloudDevice* out, const char* mac, const char* check) {
   memset(out, 0, sizeof *out);
+  if (check) cloudCheck(out, check);
   if (!id || !validDevId(id) || strlen(id) >= sizeof out->id) return false;
   copyStr(out->id, sizeof out->id, id);
   if (key && validLocalKey(key)) copyStr(out->key, sizeof out->key, key);
@@ -117,6 +118,13 @@ bool cloudDevice(const char* name, const char* id, const char* key, const char* 
     snprintf(out->name, sizeof out->name, "Tuya %s", out->id + (n > 4 ? n - 4 : 0));
   }
   return true;
+}
+
+bool cloudCheck(CloudDevice* d, const char* check) {
+  uint8_t b[19];
+  if (!d || !decodeUnlockCheck(check, b)) return false;
+  secureZero(b, sizeof b);
+  return copyStr(d->check, sizeof d->check, check);
 }
 
 bool devicesPath(const char* rowKey, char* out, size_t cap) {

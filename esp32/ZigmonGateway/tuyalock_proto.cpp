@@ -463,9 +463,40 @@ Adv readAdv(const uint8_t* svc, size_t svcLen, const uint8_t* mfr, size_t mfrLen
   return a;
 }
 
+// (1.5.8) Protocol 4: the identity record in 0xFD50 service data (frame control 2, product type 1, length 1,
+// product bytes - exactly that long), a 4-byte manufacturer header, the uuid AES-CBC encrypted with MD5 of the whole
+// record as key and IV. The bytes are TuyaOS's (tuya_ble_main.c), as ha_tuya_ble (timlaing) decodes them; a beacon,
+// another version or a compressed identity is not guessed at.
+Adv readAdvV4(const uint8_t* svc, size_t svcLen, const uint8_t* mfr, size_t mfrLen) {
+  Adv a;
+  memset(&a, 0, sizeof a);
+  if (!svc || svcLen < 4 || (svc[0] >> 4) != 4 || !(svc[0] & 0x01)) return a;   // not an identity record
+  if (svc[2] > 1 || svc[3] < 1 || svc[3] > 16 || svcLen != 4u + svc[3]) return a;
+  a.tuya = true;
+  a.proto = 4;
+  a.bound = (svc[0] & 0x08) != 0;
+  a.secV2 = (svc[1] & 0x04) != 0;
+  a.secV2On = (svc[1] & 0x08) != 0;
+  if (!mfr || mfrLen != 20 || (mfr[3] & 0x01)) return a;   // the identity is in the scan response
+  uint8_t key[16], u[16];
+  md5(svc, svcLen, key);
+  aes::cbcDecrypt(key, key, mfr + 4, 16, u);
+  bool ok = true;
+  size_t k = 0;
+  for (; k < 16 && u[k]; k++)
+    if (u[k] <= ' ' || u[k] > '~') ok = false;
+  if (ok && k >= 4) {
+    memcpy(a.uuid, u, k);
+    a.uuid[k] = 0;
+  }
+  wipe(key, sizeof key);
+  wipe(u, sizeof u);
+  return a;
+}
+
 Adv readAdvPayload(const uint8_t* p, size_t n) {
-  const uint8_t *svc = nullptr, *mfr = nullptr;
-  size_t sl = 0, ml = 0, i = 0;
+  const uint8_t *svc = nullptr, *mfr = nullptr, *v4 = nullptr;
+  size_t sl = 0, ml = 0, vl = 0, i = 0;
   while (i + 1 < n) {
     size_t len = p[i];
     if (!len || i + 1 + len > n) break;
@@ -474,8 +505,10 @@ Adv readAdvPayload(const uint8_t* p, size_t n) {
     size_t dl = len - 1;
     if (type == 0x16 && dl >= 2 && d[0] == 0x01 && d[1] == 0xA2) { svc = d + 2; sl = dl - 2; }      // 0xA201
     if (type == 0xFF && dl >= 2 && d[0] == 0xD0 && d[1] == 0x07) { mfr = d + 2; ml = dl - 2; }      // company 0x07D0
+    if (type == 0x16 && dl >= 2 && d[0] == 0x50 && d[1] == 0xFD) { v4 = d + 2; vl = dl - 2; }       // 0xFD50
     i += 1 + len;
   }
+  if (v4) return readAdvV4(v4, vl, mfr, ml);   // FD50 first: never a stale classic record beside it
   return readAdv(svc, sl, mfr, ml);
 }
 
@@ -507,9 +540,81 @@ Mapping presetMapping(uint8_t preset) {
     m.stateDp = 47; m.stateReverse = true;
   } else {
     // ble_unlock_check: what the app's hold-to-open sends; the lock locks itself again
-    m.unlockDp = 71; m.unlockType = DT_BOOL; m.unlockVal = 1;
+    // (1.5.8) a RAW datapoint: its bytes are built per lock (buildUnlock71) - not the boolean 1.4.0-1.5.7 sent
+    m.unlockDp = 71; m.unlockType = DT_RAW; m.unlockVal = 0;
   }
   return m;
+}
+
+const char* unlock71Name(uint8_t m) {
+  switch (m) {
+    case U71_EMPTY: return "empty";
+    case U71_TIME: return "time";
+    case U71_STORED: return "stored";
+    case U71_BOOL: return "bool";
+    default: return "auto";
+  }
+}
+
+int unlock71From(const char* s) {
+  if (!s) return -1;
+  for (uint8_t m = 0; m <= U71_BOOL; m++)
+    if (strcmp(s, unlock71Name(m)) == 0) return m;
+  return -1;
+}
+
+static int b64val(char c) {
+  if (c >= 'A' && c <= 'Z') return c - 'A';
+  if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+  if (c >= '0' && c <= '9') return c - '0' + 52;
+  if (c == '+') return 62;
+  if (c == '/') return 63;
+  return -1;
+}
+
+bool decodeUnlockCheck(const char* b64, uint8_t out[19]) {
+  if (!b64 || strlen(b64) != 28) return false;   // 19 bytes: 28 characters, the last two '='
+  uint8_t b[21];
+  size_t o = 0;
+  for (size_t i = 0; i < 28; i += 4) {
+    int v[4];
+    for (int k = 0; k < 4; k++) {
+      char c = b64[i + k];
+      v[k] = c == '=' ? (i == 24 && k >= 2 ? 0 : -2) : b64val(c);
+      if (v[k] < 0) { wipe(b, sizeof b); return false; }
+    }
+    uint32_t w = ((uint32_t)v[0] << 18) | ((uint32_t)v[1] << 12) | ((uint32_t)v[2] << 6) | (uint32_t)v[3];
+    b[o++] = (uint8_t)(w >> 16);
+    b[o++] = (uint8_t)(w >> 8);
+    b[o++] = (uint8_t)w;
+  }
+  bool ok = b64[26] == '=' && b64[27] == '=' && b[19] == 0 && b[20] == 0;
+  ok = ok && !((b[0] == 0 && b[1] == 0) || (b[0] == 0xFF && b[1] == 0xFF));   // member id
+  ok = ok && b[2] == 0xFF && b[3] == 0xFF && b[12] == 0x01 && b[17] == 0 && b[18] == 0;
+  for (int i = 4; ok && i < 12; i++) ok = b[i] >= '0' && b[i] <= '9';
+  if (ok) memcpy(out, b, 19);
+  wipe(b, sizeof b);
+  return ok;
+}
+
+int buildUnlock71(uint8_t mode, const uint8_t* check, bool haveCheck, uint32_t unixTime, uint8_t* out) {
+  if (mode == U71_AUTO) mode = haveCheck ? U71_TIME : U71_EMPTY;
+  if (mode == U71_EMPTY) return 0;
+  if (mode == U71_BOOL) { out[0] = 1; return 1; }
+  if (!haveCheck || !check) return -1;
+  if (mode == U71_TIME && unixTime < 1577836800u) return -1;   // the clock is not set (before 2020)
+  out[0] = 0xFF; out[1] = 0xFF;
+  out[2] = check[0]; out[3] = check[1];          // member id
+  memcpy(out + 4, check + 4, 8);                 // check code
+  out[12] = 0x01;
+  if (mode == U71_TIME) {
+    out[13] = (uint8_t)(unixTime >> 24); out[14] = (uint8_t)(unixTime >> 16);
+    out[15] = (uint8_t)(unixTime >> 8); out[16] = (uint8_t)unixTime;
+  } else {
+    memcpy(out + 13, check + 13, 4);
+  }
+  out[17] = 0x00; out[18] = 0x01;
+  return 19;
 }
 
 uint8_t decideAuto(const uint8_t* ids, size_t n) {
@@ -575,12 +680,21 @@ void Session::end() {
   dpSn_ = 1;
 }
 
-bool Session::send(uint16_t code, uint32_t respTo, const uint8_t* data, size_t len, Packets* out) {
+bool Session::info(Packets* out, uint32_t* seq, bool app) {
+  uint8_t cap[2] = {0x00, (uint8_t)(app ? 0xF3 : 0x14)};
+  if (!app && proto_ < 4) return request(DEVICE_INFO, nullptr, 0, out, seq);
+  uint32_t s = seq_;
+  if (!send(DEVICE_INFO, 0, cap, sizeof cap, out, app ? 2 : 4)) return false;
+  if (seq) *seq = s;
+  return true;
+}
+
+bool Session::send(uint16_t code, uint32_t respTo, const uint8_t* data, size_t len, Packets* out, uint8_t marker) {
   out->n = 0;
   uint8_t iv[16], msg[MAX_MSG];
   rnd_(iv, sizeof iv);
   size_t m = buildMessage(keys_, seq_, respTo, code, data, len, iv, msg, sizeof msg);
-  if (m) out->n = fragment(msg, m, proto_, out->pk, out->len, MAX_PACKETS);
+  if (m) out->n = fragment(msg, m, marker ? marker : proto_, out->pk, out->len, MAX_PACKETS);
   wipe(msg, sizeof msg);
   if (!out->n) return false;
   seq_++;

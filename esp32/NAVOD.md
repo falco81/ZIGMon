@@ -1962,6 +1962,16 @@ Bluetooth zařízení, která sken slyšel, od nejsilnějšího: adresu, typ adr
 data reklamy. Když stojíš u zámku, je to zařízení nahoře; jeho adresu pak zadáš v úpravě zámku (**Bluetooth address**).
 Hláška u zámku řekne i to, že brána jeho Bluetooth adresu nezná.
 
+Zámky Tuya podle doplňku Tuya BLE pro Home Assistant (timlaing/ha_tuya_ble):
+- **Protokol 4** (novější firmware TuyaOS, služba 0xFD50): brána ho pozná ve vysílání a vyčte z něj uuid, připojí se
+  přes jeho charakteristiky FD50 a úvodní dotaz pošle tak, jak ho tyto zámky čekají. Když zámek neodpoví, zkusí ho ještě
+  jednou tak, jak ho posílá aplikace Tuya. Zámek se zapnutým *Security V2* potřebuje klíč, který import z cloudu nedává;
+  hláška to řekne.
+- **DP 71 (ble_unlock_check)** je u šuplíkových zámků surová data, ne „true“, jak ho brána posílala do 1.5.7. Import
+  z cloudu teď přinese i **kontrolní kód zámku** (ble_unlock_check, tajný jako local_key: v záloze zapečetěný, na stránce
+  jen jeho konec). V úpravě zámku je volba **DP 71 carries**: *Auto* (s kódem časovaný příkaz, jinak prázdný),
+  *Empty*, *Timed check*, *Stored check* a *Boolean true* (jako dřív). Když jedna možnost zámek neotevře, zkus další.
+
 **Firmware brány 1.5.7** (ZIGMon 5.77.3): zámek Tuya importovaný z cloudu brána hledá i podle jeho Bluetooth
 adresy. Import ji čte z cloudu Tuya (*factory-infos*). Zámek importovaný dřív ji dostane, když ho importuješ znovu.
 V úpravě zámku je na ni pole **Bluetooth address**. Když brána zámek nenajde, napíše, kolik slyšela zařízení Tuya,

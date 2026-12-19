@@ -146,8 +146,12 @@ struct Adv {
   bool bound;
   uint8_t proto;
   char uuid[20];      // decrypted ("" when it could not be)
+  bool secV2;         // (1.5.8) protocol 4: the firmware supports Security V2
+  bool secV2On;       // ... and has it switched on (then only the cloud sec_key opens a session)
 };
 Adv readAdv(const uint8_t* svcA201, size_t svcLen, const uint8_t* mfr, size_t mfrLen);
+// (1.5.8) Protocol 4: the 0xFD50 identity record and the manufacturer data (4-byte header, then the uuid).
+Adv readAdvV4(const uint8_t* svcFd50, size_t svcLen, const uint8_t* mfr, size_t mfrLen);
 // The same from an advertisement's raw bytes (AD structures [length][type][data], scan response included).
 Adv readAdvPayload(const uint8_t* p, size_t n);
 // (1.5.8) One advertisement in words, for the debug log when a lock is not found: its name, the companies of its
@@ -174,6 +178,23 @@ struct Mapping {
   bool stateReverse;               // the state datapoint true means unlocked
   uint8_t batteryDp;               // 0: none; value 0-100 (or enum 0 low / 1 middle / 2 high)
 };
+// (1.5.8) What DP 71 (ble_unlock_check, a RAW datapoint) carries to open a furniture lock - as ha_tuya_ble (timlaing,
+// lock_check.py, from ha-tuya-ble PRs 315/353/360/361) found on real locks:
+//   empty   - no bytes at all (EL605A, C-014S);
+//   time    - FF FF | member id (2) | check code (8) | 01 | unix time (4, BE) | 00 01, from the cloud's check (8052F66, CTL20);
+//   stored  - the same with the check's own four key bytes instead of the time (CTL20H);
+//   bool    - one byte 01, as boolean: what 1.4.0-1.5.7 sent (kept for a lock it worked on).
+// auto: time when the lock's cloud check is known, else empty.
+enum Unlock71 : uint8_t { U71_AUTO = 0, U71_EMPTY = 1, U71_TIME = 2, U71_STORED = 3, U71_BOOL = 4 };
+const char* unlock71Name(uint8_t m);   // "auto", "empty", "time", "stored", "bool"
+int unlock71From(const char* s);       // -1 when unknown
+// The cloud's ble_unlock_check (base64 of 19 bytes: member id (2) | FF FF | 8 ASCII digits | 01 | key (4) | 00 00)
+// decoded and checked. False for anything else (nothing is copied then).
+bool decodeUnlockCheck(const char* b64, uint8_t out[19]);
+// The DP 71 bytes for a mode (auto resolved by `haveCheck`); -1 when it can't be built (time/stored without a
+// check, time without a clock). out: 19 bytes at least.
+int buildUnlock71(uint8_t mode, const uint8_t* check, bool haveCheck, uint32_t unixTime, uint8_t* out);
+
 Mapping presetMapping(uint8_t preset);   // P_UNLOCK_CHECK or P_AUTO_LOCK (P_AUTO and P_CUSTOM: P_UNLOCK_CHECK's)
 // P_AUTO decided by the datapoints a lock reported: automatic_lock when DP 47 or 33 is among them.
 uint8_t decideAuto(const uint8_t* ids, size_t n);
@@ -225,7 +246,9 @@ class Session {
 
   // A request: DEVICE_INFO, PAIR (built from the keys), DEVICE_STATUS, or datapoints (DPS, or DPS_V4 when
   // the lock speaks protocol 4). *seq: the number its answer will name.
-  bool info(Packets* out, uint32_t* seq) { return request(DEVICE_INFO, nullptr, 0, out, seq); }
+  // (1.5.8) app = false: the request by the protocol - empty for 2/3, for 4 the data capacity "00 14" (TuyaOS FD50
+  // firmware drops the link otherwise); app = true: what the Tuya app sends (marker 2, "00 f3"), the second try.
+  bool info(Packets* out, uint32_t* seq, bool app = false);
   bool pair(Packets* out, uint32_t* seq);
   bool status(Packets* out, uint32_t* seq) { return request(DEVICE_STATUS, nullptr, 0, out, seq); }
   bool setDps(const Dp* dps, size_t n, Packets* out, uint32_t* seq);
@@ -239,7 +262,7 @@ class Session {
 
  private:
   bool request(uint16_t code, const uint8_t* data, size_t len, Packets* out, uint32_t* seq);
-  bool send(uint16_t code, uint32_t respTo, const uint8_t* data, size_t len, Packets* out);
+  bool send(uint16_t code, uint32_t respTo, const uint8_t* data, size_t len, Packets* out, uint8_t marker = 0);
   Keys keys_;
   char uuid_[33], key_[33], dev_[33];
   uint8_t proto_ = 2;

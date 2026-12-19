@@ -40,7 +40,7 @@ uint8_t classify(const char* ns, const char* key) {
   }
   if (eq(ns, "m_tuyalock")) {   // (1.4.0) a Tuya lock's record holds its local_key and device id: sealed, as a Yeelock's key
     bool slot = key[1] >= '0' && key[1] <= '9' && !key[2];
-    if (key[0] == 'l' && slot) return C_SECRET;
+    if ((key[0] == 'l' || key[0] == 'c') && slot) return C_SECRET;   // (1.5.8) "c": its cloud unlock check too
     return C_NORMAL;
   }
   if (eq(ns, "m_gpower")) return eq(key, "dev") ? C_SECRET : C_NORMAL;   // (1.5.0) the Green Power switches with their keys

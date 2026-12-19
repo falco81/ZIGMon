@@ -219,6 +219,8 @@ int cloudFetch(const char* region, const char* id, const char* secret, CloudDevi
         JsonObject one = fr[k][0].to<JsonObject>();
         one["id"] = true; one["name"] = true; one["local_key"] = true; one["uuid"] = true; one["category"] = true;
         one["mac"] = true;
+        one["status"][0]["code"] = true;   // (1.5.8) a lock's ble_unlock_check is one of its status items
+        one["status"][0]["value"] = true;
       }
       JsonDocument d(jsonAlloc());
       DeserializationError e = deserializeJson(d, ans, al, DeserializationOption::Filter(f),
@@ -236,8 +238,12 @@ int cloudFetch(const char* region, const char* id, const char* secret, CloudDevi
       for (JsonObjectConst o : arr) {
         if ((size_t)count >= max) break;
         if (cloudDevice(o["name"] | "", o["id"] | "", o["local_key"] | "", o["uuid"] | "", o["category"] | "",
-                        &out[count], o["mac"] | ""))
+                        &out[count], o["mac"] | "")) {
+          for (JsonObjectConst st : o["status"].as<JsonArrayConst>())
+            if (strcmp(st["code"] | "", "ble_unlock_check") == 0 && st["value"].is<const char*>())
+              cloudCheck(&out[count], st["value"].as<const char*>());
           count++;
+        }
       }
       more = d["result"]["has_more"] | false;
       const char* rk = d["result"]["last_row_key"] | "";
@@ -291,6 +297,35 @@ int cloudFetch(const char* region, const char* id, const char* secret, CloudDevi
     int macs = 0;
     for (int i = 0; i < count; i++) macs += out[i].lock && out[i].mac[0];
     if (asked) LOGI("tuyalock", "cloud import: the Bluetooth address of %d lock(s) known", macs);
+
+    // (1.5.8) A lock whose list entry had no ble_unlock_check: its status asked for on its own (the check opens many
+    // furniture locks by DP 71, as ha_tuya_ble reads it). Not fatal: without it DP 71 goes empty.
+    int checks = 0, lockN = 0;
+    for (int i = 0; i < count; i++) {
+      if (!out[i].lock) continue;
+      lockN++;
+      if (out[i].check[0] || !plainId(out[i].id) || lockN > 10) { checks += out[i].check[0] != 0; continue; }
+      String sp = String("/v1.0/devices/") + out[i].id + "/status";
+      st = get(host, sp.c_str(), id, secret, token, &ans, &al);
+      if (st == 200 && ans) {
+        JsonDocument f(jsonAlloc());
+        f["success"] = true;
+        f["result"][0]["code"] = true;
+        f["result"][0]["value"] = true;
+        JsonDocument d(jsonAlloc());
+        if (!deserializeJson(d, ans, al, DeserializationOption::Filter(f), DeserializationOption::NestingLimit(4)) &&
+            (d["success"] | false)) {
+          for (JsonObjectConst o : d["result"].as<JsonArrayConst>())
+            if (strcmp(o["code"] | "", "ble_unlock_check") == 0 && o["value"].is<const char*>())
+              cloudCheck(&out[i], o["value"].as<const char*>());
+        }
+        d.clear();
+      }
+      dropAnswer(ans, al);
+      ans = nullptr;
+      checks += out[i].check[0] != 0;
+    }
+    if (lockN) LOGI("tuyalock", "cloud import: the unlock check of %d of %d lock(s) known", checks, lockN);
   } while (false);
   dropAnswer(ans, al);
   secureZero(token, sizeof token);

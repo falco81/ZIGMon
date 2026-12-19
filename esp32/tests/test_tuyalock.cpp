@@ -237,7 +237,7 @@ static void testAdvAndMapping() {
   CHECK(presetFrom("unlock_check") == P_UNLOCK_CHECK && presetFrom("automatic_lock") == P_AUTO_LOCK &&
         presetFrom("auto") == P_AUTO && presetFrom("nope") == -1);
   Mapping u = presetMapping(P_UNLOCK_CHECK);
-  CHECK(u.unlockDp == 71 && u.unlockType == DT_BOOL && u.unlockVal == 1 && u.lockDp == 0 && u.batteryDp == 8);
+  CHECK(u.unlockDp == 71 && u.unlockType == DT_RAW && u.lockDp == 0 && u.batteryDp == 8);
   Mapping m = presetMapping(P_AUTO_LOCK);
   CHECK(m.unlockDp == 33 && m.lockDp == 33 && m.unlockVal == 1 && m.lockVal == 0 && m.stateDp == 47);
   CHECK(stateFrom(m, makeDp(47, DT_BOOL, 1)) == 0);   // lock_motor_state true: unlocked (reversed)
@@ -362,6 +362,94 @@ static void testDescribe() {
   CHECK(strstr(out, "name 'a.b'") != nullptr);
 }
 
+static size_t unhex(const char* h, uint8_t* out) {
+  size_t n = 0;
+  for (; h[0] && h[1]; h += 2) {
+    unsigned v;
+    sscanf(h, "%2x", &v);
+    out[n++] = (uint8_t)v;
+  }
+  return n;
+}
+
+// (1.5.8) protocol 4 advertisements (FD50) and what DP 71 carries; vectors made with Python's cryptography from the
+// layout ha_tuya_ble (timlaing) documents - every value made up
+static void testV4AndUnlock71() {
+  uint8_t ad[64];
+  size_t n = unhex("0201060f1650fd49040008616263646566676817ffd00700000000d5c6d92dfa57c2ffcfb48f0d89c43b7b", ad);
+  Adv a = readAdvPayload(ad, n);
+  CHECK(a.tuya && a.proto == 4 && a.bound && a.secV2 && !a.secV2On);
+  CHECK(strcmp(a.uuid, "tuyaab12cd34ef56") == 0);
+  // the identity in the scan response only: still Tuya, protocol 4, no uuid
+  uint8_t only[24];
+  memcpy(only, ad, 3 + 16);
+  Adv b = readAdvPayload(only, 19);
+  CHECK(b.tuya && b.proto == 4 && b.uuid[0] == 0);
+  // a beacon (bit 0 clear), another version, a wrong length, a compressed identity: not decoded
+  uint8_t x[64];
+  memcpy(x, ad, n); x[7] = 0x48;
+  CHECK(!readAdvPayload(x, n).tuya);
+  memcpy(x, ad, n); x[7] = 0x59;
+  CHECK(!readAdvPayload(x, n).tuya);
+  memcpy(x, ad, n); x[10] = 9;
+  CHECK(!readAdvPayload(x, n).tuya);
+  memcpy(x, ad, n); x[26] = 0x01;
+  CHECK(readAdvPayload(x, n).tuya && readAdvPayload(x, n).uuid[0] == 0);
+  // Security V2 switched on
+  memcpy(x, ad, n); x[8] = 0x0C;
+  CHECK(readAdvPayload(x, n).secV2On);
+
+  // the cloud's check
+  uint8_t ck[19];
+  CHECK(decodeUnlockCheck("AAH//zEyMzQ1Njc4Ad6tvu8AAA==", ck));
+  CHECK(ck[0] == 0 && ck[1] == 1 && memcmp(ck + 4, "12345678", 8) == 0 && ck[13] == 0xDE && ck[16] == 0xEF);
+  CHECK(!decodeUnlockCheck("AAH//zEyMzQ1Njc4Ad6tvu8AAA=", ck));
+  CHECK(!decodeUnlockCheck("AAH//zEyMzQ1Njc4Ad6tvu8AAAA=", ck));
+  CHECK(!decodeUnlockCheck("AAD//zEyMzQ1Njc4Ad6tvu8AAA==", ck));   // member id 0
+  CHECK(!decodeUnlockCheck("AAH//zEyMzQ1Njc4AN6tvu8AAA==", ck));   // no 01 flag
+  CHECK(!decodeUnlockCheck("AAH//zEyMzQ1NmE4Ad6tvu8AAA==", ck));   // a letter in the code
+  CHECK(!decodeUnlockCheck(nullptr, ck) && !decodeUnlockCheck("", ck));
+  CHECK(decodeUnlockCheck("AAH//zEyMzQ1Njc4Ad6tvu8AAA==", ck));
+  uint8_t out[19];
+  // auto: timed with a check, empty without
+  CHECK(buildUnlock71(U71_AUTO, nullptr, false, 1800000000u, out) == 0);
+  CHECK(buildUnlock71(U71_AUTO, ck, true, 0x6B49D200u, out) == 19);
+  const uint8_t want[19] = {0xFF, 0xFF, 0x00, 0x01, '1', '2', '3', '4', '5', '6', '7', '8', 0x01, 0x6B, 0x49, 0xD2, 0x00, 0x00, 0x01};
+  CHECK(memcmp(out, want, 19) == 0);
+  CHECK(buildUnlock71(U71_STORED, ck, true, 0, out) == 19 && out[13] == 0xDE && out[16] == 0xEF && out[18] == 1);
+  CHECK(buildUnlock71(U71_TIME, ck, true, 1000, out) == -1);       // no clock
+  CHECK(buildUnlock71(U71_TIME, nullptr, false, 1800000000u, out) == -1);
+  CHECK(buildUnlock71(U71_STORED, nullptr, false, 0, out) == -1);
+  CHECK(buildUnlock71(U71_EMPTY, ck, true, 1800000000u, out) == 0);
+  CHECK(buildUnlock71(U71_BOOL, nullptr, false, 0, out) == 1 && out[0] == 1);
+  CHECK(unlock71From("stored") == U71_STORED && unlock71From("x") < 0 && strcmp(unlock71Name(U71_TIME), "time") == 0);
+  // an empty RAW datapoint encodes as id, type, zero length
+  Dp e;
+  memset(&e, 0, sizeof e);
+  e.id = 71; e.type = DT_RAW; e.len = 0;
+  uint8_t enc[8];
+  CHECK(encodeDpsV3(&e, 1, enc, sizeof enc) == 3 && enc[0] == 71 && enc[1] == DT_RAW && enc[2] == 0);
+  // a cloud device keeps a check only when it is one
+  CloudDevice cd;
+  CHECK(cloudDevice("Drawer", "bf0123456789abcd", "0123456789abcdef", "tuyaab12cd34ef56", "jtmspro", &cd, nullptr,
+                    "AAH//zEyMzQ1Njc4Ad6tvu8AAA==") && strcmp(cd.check, "AAH//zEyMzQ1Njc4Ad6tvu8AAA==") == 0);
+  CHECK(cloudDevice("Drawer", "bf0123456789abcd", "0123456789abcdef", "tuyaab12cd34ef56", "jtmspro", &cd, nullptr,
+                    "not a check") && cd.check[0] == 0);
+  // the device info request: protocol 4 carries the capacity, marker 4; the app's carries 00 f3, marker 2
+  Session s;
+  CHECK(s.begin("tuyaab12cd34ef56", "0123456789abcdef", "bf0123456789abcd", 4, [](void* o, size_t k) { memset(o, 7, k); }));
+  Packets p;
+  uint32_t seq;
+  CHECK(s.info(&p, &seq) && p.n >= 1);
+  size_t h = 2;   // varint 0, varint length (< 128)
+  CHECK((p.pk[0][h] >> 4) == 4);
+  CHECK(s.info(&p, &seq, true) && (p.pk[0][h] >> 4) == 2);
+  s.end();
+  CHECK(s.begin("tuyaab12cd34ef56", "0123456789abcdef", "bf0123456789abcd", 3, [](void* o, size_t k) { memset(o, 7, k); }));
+  CHECK(s.info(&p, &seq) && (p.pk[0][h] >> 4) == 3);
+  s.end();
+}
+
 int main() {
   testPrimitives();
   testFrames();
@@ -369,6 +457,7 @@ int main() {
   testAdvAndMapping();
   testCloud();
   testDescribe();
+  testV4AndUnlock71();
   printf("\nTuya locks: %d checks passed, %d failed\n", g_pass, g_fail);
   return g_fail ? 1 : 0;
 }

@@ -46,6 +46,9 @@ const char* const MOD_ID = "tuyalock";
 const uint16_t kSvc = 0x1910;
 const uint16_t kChrWrite = 0x2B11;
 const uint16_t kChrNotify = 0x2B10;
+// (1.5.8) protocol 4 (TuyaOS FD50 firmware): write and notify on the FD50 service
+const char* const kChrWriteV4 = "00000001-0000-1001-8001-00805f9b07d0";
+const char* const kChrNotifyV4 = "00000002-0000-1001-8001-00805f9b07d0";
 const size_t MAX_LOCKS = 10;
 const size_t MAX_FOUND = 16;
 const uint32_t ANSWER_MS = 5000;     // each request's answer
@@ -78,6 +81,9 @@ struct Lock {
   char key[33];
   uint8_t preset;
   Custom custom;
+  uint8_t u71;         // (1.5.8) what DP 71 carries (Unlock71)
+  bool haveCheck;      // (1.5.8) the cloud's ble_unlock_check, decoded: a secret like the key
+  uint8_t check[19];
   // runtime
   uint8_t decided;     // P_AUTO: what the lock's reports decided (0 = not yet)
   uint8_t proto;       // from its advertisement (0 unknown)
@@ -97,6 +103,7 @@ struct Lock {
   Problem problem;
   uint32_t lastBatteryMs;
   char heard[64];      // the datapoints it reported last ("8=95 47=1")
+  bool secV2On;        // (1.5.8) its protocol-4 advertisement says Security V2 is on (a key the cloud import lacks)
   char version[40];    // "device 1.2, protocol 3.1"
 };
 
@@ -119,6 +126,13 @@ struct Persist {   // NVS, version 1
   uint8_t addrType;
 };
 
+struct Extra {     // (1.5.8) NVS "c<n>", beside the lock's "l<n>": what opens it by DP 71, with the cloud's check (sealed)
+  uint8_t ver;
+  uint8_t u71;
+  uint8_t haveCheck;
+  uint8_t check[19];
+};
+
 struct Settings {
   uint8_t ver;
   uint8_t scanS;
@@ -133,6 +147,7 @@ struct Found {
   uint8_t addrType;
   uint8_t proto;
   bool bound;
+  bool secV2On;   // (1.5.8) protocol 4 with Security V2 switched on
 };
 
 struct Notif {
@@ -315,6 +330,21 @@ class TuyaLock : public Module {
     opt(o, "unlock_check", "ble_unlock_check, DP 71 - furniture locks that lock themselves");
     opt(o, "automatic_lock", "automatic_lock, DP 33 (state DP 47) - locks that lock and unlock");
     opt(o, "custom", "Custom (the datapoints below)");
+    JsonObject u7 = it.add<JsonObject>();
+    u7["key"] = "unlock71"; u7["label"] = "DP 71 carries"; u7["type"] = "select";
+    u7["help"] = "What ble_unlock_check (DP 71) sends to open the lock. Auto: the timed command built from the lock's "
+                 "unlock check when it is known (the cloud import brings it), else no bytes. Other locks want the "
+                 "check's stored key, and 1.5.7 and older sent a boolean.";
+    JsonArray uo = u7["options"].to<JsonArray>();
+    opt(uo, "auto", "Auto (timed check when known, else empty)");
+    opt(uo, "empty", "Empty (no bytes)");
+    opt(uo, "time", "Timed check (the check code + the time now)");
+    opt(uo, "stored", "Stored check (the check code + its stored key)");
+    opt(uo, "bool", "Boolean true (as up to 1.5.7)");
+    JsonObject uc = text(it, "unlock_check", "Unlock check", 28, false, nullptr,
+                         "The lock's ble_unlock_check from the Tuya cloud (28 characters of base64; the cloud import "
+                         "fills it in). Leave empty to keep it, \"-\" to forget it.");
+    uc["type"] = "secret";
     num(it, "unlock_dp", "Custom: unlock DP", 0, 255, "Only with Custom: the datapoint that opens the lock.");
     num(it, "unlock_value", "Custom: unlock value", -100000, 100000, "The value that opens it (bool: 1 true, 0 false).");
     num(it, "lock_dp", "Custom: lock DP", 0, 255, "The datapoint that locks it; 0 when it locks itself.");
@@ -421,6 +451,15 @@ class TuyaLock : public Module {
       o["state_dp"] = l.custom.stateDp;
       o["state_reverse"] = l.custom.stateReverse;
       o["battery_dp"] = l.custom.batteryDp;
+      o["unlock71"] = unlock71Name(l.u71);
+      if (l.haveCheck) {   // (1.5.8) a secret: only that it is set, and its last two digits
+        char cm[16];
+        snprintf(cm, sizeof cm, "set (..%c%c)", (char)l.check[10], (char)l.check[11]);
+        o["unlock_check"] = cm;
+      } else {
+        o["unlock_check"] = "not set";
+      }
+      if (l.secV2On) o["security_v2"] = true;
       o["entity"] = entityId(l);
       o["problem"] = kProblemNames[l.problem];
       o["in_range"] = foundUuid(l.uuid) != nullptr || foundAddr(l.addr) != nullptr;
@@ -470,6 +509,19 @@ class TuyaLock : public Module {
     if (*ty) c.dpType = strcmp(ty, "value") == 0 ? DT_VALUE : strcmp(ty, "enum") == 0 ? DT_ENUM : DT_BOOL;
     if (!in["state_reverse"].isNull()) c.stateReverse = in["state_reverse"].as<bool>();
     if (preset == P_CUSTOM && !c.unlockDp) { err = "custom: the unlock DP is required"; return false; }
+    int u71 = itemId ? (int)l->u71 : (int)U71_AUTO;
+    const char* u7 = jstr(in, "unlock71", 8);
+    if (*u7 && (u71 = unlock71From(u7)) < 0) { err = "DP 71: auto, empty, time, stored or bool"; return false; }
+    bool okC;
+    const char* ckIn = jstr(in, "unlock_check", 40, &okC);
+    uint8_t ck[19];
+    bool newCheck = false, forget = false;
+    if (!okC) { err = "unlock check: 28 characters of base64"; return false; }
+    if (strcmp(ckIn, "-") == 0) forget = true;
+    else if (*ckIn) {
+      if (!decodeUnlockCheck(ckIn, ck)) { err = "unlock check: not a Tuya ble_unlock_check (28 characters of base64)"; return false; }
+      newCheck = true;
+    }
     for (auto& o : locks_) {
       if (o.used && &o != l && strcmp(o.uuid, uuid) == 0) { err = String("uuid already used by ") + o.name; return false; }
       if (o.used && &o != l && mac[0] && strcasecmp(o.addr, mac) == 0) { err = String("Bluetooth address already used by ") + o.name; return false; }
@@ -497,6 +549,10 @@ class TuyaLock : public Module {
       l->addrType = ADDR_UNTYPED;
       keyChanged = true;
     }
+    l->u71 = (uint8_t)u71;
+    if (newCheck) { memcpy(l->check, ck, sizeof ck); l->haveCheck = true; }
+    else if (forget) { secureZero(l->check, sizeof l->check); l->haveCheck = false; }
+    secureZero(ck, sizeof ck);
     copyStr(l->name, sizeof l->name, nm);
     copyStr(l->uuid, sizeof l->uuid, uuid);
     if (*key) copyStr(l->key, sizeof l->key, key);
@@ -871,6 +927,17 @@ class TuyaLock : public Module {
       l.battery = -1;
       l.available = true;
       secureZero(&r, sizeof r);
+      char ck[4] = {'c', (char)('0' + i), 0};
+      if (p.getBytesLength(ck) == sizeof(Extra)) {
+        Extra x;
+        p.getBytes(ck, &x, sizeof x);
+        if (x.ver == 1 && x.u71 <= U71_BOOL) {
+          l.u71 = x.u71;
+          l.haveCheck = x.haveCheck != 0;
+          if (l.haveCheck) memcpy(l.check, x.check, sizeof l.check);
+        }
+        secureZero(&x, sizeof x);
+      }
     }
     p.end();
     LOGI(MOD_ID, "%u lock(s) configured", (unsigned)n);
@@ -902,11 +969,26 @@ class TuyaLock : public Module {
       char k[4] = {'l', (char)('0' + n), 0};
       p.putBytes(k, &r, sizeof r);
       secureZero(&r, sizeof r);
+      char ck[4] = {'c', (char)('0' + n), 0};
+      if (l.u71 || l.haveCheck) {
+        Extra x;
+        memset(&x, 0, sizeof x);
+        x.ver = 1;
+        x.u71 = l.u71;
+        x.haveCheck = l.haveCheck;
+        if (l.haveCheck) memcpy(x.check, l.check, sizeof x.check);
+        p.putBytes(ck, &x, sizeof x);
+        secureZero(&x, sizeof x);
+      } else if (p.isKey(ck)) {
+        p.remove(ck);
+      }
       n++;
     }
     for (size_t i = n; i < MAX_LOCKS; i++) {
       char k[4] = {'l', (char)('0' + i), 0};
       if (p.isKey(k)) p.remove(k);
+      char ck[4] = {'c', (char)('0' + i), 0};
+      if (p.isKey(ck)) p.remove(ck);
     }
     p.end();
   }
@@ -1024,6 +1106,7 @@ static bool bleScan(TuyaLock* self, uint32_t seconds, const char* wantUuid, cons
     f.addrType = d.getAddress().getType();
     f.proto = a.proto;
     f.bound = a.bound;
+    f.secV2On = a.secV2On;
     if (wantUuid && !got && ((a.uuid[0] && strcmp(a.uuid, wantUuid) == 0) || byAddr)) {
       got = true;
       if (hit) *hit = f;
@@ -1060,6 +1143,7 @@ void TuyaLock::scanDone(const Found* f, size_t n) {
       l->addrType = f[i].addrType;
       l->rssi = f[i].rssi;
       if (f[i].proto) l->proto = f[i].proto;
+      l->secV2On = f[i].secV2On;
     }
     size_t k = 0;
     while (k < nFound_ && strcmp(found_[k].addr, f[i].addr) != 0) k++;
@@ -1091,6 +1175,9 @@ struct LockCopy {
   uint8_t addrType, knownType, proto, preset;
   Mapping map;
   uint8_t scanS, connS;
+  uint8_t u71;            // (1.5.8) what DP 71 carries, and the lock's cloud check (wiped after the job)
+  bool haveCheck, secV2On;
+  uint8_t check[19];
 };
 
 // One job's connection: writes requests, waits for their answers, answers the lock, gathers its reports.
@@ -1179,6 +1266,10 @@ void TuyaLock::runAction(const char* lockId, Act act, const char* job) {
     lc.proto = l->proto;
     lc.preset = l->preset;
     lc.map = mapping(*l);
+    lc.u71 = l->u71;
+    lc.haveCheck = l->haveCheck;
+    lc.secV2On = l->secV2On;
+    if (l->haveCheck) memcpy(lc.check, l->check, sizeof lc.check);
     lc.scanS = set_.scanS;
     lc.connS = set_.connS;
   }
@@ -1218,6 +1309,7 @@ void TuyaLock::runAction(const char* lockId, Act act, const char* job) {
         copyStr(lc.addr, sizeof lc.addr, f.addr);
         lc.addrType = f.addrType;
         if (f.proto) lc.proto = f.proto;
+        lc.secV2On = f.secV2On;
         rssi = f.rssi;
       }
       NimBLEClient* c = NimBLEDevice::createClient();
@@ -1238,12 +1330,23 @@ void TuyaLock::runAction(const char* lockId, Act act, const char* job) {
     if (!cl) break;
 
     NimBLERemoteCharacteristic *w = nullptr, *nt = nullptr;
-    NimBLERemoteService* svc = cl->getService(NimBLEUUID(kSvc));
+    // (1.5.8) protocol 4: the FD50 service's own pair when the lock has both, else the classic one
+    if (lc.proto >= 4) {
+      NimBLERemoteService* s4 = cl->getService(NimBLEUUID((uint16_t)0xFD50));
+      if (s4) {
+        w = s4->getCharacteristic(NimBLEUUID(kChrWriteV4));
+        nt = s4->getCharacteristic(NimBLEUUID(kChrNotifyV4));
+        if (!w || !nt) w = nt = nullptr;
+      }
+      LOGD(MOD_ID, "%s: protocol 4, %s characteristics", lc.name, w ? "FD50" : "classic");
+    }
+    NimBLERemoteService* svc = (w && nt) ? nullptr : cl->getService(NimBLEUUID(kSvc));
     if (svc) {
       w = svc->getCharacteristic(NimBLEUUID(kChrWrite));
       nt = svc->getCharacteristic(NimBLEUUID(kChrNotify));
     }
     if (!w || !nt) {
+      w = nt = nullptr;
       std::string sv;
       nb::findChars(cl, NimBLEUUID(kChrWrite), NimBLEUUID(kChrNotify), &w, &nt, &sv);
     }
@@ -1262,8 +1365,18 @@ void TuyaLock::runAction(const char* lockId, Act act, const char* job) {
     uint32_t seq;
     Got& ans = t->ans;
     // 1. device info: the lock's random, the session key
-    if (!t->s.info(&p, &seq) || !t->exchange(&p, seq, ANSWER_MS, &ans) || !t->s.haveSession()) {
-      msg = t->bad ? "the lock answered, but not to this local_key (WRONG local_key?)" : "no answer to the device info request";
+    bool infoOk = t->s.info(&p, &seq) && t->exchange(&p, seq, ANSWER_MS, &ans) && t->s.haveSession();
+    if (!infoOk && !t->bad && cl->isConnected()) {
+      // (1.5.8) the second try: the request as the Tuya app sends it (marker 2, capacity 243), which TuyaOS lock
+      // firmware answers when it ignores the first (ha_tuya_ble's "v2_app" profile, from app captures)
+      LOGD(MOD_ID, "%s: no answer to device info (protocol %u), trying the app's request", lc.name, (unsigned)lc.proto);
+      infoOk = t->s.info(&p, &seq, true) && t->exchange(&p, seq, ANSWER_MS, &ans) && t->s.haveSession();
+    }
+    if (!infoOk) {
+      msg = t->bad ? "the lock answered, but not to this local_key (WRONG local_key?)"
+            : lc.secV2On ? "no answer to the device info request: this lock has Tuya's Security V2 switched on, which "
+                           "needs a key the cloud import does not give (not supported yet)"
+                         : "no answer to the device info request";
       problem = t->bad ? P_WRONG_KEY : P_PROTOCOL;
       break;
     }
@@ -1302,15 +1415,35 @@ void TuyaLock::runAction(const char* lockId, Act act, const char* job) {
     // 4. the command
     auto send = [&](uint8_t dp, uint8_t type, int32_t v) -> bool {
       Dp d = makeDp(dp, type, v);
+      if (type == DT_RAW) {
+        // (1.5.8) DP 71's bytes: none, the timed or the stored check, or the old boolean (buildUnlock71)
+        uint8_t b[19];
+        int n = buildUnlock71(lc.u71, lc.check, lc.haveCheck, (uint32_t)time(nullptr), b);
+        uint8_t mode = lc.u71 == U71_AUTO ? (uint8_t)(lc.haveCheck ? U71_TIME : U71_EMPTY) : lc.u71;
+        if (n < 0) {
+          msg = mode == U71_TIME && lc.haveCheck ? "the gateway's clock is not set yet (NTP): the timed check needs it"
+                                                 : "DP 71 needs the lock's unlock check: import the lock again from the Tuya cloud";
+          problem = P_REFUSED;
+          secureZero(b, sizeof b);
+          return false;
+        }
+        if (mode == U71_BOOL) d = makeDp(dp, DT_BOOL, 1);
+        else { d.type = DT_RAW; d.len = (uint8_t)n; memcpy(d.val, b, n); }
+        secureZero(b, sizeof b);
+        LOGD(MOD_ID, "%s: DP %u as %s (%d bytes)", lc.name, (unsigned)dp, unlock71Name(mode), n);
+      }
       Got& a = t->ans2;
       memset(&a, 0, sizeof a);
-      if (!t->s.setDps(&d, 1, &p, &seq) || !t->exchange(&p, seq, ANSWER_MS, &a)) {
+      bool built = t->s.setDps(&d, 1, &p, &seq);
+      secureZero(d.val, sizeof d.val);
+      if (!built || !t->exchange(&p, seq, ANSWER_MS, &a)) {
         msg = "no answer to the command";
         problem = P_PROTOCOL;
         return false;
       }
       if (a.result != 0) {
-        msg = String("the lock refused the command (") + a.result + "): another datapoint may open it - see Check";
+        msg = String("the lock refused the command (") + a.result + "): another datapoint may open it - see Check" +
+              (type == DT_RAW ? ", or another \"DP 71 carries\" in Edit" : "");
         problem = P_REFUSED;
         return false;
       }
@@ -1343,6 +1476,7 @@ void TuyaLock::runAction(const char* lockId, Act act, const char* job) {
 
   secureZero(lc.key, sizeof lc.key);
   secureZero(lc.dev, sizeof lc.dev);
+  secureZero(lc.check, sizeof lc.check);
   if (cl) {
     if (cl->isConnected()) cl->disconnect();
     NimBLEDevice::deleteClient(cl);
@@ -1490,7 +1624,7 @@ int TuyaLock::cloudTake(JsonArrayConst devs, String& err) {
   for (JsonObjectConst o : devs) {
     if ((size_t)n >= CLOUD_MAX) break;
     if (cloudDevice(o["name"] | "", o["id"] | "", o["local_key"] | "", o["uuid"] | "", o["category"] | "", &got[n],
-                    o["mac"] | ""))
+                    o["mac"] | "", o["ble_unlock_check"] | (const char*)nullptr))
       n++;
   }
   if (!n) {
@@ -1535,7 +1669,8 @@ void TuyaLock::cloudJson(JsonObject out) {
       if (!c.key[0]) o["why"] = "no local_key";
       else if (!c.uuid[0]) o["why"] = "no uuid: scan for it, then add by hand";
       String sub = String(c.category[0] ? c.category : "?") + (c.lock ? " (lock)" : "") + " · " +
-                   (c.uuid[0] ? c.uuid : "no uuid") + (c.mac[0] ? String(" · ") + c.mac : String("")) + " · key " + m;
+                   (c.uuid[0] ? c.uuid : "no uuid") + (c.mac[0] ? String(" · ") + c.mac : String("")) + " · key " + m +
+                   (c.lock ? (c.check[0] ? " · unlock check" : " · no unlock check") : "");
       if (c.mac[0]) o["mac"] = c.mac;
       o["sub"] = sub;
       Lock* l = c.uuid[0] ? byUuid(c.uuid) : nullptr;
@@ -1578,6 +1713,7 @@ int TuyaLock::cloudImport(const char* const* ids, size_t n, String& err) {
     d["local_key"] = c.key;
     d["device_id"] = c.id;
     if (c.mac[0]) d["mac"] = c.mac;
+    if (c.check[0]) d["unlock_check"] = c.check;   // (1.5.8) sealed in NVS like the key
     String id, e;
     bool ok = itemSave(l ? l->id : nullptr, d.as<JsonObjectConst>(), id, e);
     d.clear();

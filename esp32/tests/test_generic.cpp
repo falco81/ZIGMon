@@ -731,6 +731,9 @@ static void testBackup() {
   // (1.4.0) a Tuya lock's record (its local_key, its device id) only in the sealed part, never in the open one
   CHECK(backup::classify("m_tuyalock", "l0") == backup::C_SECRET && backup::classify("m_tuyalock", "l9") == backup::C_SECRET);
   CHECK(backup::classify("m_tuyalock", "cfg") == backup::C_NORMAL);
+  // (1.5.8) a lock's cloud unlock check ("c<n>") is sealed as its key
+  CHECK(backup::classify("m_tuyalock", "c0") == backup::C_SECRET && backup::classify("m_tuyalock", "c9") == backup::C_SECRET);
+  CHECK(backup::applyAction("m_tuyalock", "c3", true, false) == backup::A_SKIP_NO_SECRET);
   // (1.5.0) the Green Power switches' keys are sealed too
   CHECK(backup::classify("m_gpower", "dev") == backup::C_SECRET && backup::classify("m_gpower", "set") == backup::C_NORMAL);
   CHECK(backup::applyAction("m_tuyalock", "l3", true, false) == backup::A_SKIP_NO_SECRET);
