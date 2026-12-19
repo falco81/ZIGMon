@@ -1429,7 +1429,7 @@ if (isset($_GET['api'])) {
         exit;
     }
     if (in_array($what, ['scenes-save', 'scene-run', 'notify-save', 'notify-test', 'import', 'energy-reset', 'config-save', 'rule-dryrun', 'sessions', 'lock-all', 'backup-run', 'schedules-save', 'overview-layout-save', 'gateways-save', 'sequences-save', 'sequence-advance', 'sequence-reset', 'db-check', 'db-optimize', 'db-backup', 'db-restore', 'plug-detect', 'gateway-detect', 'db-backup-delete', 'db-backup-upload', 'db-prune', 'db-stale', 'db-stale-drop', 'ghosts', 'ghosts-clear',
-                       'wifi-config', 'wifi-test', 'wifi-clients', 'people', 'presence-triggers', 'messages', 'alerts-clear', 'alerts-band', 'hold-release',
+                       'wifi-config', 'wifi-test', 'wifi-clients', 'people', 'presence-triggers', 'messages', 'alerts-clear', 'alerts-band', 'sensors-hidden', 'hold-release',
                        'wifi-detail', 'wifi-order', 'wifi-sshkey', 'target-set', 'person-token', 'object-set', 'object-call',
                        'rooms-save', 'wifi-forget', 'heating-save', 'monthly', 'heat-calibrate', 'groups-save', 'plug-mqtt-setup', 'plug-mqtt-test', 'snapshot-restore', 'snapshot-drop', 'sensor-groups', 'action-groups', 'sms-commands', 'sms-test', 'sms-send', 'sms-poll', 'sms-try', 'sms-forget', 'sms-raw', 'modem-status', 'modem-reset-data', 'sms-ussd', 'acl-mend', 'zigbee-configure', 'zigbee-forget', 'zigbee-reload', 'taps-save', 'taps-address', 'taps-keys', 'taps-duo-test', 'secrets', 'approvals-stop', 'blocked', 'blocked-router', 'blocked-fold', 'trial', 'mikrotik', 'scripts', 'proxy', 'feeds-fetch', 'feeds-accept', 'geo-fetch', 'address-look', 'address-intel', 'zigbee-baseline', 'what-if', 'plug-diagnose', 'outbox-drop', 'outbox-flush', 'firewall-do', 'tls-do', 'upgrade-do', 'notices-do', 'upgrade-upload', 'fullbackup-do', 'fullbackup-upload', 'net-do', 'ntp-do', 'power-do', 'change-do', 'rbackup-do', 'about-do', 'acme-do', 'osup-do', 'webproxy-do', 'acmepush-do', 'osroots-do', 'selinux-do', 'shellybackup-do', 'shelly-tls',
                        'notifier-keys', 'deck-admin', 'esp-admin', 'esp-command', 'esp-firmware', 'tv-admin', 'tv-command', 'passkey-register', 'passkey-begin', 'passkeys-do', 'contacts', 'spot-do'], true) && $_SERVER['REQUEST_METHOD'] === 'POST') {
@@ -1485,7 +1485,7 @@ if (isset($_GET['api'])) {
                   'wifi-sshkey' => '/api/wifi/sshkey',
                   'wifi-clients' => '/api/wifi/clients', 'people' => '/api/people',
                   'presence-triggers' => '/api/presence/triggers', 'messages' => '/api/messages',
-                  'alerts-clear' => '/api/alerts/clear', 'alerts-band' => '/api/alerts/band', 'hold-release' => '/api/hold/release', 'db-backup' => '/api/db/backup', 'db-restore' => '/api/db/restore',
+                  'alerts-clear' => '/api/alerts/clear', 'alerts-band' => '/api/alerts/band', 'sensors-hidden' => '/api/sensors/hidden', 'hold-release' => '/api/hold/release', 'db-backup' => '/api/db/backup', 'db-restore' => '/api/db/restore',
                   'db-backup-delete' => '/api/db/backup/delete', 'db-backup-upload' => '/api/db/backup/upload',
                   'firewall-do' => '/api/firewall', 'tls-do' => '/api/tls', 'upgrade-do' => '/api/upgrade',
                   'notices-do' => '/api/notices',   /* (5.44) a notice hidden for a while */
@@ -7294,6 +7294,15 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .dev .reading.warn-v .v{color:var(--warn)}
   .dev .reading.esp-last-r .v{font-size:16px;font-weight:650;letter-spacing:0;white-space:nowrap}
   .abk{display:grid;gap:14px}
+  .skt-tools{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:4px 0 14px}
+  .skt-tools input{flex:1 1 220px;min-width:0;box-sizing:border-box;font:inherit;font-size:13.5px;background:var(--panel2);
+    color:var(--tx);border:1px solid var(--line);border-radius:10px;padding:8px 12px;height:38px}
+  .skt-tools input:focus{border-color:var(--info);outline:none}
+  .skt-tools .muted{flex:1 1 auto}
+  .abk .abk-h .sw{margin-left:10px}
+  .abk .abk-r .eg{color:var(--dim);font-size:12px;margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .abk .abk-r .tag.n{color:var(--tx)}
+  .abk .abk-r.off .tag.n{color:var(--dim)}
   .abk .abk-g{border:1px solid var(--line);border-radius:14px;overflow:hidden;background:var(--card2, rgba(255,255,255,.015))}
   .abk .abk-h{display:flex;align-items:center;gap:10px;padding:11px 14px;border-bottom:1px solid var(--line);font-weight:650;font-size:13.5px}
   .abk .abk-h svg{width:17px;height:17px;color:var(--dim)} .abk .abk-h .cnt{margin-left:auto;font-weight:500;font-size:12px;color:var(--dim)}
@@ -8847,6 +8856,17 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
       <div id="managed-found" class="muted small" style="margin-top:10px"></div>
     </div>
     <!-- (5.59.4) the ESP32 gateways: paired here, their modules detected, what they carry used -->
+    <div class="card full" data-sec="dev-devices" id="sensorkinds-card">
+      <h2>The Sensors page</h2>
+      <p class="note">Which kinds of card the Sensors page shows. A kind switched off only leaves the page: the device,
+        its history, its rules and its alerts stay as they are, and it is back the moment it is switched on again.</p>
+      <div class="skt-tools">
+        <input type="search" id="sensorkinds-find" placeholder="Find a kind..." autocomplete="off" spellcheck="false">
+        <span class="muted small" id="sensorkinds-said"></span>
+        <button class="btn cmd" id="sensorkinds-all">Show every kind</button>
+      </div>
+      <div id="sensorkinds" class="abk skt"></div>
+    </div>
     <div class="card full esp-card" data-sec="dev-devices" id="esp-card">
       <h2>ESP32 gateways <button class="btn cmd primary esp-h-add" id="esp-add" type="button" hidden>Add gateway</button></h2>
       <p class="note">An ESP32 on the house’s Wi-Fi that carries <b>modules</b> - the first drives <b>Xiaomi Yeelock</b> locks over Bluetooth, several on one gateway. Paired here by comparing its certificate’s fingerprint and typing the 6-digit code it shows; then everything goes over HTTPS pinned to that certificate, each request and each answer signed with a key only ZIGMon and the gateway hold. <b>Detect</b> asks what its modules expose, and each thing becomes a device of the house: on the dashboard, in the history, in rules, scenes, buttons and on a Stream Deck.</p>
@@ -13370,10 +13390,130 @@ function renderDeviceGrid(hostId, emptyId, list, kind, st) {
   host._cards = next;
   watchDeviceFeet(host);
 }
-function renderSensorsTab(st) {
-  renderDeviceGrid('sensor-cards', 'sensors-empty',
-    st.devices.filter(function (d) { return d.source !== 'plug' && d.source !== 'wifi' && !d.has_action; }), 'sensors', st);
+/* (5.78.1) What kind of card a device is on the Sensors page: a gateway's thing by its module and its entity (the
+   numbers in it as #, so the sixteen "Zigbee channel N noise" are one kind), a gateway itself, else its source */
+var SENSOR_SOURCE_WORDS = {zigbee: 'Zigbee devices', esp: 'ESP32 gateway things', gateway: 'Zigbee gateways', tv: 'TVs',
+  sms: 'The SMS modem', proxy: 'The web proxy', group: 'Groups', config: 'Settings values'};
+function sensorKind(d, st) {
+  if (d.source === 'esp') {
+    var ix = espIndex(st), e = ix.ent[d.id];
+    if (e) {
+      var nm = String(e.name || e.entity || '');
+      var many = /\d/.test(String(e.entity || ''));
+      return {key: 'esp:' + e.module + ':' + String(e.entity || '').replace(/\d+/g, '#'),
+              group: 'ESP32 gateway \u00b7 ' + (e.module_name || e.module || 'module'),
+              label: many ? nm.replace(/\d+/g, 'N') : nm};
+    }
+    if (ix.gwByDev[d.id]) return {key: 'esp:gateway', group: 'ESP32 gateways', label: 'The gateways themselves'};
+  }
+  var src = String(d.source || 'other');
+  return {key: 'src:' + src.replace(/[^A-Za-z0-9_.-]/g, '_'), group: 'Other devices',
+          label: SENSOR_SOURCE_WORDS[src] || (src.charAt(0).toUpperCase() + src.slice(1))};
 }
+function sensorCandidates(st) {
+  return st.devices.filter(function (d) { return d.source !== 'plug' && d.source !== 'wifi' && !d.has_action; });
+}
+function renderSensorsTab(st) {
+  var hidden = {};
+  (st.sensors_hidden || []).forEach(function (k) { hidden[k] = true; });
+  var all = sensorCandidates(st);
+  var shown = all.filter(function (d) { return !hidden[sensorKind(d, st).key]; });
+  renderDeviceGrid('sensor-cards', 'sensors-empty', shown, 'sensors', st);
+  var note = $('sensors-hidden-note');
+  if (!note && $('sensor-cards')) {
+    note = el('div', 'muted small sensors-hidden-note'); note.id = 'sensors-hidden-note';
+    $('sensor-cards').parentNode.insertBefore(note, $('sensor-cards').nextSibling);
+  }
+  if (note) {
+    var n = all.length - shown.length;
+    note.innerHTML = '';
+    note.hidden = !n;
+    if (n) {
+      note.appendChild(document.createTextNode(n + ' card' + (n === 1 ? '' : 's') + ' of kinds switched off are not shown \u00b7 '));
+      var a = el('a', '', 'choose in Settings'); a.href = '#';
+      a.onclick = function (ev) { ev.preventDefault(); showTab('control'); setTimeout(function () { showControlSection('dev-devices'); var c = $('sensorkinds-card'); if (c) c.scrollIntoView({block: 'start'}); }, 120); };
+      note.appendChild(a);
+    }
+  }
+}
+var SENSOR_KIND_ICON = {'Other devices': 'grid', 'ESP32 gateways': 'router'};
+function renderSensorKinds(st) {
+  var box = $('sensorkinds');
+  if (!box || !st || !st.devices) return;
+  var hidden = {};
+  (st.sensors_hidden || []).forEach(function (k) { hidden[k] = true; });
+  var kinds = {}, order = [];
+  sensorCandidates(st).forEach(function (d) {
+    var k = sensorKind(d, st);
+    if (!kinds[k.key]) { kinds[k.key] = {key: k.key, group: k.group, label: k.label, n: 0, names: []}; order.push(k.key); }
+    kinds[k.key].n++;
+    if (kinds[k.key].names.length < 3) kinds[k.key].names.push(d.name);
+  });
+  var q = String(($('sensorkinds-find') || {}).value || '').trim().toLowerCase();
+  var groups = [];
+  order.forEach(function (key) {
+    var k = kinds[key];
+    if (q && (k.label + ' ' + k.group + ' ' + k.names.join(' ')).toLowerCase().indexOf(q) < 0) return;
+    var g = groups.filter(function (x) { return x.name === k.group; })[0];
+    if (!g) { g = {name: k.group, kinds: []}; groups.push(g); }
+    g.kinds.push(k);
+  });
+  groups.sort(function (a, b) { return (a.name === 'Other devices') - (b.name === 'Other devices') || a.name.localeCompare(b.name); });
+  box.innerHTML = '';
+  var hiddenN = 0, cardsHidden = 0;
+  order.forEach(function (key) { if (hidden[key]) { hiddenN++; cardsHidden += kinds[key].n; } });
+  $('sensorkinds-said').textContent = hiddenN ? hiddenN + ' kind' + (hiddenN === 1 ? '' : 's') + ' off \u00b7 ' + cardsHidden
+    + ' card' + (cardsHidden === 1 ? '' : 's') + ' not on the page' : 'Every kind is on the page';
+  if (!groups.length) { box.appendChild(el('div', 'muted small', q ? 'No kind matches.' : 'No sensors yet.')); return; }
+  groups.forEach(function (g) {
+    var card = el('div', 'abk-g');
+    var head = el('div', 'abk-h');
+    head.innerHTML = iconMarkup(SENSOR_KIND_ICON[g.name] || 'mesh', 17);
+    head.appendChild(el('span', '', g.name));
+    var onN = g.kinds.filter(function (k) { return !hidden[k.key]; }).length;
+    head.appendChild(el('span', 'cnt', onN + ' of ' + g.kinds.length + ' shown'));
+    head.appendChild(makeSwitch(onN > 0, function (on, input) {
+      saveSensorKinds(g.kinds.map(function (k) { return k.key; }), !on, input, (on ? 'Shown: ' : 'Hidden: ') + g.name);
+    }, {small: true, title: 'The whole group'}));
+    card.appendChild(head);
+    g.kinds.forEach(function (k) {
+      var row = el('div', 'abk-r' + (hidden[k.key] ? ' off' : ''));
+      var txt = el('div');
+      txt.appendChild(el('div', 't', k.label));
+      txt.appendChild(el('div', 'eg', k.names.join(' \u00b7 ') + (k.n > k.names.length ? ' \u2026' : '')));
+      row.appendChild(txt);
+      var tags = el('div', 'tags');
+      tags.appendChild(el('span', 'tag n', k.n + ' card' + (k.n === 1 ? '' : 's')));
+      row.appendChild(tags);
+      row.appendChild(makeSwitch(!hidden[k.key], function (on, input) {
+        saveSensorKinds([k.key], !on, input, (on ? 'Shown: ' : 'Hidden: ') + k.label);
+      }, {title: hidden[k.key] ? 'Not on the Sensors page' : 'On the Sensors page'}));
+      card.appendChild(row);
+    });
+    box.appendChild(card);
+  });
+}
+function saveSensorKinds(keys, hide, input, said) {
+  var cur = ((STATE && STATE.status && STATE.status.sensors_hidden) || []).slice();
+  keys.forEach(function (k) {
+    var i = cur.indexOf(k);
+    if (hide && i < 0) cur.push(k);
+    if (!hide && i >= 0) cur.splice(i, 1);
+  });
+  withPin('The Sensors page', 'Which kinds of card it shows.', function (pin) {
+    return post('sensors-hidden', {pin: pin, keys: cur}).then(function (r) {
+      if (STATE && STATE.status) STATE.status.sensors_hidden = r.hidden || [];
+      renderSensorKinds(STATE.status);
+      tick(true);
+      return said;
+    });
+  }, false, function () { if (input) input.checked = !input.checked; });
+}
+if ($('sensorkinds-find')) $('sensorkinds-find').oninput = function () { if (STATE && STATE.status) renderSensorKinds(STATE.status); };
+if ($('sensorkinds-all')) $('sensorkinds-all').onclick = function () {
+  var cur = (STATE && STATE.status && STATE.status.sensors_hidden) || [];
+  if (cur.length) saveSensorKinds(cur.slice(), false, null, 'Every kind is on the Sensors page again');
+};
 function renderButtonsTab(st) {
   renderDeviceGrid('button-cards', 'buttons-empty',
     st.devices.filter(function (d) { return d.source !== 'plug' && d.source !== 'wifi' && d.has_action; }), 'buttons', st);
@@ -35510,6 +35650,7 @@ function applyStatus(st) {
   var tPaint = performance.now();
   if (sigChanged('alertband', [st.alerts, Math.floor(Date.now() / 30000)])) renderAlertBand(st);
   if (sigChanged('alertbandkinds', [st.alert_band])) renderAlertBandKinds(st);
+  if (sigChanged('sensorkinds', [st.sensors_hidden, st.devices.length, (st.esp || {}).entities && st.esp.entities.length])) renderSensorKinds(st);
   if (st.server_now) CHG.skew = st.server_now - Date.now() / 1000;
   if (sigChanged('changes', [st.changes, isAdmin()])) renderChanges(st);
   if (sigChanged('maintband', [st.maintenance, isAdmin()])) renderMaintBand(st);

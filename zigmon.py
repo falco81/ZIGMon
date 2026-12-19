@@ -62191,6 +62191,35 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
         self.bump()
         return len(gone)
 
+    # (5.78.1) Kinds of card left off the Sensors page (Settings > Devices > The Sensors page): keys the page makes
+    # ("esp:<module>:<entity with its numbers as #>", "src:<source>"), only these characters, at most this many
+    SENSORS_HIDDEN_KEY = re.compile(r'^(esp|src):[A-Za-z0-9_.#:-]{1,80}$')
+    SENSORS_HIDDEN_MOST = 400
+
+    def sensors_hidden(self):
+        raw = self.store.get_meta('sensors_hidden') or ''
+        try:
+            got = json.loads(raw) if raw else []
+        except ValueError:
+            got = []
+        return [k for k in got if isinstance(k, str) and self.SENSORS_HIDDEN_KEY.match(k)][:self.SENSORS_HIDDEN_MOST] \
+            if isinstance(got, list) else []
+
+    def set_sensors_hidden(self, keys):
+        """(5.78.1) The whole list of kinds kept off the Sensors page. Only the page changes: the devices, their
+        history, rules and alerts stay as they are."""
+        if not isinstance(keys, list) or len(keys) > self.SENSORS_HIDDEN_MOST or \
+                any(not isinstance(k, str) or not self.SENSORS_HIDDEN_KEY.match(k) for k in keys):
+            raise ValueError('keys: a list of at most %d kinds as the page names them' % self.SENSORS_HIDDEN_MOST)
+        keys = sorted(set(keys))
+        before = set(self.sensors_hidden())
+        self.store.set_meta('sensors_hidden', json.dumps(keys))
+        hid, shown = len(set(keys) - before), len(before - set(keys))
+        if hid or shown:
+            self.store.add_event('control', 'the Sensors page: %d kind(s) hidden, %d shown again' % (hid, shown))
+        self.bump()
+        return keys
+
     def active_alerts(self):
         """Critical alerts still standing. They are not a log: they sit on the
         page until someone says they have seen them."""
@@ -67115,6 +67144,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                          for m in self.alert_messages()],
             'alerts': self.active_alerts(),
             'alert_band': self.alert_band_view(),   # (5.78.1) what may stand in the band at the top
+            'sensors_hidden': self.sensors_hidden(),  # (5.78.1) kinds of card the Sensors page leaves out
             # the open security alerts (the Wi-Fi sniffers'), for #alerts/<id>
             'sec_alerts': [dict(a, link=self.sec_alert_link(a)) for a in self.sec_alerts()],
             # what waits to be kept (5.21): a new network, a change of the
@@ -73028,6 +73058,16 @@ class ApiHandler(BaseHTTPRequestHandler):
                     return self._error(403, err)
                 return self._send(200, {'ok': True, 'released': d.release_target(body.get('target') or None),
                                         'holds': d.manual_holds()})
+            if path == '/api/sensors/hidden':
+                # (5.78.1) which kinds of card the Sensors page leaves out: an administrator's
+                err = d.check_pin(body.get('pin'), body.get('session'))
+                if err:
+                    return self._error(403, err)
+                try:
+                    keys = d.set_sensors_hidden(body.get('keys'))
+                except ValueError as e:
+                    return self._error(400, str(e))
+                return self._send(200, {'ok': True, 'hidden': keys})
             if path == '/api/alerts/band':
                 # (5.78.1) which kinds may stand in the band at the top: an administrator's
                 err = d.check_pin(body.get('pin'), body.get('session'))
