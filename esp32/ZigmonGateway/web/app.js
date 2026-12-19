@@ -282,13 +282,18 @@
   }
 
   let toastTimer = null;
+  // (1.5.6) a toast: an icon of its kind, the words, and it fades away (not a bare box that vanishes)
   function toast(msg, kind) {
     const t = $('#toast');
     t.className = 'toast ' + (kind || '');
-    t.textContent = msg;
+    t.replaceChildren(h('span.toast-ic', icon(kind === 'ok' ? 'check' : kind === 'crit' || kind === 'warn' ? 'alert' : 'info')), h('span.toast-t', msg));
+    t.setAttribute('role', kind === 'crit' ? 'alert' : 'status');
     t.hidden = false;
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => { t.hidden = true; }, kind === 'crit' ? 6000 : 3200);
+    toastTimer = setTimeout(() => {
+      t.classList.add('out');
+      toastTimer = setTimeout(() => { t.hidden = true; t.classList.remove('out'); }, 220);
+    }, kind === 'crit' ? 6000 : 3200);
   }
   function fail(e) { toast(e && e.message ? e.message : String(e), 'crit'); }
 
