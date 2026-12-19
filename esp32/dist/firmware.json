@@ -1,16 +1,16 @@
 {
  "product": "ZIGMon Gateway",
  "name": "ZigmonGateway",
- "version": "1.6.0",
+ "version": "1.6.1",
  "proto": 1,
  "builds": [
   {
-   "file": "ZigmonGateway-1.6.0-esp32s3.bin",
-   "size": 3061984,
-   "sha256": "e17c88aea4a0800f93d4eaa3bc725133e52581c601b29e4ba222bbe3615f0087",
+   "file": "ZigmonGateway-1.6.1-esp32s3.bin",
+   "size": 3068096,
+   "sha256": "59f01c4dcbe4ecb19408edb307d8d955fcfd491c23101273003b0c0be99fdcf7",
    "chip": "esp32s3",
    "board": "generic",
-   "build": 1797704061,
+   "build": 1797713920,
    "fqbn": "esp32:esp32:esp32s3:FlashMode=qio,FlashSize=16M,PartitionScheme=custom,PSRAM=opi,CDCOnBoot=default",
    "ide": {
     "board": "ESP32S3 Dev Module",
@@ -27,12 +27,12 @@
  ],
  "board_builds": [
   {
-   "file": "ZigmonGateway-1.6.0-esp32s3-slzb-06mg26u.bin",
-   "size": 3399360,
-   "sha256": "a9608d1e4311f32d15d7abe4eb5dbd255b04b21c00f3af8c0a6ef76f37953605",
+   "file": "ZigmonGateway-1.6.1-esp32s3-slzb-06mg26u.bin",
+   "size": 3405904,
+   "sha256": "afaafd12bb70c4abf18ee6f96094dd2ae9c795406962ac8beab8b3ffcd4e12d5",
    "chip": "esp32s3",
    "board": "slzb-06mg26u",
-   "build": 1797704237,
+   "build": 1797714081,
    "fqbn": "esp32:esp32:esp32s3:FlashMode=dio,FlashSize=16M,PartitionScheme=custom,PSRAM=enabled,CDCOnBoot=cdc,USBMode=hwcdc",
    "ide": {
     "board": "ESP32S3 Dev Module",
@@ -47,9 +47,9 @@
     "defines": "GW_BOARD=GW_BOARD_SLZB06MG26U (or in gw_config.h)"
    },
    "factory": {
-    "file": "ZigmonGateway-1.6.0-esp32s3-slzb-06mg26u-factory.bin",
-    "size": 3464896,
-    "sha256": "288de1ac6ff18d5545f08b1d929da5368267ef09f756f2bc8180e31e33fa43f9",
+    "file": "ZigmonGateway-1.6.1-esp32s3-slzb-06mg26u-factory.bin",
+    "size": 3471440,
+    "sha256": "fc19c24f41fb3b872d28fab8ceff9b10e4b6a6a403978136543a24a35a24f03f",
     "offset": 0
    }
   }
@@ -127,9 +127,9 @@
   }
  ],
  "source": {
-  "file": "ZigmonGateway-1.6.0.zip",
-  "size": 1650989,
-  "sha256": "9cde396056f791062b37d9c309d9a221140e4da7a34674e8552de56ddfe67527",
+  "file": "ZigmonGateway-1.6.1.zip",
+  "size": 1655409,
+  "sha256": "52f755a72c69ff2ccd18c6f2964db9518731ebcc994957f5b3fe57e63891711b",
   "download_as": "ZigmonGateway.zip"
  },
  "built_with": {
@@ -144,6 +144,6 @@
    "rc-switch": "2.6.4"
   }
  },
- "sources_sha256": "c8d63cbbb17a287b65bfe34ac8f3c2a9e071655355bc5f18968a2f6dcc11d2f0",
- "built_at": 1797704356
+ "sources_sha256": "bc14f6788d45434128253406542af5c5056abca944ab69ce47c208603da8f071",
+ "built_at": 1797714203
 }
