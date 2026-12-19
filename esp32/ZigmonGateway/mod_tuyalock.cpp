@@ -232,10 +232,12 @@ class TuyaLock : public Module {
       e["module"] = MOD_ID;
       e["type"] = "lock";
       e["name"] = l.name;
+      // (1.6.1) a lock that locks itself again (no lock datapoint: unlock_check, as the JZ cabinet locks) has one
+      // command - let the bolt go - so it offers Open only: Unlock did the same and read as "stays open"
+      const bool selfLocks = !mapping(l).lockDp;
       JsonArray a = e["actions"].to<JsonArray>();
       a.add("open");
-      a.add("unlock");
-      if (mapping(l).lockDp) a.add("lock");   // a lock that locks itself has no "lock"
+      if (!selfLocks) { a.add("unlock"); a.add("lock"); }
       a.add("refresh");
       JsonArray at = e["attrs"].to<JsonArray>();
       JsonObject b = at.add<JsonObject>();
@@ -244,7 +246,7 @@ class TuyaLock : public Module {
       r["key"] = "rssi"; r["label"] = "Signal"; r["type"] = "number"; r["unit"] = "dBm";
       JsonArray c = e["confirm"].to<JsonArray>();
       c.add("open");
-      c.add("unlock");
+      if (!selfLocks) c.add("unlock");
     }
   }
 
@@ -267,7 +269,8 @@ class TuyaLock : public Module {
     if (act < 0) return CommandResult::fail(400, "unknown action (open, unlock, lock, refresh)");
     if (!l->key[0] || !l->dev[0]) return CommandResult::fail(409, "this lock has no local_key or device id");
     if (act == A_LOCK && !mapping(*l).lockDp)
-      return CommandResult::fail(409, "this lock locks itself: it has no lock command (use open or unlock)");
+      return CommandResult::fail(409, "this lock locks itself: it has no lock command (use open)");
+    if (act == A_UNLOCK && !mapping(*l).lockDp) act = A_OPEN;   // (1.6.1) what a rule saved before still sends
     if (!ble::available()) return CommandResult::fail(409, "BLE is not available");
     char job[12];
     jobs::create(eid, kActNames[act], job);
@@ -1569,7 +1572,13 @@ void TuyaLock::runAction(const char* lockId, Act act, const char* job) {
         save1 = true;
       }
       if (lc.proto && l->proto != lc.proto) { l->proto = lc.proto; save1 = true; }
-      if (decided && l->preset == P_AUTO && l->decided != decided) { l->decided = decided; save1 = true; }
+      bool describedAgain = false;
+      if (decided && l->preset == P_AUTO && l->decided != decided) {
+        bool selfBefore = !mapping(*l).lockDp;
+        l->decided = decided;
+        save1 = true;
+        describedAgain = selfBefore != !mapping(*l).lockDp;   // (1.6.1) its actions changed: ZIGMon describes it again
+      }
       if (rssi) l->rssi = rssi;
       if (battery >= 0) {
         l->battery = battery;
@@ -1591,6 +1600,7 @@ void TuyaLock::runAction(const char* lockId, Act act, const char* job) {
         copyStr(l->lastMsg, sizeof l->lastMsg, msg.c_str());
       }
       if (save1) save();
+      if (describedAgain) events::emitEntity(entityId(*l).c_str(), "described");
     }
   }
   if (*job) jobs::finish(job, ok, msg.c_str());

@@ -14475,6 +14475,10 @@ class EspGateways(object):
             action = 'set'
         elif action == 'pulse' and 'press' in ent['actions']:
             action = 'press'
+        elif action == 'unlock' and 'unlock' not in ent['actions'] and 'open' in ent['actions'] and ent.get('type') == 'lock':
+            # (5.78.1) a lock that locks itself again offers Open only (gateway 1.6.1): a rule, a button or a deck key
+            # saved with Unlock still opens it
+            action = 'open'
         elif action == 'toggle' and 'toggle' not in ent['actions'] and 'on' in ent['actions'] and 'off' in ent['actions']:
             # (5.60) a climate (or anything with on and off) switched over: by what it is now
             now = (st.get('attrs') or {}).get('mode', st.get('value'))
@@ -14794,6 +14798,10 @@ class EspGateways(object):
                     if isinstance(one, dict) and one.get('what') in ('added', 'removed') and isinstance(one.get('entity'), str):
                         known = any(e['id'] == one['entity'] for e in self.esp_used(row))
                         again = again or (one['what'] == 'added') != known
+                    # (5.78.1, gateway 1.6.1) an entity whose description changed (a Tuya lock found to lock itself:
+                    # its actions are Open only now): described again
+                    if isinstance(one, dict) and one.get('what') == 'described' and isinstance(one.get('entity'), str):
+                        again = True
                     if isinstance(one, dict) and one.get('what') == 'fw_request':
                         # (5.59.6) Install pressed on its own page
                         self._esp_fw_request_event(row, one)
