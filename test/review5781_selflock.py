@@ -59,6 +59,8 @@ check('if (!selfLocks) { a.add("unlock"); a.add("lock"); }' in cpp and 'if (!sel
       'its actions and confirms')
 check('if (act == A_UNLOCK && !mapping(*l).lockDp) act = A_OPEN;' in cpp, 'a stale Unlock opens')
 check('events::emitEntity(entityId(*l).c_str(), "described");' in cpp, 'the re-describe event')
+check('if (b >= 0 && b > battery) battery = b;' in cpp, 'the battery: the highest of a job (the motor reads low)')
+check('BATTERY_WAIT_MS' in cpp and 'while (t->battery < 0 &&' in cpp, 'after opening: it waits for the battery report')
 src = (HERE / 'zigmon.py').read_text()
 check("one.get('what') == 'described'" in src, 'ZIGMon describes it again on that event')
 ts = (HERE / 'streamdeck' / 'src' / 'core' / 'views.ts').read_text()

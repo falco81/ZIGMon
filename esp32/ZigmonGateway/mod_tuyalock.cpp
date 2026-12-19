@@ -59,6 +59,7 @@ const uint32_t CLOUD_TRIES = 5;       // cloud fetches per 10 minutes
 const uint32_t CLOUD_WINDOW_S = 600;
 const uint32_t CLOUD_KEEP_S = 600;    // fetched or pasted keys are wiped from RAM after 10 min
 const uint32_t OPEN_HOLD_MS = 5000;  // "open" on a lock that does not lock itself: unlocked this long, then locked
+const uint32_t BATTERY_WAIT_MS = 6000;   // (1.6.1) after opening a self-locking lock: its battery report
 
 enum Value : uint8_t { V_UNKNOWN = 0, V_LOCKED = 1, V_UNLOCKED = 2 };
 enum Act : uint8_t { A_OPEN = 0, A_UNLOCK = 1, A_LOCK = 2, A_REFRESH = 3, A_CHECK = 4 };
@@ -1273,8 +1274,10 @@ struct Talk {
         state = st;
         g_self->emitValue(lockId, st ? V_LOCKED : V_UNLOCKED);
       }
+      // (1.6.1) the highest of the job: a lock reports its battery a few times after an action, and one of them while
+      // the motor runs reads low (a real lock: 100, 68, 100 within three seconds)
       int b = batteryFrom(*map, d);
-      if (b >= 0) battery = b;
+      if (b >= 0 && b > battery) battery = b;
     }
   }
   // Writes `p` (when given) and waits up to `ms` for the answer to `seq` (0: just gathers reports for `ms`).
@@ -1537,6 +1540,13 @@ void TuyaLock::runAction(const char* lockId, Act act, const char* job) {
       msg = "opened and locked again";
     } else {
       t->exchange(nullptr, 0, 2000, nullptr);
+      // (1.6.1) a lock that locks itself reports its battery only after an action, some 4 s after it: listen for it
+      // (up to BATTERY_WAIT_MS more), then a moment for the readings after it - the highest is kept (note())
+      if (!lc.map.lockDp && lc.map.batteryDp && t->battery < 0) {
+        uint32_t until = (uint32_t)millis() + BATTERY_WAIT_MS;
+        while (t->battery < 0 && (int32_t)(until - (uint32_t)millis()) > 0 && cl->isConnected()) t->exchange(nullptr, 0, 250, nullptr);
+        if (t->battery >= 0) t->exchange(nullptr, 0, 700, nullptr);
+      }
       ok = true;
       msg = lc.map.lockDp ? "unlocked" : "opened (it locks itself again)";
     }
