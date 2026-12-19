@@ -29,6 +29,7 @@ enum Type : uint8_t {
   ENERGY = 0x30, SELFTEST = 0x31,
   // (ZIGMon radio 1.1.2) 0x40 / 0x41 in 1.1.0 and 1.1.1, whose answers (0xC0 / 0xC1) read as events: never sent to them
   ZB_RX = 0x38, RANGE = 0x39,
+  ZB_BEACON = 0x3A,   // (ZIGMon radio 1.1.4) u8 ch (11..26): one beacon request there
   EV_BOOT = 0xC0, EV_ADV = 0xC1, EV_TXDONE = 0xC2, EV_GFSK = 0xC3, EV_ENERGY = 0xC4, EV_LOG = 0xC5,
   EV_ZB = 0xC6, EV_ADV_EXT = 0xC7, EV_RANGE = 0xC8,   // (ZIGMon radio 1.1.0)
   EV_BUSY = 0xC9,   // (ZIGMon radio 1.1.1) a full sweep's busy %, apart from its EV_ENERGY
@@ -47,6 +48,8 @@ enum Cap : uint16_t {
   CAP_OCCUPANCY = 0x0200, CAP_BLE_EXT = 0x0400, CAP_BLE_CODED = 0x0800,
   // (ZIGMon radio 1.1.2) ZB_RX and RANGE at their new types; 1.1.0 / 1.1.1's 0x0100 and 0x1000 are not used
   CAP_ZB_RX = 0x2000, CAP_RANGE = 0x4000,
+  // (ZIGMon radio 1.1.4) ZB_BEACON: one standard beacon request on an 802.15.4 channel
+  CAP_BEACON_REQ = 0x8000,
 };
 static const size_t INFO_BASE_LEN = 1 + 3 + 2 + 4 + 2 + 2 + 1 + 1 + 4 * 5 + 1 + 4 + 1 + 1 + 4 + 2;
 // (ZIGMon radio 1.0.1) INFO's extension after the base (zr_proto.h); a 1.0.0 radio sends the base only

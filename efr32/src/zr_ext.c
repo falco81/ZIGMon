@@ -73,6 +73,18 @@ uint8_t zr_ble_data_phys(uint8_t chIdx) {
 /* FC 0x8841: a data frame, PAN ID compression, short destination and source addresses */
 static const uint8_t kMagic[4] = {'Z', 'M', 'R', 'T'};
 
+/* (1.1.4) an IEEE 802.15.4 beacon request: FCF 0x0803 (MAC command, no security, no ack, destination short, no source),
+ * the sequence number, destination PAN 0xFFFF and address 0xFFFF, command 0x07. The radio appends the FCS. */
+uint8_t zr_beacon_req(uint8_t seq, uint8_t* out, uint8_t cap) {
+  if (cap < 8) return 0;
+  out[0] = 0x03; out[1] = 0x08;
+  out[2] = seq;
+  out[3] = 0xFF; out[4] = 0xFF;
+  out[5] = 0xFF; out[6] = 0xFF;
+  out[7] = 0x07;
+  return 8;
+}
+
 uint8_t zr_rt_build(const zr_rt_t* r, uint8_t seq, uint8_t* out, uint8_t cap) {
   if (cap < ZR_RT_LEN) return 0;
   uint8_t* p = out;

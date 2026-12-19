@@ -54,6 +54,7 @@ typedef struct {
   int16_t txDdbm;          /* the sender's power (0x7FFF none) */
 } zr_rt_t;
 
+uint8_t zr_beacon_req(uint8_t seq, uint8_t* out, uint8_t cap);   /* (1.1.4) 8 bytes, the FCS is the radio's */
 uint8_t zr_rt_build(const zr_rt_t* r, uint8_t seq, uint8_t* out, uint8_t cap);
 /* false: not one of ours */
 bool zr_rt_parse(const uint8_t* p, uint8_t n, zr_rt_t* out);

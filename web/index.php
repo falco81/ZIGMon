@@ -1429,7 +1429,7 @@ if (isset($_GET['api'])) {
         exit;
     }
     if (in_array($what, ['scenes-save', 'scene-run', 'notify-save', 'notify-test', 'import', 'energy-reset', 'config-save', 'rule-dryrun', 'sessions', 'lock-all', 'backup-run', 'schedules-save', 'overview-layout-save', 'gateways-save', 'sequences-save', 'sequence-advance', 'sequence-reset', 'db-check', 'db-optimize', 'db-backup', 'db-restore', 'plug-detect', 'gateway-detect', 'db-backup-delete', 'db-backup-upload', 'db-prune', 'db-stale', 'db-stale-drop', 'ghosts', 'ghosts-clear',
-                       'wifi-config', 'wifi-test', 'wifi-clients', 'people', 'presence-triggers', 'messages', 'alerts-clear', 'hold-release',
+                       'wifi-config', 'wifi-test', 'wifi-clients', 'people', 'presence-triggers', 'messages', 'alerts-clear', 'alerts-band', 'hold-release',
                        'wifi-detail', 'wifi-order', 'wifi-sshkey', 'target-set', 'person-token', 'object-set', 'object-call',
                        'rooms-save', 'wifi-forget', 'heating-save', 'monthly', 'heat-calibrate', 'groups-save', 'plug-mqtt-setup', 'plug-mqtt-test', 'snapshot-restore', 'snapshot-drop', 'sensor-groups', 'action-groups', 'sms-commands', 'sms-test', 'sms-send', 'sms-poll', 'sms-try', 'sms-forget', 'sms-raw', 'modem-status', 'modem-reset-data', 'sms-ussd', 'acl-mend', 'zigbee-configure', 'zigbee-forget', 'zigbee-reload', 'taps-save', 'taps-address', 'taps-keys', 'taps-duo-test', 'secrets', 'approvals-stop', 'blocked', 'blocked-router', 'blocked-fold', 'trial', 'mikrotik', 'scripts', 'proxy', 'feeds-fetch', 'feeds-accept', 'geo-fetch', 'address-look', 'address-intel', 'zigbee-baseline', 'what-if', 'plug-diagnose', 'outbox-drop', 'outbox-flush', 'firewall-do', 'tls-do', 'upgrade-do', 'notices-do', 'upgrade-upload', 'fullbackup-do', 'fullbackup-upload', 'net-do', 'ntp-do', 'power-do', 'change-do', 'rbackup-do', 'about-do', 'acme-do', 'osup-do', 'webproxy-do', 'acmepush-do', 'osroots-do', 'selinux-do', 'shellybackup-do', 'shelly-tls',
                        'notifier-keys', 'deck-admin', 'esp-admin', 'esp-command', 'esp-firmware', 'tv-admin', 'tv-command', 'passkey-register', 'passkey-begin', 'passkeys-do', 'contacts', 'spot-do'], true) && $_SERVER['REQUEST_METHOD'] === 'POST') {
@@ -1485,7 +1485,7 @@ if (isset($_GET['api'])) {
                   'wifi-sshkey' => '/api/wifi/sshkey',
                   'wifi-clients' => '/api/wifi/clients', 'people' => '/api/people',
                   'presence-triggers' => '/api/presence/triggers', 'messages' => '/api/messages',
-                  'alerts-clear' => '/api/alerts/clear', 'hold-release' => '/api/hold/release', 'db-backup' => '/api/db/backup', 'db-restore' => '/api/db/restore',
+                  'alerts-clear' => '/api/alerts/clear', 'alerts-band' => '/api/alerts/band', 'hold-release' => '/api/hold/release', 'db-backup' => '/api/db/backup', 'db-restore' => '/api/db/restore',
                   'db-backup-delete' => '/api/db/backup/delete', 'db-backup-upload' => '/api/db/backup/upload',
                   'firewall-do' => '/api/firewall', 'tls-do' => '/api/tls', 'upgrade-do' => '/api/upgrade',
                   'notices-do' => '/api/notices',   /* (5.44) a notice hidden for a while */
@@ -7293,6 +7293,19 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .dev .reading.esp-v.dim .v,.dev .reading.dim .v{color:var(--tx-mut)}
   .dev .reading.warn-v .v{color:var(--warn)}
   .dev .reading.esp-last-r .v{font-size:16px;font-weight:650;letter-spacing:0;white-space:nowrap}
+  .abk{display:grid;gap:14px}
+  .abk .abk-g{border:1px solid var(--line);border-radius:14px;overflow:hidden;background:var(--card2, rgba(255,255,255,.015))}
+  .abk .abk-h{display:flex;align-items:center;gap:10px;padding:11px 14px;border-bottom:1px solid var(--line);font-weight:650;font-size:13.5px}
+  .abk .abk-h svg{width:17px;height:17px;color:var(--dim)} .abk .abk-h .cnt{margin-left:auto;font-weight:500;font-size:12px;color:var(--dim)}
+  .abk .abk-r{display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;gap:12px;padding:11px 14px}
+  .abk .abk-r + .abk-r{border-top:1px solid color-mix(in srgb, var(--line) 60%, transparent)}
+  .abk .abk-r .t{font-weight:600;font-size:13.5px;line-height:1.3} .abk .abk-r .w{color:var(--dim);font-size:12.5px;line-height:1.4;margin-top:2px}
+  .abk .abk-r .tags{display:flex;gap:6px;align-items:center;justify-content:flex-end;flex-wrap:wrap}
+  .abk .abk-r .tag{font-size:11px;padding:2px 8px;border-radius:999px;border:1px solid var(--line);color:var(--dim);white-space:nowrap}
+  .abk .abk-r .tag.now{border-color:color-mix(in srgb, var(--crit) 45%, transparent);color:var(--crit);background:color-mix(in srgb, var(--crit) 10%, transparent)}
+  .abk .abk-r .tag.chg{border-color:color-mix(in srgb, var(--warn) 45%, transparent);color:var(--warn)}
+  .abk .abk-r.off .t{color:var(--dim)}
+  @media (max-width:640px){.abk .abk-r{grid-template-columns:minmax(0,1fr) auto}.abk .abk-r .tags{grid-column:1/-1;justify-content:flex-start;order:3}}
   .dev .reading.esp-last-r.ok .v{color:var(--tx)} .dev .reading.esp-last-r.bad .v{color:var(--crit)}
   /* (5.78.1) a long failure ("no answer: this lock has Tuya's Security V2...") stays in its card: two lines at most, the rest
      in its tooltip - it ran across the cards beside it */
@@ -9124,6 +9137,17 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
         <button class="btn cmd" id="ptrig-add">Add</button>
         <button class="btn cmd primary" id="ptrig-save">Save</button>
         <span class="muted small" id="ptrig-dirty"></span>
+      </div>
+    </div>
+    <div class="card full" data-sec="msg-alerts" data-old="alerts" id="alertband-card">
+      <h2>The band at the top</h2>
+      <p class="note">What may stand in the red band at the top of every page until somebody clears it. A kind switched off
+        is still written to Events, and still reaches a desktop app that is granted it (the app has switches of its own);
+        only the band leaves it out. Switching a kind off also takes its alerts that stand now off the band.</p>
+      <div id="alertband-kinds" class="abk"></div>
+      <div class="btnrow" style="margin-top:12px">
+        <button class="btn cmd" id="alertband-defaults">Back to the defaults</button>
+        <span class="muted small" id="alertband-said"></span>
       </div>
     </div>
     <div class="card full" data-sec="msg-alerts" data-old="alerts" id="messages-card">
@@ -17877,6 +17901,64 @@ function renderAlertBand(st) {
   if (!bell.firstChild) bell.innerHTML = iconMarkup('bell', 20);
   $('alertband-clear').textContent = rows.length > 1 ? ('Clear all ' + rows.length) : 'Clear';
 }
+/* (5.78.1) Settings > Alerts > The band at the top: a switch per kind, grouped, said at once */
+var ALERT_BAND_ICON = {'Your messages': 'bell', 'Zigbee radio': 'mesh', 'Wi-Fi security': 'shield'};
+function renderAlertBandKinds(st) {
+  var box = $('alertband-kinds');
+  if (!box) return;
+  var rows = (st && st.alert_band) || [];
+  box.innerHTML = '';
+  var groups = [];
+  rows.forEach(function (r) {
+    var g = groups.filter(function (x) { return x.name === r.group; })[0];
+    if (!g) { g = {name: r.group, rows: []}; groups.push(g); }
+    g.rows.push(r);
+  });
+  groups.forEach(function (g) {
+    var card = el('div', 'abk-g');
+    var head = el('div', 'abk-h');
+    head.innerHTML = iconMarkup(ALERT_BAND_ICON[g.name] || 'bell', 17);
+    head.appendChild(el('span', '', g.name));
+    var onN = g.rows.filter(function (r) { return r.on; }).length;
+    head.appendChild(el('span', 'cnt', onN + ' of ' + g.rows.length + ' on the band'));
+    card.appendChild(head);
+    g.rows.forEach(function (r) {
+      var row = el('div', 'abk-r' + (r.on ? '' : ' off'));
+      var txt = el('div');
+      txt.appendChild(el('div', 't', r.label));
+      txt.appendChild(el('div', 'w', r.what));
+      row.appendChild(txt);
+      var tags = el('div', 'tags');
+      if (r.standing) tags.appendChild(el('span', 'tag now', r.standing + ' standing'));
+      if (r.on !== r['default']) tags.appendChild(el('span', 'tag chg', 'changed'));
+      row.appendChild(tags);
+      row.appendChild(makeSwitch(r.on, function (on, input) {
+        var kinds = {}; kinds[r.key] = on;
+        saveAlertBand(kinds, input, (on ? 'On the band: ' : 'Off the band: ') + r.label);
+      }, {title: r.on ? 'Shown in the band' : 'Not shown in the band'}));
+      card.appendChild(row);
+    });
+    box.appendChild(card);
+  });
+}
+function saveAlertBand(kinds, input, said) {
+  withPin('The band at the top', 'Which alerts may stand at the top of the page.', function (pin) {
+    return post('alerts-band', {pin: pin, kinds: kinds}).then(function (r) {
+      if (STATE && STATE.status) { STATE.status.alert_band = r.band; STATE.status.alerts = r.alerts || []; }
+      renderAlertBandKinds({alert_band: r.band});
+      renderAlertBand({alerts: r.alerts || []});
+      tick(true);
+      return said + (r.cleared ? ' \u00b7 ' + r.cleared + ' taken off the band' : '');
+    });
+  }, false, function () { if (input) input.checked = !input.checked; });
+}
+if ($('alertband-defaults')) $('alertband-defaults').onclick = function () {
+  var rows = (STATE && STATE.status && STATE.status.alert_band) || [];
+  var kinds = {};
+  rows.forEach(function (r) { kinds[r.key] = !!r['default']; });
+  if (rows.length) saveAlertBand(kinds, null, 'The band is back to its defaults');
+};
+
 $('alertband-clear').onclick = function () {
   withPin('Clear the alerts', 'They stay in Events either way; this only takes the band off the page.', function (pin) {
     return post('alerts-clear', {pin: pin}).then(function (r) {
@@ -35397,6 +35479,7 @@ function applyStatus(st) {
   }
   var tPaint = performance.now();
   if (sigChanged('alertband', [st.alerts, Math.floor(Date.now() / 30000)])) renderAlertBand(st);
+  if (sigChanged('alertbandkinds', [st.alert_band])) renderAlertBandKinds(st);
   if (st.server_now) CHG.skew = st.server_now - Date.now() / 1000;
   if (sigChanged('changes', [st.changes, isAdmin()])) renderChanges(st);
   if (sigChanged('maintband', [st.maintenance, isAdmin()])) renderMaintBand(st);

@@ -186,6 +186,9 @@ uint16_t caps();
 size_t zbRead(uint32_t* cursor, efr::Zb* out, size_t max, uint32_t* lost = nullptr);
 size_t extRead(uint32_t* cursor, efr::AdvExt* out, size_t max, uint32_t* lost = nullptr);
 size_t rangeRead(uint32_t* cursor, efr::RangeEv* out, size_t max, uint32_t* lost = nullptr);
+// (1.6.1) The active survey: one standard 802.15.4 beacon request on ch (11..26), sent by the task (ZIGMon radio 1.1.4,
+// CAP_BEACON_REQ). False with err when the radio cannot; at most one waits, a newer one replaces it.
+bool beaconRequest(uint8_t ch, String& err);
 // (1.5.0) The range test (ZR_RANGE): mode 0 off, 1 send, 2 answer, 3 listen. Sent by the task; false with err when
 // ZIGMon radio does not run or cannot (an older one).
 bool range(uint8_t mode, uint8_t ch, uint16_t count, uint16_t intervalMs, const uint8_t id[4], const uint8_t peer[4],

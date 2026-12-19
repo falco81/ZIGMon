@@ -28,7 +28,7 @@ void zh_info(zr_hwinfo_t* o) {
   o->part = 0x1A0004;
   o->flashKb = 3200;
   o->caps = ZR_CAP_BLE_RX | ZR_CAP_BLE_TX | ZR_CAP_GFSK | ZR_CAP_ENERGY | ZR_CAP_2M | ZR_CAP_250K | ZR_CAP_TEMP |
-            ZR_CAP_ZB_RX | ZR_CAP_OCCUPANCY | ZR_CAP_BLE_EXT | ZR_CAP_BLE_CODED | ZR_CAP_RANGE;
+            ZR_CAP_ZB_RX | ZR_CAP_OCCUPANCY | ZR_CAP_BLE_EXT | ZR_CAP_BLE_CODED | ZR_CAP_RANGE | ZR_CAP_BEACON_REQ;
   o->zbFcsBad = 3; o->auxScheduled = 40; o->auxMissed = 2; o->blePhy = H.mode == 1 ? H.blePhy : 0;
   o->railInit = 0; o->calStatus = 0; o->paStatus = H.noPa ? 2 : 0; o->powerStatus = 0; o->antStatus = 0;
   o->rfPath = H.rfPath; o->rxStatus = 0; o->radioState = 2; o->hfxo = 3; o->cpuMhz = 39;

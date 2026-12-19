@@ -66,6 +66,7 @@ struct Set {
   bool survey = false;
   uint16_t surveyMin = 15;
   uint8_t surveyDwell = 16;       // (1.6.1) a router's link status comes every 15 s: one of each in the window
+  bool surveyAsk = false;         // (1.6.1) the active survey: a beacon request on each channel (ZIGMon radio 1.1.4)
 };
 // (1.6.1) the settings as 1.5.6 - 1.6.0 kept them
 struct SetV2 {
@@ -307,6 +308,11 @@ class Zbmon : public Module {
     radiosub::numField(f, "survey_dwell", "Listen on each", "How long the monitor stays on another channel. A Zigbee router says "
                        "it is there every 15 s, a sleeping sensor far less often: 16 s catches every router.",
                        SURVEY_DWELL_MIN, SURVEY_DWELL_MAX, "s");
+    // (1.6.1) the active survey: what every new Zigbee device does to find a network
+    irrf::fieldOut(f, "survey_ask", "Ask on each channel", "bool",
+                   "On each other channel the radio sends one standard beacon request - the question every new Zigbee device "
+                   "asks - and every coordinator and router in range answers at once, with whether it lets devices join. "
+                   "Nothing else is sent, nothing is read. Needs ZIGMon radio 1.1.4. Off by default.");
   }
   void settingsGet(JsonObject v) override {
     v["channel"] = String(set_.channel);
@@ -329,6 +335,7 @@ class Zbmon : public Module {
     v["survey"] = set_.survey;
     v["survey_min"] = set_.surveyMin;
     v["survey_dwell"] = set_.surveyDwell;
+    v["survey_ask"] = set_.surveyAsk;
   }
   bool settingsSet(JsonObjectConst in, String& err) override {
     Set s = set_;
@@ -360,6 +367,7 @@ class Zbmon : public Module {
     struct { const char* k; bool* d; } B[] = {{"alert_new", &s.alertNew}, {"alert_join", &s.alertJoin}, {"alert_permit", &s.alertPermit},
                                               {"alert_storm", &s.alertStorm}, {"alert_foreign", &s.alertForeign},
                                               {"alert_scan", &s.alertScan}, {"events", &s.events}, {"bad_fcs", &s.badFcs},
+                                              {"survey_ask", &s.surveyAsk},
                                               {"survey", &s.survey}};
     for (auto& b : B) {
       radiosub::readBool(in, b.k, b.d, err);
@@ -775,6 +783,7 @@ class Zbmon : public Module {
     sweep_ = true;
     surveyCh_ = nextOther(10);
     surveyAt_ = nowMs;
+    askPending_ = set_.surveyAsk;
     LOGI(MOD, "surveying the other channels (%u s each)", (unsigned)(dwellMs() / 1000));
     efr32radioRefresh();
   }
@@ -787,6 +796,13 @@ class Zbmon : public Module {
       return;
     }
     if (surveyCh_) {
+      // (1.6.1) the active survey: one beacon request, once the radio listens on the channel
+      if (askPending_ && nowMs - surveyAt_ >= ASK_AFTER_MS) {
+        askPending_ = false;
+        String e;
+        if (efr32::beaconRequest(surveyCh_, e)) asked_++;
+        else if (!askWarned_) { askWarned_ = true; LOGI(MOD, "survey: no beacon request (%s)", e.c_str()); }
+      }
       if (nowMs - surveyAt_ < dwellMs()) return;
       uint8_t was = surveyCh_;
       if (sweep_) {
@@ -799,6 +815,7 @@ class Zbmon : public Module {
         } else {
           surveyCh_ = c;
           surveyAt_ = nowMs;
+          askPending_ = set_.surveyAsk;
         }
       } else {
         surveyCh_ = 0;                // back home until the next step
@@ -817,8 +834,12 @@ class Zbmon : public Module {
     nextSurveyMs_ = nowMs + zbmon::surveyStepMs(set_.surveyMin, dwellMs());
     surveyCh_ = rotate_ && rotate_ != channel() ? rotate_ : nextOther(10);
     surveyAt_ = nowMs;
+    askPending_ = set_.surveyAsk;
     efr32radioRefresh();
   }
+  static const uint32_t ASK_AFTER_MS = 600;   // (1.6.1) the receiver is on the channel by then
+  bool askPending_ = false, askWarned_ = false;
+  uint32_t asked_ = 0;
   bool sweep_ = false;
   uint8_t rotate_ = 0;
   uint8_t surveyCh_ = 0;
@@ -1004,6 +1025,8 @@ class Zbmon : public Module {
     sv["on"] = set_.survey;
     sv["every_min"] = set_.surveyMin;
     sv["dwell_s"] = dwellMs() / 1000;   // (1.6.1)
+    sv["ask"] = set_.surveyAsk;          // (1.6.1) the active survey, and the beacon requests sent
+    sv["asked"] = asked_;
     sv["sweep"] = sweep_;
     sv["now"] = surveyCh_;
     if (lastSurveyS_) sv["ago"] = s - lastSurveyS_;

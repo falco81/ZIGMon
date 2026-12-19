@@ -725,6 +725,38 @@ static void reqRange(uint8_t seq, const uint8_t* p, uint8_t n) {
   status(ZR_RANGE, seq, ZR_ST_OK);
 }
 
+/* (1.1.4) ZB_BEACON: u8 ch - one beacon request there, then the receivers go on */
+static void reqBeacon(uint8_t seq, const uint8_t* p, uint8_t n) {
+  static uint32_t last;
+  static bool sent;
+  static uint8_t bsn;
+  if (n < 1) { status(ZR_ZB_BEACON, seq, ZR_ST_BAD_LEN); return; }
+  if (p[0] < ZR_ZB_CH_MIN || p[0] > ZR_ZB_CH_MAX) { status(ZR_ZB_BEACON, seq, ZR_ST_BAD_ARG); return; }
+  uint32_t now = zh_ms();
+  if (sent && now - last < ZR_BEACON_GAP_MS) { status(ZR_ZB_BEACON, seq, ZR_ST_BUSY); return; }
+  uint8_t f[8];
+  uint8_t k = zr_beacon_req(bsn++, f, sizeof f);
+  int st = zh_tx_154(p[0], f, k);
+  sent = true;
+  last = now;
+  S.st.tx++;
+  /* the answers come within milliseconds: listen there right away, a whole 802.15.4 slice, when it is one of ours */
+  uint8_t zl[ZR_MAX_ZB_CH + 1];
+  uint8_t zn = zbList(zl), at = 0xFF;
+  for (uint8_t i = 0; i < zn; i++)
+    if (zl[i] == p[0]) at = i;
+  if (at != 0xFF) {
+    S.cur = 3;
+    S.chIdx = at;
+    S.restart = false;
+    S.sliceEnd = now + sliceOf(3);
+    startCur(now);
+  } else {
+    S.restart = true;
+  }
+  status(ZR_ZB_BEACON, seq, (uint8_t)st);
+}
+
 static void stopAll(void) {
   S.bleOn = false;
   S.gN = 0;
@@ -792,6 +824,7 @@ static void request(const zr_frame_t* f) {
     case ZR_SELFTEST: reqSelftest(f->seq, p, n); return;
     case ZR_ZB_RX: reqZbRx(f->seq, p, n); return;
     case ZR_RANGE: reqRange(f->seq, p, n); return;
+    case ZR_ZB_BEACON: reqBeacon(f->seq, p, n); return;
     default: status(f->type, f->seq, ZR_ST_UNKNOWN); return;
   }
 }

@@ -68,6 +68,12 @@
  * Sending: each probe is followed by up to ZR_RANGE_WAIT_MS of receive for the answer. Answering and listening share the
  * radio with the other receivers (a slice on ch). */
 #define ZR_RANGE 0x39       /* (1.1.2; 0x41 in 1.1.0 and 1.1.1) */
+/* (1.1.4) the active survey: one standard IEEE 802.15.4 beacon request (a MAC command, 0x07, to PAN 0xFFFF / 0xFFFF, no
+ * source address) on ch (11..26) - the question a new Zigbee device asks; every coordinator and router in range answers with
+ * a beacon, which ZB_RX receives as usual. At most one per ZR_BEACON_GAP_MS; the receivers go on after it.
+ *   ZR_ZB_BEACON: u8 ch -> status */
+#define ZR_ZB_BEACON 0x3A
+#define ZR_BEACON_GAP_MS 250u
 
 /* ---- events (EFR32 -> ESP32) -------------------------------------------------------------------- */
 #define ZR_EV_BOOT 0xC0     /* u8 proto, u8 ver[3], u8 reset_cause, u8 pins[4]                      */
@@ -149,6 +155,7 @@
 #define ZR_CAP_BLE_CODED 0x0800  /* (1.1.0) ... and the coded PHY (long range) on the primary channels */
 /* 0x1000: retired (1.1.0 / 1.1.1's RANGE at 0x41) */
 #define ZR_CAP_RANGE 0x4000      /* (1.1.2) RANGE at 0x39, EV_RANGE                                     */
+#define ZR_CAP_BEACON_REQ 0x8000 /* (1.1.4) ZB_BEACON at 0x3A                                              */
 
 /* active (INFO) */
 #define ZR_ACT_BLE_SCAN 0x01

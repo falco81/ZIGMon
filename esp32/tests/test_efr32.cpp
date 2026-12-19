@@ -1187,6 +1187,21 @@ static void testAnswersApart() {
   CHECK(a && a->type == 0xB8 && a->len == 1 && a->payload[0] == efr::ST_OK);
 }
 
+// (1.6.1, ZIGMon radio 1.1.4) the active survey's beacon request: both sides agree, the radio sends one and answers OK
+static void testBeacon114() {
+  printf("ZIGMon radio 1.1.4: the beacon request - both sides agree\n");
+  CHECK(efr::ZB_BEACON == ZR_ZB_BEACON && efr::CAP_BEACON_REQ == ZR_CAP_BEACON_REQ);
+  CHECK(efr::isRequest(efr::ZB_BEACON) && !efr::isEvent(efr::answerOf(efr::ZB_BEACON)));
+  memset(&H, 0, sizeof H);
+  zr_init();
+  g_in.clear();
+  pump();
+  const uint8_t ch[1] = {25};
+  const efr::Frame* a = req(efr::ZB_BEACON, ch, 1);
+  CHECK(a && a->type == (uint8_t)(efr::ZB_BEACON | 0x80) && a->len == 1 && a->payload[0] == efr::ST_OK);
+  CHECK(H.zbTx == 1 && H.lastZbCh == 25 && H.lastZbN == 8 && H.lastZb[7] == 0x07);
+}
+
 static void testRadio110() {
   printf("ZIGMon radio 1.1.0: 802.15.4, extended advertising, occupancy and the range test - both sides agree\n");
   CHECK(efr::ZB_RX == ZR_ZB_RX && efr::RANGE == ZR_RANGE && efr::EV_ZB == ZR_EV_ZB && efr::EV_ADV_EXT == ZR_EV_ADV_EXT &&
@@ -1321,6 +1336,7 @@ int main(int argc, char** argv) {
   testQuietFloor();
   testLrBackend();
   testRadio110();
+  testBeacon114();
   testAnswersApart();
   testRadioCrash();
   printf("\nEFR32: %d passed, %d failed\n", g_pass, g_fail);

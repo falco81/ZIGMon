@@ -111,6 +111,7 @@ Ring<efr::AdvExt, 48>& extRing() { static auto* p = bigNew<Ring<efr::AdvExt, 48>
 Ring<efr::RangeEv, 96>& rangeRing() { static auto* p = bigNew<Ring<efr::RangeEv, 96>>(); return *p; }
 struct RangeReq { bool pending; uint8_t mode, ch, id[4], peer[4]; uint16_t count, iv; };
 RangeReq g_rangeReq = {};
+uint8_t g_beaconCh = 0;   // (1.6.1) a beacon request waiting to be sent (0 = none)
 uint16_t g_capsApplied = 0;
 
 // BLE advertising requests
@@ -1529,6 +1530,21 @@ void doSelfTest() {
   g_appliedGen = g_appliedListen = 0xFFFFFFFF;   // what it does is set again
 }
 
+// (1.6.1) the active survey's beacon request: sent from here
+int beaconQueued() {
+  uint8_t ch;
+  {
+    Lock l;
+    ch = g_beaconCh;
+    g_beaconCh = 0;
+  }
+  if (!ch) return 0;
+  int st = call(efr::ZB_BEACON, &ch, 1, nullptr);
+  if (st < 0) return -1;
+  if (st != efr::ST_OK) note("the beacon request on channel %u was refused: %s", (unsigned)ch, efr::statusName(st));
+  return 0;
+}
+
 // (1.5.0) a range test asked: sent from here
 int rangeQueued() {
   RangeReq q;
@@ -1559,6 +1575,7 @@ void serviceReady() {
   }
   if (wantDirty) r |= applyWant();
   if (!r) r |= rangeQueued();
+  if (!r) r |= beaconQueued();
   if (!r) r |= sendQueued();
   if (!r) r |= advQueued();
   if (!r && listenDirty) r |= applyListen();
@@ -2067,6 +2084,16 @@ bool range(uint8_t mode, uint8_t ch, uint16_t count, uint16_t intervalMs, const 
   g_rangeReq.iv = intervalMs;
   memcpy(g_rangeReq.id, id, 4);
   memcpy(g_rangeReq.peer, peer, 4);
+  return true;
+}
+
+bool beaconRequest(uint8_t ch, String& err) {
+  ensureMutex();
+  Lock l;
+  if (ch < 11 || ch > 26) { err = "channel 11 to 26"; return false; }
+  if (efrSt().state != S_READY) { err = "ZIGMon radio is not running"; return false; }
+  if (!efrSt().haveInfo || !(efrSt().info.caps & efr::CAP_BEACON_REQ)) { err = "this ZIGMon radio cannot ask: install 1.1.4 or newer"; return false; }
+  g_beaconCh = ch;
   return true;
 }
 

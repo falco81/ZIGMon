@@ -62103,6 +62103,86 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
             return 'zb:%s:%s' % (target[1], target[2])
         return None
 
+    # (5.78.1) What may stand in the band at the top of the page, kind by kind: (key, group, label, what it is, on by
+    # default). Off, such an alert is still written to the events and still goes to the desktop apps granted it (they
+    # have their own switches); only the band leaves it out.
+    ALERT_BAND = (
+        ('messages', 'Your messages', 'Messages sent as alerts', 'A rule, a button or a scene whose message says to stand '
+         'on the page.', True),
+        ('zigbee_new_device', 'Zigbee radio', 'A Zigbee device not seen before', 'The Zigbee monitor hears an address '
+         'that is not in your network.', False),
+        ('zigbee_permit_join', 'Zigbee radio', 'The network open for joining', 'Your Zigbee network lets new devices in '
+         '(you opened it, or something did).', False),
+        ('zigbee_storm', 'Zigbee radio', 'A device joining again and again', 'One device keeps rejoining: a flat '
+         'battery, a bad spot or a fault.', True),
+        ('zigbee_pan_conflict', 'Zigbee radio', 'A PAN ID conflict', 'Another network uses your PAN ID: your devices '
+         'may get confused.', True),
+        ('zigbee_interference', 'Zigbee radio', 'Interference on the Zigbee channel', 'The channel is noisy for a while: '
+         'its devices may miss messages.', False),
+        ('rf_jamming', 'Zigbee radio', '2.4 GHz jamming', 'The whole band raised at once - a jammer, or a very loud '
+         'device next to the gateway.', True),
+        ('wifi_evil_twin', 'Wi-Fi security', 'An evil twin of your network', 'An access point pretending to be yours.',
+         True),
+        ('wifi_mine', 'Wi-Fi security', 'An attack on your own device', 'Deauthentication or the like aimed at one of '
+         'your devices or access points.', True),
+        ('wifi_other', 'Wi-Fi security', 'Other critical Wi-Fi alerts', 'A Wi-Fi sniffer\'s critical alert about '
+         'someone else\'s network or device.', False),
+    )
+
+    def alert_band(self):
+        """(5.78.1) {kind key: on} for every kind that may stand in the band."""
+        raw = self.store.get_meta('alert_band') or ''
+        try:
+            got = json.loads(raw) if raw else {}
+        except ValueError:
+            got = {}
+        got = got if isinstance(got, dict) else {}
+        return {k: got[k] if isinstance(got.get(k), bool) else on for k, _g, _l, _w, on in self.ALERT_BAND}
+
+    @staticmethod
+    def alert_band_kind(kind, message_id='', mine=None):
+        """(5.78.1) Which switch of the band an alert falls under."""
+        if message_id:
+            return 'messages'
+        k = str(kind or '')
+        if k.startswith('zigbee_') or k == 'rf_jamming':
+            return k if k in {x[0] for x in Daemon.ALERT_BAND} else 'zigbee_interference'
+        if 'evil_twin' in k:
+            return 'wifi_evil_twin'
+        if mine in ('device', 'ap'):
+            return 'wifi_mine'
+        return 'wifi_other' if k else 'messages'
+
+    def alert_band_view(self):
+        """(5.78.1) The band's switches as the Alerts settings draw them, each with how many of its kind stand."""
+        on = self.alert_band()
+        standing = {}
+        for a in self.active_alerts():
+            if isinstance(a, dict):
+                c = self.alert_band_kind(a.get('kind'), a.get('message'), a.get('mine'))
+                standing[c] = standing.get(c, 0) + 1
+        return [{'key': k, 'group': g, 'label': lbl, 'what': w, 'default': d, 'on': on[k], 'standing': standing.get(k, 0)}
+                for k, g, lbl, w, d in self.ALERT_BAND]
+
+    def set_alert_band(self, changes):
+        """(5.78.1) Switch kinds on or off. A kind switched off takes its standing alerts off the band too."""
+        keys = {x[0] for x in self.ALERT_BAND}
+        if not isinstance(changes, dict) or not changes or any(k not in keys or not isinstance(v, bool)
+                                                               for k, v in changes.items()):
+            raise ValueError('kinds: %s, each true or false' % ', '.join(sorted(keys)))
+        cur = self.alert_band()
+        cur.update(changes)
+        self.store.set_meta('alert_band', json.dumps(cur))
+        off = {k for k, v in changes.items() if v is False}
+        gone = [a['id'] for a in self.active_alerts() if isinstance(a, dict) and a.get('id')
+                and self.alert_band_kind(a.get('kind'), a.get('message'), a.get('mine')) in off]
+        for one in gone:
+            self.clear_alerts(one)
+        self.store.add_event('control', 'the alert band: %s' % ', '.join(
+            '%s %s' % (k.replace('_', ' '), 'on' if v else 'off') for k, v in sorted(changes.items())))
+        self.bump()
+        return len(gone)
+
     def active_alerts(self):
         """Critical alerts still standing. They are not a log: they sit on the
         page until someone says they have seen them."""
@@ -62117,6 +62197,12 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
             one['kind'] = str(kind)[:24]           # (5.63) what raised it: evil_twin, ... (said to the desktop app)
         if mine in ('device', 'ap'):
             one['mine'] = mine                     # (5.66) aimed at one of your own devices / access points
+        # (5.78.1) a kind switched off for the band: not standing on the page (its event is written by the caller, and the
+        # desktop apps granted it still get it - they have switches of their own)
+        if not self.alert_band().get(self.alert_band_kind(kind, message_id, mine), True):
+            log('alert not on the band (its kind is off there): %s' % str(text)[:120], 'debug')
+            self.notifier_alert(one)
+            return one
         alerts.append(one)
         self.store.set_meta('active_alerts', json.dumps(alerts[-30:]), deferred=True)
         self.__dict__.pop('_ntf_overview_held', None)       # (5.63) the tray's overview says it at once
@@ -67020,6 +67106,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                                          for x in (m.get('sms_to') or [])])
                          for m in self.alert_messages()],
             'alerts': self.active_alerts(),
+            'alert_band': self.alert_band_view(),   # (5.78.1) what may stand in the band at the top
             # the open security alerts (the Wi-Fi sniffers'), for #alerts/<id>
             'sec_alerts': [dict(a, link=self.sec_alert_link(a)) for a in self.sec_alerts()],
             # what waits to be kept (5.21): a new network, a change of the
@@ -72933,6 +73020,17 @@ class ApiHandler(BaseHTTPRequestHandler):
                     return self._error(403, err)
                 return self._send(200, {'ok': True, 'released': d.release_target(body.get('target') or None),
                                         'holds': d.manual_holds()})
+            if path == '/api/alerts/band':
+                # (5.78.1) which kinds may stand in the band at the top: an administrator's
+                err = d.check_pin(body.get('pin'), body.get('session'))
+                if err:
+                    return self._error(403, err)
+                try:
+                    gone = d.set_alert_band(body.get('kinds'))
+                except ValueError as e:
+                    return self._error(400, str(e))
+                return self._send(200, {'ok': True, 'cleared': gone, 'band': d.alert_band_view(),
+                                        'alerts': d.active_alerts()})
             if path == '/api/alerts/clear':
                 err = d.check_pin(body.get('pin'), body.get('session'))
                 if err:

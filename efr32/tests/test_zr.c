@@ -791,11 +791,38 @@ static void testRange(void) {
   CHECK(!(zr_stats().active & ZR_ACT_RANGE));
 }
 
+/* (1.1.4) the active survey: one beacon request, the receiver on that channel right after, at most one per gap */
+static void testBeacon(void) {
+  printf("beacon request\n");
+  memset(&H, 0, sizeof H);
+  zr_init();
+  collect();
+  const uint8_t zb[] = {1, 100, 0, 2, 15, 20};          /* ZB_RX on 15 and 20 */
+  CHECK(ask(ZR_ZB_RX, zb, sizeof zb) == ZR_ST_OK);
+  run(5);
+  uint8_t badCh[1] = {10}, noLen[1] = {0};
+  CHECK(ask(ZR_ZB_BEACON, badCh, 1) == ZR_ST_BAD_ARG);
+  CHECK(ask(ZR_ZB_BEACON, noLen, 0) == ZR_ST_BAD_LEN);
+  uint8_t ch[1] = {20};
+  CHECK(ask(ZR_ZB_BEACON, ch, 1) == ZR_ST_OK);
+  CHECK(H.zbTx == 1 && H.lastZbCh == 20 && H.lastZbN == 8);
+  const uint8_t want[8] = {0x03, 0x08, 0, 0xFF, 0xFF, 0xFF, 0xFF, 0x07};
+  CHECK(!memcmp(H.lastZb, want, 8));                    /* FCF 0x0803, BSN 0, PAN and address 0xFFFF, command 0x07 */
+  CHECK(H.mode == 3 && H.ch == 20);                   /* listening there right away */
+  CHECK(ask(ZR_ZB_BEACON, ch, 1) == ZR_ST_BUSY);        /* not again within the gap */
+  run(ZR_BEACON_GAP_MS + 10);
+  CHECK(ask(ZR_ZB_BEACON, ch, 1) == ZR_ST_OK && H.zbTx == 2 && H.lastZb[2] == 1);   /* the next sequence number */
+  zr_hwinfo_t hw;
+  memset(&hw, 0, sizeof hw);
+  zh_info(&hw);
+  CHECK(hw.caps & ZR_CAP_BEACON_REQ);
+}
+
 /* (1.1.2) every request's answer is apart from the events; one at 0x40 or above is not answered at all */
 static void testAnswerTypes(void) {
   printf("answers apart from events\n");
   const uint8_t req[] = {ZR_PING, ZR_INFO, ZR_SET_RADIO, ZR_STOP, ZR_UART, ZR_BLE_SCAN, ZR_BLE_ADV, ZR_BLE_ADV_STOP,
-                         ZR_GFSK_CFG, ZR_GFSK_RX, ZR_GFSK_TX, ZR_ENERGY, ZR_SELFTEST, ZR_ZB_RX, ZR_RANGE};
+                         ZR_GFSK_CFG, ZR_GFSK_RX, ZR_GFSK_TX, ZR_ENERGY, ZR_SELFTEST, ZR_ZB_RX, ZR_RANGE, ZR_ZB_BEACON};
   for (size_t i = 0; i < sizeof req; i++) {
     CHECK(ZR_IS_REQUEST(req[i]));
     CHECK(!ZR_IS_EVENT(ZR_ANSWER(req[i])));
@@ -833,6 +860,7 @@ int main(void) {
   testExtended();
   testOccupancy();
   testRange();
+  testBeacon();
   testAnswerTypes();
   printf("\n%d passed, %d failed\n", g_pass, g_fail);
   return g_fail ? 1 : 0;
