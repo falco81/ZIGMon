@@ -25806,6 +25806,7 @@ function optionGroup(value, label) {
   if (head.indexOf(ICON.thermo) === 0) return 'Thermometers';
   if (head.indexOf(ICON.motion) === 0) return 'Motion sensors';
   if (head.indexOf(ICON.contact) === 0) return 'Door contacts';
+  if (head.indexOf(ICON.smoke) === 0) return 'Smoke & gas detectors';   // (5.79.1) not among the sockets
   if (head.indexOf(ICON.button) === 0 || head.indexOf(ICON.knob) === 0) return 'Buttons and knobs';
   if (head.indexOf(ICON.ap) === 0) return 'Wi-Fi';        // before the modem: they share a look
   if (head.indexOf(ICON.modem) === 0) return 'The SMS gateway';

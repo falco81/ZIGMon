@@ -2387,7 +2387,11 @@ H&T Gen3 and a Plug M Gen3 over `shellies/`:
 * a polled sensor, GET and POST webhook pushes, and a push carrying nothing usable
 * the installer's dry run
 
-Current version: **5.79.0**
+Current version: **5.79.1**
+
+5.79.1 — A smoke detector has its own heading in the device pickers.
+
+- **Overview → Add to Overview** (and every other device picker, such as a button's or a rule's target) listed a smoke, gas or carbon monoxide detector under *Sockets*; it is under *Smoke & gas detectors* now.
 
 5.79.0 — Smoke, gas and carbon monoxide detectors, all the way: a kind of their own with their own icon, a card that says Clear or SMOKE large, a section of their own on the Sensors page, a Smoke detectors window in the desktop app (1.10.0) and a key on the Stream Deck (1.6.0).
 

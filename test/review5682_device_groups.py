@@ -43,6 +43,7 @@ const cases = {
   plain: ['Plug-Old', 'Plug-Old'],
   light: ['l', I.light + ' Light-Chodba'],
   thermo: ['t', I.thermo + ' Temp'],
+  smoke: ['s', I.smoke + ' Smoke-Satna'],
   esplock: ['esp:aabbccddeeff:lock1', I.lock + ' Horni'],
   ntfy: ['ntfy', I.bell + ' ntfy'],
   all: ['*', 'all sockets'],
@@ -57,7 +58,7 @@ if got.returncode:
 g = json.loads(got.stdout)
 want = {'tv': 'TVs', 'unknown': 'Other devices', 'lock': 'Locks', 'relay': 'Relays', 'cover': 'Blinds & covers',
         'espgw': 'Gateways', 'wifialert': 'Wi-Fi', 'plug': 'Sockets', 'plain': 'Sockets', 'light': 'Lights',
-        'thermo': 'Thermometers', 'esplock': 'ESP32 gateway Hall', 'all': 'Sockets'}
+        'thermo': 'Thermometers', 'smoke': 'Smoke & gas detectors', 'esplock': 'ESP32 gateway Hall', 'all': 'Sockets'}
 fails = 0
 for k, w in want.items():
     ok = g.get(k) == w
