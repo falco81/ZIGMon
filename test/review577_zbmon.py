@@ -76,6 +76,10 @@ BRIDGE = [
 try:
     d = zigmon.Daemon()
 
+    # (5.78.1) the alert band's kinds that are off by default (a new Zigbee device, interference) switched on: what is
+    # checked here is how the radio's alerts are raised and taken away, not which kinds the band shows
+    d.set_alert_band({k[0]: True for k in d.ALERT_BAND})
+
     def leftovers():
         d.store.flush()
         return {x['device']: x['rows'] for x in d.store.stale_data()['devices']}

@@ -41,6 +41,11 @@ zigmon.CONFIG.update({
     'blacklist': 0, 'public_view': False, 'deck_dir': str(W / 'nodeck'), 'webproxy': 0})
 d = zigmon.Daemon()
 d.notify = lambda *a, **k: None
+
+# (5.78.1) the alert band's kinds that are off by default (a new Zigbee device, interference) switched on: what is
+# checked here is how the radio's alerts are raised and taken away, not which kinds the band shows
+d.set_alert_band({k[0]: True for k in d.ALERT_BAND})
+
 d.store.set_meta('esp_gateways', json.dumps([{'id': 'aa11bb22cc33', 'name': 'GW-Radio', 'enabled': True, 'address': '192.0.2.7:443',
                                               'fingerprint': 'f' * 64, 'key': 'k' * 43}]))
 mods = [{'id': 'm%02d' % i, 'name': 'Module %d' % i, 'version': '1.0.0', 'enabled': True, 'entities': []} for i in range(16)]
