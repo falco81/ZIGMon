@@ -1149,6 +1149,20 @@ KEY_INFO = {
     'contact':       ('Contact', ''),
     'occupancy':     ('Occupancy', ''),
     'water_leak':    ('Water leak', ''),
+    # (5.79) smoke, gas and carbon monoxide detectors (an Aqara JY-GZ-01AQ and the like)
+    'smoke':         ('Smoke', ''),
+    'smoke_density': ('Smoke density', ''),
+    'smoke_density_dbm': ('Smoke density', 'dB/m'),
+    'gas':           ('Gas', ''),
+    'gas_density':   ('Gas density', '%LEL'),
+    'carbon_monoxide': ('Carbon monoxide', ''),
+    'test':          ('Self-test running', ''),
+    'power_outage_count': ('Power outages', ''),
+    'heartbeat_indicator': ('Green blink every minute', ''),
+    'linkage_alarm': ('Linkage alarm', ''),
+    'linkage_alarm_state': ('Linkage alarm on', ''),
+    'buzzer_manual_mute': ('Siren muted by hand', ''),
+    'buzzer_manual_alarm': ('Siren sounded by hand', ''),
     'vibration':     ('Vibration', ''),
     'tamper':        ('Tamper', ''),
     'battery_low':   ('Battery low', ''),
@@ -1223,6 +1237,7 @@ IGNORE_KEYS = {'last_seen', 'elapsed', 'update', 'update_available', 'linkqualit
 # Keys that count as a "reading" for the overview cards, in display order.
 HEADLINE_KEYS = ['condition', 'feels_c', 'rssi', 'network', 'credit_total', 'credit', 'received_mb', 'sent_mb', 'operator', 'band', 'sim', 'state',
                  'in_the_inbox', 'sent_today', 'received_today', 'waiting_to_go',
+                 'smoke', 'gas', 'carbon_monoxide', 'smoke_density_dbm', 'gas_density',     # (5.79) a detector
                  'temperature', 'local_temperature', 'current_heating_setpoint',
                  'occupied_heating_setpoint', 'pi_heating_demand', 'valve_position',
                  'tC', 'humidity', 'rh', 'illuminance', 'illuminance_lux',
@@ -26110,7 +26125,9 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
             return 'button'
         if has('occupancy', 'presence', 'motion'):
             return 'motion'
-        if has('contact', 'window', 'window_open', 'open_window', 'water_leak', 'smoke'):
+        if has('smoke', 'gas', 'carbon_monoxide', 'smoke_density', 'smoke_density_dbm'):
+            return 'smoke'                  # (5.79) a smoke, gas or CO detector: a kind of its own
+        if has('contact', 'window', 'window_open', 'open_window', 'water_leak'):
             return 'contact'
         if has('temperature', 'local_temperature', 'humidity', 'tC'):
             return 'thermo'
@@ -28186,6 +28203,35 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
         return {'open': n, 'sensors_n': len(sensors), 'sensors': sensors[:self.NOTIFIER_TOPIC_ROWS], 'recent': recent,
                 'heating_loss': any(s['heating_loss'] for s in sensors)}
 
+    def _ntf_topic_smoke(self):
+        """(5.79) The Smoke detectors window: each detector (alarm first), and what they said lately."""
+        self._ntf_setup()
+        dets = self.smoke_detectors()
+        names = {d['id']: (d['name'], d['room']) for d in dets}
+        rows = []
+        for d in dets[:self.NOTIFIER_TOPIC_ROWS]:
+            one = {k: d[k] for k in ('name', 'room', 'state', 'testing', 'density', 'density_unit', 'battery',
+                                     'online', 'tested_at', 'outages', 'muted')}
+            one['detects'] = [{'carbon_monoxide': 'co'}.get(k, k) for k in d['detects']]
+            one['last_seen'] = self._ntf_int_ts(d.get('last_seen'))
+            one['ref'] = self.notifier_dev_id(d['id'])
+            rows.append(one)
+        recent = []
+        with self._ntf_cond:
+            ring = list(self._ntf_ring)
+        for e in reversed(ring):
+            if len(e) < 7 or e[3] not in ('smoke', 'gas', 'co') or e[2] not in names:
+                continue
+            name, room = names[e[2]]
+            recent.append({'at': int(e[1]), 'name': name, 'room': room, 'kind': e[3], 'on': bool(e[5])})
+            if len(recent) >= 40:
+                break
+        alarm = sum(1 for d in dets if d['state'] in ('smoke', 'gas', 'co'))
+        week = time.time() - 31 * 86400
+        return {'alarm': alarm, 'detectors_n': len(dets), 'detectors': rows, 'recent': recent,
+                'offline': sum(1 for d in dets if not d['online']),
+                'untested': sum(1 for d in dets if not d['tested_at'] or d['tested_at'] < week)}
+
     def _ntf_battery_trend(self, devs):
         """{device id: % lost a day} over the last 30 days of the hourly table, asked at most once an hour
         (one indexed range per device), for a "lasts about N days" where the trend says so."""
@@ -28542,7 +28588,8 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
     # only the ones listed by their opaque ids) and hush (the alert notifications for a while, as the Stream Deck's
     # "alerts_mute" does). Granting one of them lets the key open the windows too (as topics.ack does).
     NOTIFIER_MORE_TOPICS = ('offline', 'alerts', 'gateways',    # (5.65) the ESP32 gateways' health
-                            'energy')                          # (5.67) energy and prices
+                            'energy',                          # (5.67) energy and prices
+                            'smoke')                           # (5.79) the smoke, gas and CO detectors
     NOTIFIER_CONTROL_FLAGS = ('switch', 'hush',
                               'details',    # (5.68) a device's details from any window (read only)
                               'configure')  # (5.68) a device renamed from the app (a name in ZIGMon, never Zigbee2MQTT's)
@@ -30206,6 +30253,23 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
             value=n, vtext=('%d open' % n) if n else 'all shut', on=not n,
             extra={'open': n, 'sensors': seen, 'names': open_names[:6], 'heating_loss': loss})]
 
+    def _deck_smoke_item(self, rooms):
+        """(5.79) The house's smoke, gas and CO detectors on one key: all clear, or which one is in alarm."""
+        dets = self.smoke_detectors(rooms)
+        if not dets:
+            return []
+        alarm = [d for d in dets if d['state'] in ('smoke', 'gas', 'co')]
+        off = sum(1 for d in dets if not d['online'])
+        word = {'smoke': 'smoke', 'gas': 'gas', 'co': 'CO'}
+        vtext = ('%s: %s' % (word[alarm[0]['state']].upper(), self.deck_scrub(alarm[0]['name'], 30)) if alarm
+                 else ('%d offline' % off) if off else 'all clear')
+        return [self._deck_new_item(
+            'house:smoke', 'Smoke detectors', 'smoke', 'smoke', 'view',
+            value=len(alarm), vtext=vtext, on=not alarm and not off,
+            extra={'alarm': len(alarm), 'detectors': len(dets), 'offline': off,
+                   'names': [self.deck_scrub(d['name'], 40) for d in alarm][:6],
+                   'testing': sum(1 for d in dets if d['testing'])})]
+
     def _deck_batteries_item(self, items, heat):
         low20 = low10 = 0
         lowest = None
@@ -30717,6 +30781,10 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                 out.extend(part(items, heat, rooms))
             except Exception as e:                           # noqa: BLE001
                 log('the Stream Deck catalogue (%s): %s' % (part.__name__, e), 'warn')
+        try:
+            out.extend(self._deck_smoke_item(rooms))        # (5.79) the smoke detectors
+        except Exception as e:                               # noqa: BLE001
+            log('the Stream Deck catalogue (smoke): %s' % e, 'warn')
         return out
 
     # -- (5.59.4) computed values (streamdeck/PROTOCOL-CALC.md): calc:<fn>:<metric>:<scope> - a sum,
@@ -32995,6 +33063,13 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
         except Exception as e:
             log('%s: the notifier ring: %s' % (name, e), 'debug')
         self._ntf_rules_safe(device_id, before, said)      # (5.58) the conditions on it
+        if 'test' in said and ('smoke' in said or 'smoke' in before or 'smoke_density' in before):
+            # (5.79) a detector's self-test: when it ran is kept, and said on its card
+            on, was = self._truthy(said['test']), self._truthy(before.get('test'))
+            if on and not was:
+                self.smoke_tested(device_id, None)
+            elif was and not on:
+                self.store.add_event('device', 'self-test finished', 'info', device_id)
         for key, (about, level, bad, good) in self.DANGER_KEYS.items():
             if key not in said:
                 continue
@@ -49173,7 +49248,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
         floor = int(CONFIG.get('stale_warn_min') or 0) * 60
         return max(own, floor)
 
-    WATCH_SILENT = {'thermo': 3600, 'motion': 6 * 3600, 'contact': 12 * 3600, 'valve': 3 * 3600,
+    WATCH_SILENT = {'thermo': 3600, 'motion': 6 * 3600, 'contact': 12 * 3600, 'valve': 3 * 3600, 'smoke': 12 * 3600,
                     'button': 7 * 86400, 'knob': 7 * 86400, 'router': 900, 'sensor': 6 * 3600}
 
     def device_kind(self, dev):
@@ -49197,7 +49272,9 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
             return 'router'
         if 'occupancy' in values or 'presence' in values:
             return 'motion'
-        if 'contact' in values or 'water_leak' in values or 'smoke' in values:
+        if any(k in values for k in ('smoke', 'gas', 'carbon_monoxide')):
+            return 'smoke'                  # (5.79) a detector: its own kind, its own patience
+        if 'contact' in values or 'water_leak' in values:
             return 'contact'
         if 'temperature' in values or 'humidity' in values or 'local_temperature' in values:
             return 'thermo'
@@ -57778,6 +57855,13 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                 value = int(raw) if raw.lstrip('-+').isdigit() else float(raw)
             except ValueError:
                 value = raw
+            if isinstance(value, str) and value.lower() in ('true', 'false') and \
+                    ((dev.get('exposes') or {}).get(key) or {}).get('type') == 'binary':
+                # (5.79) a binary setting (a detector's green blink, its linkage alarm) is true or false itself:
+                # the word "false" reached Zigbee2MQTT as a string, which its converter took for true
+                value = value.lower() == 'true'
+            if key == 'selftest' and not relative:
+                self.smoke_tested(device_id, origin)       # (5.79) a detector's self-test, asked for
             if relative:
                 # A knob turned. Two things make a knob feel dead if done
                 # naively: the valve is a sleeping device that reports its
@@ -58342,6 +58426,74 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
         if numeric(payload.get('battery')) is None and numeric(payload.get('battery.percent')) is not None:
             return 'battery.percent'
         return 'battery'
+
+    # ---- (5.79) smoke, gas and carbon monoxide detectors ------------------------------------------------------
+    SMOKE_KEYS = ('smoke', 'gas', 'carbon_monoxide')
+
+    def smoke_tested_at(self, device_id):
+        """When the detector's last self-test began (epoch seconds), or None."""
+        kept = self.__dict__.get('_smoke_tested')
+        if kept is None:
+            try:
+                kept = json.loads(self.store.get_meta('smoke_tested') or '{}')
+            except ValueError:
+                kept = {}
+            kept = self._smoke_tested = kept if isinstance(kept, dict) else {}
+        v = kept.get(device_id)
+        return int(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+    def smoke_tested(self, device_id, origin):
+        """A self-test began (asked from origin, or heard from the detector): kept for its card."""
+        last = self.smoke_tested_at(device_id)
+        now = time.time()
+        self._smoke_tested[device_id] = int(now)
+        for gone in [k for k in self._smoke_tested if self.store.device(k) is None][:20]:
+            self._smoke_tested.pop(gone, None)
+        try:
+            self.store.set_meta('smoke_tested', json.dumps(self._smoke_tested), deferred=True)
+        except Exception as e:                               # noqa: BLE001
+            log('smoke detectors: the self-test time: %s' % e, 'debug')
+        if origin or last is None or now - last > 90:
+            self.store.add_event('device', 'self-test started' + (' from %s' % origin if origin else ''), 'info', device_id)
+
+    def smoke_detectors(self, rooms=None):
+        """Every detector of smoke, gas or carbon monoxide, alarm first: what the Sensors page's section, the
+        desktop app's Smoke window and the Stream Deck's key read. Names and rooms only, never an address."""
+        rooms = self._ntf_rooms() if rooms is None else rooms
+        out = []
+        for dev in self.store.devices():
+            if dev.get('source') not in ('zigbee', 'esp'):
+                continue
+            payload = (self.live.get(dev['id']) or {}).get('payload') or {}
+            ex = dev.get('exposes') or {}
+            keys = [k for k in self.SMOKE_KEYS if k in payload or k in ex]
+            if not keys:
+                continue
+            alarm = [k for k in keys if self._truthy(payload.get(k))]
+            known = any(payload.get(k) is not None for k in keys)
+            try:
+                seen = self.describe(dev, self.live.get(dev['id']))
+            except Exception:                                # noqa: BLE001
+                seen = {}
+            b = seen.get('battery')
+            dens = numeric(payload.get('smoke_density_dbm'))
+            if dens is None:
+                dens = numeric(payload.get('gas_density'))
+            room = rooms.get(dev['id']) or rooms.get(dev.get('name'))
+            out.append({
+                'id': dev['id'], 'name': self._ntf_dev_name(dev), 'room': self.deck_scrub(room, 60) if room else None,
+                'detects': keys, 'state': ({'smoke': 'smoke', 'gas': 'gas', 'carbon_monoxide': 'co'}[alarm[0]]
+                                           if alarm else ('clear' if known else 'unknown')),
+                'testing': self._truthy(payload.get('test')),
+                'density': dens, 'density_unit': 'dB/m' if 'smoke_density_dbm' in payload else ('%LEL' if dens is not None else ''),
+                'battery': int(round(b)) if isinstance(b, (int, float)) and not isinstance(b, bool) else None,
+                'online': bool(seen.get('online', True)), 'last_seen': seen.get('last_seen'),
+                'tested_at': self.smoke_tested_at(dev['id']),
+                'outages': int(numeric(payload.get('power_outage_count'))) if numeric(payload.get('power_outage_count')) is not None else None,
+                'muted': self._truthy(payload.get('buzzer_manual_mute')),
+                'can_test': 'selftest' in ex, 'can_mute': 'buzzer' in ex})
+        out.sort(key=lambda x: (x['state'] in ('clear', 'unknown'), x['online'], (x['room'] or '\uffff').lower(), x['name'].lower()))
+        return out
 
     def battery_value(self, device_id):
         """The device's battery in per cent, under whichever key it uses."""
@@ -66861,6 +67013,10 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
         if payload.get('water_leak') in (True, 'true', 1):
             worst('crit')
             reasons.append('water leak')
+        for dk, dw in (('smoke', 'SMOKE'), ('gas', 'GAS'), ('carbon_monoxide', 'CARBON MONOXIDE')):
+            if payload.get(dk) in (True, 'true', 1):       # (5.79) a detector in alarm: the card is red
+                worst('crit')
+                reasons.append(dw)
         if payload.get('battery_low') in (True, 'true', 1):
             worst('warn')
             reasons.append('battery low flag')
@@ -66950,6 +67106,9 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                           if any(k.startswith('gw.') for k in payload) else None),
             'gateway': getattr(self, '_gw_info', {}).get(dev['id']),
             'last_action': self.store.last_action(dev['id']) if (actions or 'action' in exposes) else None,
+            # (5.79) a smoke, gas or CO detector: when its last self-test began
+            'smoke_tested': (self.smoke_tested_at(dev['id'])
+                             if any(k in values or k in exposes for k in self.SMOKE_KEYS) else None),
             # (esp32 PROTOCOL.md 11.11) an ESP32 gateway hears it over Bluetooth: its Bluetooth is still on
             'ble_heard': self.esp_ble_heard_of(dev['id']) if self.__dict__.get('_esp_heard') else None,
         }
