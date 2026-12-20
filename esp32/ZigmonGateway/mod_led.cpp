@@ -276,16 +276,20 @@ class Led : public Module {
         if (pin >= 0) c = holdLit(now) ? led::colourRgb(signal::holdStage() == 3 ? led::C_RED : led::C_ORANGE, 96) : led::BLACK;
       }
       // (1.6.3) silent mode: dark, except what is asked for on purpose and only for a while
-      const bool quiet = silent::on() && !holding && !testOn_ && !test2On_ && !ident_.active(now);
+      // (1.6.4) unless the status LEDs are kept; identify and the tests only when "keep_brief"; the
+      // button's countdown (a factory reset) always shows
+      const bool asked = holding || (silent::brief() && (testOn_ || test2On_ || ident_.active(now)));
+      const bool quiet = silent::dark(silent::K_STATUS) && !asked;
       if (quiet) {
         c = led::BLACK;
         lit2 = false;
       }
+      const bool quietLink = silent::dark(silent::K_LINK) && !asked;
       // (1.3.0) the board's link LED, when its mode is not "link" (then core_board_hw follows the link)
       if (haveLink()) {
         int8_t o = -1;
         if (holding) o = holdLit(now) ? 1 : 0;
-        else if (quiet) o = -1;   // core_board_hw keeps it dark in silent mode
+        else if (quietLink) o = -1;   // core_board_hw keeps it dark in silent mode
         else if (set3_.linkMode != LM_LINK) {
           static const uint8_t kAs2[N_LINK_MODES] = {led::M2_OFF, led::M2_OFF, led::M2_ON, led::M2_STATUS, led::M2_IDENTIFY};
           o = led::render2(kAs2[set3_.linkMode], ident_, in_, now) ? 1 : 0;

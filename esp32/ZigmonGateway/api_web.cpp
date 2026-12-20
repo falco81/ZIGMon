@@ -386,6 +386,14 @@ void systemGet(Ctx& c) {
   d["now"] = nowUnix();
   d["log_level"] = log::levelName(log::level());
   d["silent"] = silent::on();   // (1.6.3) silent mode: every LED dark
+  silent::toJson(d["silent_set"].to<JsonObject>());   // (1.6.4) its settings, and which LEDs this board has
+  {
+    const board::Profile& bp = board::current();
+    JsonObject l = d["silent_set"]["leds"].to<JsonObject>();
+    l["status"] = true;   // the led module's RGB LED or second LED (a pin can be set on any board)
+    l["link"] = board::linkPin() >= 0;
+    l["rj45"] = bp.rj45Led >= 0;
+  }
   d["identify"] = signal::identifyAvailable();
   d["sdk"] = ESP.getSdkVersion();
   board::infoJson(d["board"].to<JsonObject>());   // (Ethernet) the board profile, its pins and settings
@@ -502,6 +510,15 @@ void systemLog(Ctx& c) {
   log::setLevel(l);
   config::setLogLevel(l);
   okEmpty(*c.r);
+}
+
+// (1.6.4) POST /api/system/silent {mode, from, to, keep_status, keep_link, keep_rj45, keep_brief}
+void systemSilent(Ctx& c) {
+  String err;
+  if (silent::setJson(c.in, "web UI", err)) { https::error(*c.r, 400, err.c_str()); return; }
+  JsonDocument d(jsonAlloc());
+  silent::toJson(d.to<JsonObject>());
+  ok(*c.r, d);
 }
 
 // POST /api/system/identify {"seconds": 1-120}: blink the status LED (default 10 s).
@@ -809,6 +826,7 @@ esp_err_t web(httpd_req_t* req) {
     else if (strcmp(route, "/system/log") == 0 && post) systemLog(c);
     else if (strcmp(route, "/log") == 0 && !post) logSince(c);                                   // (1.5.1)
     else if (strcmp(route, "/system/identify") == 0 && post) systemIdentify(c);
+    else if (strcmp(route, "/system/silent") == 0 && post) systemSilent(c);                      // (1.6.4)
     else if (strcmp(route, "/system/reboot") == 0 && post) systemReboot(c);
     else if (strcmp(route, "/system/board") == 0 && post) systemBoard(c);
     else if (strcmp(route, "/system/factory-reset") == 0 && post) systemFactoryReset(c);

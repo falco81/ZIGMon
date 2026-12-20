@@ -1647,3 +1647,18 @@ input.ws-from-zigmon { opacity: .7; cursor: default; }
 .zb-netchip[hidden] { display: none; }
 .zb-netchip svg { width: 15px; height: 15px; }
 .zb-netchip .icon-btn { width: 24px; height: 24px; }
+
+/* (1.6.4) silent mode: the LEDs card */
+.sl-card .tabs.seg { margin-bottom: 12px; }
+.sl-state { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px;
+  background: var(--bg); font-size: 13.5px; margin-bottom: 14px; }
+.sl-state .dot { flex: none; width: 9px; height: 9px; border-radius: 50%; background: var(--line2); }
+.sl-state .dot.info { background: var(--info); box-shadow: 0 0 0 3px rgba(88, 166, 255, .18); }
+.sl-state .dot.warn { background: var(--warn); box-shadow: 0 0 0 3px rgba(210, 153, 34, .18); }
+.sl-times { display: flex; align-items: flex-end; gap: 10px; margin-bottom: 6px; }
+.sl-times .field { flex: 1 1 0; min-width: 0; }
+.sl-times input { width: 100%; }
+.sl-arrow { color: var(--dim); padding-bottom: 12px; }
+.sl-keep { transition: opacity .15s; }
+.sl-keep.sl-dim { opacity: .45; }
+.sl-keep .sub-h { margin: 6px 0 10px; }

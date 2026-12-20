@@ -126,6 +126,9 @@ MEM = {'int_total': 327680, 'int_free': 96256, 'int_largest': 45056, 'int_min': 
 # (the board profiles) the SLZB-06Mg26U and Ethernet
 MAX = MODE in ('slzb-max', 'slzb-max-off')          # (1.3.0)
 SLZB = MODE in ('slzb', 'slzb-wifi') + webmock_efr32.MODES + webmock_wifisniff.MODES or MAX
+# (1.6.4) silent mode: the System page's LEDs card
+SILENT = {'mode': 'window', 'from': '22:00', 'to': '07:00', 'keep_status': False, 'keep_link': False, 'keep_rj45': True,
+          'keep_brief': True, 'active': False, 'clock_set': True, 'leds': {'status': True, 'link': SLZB, 'rj45': SLZB}}
 EFR = webmock_efr32.Efr(MODE)
 SUBS = webmock_radiosub.Subs(EFR, MODE)
 WS = webmock_wifisniff.Sniff(MODE)
@@ -2438,6 +2441,12 @@ class H(BaseHTTPRequestHandler):
                 lr_command(eid, body.get('action', ''), body.get('args'))
             led_command(eid, body.get('action', ''), body.get('args'))
             return self.send(202, {'ok': True, 'job': 'jdeadbeef'})
+        if p == '/system/silent' and body is not None:   # (1.6.4)
+            for k in ('mode', 'from', 'to', 'keep_status', 'keep_link', 'keep_rj45', 'keep_brief'):
+                if k in body: SILENT[k] = body[k]
+            if SILENT['mode'] not in ('off', 'always', 'window'): return self.send(400, {'ok': False, 'error': 'mode: off, always or window'})
+            SILENT['active'] = SILENT['mode'] == 'always'
+            return self.send(200, dict({'ok': True}, **{k: v for k, v in SILENT.items() if k != 'leds'}))
         if p == '/system/identify' and body is not None:
             IDENT['until'] = NOW() + int(body.get('seconds', 10))
             return self.send(200, {'ok': True, 'seconds': int(body.get('seconds', 10))})
@@ -2601,7 +2610,7 @@ class H(BaseHTTPRequestHandler):
                                    'psram': MEM['psram_total'], 'board': BOARD,
                                    'heap': 187392, 'heap_min': 151000, 'uptime': 93784, 'hostname': 'zigmon-gw-d4e5f6', 'name': 'Hall gateway', 'id': 'a1b2c3d4e5f6',
                                    'fingerprint': fp.replace(':', '').lower(), 'fingerprint_pretty': fp, 'time_set': True, 'now': NOW(), 'log_level': 'info',
-                                   'sdk': 'v5.3.2', 'log': LOG, 'identify': True, 'mem': MEM, 'storage': storage(),
+                                   'sdk': 'v5.3.2', 'log': LOG, 'identify': True, 'silent': SILENT['active'], 'silent_set': SILENT, 'mem': MEM, 'storage': storage(),
                                    'console': {'state': 'ready', 'serial_prompt': False},   # (PROTOCOL.md 11.12)
                                    'coredump': ({'present': True, 'supported': True, 'size': COREDUMP['size'], 'task': 'loopTask', 'pc': '0x42019a7c',
                                                  'cause': 28, 'cause_name': 'LoadProhibited', 'vaddr': '0x00000014',

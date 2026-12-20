@@ -143,7 +143,14 @@ void coreValues(const char* id, JsonDocument& tmp, JsonObjectConst* vals, Opts* 
     tmp["name"] = n.name;
     tmp["hostname"] = n.hostname;
     tmp["log_level"] = log::levelName(log::level());
-    tmp["silent"] = silent::on();   // (1.6.3)
+    {   // (1.6.4) silent mode: the mode, its window, what stays lit
+      JsonDocument sd(jsonAlloc());
+      silent::toJson(sd.to<JsonObject>());
+      tmp["silent_mode"] = sd["mode"];
+      tmp["silent_from"] = sd["from"];
+      tmp["silent_to"] = sd["to"];
+      for (const char* k : {"keep_status", "keep_link", "keep_rj45", "keep_brief"}) tmp[String("silent_") + k] = sd[k];
+    }
     *vals = tmp.as<JsonObjectConst>();
   }
 }
@@ -288,8 +295,13 @@ int systemSet(JsonObjectConst vals, String& err) {
   log::Level lvl = log::level();
   const char* lv = vals["log_level"].as<const char*>();
   if (lv && !log::parseLevel(lv, &lvl)) { err = "level: error, warn, info or debug"; return 400; }
-  JsonVariantConst sv = vals["silent"];
-  if (!sv.isNull() && !sv.is<bool>()) { err = "silent: true or false"; return 400; }
+  // (1.6.4) silent mode: "silent_<key>" here, its own keys in silent::setJson (1.6.3's "silent" too)
+  JsonDocument sd(jsonAlloc());
+  if (!vals["silent"].isNull()) sd["silent"] = vals["silent"];
+  for (const char* k : {"mode", "from", "to", "keep_status", "keep_link", "keep_rj45", "keep_brief"}) {
+    JsonVariantConst x = vals[String("silent_") + k];
+    if (!x.isNull()) sd[k] = x;
+  }
   const char* host = vals["hostname"].as<const char*>();
   if (host && strcmp(host, config::net().hostname) != 0) {
     JsonDocument h(jsonAlloc());
@@ -305,7 +317,10 @@ int systemSet(JsonObjectConst vals, String& err) {
     log::setLevel(lvl);
     config::setLogLevel(lvl);
   }
-  if (!sv.isNull()) silent::set(sv.as<bool>());   // (1.6.3) at once
+  if (sd.size()) {   // (1.6.3) at once
+    String e2;
+    if (silent::setJson(sd.as<JsonObjectConst>(), "ZIGMon", e2)) { err = String("silent_") + e2; return 400; }
+  }
   return 0;
 }
 

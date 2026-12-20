@@ -87,7 +87,7 @@ void applyRj45(bool on) {
   const Profile& p = current();
   if (p.rj45Led < 0) return;
   pinMode((uint8_t)p.rj45Led, OUTPUT);
-  if (silent::on()) on = false;   // (1.6.3) silent mode: the jack's LEDs dark too
+  if (silent::dark(silent::K_RJ45)) on = false;   // (1.6.3) silent mode: the jack's LEDs dark too (1.6.4: unless kept)
   digitalWrite((uint8_t)p.rj45Led, on == p.rj45LedLow ? LOW : HIGH);
 }
 
@@ -175,10 +175,11 @@ void setLinkOverride(int8_t lit) { g_linkOverride = lit; }
 int8_t linkPin() { return g_linkOut; }
 
 void loop() {
+  silent::tick();   // (1.6.4) a silent time window starting or ending
   if (g_linkOut < 0) return;
   const int8_t o = g_linkOverride;
   // (1.6.3) silent mode: the link LED dark unless the led module asks for it (identify, a test)
-  writeLink(o < 0 ? eth::linkUp() && !silent::on() : o == 1);
+  writeLink(o < 0 ? eth::linkUp() && !silent::dark(silent::K_LINK) : o == 1);
 }
 
 void ledsApply() {

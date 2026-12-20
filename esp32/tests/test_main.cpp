@@ -10,6 +10,7 @@
 #include <initializer_list>
 #include <utility>
 
+#include "../ZigmonGateway/silent_logic.h"
 #include "../ZigmonGateway/button_logic.h"
 #include "../ZigmonGateway/core_authlogic.h"
 #include "../ZigmonGateway/core_localevents.h"
@@ -1542,9 +1543,55 @@ static void testConfigFields() {
   CHECK_STR(secs[1].id, "net");
   CHECK_STR(secs[2].id, "time");
   CHECK_STR(secs[3].id, "system");
-  // (1.6.3) silent mode: a switch in the System section, off unless set
-  CHECK(cfg::findField(secs[3], "silent") && cfg::findField(secs[3], "silent")->type == cfg::Type::Bool);
-  CHECK_STR(cfg::errorKey("system", "silent: true or false", nullptr, 0), "silent");
+  // (1.6.4) silent mode: off / always / scheduled, its times, what stays lit
+  CHECK(cfg::findField(secs[3], "silent_mode") && cfg::findField(secs[3], "silent_mode")->type == cfg::Type::Select);
+  CHECK(cfg::findField(secs[3], "silent_from") && cfg::findField(secs[3], "silent_from")->maxLen == 5);
+  CHECK(cfg::findField(secs[3], "silent_to") && cfg::findField(secs[3], "silent_to")->maxLen == 5);
+  for (const char* k : {"silent_keep_status", "silent_keep_link", "silent_keep_rj45", "silent_keep_brief"})
+    CHECK(cfg::findField(secs[3], k) && cfg::findField(secs[3], k)->type == cfg::Type::Bool);
+  CHECK_STR(cfg::errorKey("system", "silent_mode: off, always or window", nullptr, 0), "silent_mode");
+  CHECK_STR(cfg::errorKey("system", "silent_from: HH:MM, 00:00 to 23:59", nullptr, 0), "silent_from");
+  CHECK_STR(cfg::errorKey("system", "silent_keep_rj45: true or false", nullptr, 0), "silent_keep_rj45");
+  CHECK_STR(cfg::errorKey("system", "silent_silent: true or false", nullptr, 0), "silent_mode");
+  {
+    namespace sl = gw::silent;
+    sl::Settings d;
+    CHECK(d.mode == sl::M_OFF && d.keep == sl::K_BRIEF && sl::valid(d));   // off by default
+    uint16_t m = 0;
+    CHECK(sl::parseHm("22:00", &m) && m == 1320);
+    CHECK(sl::parseHm("00:00", &m) && m == 0);
+    CHECK(sl::parseHm("23:59", &m) && m == 1439);
+    CHECK(!sl::parseHm("24:00", &m) && !sl::parseHm("7:00", &m) && !sl::parseHm("07:60", &m) && !sl::parseHm("0700", &m) &&
+          !sl::parseHm(nullptr, &m) && !sl::parseHm("07:0a", &m));
+    char hm[6];
+    sl::formatHm(425, hm);
+    CHECK_STR(hm, "07:05");
+    uint8_t md = 9;
+    CHECK(sl::parseMode("window", &md) && md == sl::M_WINDOW && !sl::parseMode("night", &md));
+    // across midnight: 22:00-07:00
+    CHECK(sl::inWindow(1320, 420, 1320) && sl::inWindow(1320, 420, 0) && sl::inWindow(1320, 420, 419));
+    CHECK(!sl::inWindow(1320, 420, 420) && !sl::inWindow(1320, 420, 1319) && !sl::inWindow(1320, 420, 720));
+    // the same day: 13:00-15:00; equal times: all day
+    CHECK(sl::inWindow(780, 900, 780) && !sl::inWindow(780, 900, 900) && !sl::inWindow(780, 900, 100));
+    CHECK(sl::inWindow(600, 600, 5) && sl::inWindow(600, 600, 1439));
+    sl::Settings w;
+    w.mode = sl::M_WINDOW;
+    CHECK(sl::activeAt(w, true, 23 * 60) && !sl::activeAt(w, true, 12 * 60));
+    CHECK(!sl::activeAt(w, false, 23 * 60));   // a window needs the clock: until then the LEDs as set
+    sl::Settings a;
+    a.mode = sl::M_ALWAYS;
+    CHECK(sl::activeAt(a, false, 0) && !sl::activeAt(d, true, 23 * 60));
+    // what stays lit: the RJ45 LEDs kept, the rest dark; nothing dark while not active
+    a.keep = sl::K_RJ45 | sl::K_BRIEF;
+    CHECK(sl::darkAt(a, true, sl::K_STATUS) && sl::darkAt(a, true, sl::K_LINK) && !sl::darkAt(a, true, sl::K_RJ45));
+    CHECK(!sl::darkAt(a, false, sl::K_STATUS));
+    sl::Settings bad;
+    bad.mode = 3;
+    CHECK(!sl::valid(bad));
+    bad = d;
+    bad.from = 1440;
+    CHECK(!sl::valid(bad));
+  }
   CHECK_STR(secs[4].id, "updates");   // (1.1.0) updates from GitHub
   CHECK(cfg::findField(secs[4], "github") && cfg::findField(secs[4], "github")->type == cfg::Type::Bool);
   CHECK(cfg::findField(secs[4], "github_url") && cfg::findField(secs[4], "github_url")->maxLen == 160);

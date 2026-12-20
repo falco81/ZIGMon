@@ -1660,7 +1660,7 @@
       s.storage ? storageCard(s.storage, s) : null,
       coredumpCard(s.coredump),
       s.board ? [section('Board'), boardCard(s.board)] : null,
-      section('Settings'), h('div.grid.g2', names, pwForm),
+      section('Settings'), h('div.grid.g2', names, pwForm, silentCard(s.silent_set)),
       h('div#recovery13'),
       section('Log', h('span.row', logInfo, logSave, logClear, lvl)), log,
       section('Power and reset'), h('div.card.danger-zone',
@@ -1671,6 +1671,56 @@
     setTimeout(() => { if (!log.scrollTop) log.scrollTop = log.scrollHeight; }, 0);   // (a redraw keeps where the user scrolled to: clear)
     const rec = page.querySelector('#recovery13');   // (1.3) the backup, restarts and recovery
     if (rec) await systemExtras13(rec, s);
+  }
+  // (1.6.4) Silent mode: the board's LEDs dark - always or between two times of the day - and what stays lit.
+  function silentCard(s0) {
+    let s = Object.assign({ mode: 'off', from: '22:00', to: '07:00', leds: {} }, s0 || {});
+    const leds = s.leds || {};
+    const state = h('div.sl-state');
+    const from = h('input', { type: 'time', value: s.from, 'aria-label': 'Silent from' });
+    const to = h('input', { type: 'time', value: s.to, 'aria-label': 'Silent until' });
+    const times = h('div.sl-times', fld('From', from), h('span.sl-arrow', '\u2192'), fld('Until', to));
+    const keeps = [['keep_status', 'Status LEDs', 'The status RGB LED and the second LED, as their own settings say.', true, 'status LEDs'],
+      ['keep_link', 'Link LED', 'The LED that shows the Ethernet link.', leds.link, 'link LED'],
+      ['keep_rj45', 'Ethernet jack LEDs', 'The RJ45 jack\'s link and activity LEDs.', leds.rj45, 'Ethernet jack LEDs'],
+      ['keep_brief', 'Identify and LED tests', 'They show for their few seconds when you start them. The button\'s countdown always shows.', true, '']]
+      .filter((k) => k[3]).map(([k, l, help, , say]) => ({ k, box: h('input', { type: 'checkbox', checked: !!s[k] }), l, help, say }));
+    const keepBox = h('div.sl-keep', h('div.sub-h', 'Stays lit while silent'), keeps.map((k) => switchFld(k.box, k.l, k.help)));
+    const draw = () => {
+      const mode = seg.value;
+      times.hidden = mode !== 'window';
+      keepBox.classList.toggle('sl-dim', mode === 'off');
+      clear(state);
+      const lit = keeps.filter((k) => k.box.checked && k.say).map((k) => k.say);
+      const what = lit.length ? 'dark except the ' + lit.join(' and ') : 'every LED dark';
+      let dot = 'plain', line;
+      if (mode === 'off') line = 'Off: the LEDs as their own settings say';
+      else if (mode === 'always') { dot = 'info'; line = 'Silent all the time: ' + what; }
+      else if (!s.clock_set) { dot = 'warn'; line = 'Waiting for the clock: until it is set the LEDs stay as set'; }
+      else { dot = s.active ? 'info' : 'plain'; line = (s.active ? 'Silent now, until ' + to.value : 'Lit now; silent from ' + from.value + ' to ' + to.value) + ': ' + what; }
+      if (mode !== s.mode || (mode === 'window' && (from.value !== s.from || to.value !== s.to))) line += ' (not saved)';
+      add(state, [h('span.dot.' + dot), h('span', line)]);
+    };
+    const seg = segmented([['off', 'Off'], ['always', 'Always'], ['window', 'Scheduled']], s.mode, draw);
+    for (const el of [from, to]) el.addEventListener('input', draw);
+    for (const k of keeps) k.box.addEventListener('change', draw);
+    const save = h('button.primary', { type: 'button' }, 'Save');
+    save.addEventListener('click', () => withBusy(save, async () => {
+      const body = { mode: seg.value };
+      if (seg.value === 'window') {
+        if (!/^\d\d:\d\d$/.test(from.value) || !/^\d\d:\d\d$/.test(to.value)) throw new Error('Set both times');
+        body.from = from.value; body.to = to.value;
+      }
+      for (const k of keeps) body[k.k] = k.box.checked;
+      const r = await api('/system/silent', body);
+      s = Object.assign(s, r);
+      draw();
+      toast(r.mode === 'off' ? 'Silent mode off' : r.active ? 'Silent: the LEDs are dark now' : 'Saved: silent from ' + r.from, 'ok');
+    }));
+    draw();
+    return h('div.card.sl-card', h('h2', icon('moon'), 'LEDs', h('span.right', s.active ? badge('silent', 'info') : null)),
+      h('div.help', { style: 'margin-bottom:12px' }, 'Silent mode darkens the board\'s LEDs, whatever their own settings say - for a bedroom or a dark cabinet.'),
+      seg.el, state, times, keepBox, h('div.card-foot', save));
   }
   // (Ethernet) The board profile: what it has, its pins (and where they come from), its hardware settings.
   function boardCard(b) {

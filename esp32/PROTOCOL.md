@@ -319,6 +319,19 @@ body or no `seconds` means 10.
   LED)", `POST /api/system/identify`).
 - While it runs, `led.status`'s attr `identify` holds the seconds left; a `state` event goes out
   when it starts and when it ends.
+- (1.6.4) In silent mode identify shows only with `keep_brief` (on by default).
+
+Silent mode (1.6.3, customisable since 1.6.4): the board's LEDs dark - the status RGB LED and the
+second LED, the link LED, the RJ45 jack's LEDs - whatever their own settings say.
+- `GET /api/system` carries `"silent": true|false` (dark now) and `"silent_set"`: `mode`
+  (`off`|`always`|`window`), `from`/`to` (`"HH:MM"`, the daily window, across midnight when `from` is
+  later; equal = all day; a window waits for the clock), `keep_status`, `keep_link`, `keep_rj45`,
+  `keep_brief` (what stays lit; identify and the LED tests), `active`, `clock_set`, and `leds`
+  (`status`, `link`, `rj45`: which this board has).
+- `POST /api/system/silent` with any of those keys saves and applies them at once; answers the
+  record, or `400 "<key>: why"`. Off by default; the board button's long-press countdown always shows.
+- ZIGMon's gateway settings: section `system`, fields `silent_mode`, `silent_from`, `silent_to`,
+  `silent_keep_status|link|rj45|brief` (1.6.3's `silent: true|false` is still taken: always / off).
 
 ### 9.2 The `led` module (Status LED)
 

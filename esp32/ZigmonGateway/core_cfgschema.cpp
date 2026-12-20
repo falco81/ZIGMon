@@ -186,13 +186,19 @@ static const Field kBoard[] = {
     PIN("eth_rst", "W5500 RST (GPIO)", "From the next start. -1 = not wired."),
 };
 #undef PIN
+static const Option kSilent[] = {{"off", "Off"}, {"always", "Always"}, {"window", "Scheduled"}, {nullptr, nullptr}};
 static const Field kSystem[] = {
     TXT("name", "Name shown in ZIGMon", 40, nullptr),
     TXT("hostname", "Hostname (mDNS)", 32, "a-z, 0-9 and -: <hostname>.local"),
     SEL("log_level", "Log level", kLevels, nullptr),
-    BOOL("silent", "Silent mode",
-         "Every LED dark: the status LEDs, the link LED and the Ethernet jack's LEDs, whatever their own settings. "
-         "Identify, the LED tests and the button's countdown still show for their few seconds. Off by default."),
+    SEL("silent_mode", "Silent mode", kSilent,
+        "The board's LEDs dark: always, or every day between the two times below (needs the clock). Off by default."),
+    TXT("silent_from", "Silent from", 5, "HH:MM, e.g. 22:00 (with \"Scheduled\")."),
+    TXT("silent_to", "Silent until", 5, "HH:MM, e.g. 07:00; earlier than the start: across midnight."),
+    BOOL("silent_keep_status", "Keep the status LEDs lit", "While silent: the status RGB LED and the second LED as set."),
+    BOOL("silent_keep_link", "Keep the link LED lit", "While silent: the LED that shows the Ethernet link."),
+    BOOL("silent_keep_rj45", "Keep the Ethernet jack's LEDs lit", "While silent: the RJ45 jack's link and activity LEDs."),
+    BOOL("silent_keep_brief", "Identify and LED tests still show", "For their few seconds. The button's countdown always shows."),
 };
 
 const Section* coreSections(size_t* n) {
@@ -239,7 +245,7 @@ static const Prefix kPrefixes[] = {
     {"time", "date format", "date"},
     {"wifi", "mode", "mode"},          {"wifi", "Wi-Fi off", "mode"},     {"wifi", "the sniffer", "mode"},
     {"wifi", "SSID", "ssid"},          {"wifi", "a WPA password", "password"}, {"wifi", "password", "password"},
-    {"system", "hostname", "hostname"}, {"system", "name", "name"},   {"system", "level", "log_level"}, {"system", "silent", "silent"},
+    {"system", "hostname", "hostname"}, {"system", "name", "name"},   {"system", "level", "log_level"}, {"system", "silent_mode", "silent_mode"}, {"system", "silent_from", "silent_from"}, {"system", "silent_to", "silent_to"}, {"system", "silent_keep_status", "silent_keep_status"}, {"system", "silent_keep_link", "silent_keep_link"}, {"system", "silent_keep_rj45", "silent_keep_rj45"}, {"system", "silent_keep_brief", "silent_keep_brief"}, {"system", "silent_silent", "silent_mode"},
     {"eth", "priority", "priority"},   {"eth", "address:", "mode"},       {"eth", "IP address", "ip"},
     {"eth", "mask", "mask"},           {"eth", "gateway", "gw"},          {"eth", "DNS 1", "dns1"},
     {"eth", "DNS 2", "dns2"},          {"eth", "DNS", "dns_mode"},        {"eth", "a field", nullptr},

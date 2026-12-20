@@ -2387,7 +2387,11 @@ H&T Gen3 and a Plug M Gen3 over `shellies/`:
 * a polled sensor, GET and POST webhook pushes, and a push carrying nothing usable
 * the installer's dry run
 
-Current version: **5.78.3**
+Current version: **5.78.4**
+
+5.78.4 — Silent mode your way: always or on a schedule, with the LEDs you choose still lit. ESP32 gateway firmware 1.6.4.
+
+- **Silent mode, customisable** (gateway 1.6.4): a new **LEDs** card on the gateway's System page (1.6.3 had the switch only in ZIGMon's gateway settings). *Off*, *Always*, or *Scheduled* - every day between two times, across midnight too (22:00 → 07:00; it waits for the clock). Under *Stays lit while silent*, pick what keeps shining: the status LEDs, the link LED, the Ethernet jack LEDs (keep the LAN LEDs on and the rest dark), and whether identify and the LED tests still show. A line on the card says what is lit right now. ZIGMon's gateway settings have the same fields under System. The board button's long-press countdown always shows - it is the factory-reset warning.
 
 5.78.3 — Silent mode for the ESP32 gateway: one switch darkens every LED the board has. ESP32 gateway firmware 1.6.3.
 
