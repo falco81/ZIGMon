@@ -8,6 +8,7 @@
 // Called with the gateway lock held (from api_zigmon.cpp).
 #include "api.h"
 
+#include "core_silent.h"
 #include "core_auth.h"
 #include "core_board_hw.h"
 #include "core_eth.h"
@@ -142,6 +143,7 @@ void coreValues(const char* id, JsonDocument& tmp, JsonObjectConst* vals, Opts* 
     tmp["name"] = n.name;
     tmp["hostname"] = n.hostname;
     tmp["log_level"] = log::levelName(log::level());
+    tmp["silent"] = silent::on();   // (1.6.3)
     *vals = tmp.as<JsonObjectConst>();
   }
 }
@@ -286,6 +288,8 @@ int systemSet(JsonObjectConst vals, String& err) {
   log::Level lvl = log::level();
   const char* lv = vals["log_level"].as<const char*>();
   if (lv && !log::parseLevel(lv, &lvl)) { err = "level: error, warn, info or debug"; return 400; }
+  JsonVariantConst sv = vals["silent"];
+  if (!sv.isNull() && !sv.is<bool>()) { err = "silent: true or false"; return 400; }
   const char* host = vals["hostname"].as<const char*>();
   if (host && strcmp(host, config::net().hostname) != 0) {
     JsonDocument h(jsonAlloc());
@@ -301,6 +305,7 @@ int systemSet(JsonObjectConst vals, String& err) {
     log::setLevel(lvl);
     config::setLogLevel(lvl);
   }
+  if (!sv.isNull()) silent::set(sv.as<bool>());   // (1.6.3) at once
   return 0;
 }
 

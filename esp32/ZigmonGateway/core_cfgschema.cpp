@@ -190,6 +190,9 @@ static const Field kSystem[] = {
     TXT("name", "Name shown in ZIGMon", 40, nullptr),
     TXT("hostname", "Hostname (mDNS)", 32, "a-z, 0-9 and -: <hostname>.local"),
     SEL("log_level", "Log level", kLevels, nullptr),
+    BOOL("silent", "Silent mode",
+         "Every LED dark: the status LEDs, the link LED and the Ethernet jack's LEDs, whatever their own settings. "
+         "Identify, the LED tests and the button's countdown still show for their few seconds. Off by default."),
 };
 
 const Section* coreSections(size_t* n) {
@@ -236,7 +239,7 @@ static const Prefix kPrefixes[] = {
     {"time", "date format", "date"},
     {"wifi", "mode", "mode"},          {"wifi", "Wi-Fi off", "mode"},     {"wifi", "the sniffer", "mode"},
     {"wifi", "SSID", "ssid"},          {"wifi", "a WPA password", "password"}, {"wifi", "password", "password"},
-    {"system", "hostname", "hostname"}, {"system", "name", "name"},   {"system", "level", "log_level"},
+    {"system", "hostname", "hostname"}, {"system", "name", "name"},   {"system", "level", "log_level"}, {"system", "silent", "silent"},
     {"eth", "priority", "priority"},   {"eth", "address:", "mode"},       {"eth", "IP address", "ip"},
     {"eth", "mask", "mask"},           {"eth", "gateway", "gw"},          {"eth", "DNS 1", "dns1"},
     {"eth", "DNS 2", "dns2"},          {"eth", "DNS", "dns_mode"},        {"eth", "a field", nullptr},

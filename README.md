@@ -2387,7 +2387,11 @@ H&T Gen3 and a Plug M Gen3 over `shellies/`:
 * a polled sensor, GET and POST webhook pushes, and a push carrying nothing usable
 * the installer's dry run
 
-Current version: **5.78.2**
+Current version: **5.78.3**
+
+5.78.3 — Silent mode for the ESP32 gateway: one switch darkens every LED the board has. ESP32 gateway firmware 1.6.3.
+
+- **Silent mode** (gateway 1.6.3, Settings → System → *Silent mode*, off by default): every LED of the gateway stays dark - the status RGB LED, the second (status) LED, the link LED and the Ethernet jack's LEDs (on the SLZB-06Mg26U: LED1, LED2 and the RJ45 LEDs) - whatever their own settings say. It applies at once, without a restart, and is kept in the gateway's settings (and its backup). Identify, the LED tests and the board button's long-press countdown still show for their few seconds, since they are asked for on purpose.
 
 5.78.2 — Tuya locks open sooner; a newer Zigbee router firmware for the SLZB-06U, in the format SLZB OS takes, and the tool that packs it; the Sensors page switches at the bottom of Settings → Devices. ESP32 gateway firmware 1.6.2.
 

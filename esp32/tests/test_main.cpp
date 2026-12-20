@@ -1542,6 +1542,9 @@ static void testConfigFields() {
   CHECK_STR(secs[1].id, "net");
   CHECK_STR(secs[2].id, "time");
   CHECK_STR(secs[3].id, "system");
+  // (1.6.3) silent mode: a switch in the System section, off unless set
+  CHECK(cfg::findField(secs[3], "silent") && cfg::findField(secs[3], "silent")->type == cfg::Type::Bool);
+  CHECK_STR(cfg::errorKey("system", "silent: true or false", nullptr, 0), "silent");
   CHECK_STR(secs[4].id, "updates");   // (1.1.0) updates from GitHub
   CHECK(cfg::findField(secs[4], "github") && cfg::findField(secs[4], "github")->type == cfg::Type::Bool);
   CHECK(cfg::findField(secs[4], "github_url") && cfg::findField(secs[4], "github_url")->maxLen == 160);

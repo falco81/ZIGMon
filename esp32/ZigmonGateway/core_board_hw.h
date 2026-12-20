@@ -26,6 +26,8 @@ void loop();
 // (1.3.0) The led module's say over the link LED (its "LED2 mode"): -1 = it follows the Ethernet link
 // (the default), 0 dark, 1 lit.
 void setLinkOverride(int8_t lit);
+// (1.6.3) Writes the RJ45 LEDs again and the link LED at the next loop() (silent mode changed).
+void ledsApply();
 int8_t linkPin();
 
 Settings& settings();            // as loaded (what runs)

@@ -10,6 +10,7 @@
 #include "core_log.h"
 #include "core_memdiag.h"
 #include "core_pins.h"
+#include "core_silent.h"
 #include "core_sys.h"
 #include "core_util.h"
 #include "gw_config.h"
@@ -86,6 +87,7 @@ void applyRj45(bool on) {
   const Profile& p = current();
   if (p.rj45Led < 0) return;
   pinMode((uint8_t)p.rj45Led, OUTPUT);
+  if (silent::on()) on = false;   // (1.6.3) silent mode: the jack's LEDs dark too
   digitalWrite((uint8_t)p.rj45Led, on == p.rj45LedLow ? LOW : HIGH);
 }
 
@@ -175,7 +177,14 @@ int8_t linkPin() { return g_linkOut; }
 void loop() {
   if (g_linkOut < 0) return;
   const int8_t o = g_linkOverride;
-  writeLink(o < 0 ? eth::linkUp() : o == 1);
+  // (1.6.3) silent mode: the link LED dark unless the led module asks for it (identify, a test)
+  writeLink(o < 0 ? eth::linkUp() && !silent::on() : o == 1);
+}
+
+void ledsApply() {
+  load();
+  applyRj45(g_run.rj45Leds);
+  g_linkLit = -1;   // loop() writes the link LED again
 }
 
 Settings& settings() {

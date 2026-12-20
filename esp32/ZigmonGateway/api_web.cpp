@@ -8,6 +8,7 @@
 
 #include <WiFi.h>
 
+#include "core_silent.h"
 #include "core_announce.h"
 #include "core_auth.h"
 #include "core_board_hw.h"
@@ -384,6 +385,7 @@ void systemGet(Ctx& c) {
   d["time_set"] = clockSet();
   d["now"] = nowUnix();
   d["log_level"] = log::levelName(log::level());
+  d["silent"] = silent::on();   // (1.6.3) silent mode: every LED dark
   d["identify"] = signal::identifyAvailable();
   d["sdk"] = ESP.getSdkVersion();
   board::infoJson(d["board"].to<JsonObject>());   // (Ethernet) the board profile, its pins and settings
