@@ -117,7 +117,8 @@ const NAMES = {zbmon: 'Zigbee monitor', rfguard: 'Interference guard', gpower: '
     ok(dl && /\.pcap$/.test(dl.suggestedFilename()), W + 'the capture downloads as .pcap');
     // (1.5.4) names from ZIGMon, never a broken one; a device's own page of what was heard
     const cardsTxt = await p.evaluate(() => Array.from(document.querySelectorAll('.rs-dev')).map((c) => c.innerText));
-    ok(!cardsTxt.some((t) => /\uFFFD|Device [^0j]/.test(t)), W + 'no broken device name: ' + JSON.stringify(cardsTxt.map((t) => t.split('\n')[0])));
+    ok(!cardsTxt.some((t) => /\uFFFD|Device (?![0j]|[0-9a-f]{2}(:[0-9a-f]{2}){7})/.test(t)),   // (1.7.0) or its IEEE address (long only)
+       W + 'no broken device name: ' + JSON.stringify(cardsTxt.map((t) => t.split('\n')[0])));
     ok(cardsTxt.some((t) => /PIR-Chodba/.test(t) && /ZIGMon/.test(t)), W + 'a name from ZIGMon, marked so');
     ok(cardsTxt.some((t) => /Temp-Venek/.test(t) && /a4:c1:38:00:00:00:6a:10 \(ZIGMon\)/.test(t)), W + 'paired by its short address: ZIGMon\'s IEEE, marked so');
     const zt = await p.evaluate(() => { const c = Array.from(document.querySelectorAll('.rs-dev')).find((x) => /PIR-Chodba/.test(x.innerText)); const t = c && c.querySelector('input.toggle'); return t ? [t.disabled, t.checked] : null; });
