@@ -2392,6 +2392,7 @@ Current version: **5.79.1**
 5.79.1 — A smoke detector has its own heading in the device pickers; gateway firmware 1.6.5.
 
 - **Gateway firmware 1.6.5 - In ZIGMon on every device of yours**: the Zigbee monitor showed the *In ZIGMon* switch only on a device whose own IEEE address it had heard on the air - which an end device sends rarely (when it joins) - so most of yours, known to ZIGMon by their short address, had none. Every device on ZIGMon's list has it now, on and fixed.
+- **An ESP32 gateway with no module on could not be saved**: *Detect* → *Use these* with nothing to tick said "use is an object: entity id -> true or false" - the page's empty choice reached ZIGMon as an empty list. It is saved now.
 - **Overview → Add to Overview** (and every other device picker, such as a button's or a rule's target) listed a smoke, gas or carbon monoxide detector under *Sockets*; it is under *Smoke & gas detectors* now.
 
 5.79.0 — Smoke, gas and carbon monoxide detectors, all the way: a kind of their own with their own icon, a card that says Clear or SMOKE large, a section of their own on the Sensors page, a Smoke detectors window in the desktop app (1.10.0) and a key on the Stream Deck (1.6.0).

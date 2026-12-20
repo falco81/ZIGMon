@@ -268,6 +268,9 @@ try:
           'not using the sensor: %s %r %r' % (code, out, d.store.device(BOX)))
     check(BOX not in {e['id'] for e in d.status()['esp']['entities']}, 'an unused entity on the dashboard')
     say('/api/esp', {'action': 'use', 'id': GWID, 'use': {'climate.box': True}}, S)
+    # (5.79.1) nothing ticked (no module on): the page's {} reaches ZIGMon as [] through PHP - saved, not refused
+    code, out = say('/api/esp', {'action': 'use', 'id': GWID, 'use': []}, S)
+    check(code == 200 and out.get('ok') is not False and 'error' not in out, 'nothing ticked, as PHP passes it on: %s %r' % (code, out))
     check(until(lambda: d.store.device(BOX) and not d.store.device(BOX).get('removed')), 'the sensor back')
 
     # ---- 5. commands ---------------------------------------------------------------------------

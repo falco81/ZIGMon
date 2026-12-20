@@ -13585,6 +13585,8 @@ class EspGateways(object):
 
     def esp_use(self, gwid, use, by=''):
         """Which entities are used: those left out are not devices of the house (their history kept)."""
+        if use == []:
+            use = {}       # (5.79.1) nothing ticked: PHP's json_decode(.., true) turns the page's {} into []
         if not isinstance(use, dict):
             raise ValueError('use is an object: entity id -> true or false')
         with self._esp_lock:
@@ -15657,7 +15659,7 @@ class EspGateways(object):
         name = row.get('name') or gwid
         if act == 'detect':
             out = self.esp_detect(gwid, by=by)
-            if isinstance(body.get('use'), dict):
+            if isinstance(body.get('use'), dict) or body.get('use') == []:
                 self.esp_use(gwid, body['use'], by)
                 out['use'] = (self.esp_row(gwid) or {}).get('use') or {}
             return out
