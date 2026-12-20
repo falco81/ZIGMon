@@ -56,7 +56,7 @@ const stateText = (p) => inCard(p, "return card.querySelector('.sl-state').textC
     const st1 = await stateText(p);
     ok(SLZB ? /Lit now; silent from 22:00 to 07:00: dark except the Ethernet jack LEDs/.test(st1) : /Lit now; silent from 22:00 to 07:00: every LED dark/.test(st1), W + 'the line says when and what: ' + st1);
     // the Ethernet jack's LEDs: a card of their own on the SLZB, none on a plain board
-    const jack = await p.evaluate(() => { const c = Array.from(document.querySelectorAll('.board-led')).find((x) => /Ethernet jack LEDs/.test(x.textContent)); return c ? {on: c.querySelector('input.toggle').checked, sub: c.querySelector('.ent-sub').textContent} : null; });
+    const jack = await p.evaluate(() => { const c = Array.from(document.querySelectorAll('.jack-led')).find((x) => /Ethernet jack LEDs/.test(x.textContent)); return c ? {on: c.querySelector('input.toggle').checked, sub: c.querySelector('.ent-sub').textContent} : null; });
     ok(SLZB ? jack && jack.on && /On: link and activity/.test(jack.sub) : jack === null, W + 'the Ethernet jack LEDs card: ' + JSON.stringify(jack));
     // the module's own LED cards are still below
     const below = await p.evaluate(() => document.body.textContent);
@@ -76,13 +76,13 @@ const stateText = (p) => inCard(p, "return card.querySelector('.sl-state').textC
       W + 'the request: ' + JSON.stringify(sent));
     if (SLZB) {
       // silent now, the jack kept: still lit; switched off: off
-      const sub2 = await p.evaluate(() => Array.from(document.querySelectorAll('.board-led')).find((x) => /Ethernet jack LEDs/.test(x.textContent)).querySelector('.ent-sub').textContent);
+      const sub2 = await p.evaluate(() => Array.from(document.querySelectorAll('.jack-led')).find((x) => /Ethernet jack LEDs/.test(x.textContent)).querySelector('.ent-sub').textContent);
       ok(/On: link and activity/.test(sub2), W + 'kept lit while silent: ' + sub2);
-      await p.evaluate(() => Array.from(document.querySelectorAll('.board-led')).find((x) => /Ethernet jack LEDs/.test(x.textContent)).querySelector('input.toggle').click());
+      await p.evaluate(() => Array.from(document.querySelectorAll('.jack-led')).find((x) => /Ethernet jack LEDs/.test(x.textContent)).querySelector('input.toggle').click());
       await wait(500);
       const bp = posts.filter((x) => x[0] === 'board').pop();
       ok(bp && JSON.parse(bp[1]).rj45_leds === false && Object.keys(JSON.parse(bp[1])).length === 1, W + 'the jack LEDs off: only that is sent: ' + (bp && bp[1]));
-      await p.evaluate(() => Array.from(document.querySelectorAll('.board-led')).find((x) => /Ethernet jack LEDs/.test(x.textContent)).querySelector('input.toggle').click());
+      await p.evaluate(() => Array.from(document.querySelectorAll('.jack-led')).find((x) => /Ethernet jack LEDs/.test(x.textContent)).querySelector('input.toggle').click());
       await wait(400);
     }
     await clickIn(p, 'Scheduled');

@@ -1745,7 +1745,7 @@
       draw();
     }));
     draw();
-    const el = h('div.card.ent.board-led', { style: 'align-self:start' },
+    const el = h('div.card.ent.jack-led', { style: 'align-self:start' },
       h('div.ent-head', h('div.ent-icon', dot), h('div', { style: 'min-width:0' }, h('div.ent-name', 'Ethernet jack LEDs'), sub), h('div.spacer'), tog),
       h('div.help', { style: 'margin:0' }, 'The RJ45 jack\'s green and amber LEDs: the cable\'s link and its traffic. The W5500 drives them; the gateway can only switch them on or off together.'));
     el._draw = draw;
