@@ -517,6 +517,9 @@
     tr.textContent = '';
     add(tr, right);
   }
+  // (1.6.4) The led module's page holds every LED setting (silent mode, the Ethernet jack's LEDs too): "LEDs" in the
+  // web UI; the module keeps its name ("Status LED") for ZIGMon and its switch.
+  function modLabel(m) { return m && m.id === 'led' ? 'LEDs' : (m || {}).name; }
   function navLink(hash, ic, text, dot) {
     const a = h('a', { href: '#' + hash }, icon(ic), h('span', text), dot ? h('span.dot.' + dot) : null);
     a.dataset.route = hash;
@@ -528,7 +531,7 @@
     add(nav, [navLink('/', 'home', 'Overview'), navLink('/wifi', 'wifi', 'Wi-Fi'), navLink('/net', 'globe', 'Network'), navLink('/zigmon', 'link', 'ZIGMon'),
       h('div.sep'),
       navModules().map((m) => {
-        const a = navLink('/m/' + m.id, m.icon || 'box', shortName(m.name), m.enabled === false ? null : (m.overview || {}).level);
+        const a = navLink('/m/' + m.id, m.icon || 'box', shortName(modLabel(m)), m.enabled === false ? null : (m.overview || {}).level);
         if (m.enabled === false) a.classList.add('off');
         if (m.parent) { a.classList.add('sub'); a.title = m.name + ' - part of ' + ((S.modules.find((x) => x.id === m.parent) || {}).name || m.parent); }
         return a;
@@ -795,7 +798,7 @@
       const st = !on ? badge(m.pending === 'on' ? 'Restarting' : 'Off', 'plain')
         : badge(ov.level === 'ok' ? 'OK' : ov.level === 'crit' ? 'Attention' : ov.level === 'warn' ? 'Check' : 'Set up', ov.level || 'info');
       add(mods, h('div.card.link' + (on ? '' : '.mod-off'), { onclick: () => { location.hash = '#/m/' + m.id; } },
-        h('h2', icon(m.icon), m.name, h('span.right', st, moduleToggle(m))),
+        h('h2', icon(m.icon), modLabel(m), h('span.right', st, moduleToggle(m))),
         h('div' + (on ? '' : '.dim'), ov.text || ''), footLink('version ' + m.version)));
     }
     if (!o.modules.length) mods.appendChild(h('div.empty', 'No modules in this firmware.'));
@@ -1660,7 +1663,7 @@
       s.storage ? storageCard(s.storage, s) : null,
       coredumpCard(s.coredump),
       s.board ? [section('Board'), boardCard(s.board)] : null,
-      section('Settings'), h('div.grid.g2', names, pwForm, silentCard(s.silent_set)),
+      section('Settings'), h('div.grid.g2', names, pwForm),
       h('div#recovery13'),
       section('Log', h('span.row', logInfo, logSave, logClear, lvl)), log,
       section('Power and reset'), h('div.card.danger-zone',
@@ -1680,8 +1683,8 @@
     const from = h('input', { type: 'time', value: s.from, 'aria-label': 'Silent from' });
     const to = h('input', { type: 'time', value: s.to, 'aria-label': 'Silent until' });
     const times = h('div.sl-times', fld('From', from), h('span.sl-arrow', '\u2192'), fld('Until', to));
-    const keeps = [['keep_status', 'Status LEDs', 'The status RGB LED and the second LED, as their own settings say.', true, 'status LEDs'],
-      ['keep_link', 'Link LED', 'The LED that shows the Ethernet link.', leds.link, 'link LED'],
+    const keeps = [['keep_status', 'Status LEDs', 'The status LED and the second LED (on the SLZB: LED1), as set below.', true, 'status LEDs'],
+      ['keep_link', 'Link LED', 'The LED that shows the Ethernet link (on the SLZB: LED2).', leds.link, 'link LED'],
       ['keep_rj45', 'Ethernet jack LEDs', 'The RJ45 jack\'s link and activity LEDs.', leds.rj45, 'Ethernet jack LEDs'],
       ['keep_brief', 'Identify and LED tests', 'They show for their few seconds when you start them. The button\'s countdown always shows.', true, '']]
       .filter((k) => k[3]).map(([k, l, help, , say]) => ({ k, box: h('input', { type: 'checkbox', checked: !!s[k] }), l, help, say }));
@@ -1716,17 +1719,42 @@
       s = Object.assign(s, r);
       draw();
       toast(r.mode === 'off' ? 'Silent mode off' : r.active ? 'Silent: the LEDs are dark now' : 'Saved: silent from ' + r.from, 'ok');
+      if (s0 && s0.onSaved) s0.onSaved(r);
     }));
     draw();
-    return h('div.card.sl-card', h('h2', icon('moon'), 'LEDs', h('span.right', s.active ? badge('silent', 'info') : null)),
-      h('div.help', { style: 'margin-bottom:12px' }, 'Silent mode darkens the board\'s LEDs, whatever their own settings say - for a bedroom or a dark cabinet.'),
+    return h('div.card.sl-card', h('h2', icon('moon'), 'Silent mode', h('span.right', s.active ? badge('silent now', 'info') : null)),
+      h('div.help', { style: 'margin-bottom:12px' }, 'Darkens the gateway\'s LEDs, whatever their own settings below say - for a bedroom or a dark cabinet.'),
       seg.el, state, times, keepBox, h('div.card-foot', save));
+  }
+  // (1.6.4) The Ethernet jack's LEDs (a board that can switch them: the SLZB-06Mg26U): on or off; silent mode above
+  // may darken them for a while too.
+  function rj45Card(sl) {
+    const tog = h('input.toggle', { type: 'checkbox', checked: sl.rj45_on !== false, 'aria-label': 'Ethernet jack LEDs on or off' });
+    const dot = h('span.led-dot', { style: 'width:18px;height:18px' });
+    const sub = h('div.ent-sub');
+    const draw = () => {
+      const lit = tog.checked && !(sl.active && !sl.keep_rj45);
+      dot.classList.toggle('lit', lit);
+      dot.style.background = lit ? '#ffb340' : '';
+      dot.style.setProperty('--glow', lit ? '#ffb340aa' : '');
+      patch(sub, !tog.checked ? 'Off' : sl.active && !sl.keep_rj45 ? 'On, dark now: silent mode' : 'On: link and activity');
+    };
+    tog.addEventListener('change', () => withBusy(tog, async () => {
+      try { await api('/system/board', { rj45_leds: tog.checked }); sl.rj45_on = tog.checked; toast('Ethernet jack LEDs ' + (tog.checked ? 'on' : 'off'), 'ok'); }
+      catch (e) { tog.checked = !tog.checked; throw e; }
+      draw();
+    }));
+    draw();
+    const el = h('div.card.ent.board-led', { style: 'align-self:start' },
+      h('div.ent-head', h('div.ent-icon', dot), h('div', { style: 'min-width:0' }, h('div.ent-name', 'Ethernet jack LEDs'), sub), h('div.spacer'), tog),
+      h('div.help', { style: 'margin:0' }, 'The RJ45 jack\'s green and amber LEDs: the cable\'s link and its traffic. The W5500 drives them; the gateway can only switch them on or off together.'));
+    el._draw = draw;
+    return el;
   }
   // (Ethernet) The board profile: what it has, its pins (and where they come from), its hardware settings.
   function boardCard(b) {
     const st = b.settings || {};
     const radio = h('select', [['reset', 'Held in reset (quiet)'], ['run', 'Released (not used)']].map(([v, l]) => { const o = h('option', { value: v }, l); if (v === st.radio) o.selected = true; return o; }));
-    const rj = h('input', { type: 'checkbox', checked: st.rj45_leds !== false });
     const pinIn = (v) => h('input', { type: 'number', min: -1, max: 48, value: v === undefined ? -1 : v, inputmode: 'numeric', style: 'min-width:0' });
     const link = pinIn(st.link_led);
     const keys = [['eth_sck', 'SCK'], ['eth_miso', 'MISO'], ['eth_mosi', 'MOSI'], ['eth_cs', 'CS'], ['eth_int', 'INT'], ['eth_rst', 'RST']];
@@ -1734,7 +1762,7 @@
     for (const [k] of keys) pins[k] = pinIn(st[k]);
     const save = h('button.primary', { type: 'button' }, 'Save board settings');
     save.addEventListener('click', () => withBusy(save, async () => {
-      const body = { radio: radio.value, rj45_leds: rj.checked, link_led: Number(link.value) };
+      const body = { radio: radio.value, link_led: Number(link.value) };
       for (const [k] of keys) body[k] = Number(pins[k].value);
       const r = await api('/system/board', body);
       toast(r.board && r.board.restart_needed ? 'Saved: the W5500 pins take effect after a reboot' : 'Saved', 'ok');
@@ -1752,8 +1780,7 @@
       b.source ? h('div.help', { style: 'margin-top:8px' }, 'Pin map: ' + b.source + '. Unsure of one? Fix it on the right without a rebuild.') : null),
       h('div', h('div.sub.first', 'Settings'),
       hasRadio ? fld('Radio chip (EFR32)', radio, 'This firmware never flashes it or talks to it. Held in reset it stays quiet and draws least.') : null,
-      b.ethernet ? switchFld(rj, 'RJ45 LEDs', 'The jack\'s link and activity LEDs.') : null,
-      h('div.inline.stack-narrow', fld('Link LED (GPIO)', link, 'Lit while Ethernet has a link. -1 = none.')),
+      h('div.inline.stack-narrow', fld('Link LED (GPIO)', link, 'Its pin; -1 = none. What it shows, the Ethernet jack\'s LEDs and silent mode: the LEDs page.')),
       h('div.field', h('span.lbl', 'W5500 pins (from the next start; -1 = none)'), h('div.bp-grid', keys.map(([k, l]) => fld(l, pins[k])))))),
       h('div.card-foot', save));
     return c;
@@ -7622,7 +7649,7 @@
     const m = d.module, sc = d.schema || {}, col = sc.collection;
     const mod = S.modules.find((x) => x.id === id) || {};
     const ov = mod.overview || {};
-    setTitle(m.name, badge('module v' + m.version, 'plain'));
+    setTitle(id === 'led' ? 'LEDs' : m.name, badge('module v' + m.version, 'plain'));
     if (m.parent) {   // (1.5.0) a submodule: where it belongs
       const t = $('#title');
       t.textContent = '';
@@ -7632,6 +7659,14 @@
     const on = m.enabled !== false;
     const own = !!(ctx.view && ctx.view.all);   // a module that keeps its switch with its settings (ir, rf433, lightremote)
     add(page, modBar(ctx));                      // the switch, the same bar on every module page
+    if (id === 'led') {   // (1.6.4) silent mode and the Ethernet jack's LEDs: the board's, whether the module is on or off
+      const sl = await api('/system/silent').catch(() => null);
+      if (sl) {
+        const rj = (sl.leds || {}).rj45 ? rj45Card(sl) : null;
+        sl.onSaved = (r) => { Object.assign(sl, r); if (rj) rj._draw(); };
+        add(page, [section('Every LED'), h('div.grid.g2', silentCard(sl), rj)]);
+      }
+    }
     if (childrenOf(id).length) add(page, subModules(id, on));   // (1.5.0) its submodules, each with its switch
     if (!on && !own) {
       ctx.view = null;

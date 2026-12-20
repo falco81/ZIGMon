@@ -363,6 +363,8 @@ void zigmonPair(Ctx& c) {
 struct LogCtx { JsonArray arr; };
 void addLine(const char* line, void* ctx) { ((LogCtx*)ctx)->arr.add(line); }
 
+void silentOut(JsonObject o);   // (1.6.4) below
+
 void systemGet(Ctx& c) {
   JsonDocument d(jsonAlloc());
   d["fw"] = GW_FW_VERSION;
@@ -386,14 +388,7 @@ void systemGet(Ctx& c) {
   d["now"] = nowUnix();
   d["log_level"] = log::levelName(log::level());
   d["silent"] = silent::on();   // (1.6.3) silent mode: every LED dark
-  silent::toJson(d["silent_set"].to<JsonObject>());   // (1.6.4) its settings, and which LEDs this board has
-  {
-    const board::Profile& bp = board::current();
-    JsonObject l = d["silent_set"]["leds"].to<JsonObject>();
-    l["status"] = true;   // the led module's RGB LED or second LED (a pin can be set on any board)
-    l["link"] = board::linkPin() >= 0;
-    l["rj45"] = bp.rj45Led >= 0;
-  }
+  silentOut(d["silent_set"].to<JsonObject>());   // (1.6.4) its settings, and which LEDs this board has
   d["identify"] = signal::identifyAvailable();
   d["sdk"] = ESP.getSdkVersion();
   board::infoJson(d["board"].to<JsonObject>());   // (Ethernet) the board profile, its pins and settings
@@ -512,12 +507,28 @@ void systemLog(Ctx& c) {
   okEmpty(*c.r);
 }
 
-// (1.6.4) POST /api/system/silent {mode, from, to, keep_status, keep_link, keep_rj45, keep_brief}
-void systemSilent(Ctx& c) {
-  String err;
-  if (silent::setJson(c.in, "web UI", err)) { https::error(*c.r, 400, err.c_str()); return; }
+// (1.6.4) Silent mode with which LEDs this board has (`leds`): the LEDs page draws only those. `rj45_on`: the jack's
+// LEDs as the board settings have them (on or off when not silent).
+void silentOut(JsonObject o) {
+  silent::toJson(o);
+  const board::Profile& bp = board::current();
+  JsonObject l = o["leds"].to<JsonObject>();
+  l["status"] = true;   // the led module's RGB LED or second LED (a pin can be set on any board)
+  l["link"] = board::linkPin() >= 0;
+  l["rj45"] = bp.rj45Led >= 0;
+  JsonDocument b(jsonAlloc());
+  board::settingsGet(b.to<JsonObject>());
+  o["rj45_on"] = b["rj45_leds"] | true;
+}
+
+// GET /api/system/silent: the record above. POST {mode, from, to, keep_status, keep_link, keep_rj45, keep_brief}
+void systemSilent(Ctx& c, bool post) {
+  if (post) {
+    String err;
+    if (silent::setJson(c.in, "web UI", err)) { https::error(*c.r, 400, err.c_str()); return; }
+  }
   JsonDocument d(jsonAlloc());
-  silent::toJson(d.to<JsonObject>());
+  silentOut(d.to<JsonObject>());
   ok(*c.r, d);
 }
 
@@ -826,7 +837,7 @@ esp_err_t web(httpd_req_t* req) {
     else if (strcmp(route, "/system/log") == 0 && post) systemLog(c);
     else if (strcmp(route, "/log") == 0 && !post) logSince(c);                                   // (1.5.1)
     else if (strcmp(route, "/system/identify") == 0 && post) systemIdentify(c);
-    else if (strcmp(route, "/system/silent") == 0 && post) systemSilent(c);                      // (1.6.4)
+    else if (strcmp(route, "/system/silent") == 0) systemSilent(c, post);                         // (1.6.4)
     else if (strcmp(route, "/system/reboot") == 0 && post) systemReboot(c);
     else if (strcmp(route, "/system/board") == 0 && post) systemBoard(c);
     else if (strcmp(route, "/system/factory-reset") == 0 && post) systemFactoryReset(c);

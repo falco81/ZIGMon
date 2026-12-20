@@ -2441,12 +2441,14 @@ class H(BaseHTTPRequestHandler):
                 lr_command(eid, body.get('action', ''), body.get('args'))
             led_command(eid, body.get('action', ''), body.get('args'))
             return self.send(202, {'ok': True, 'job': 'jdeadbeef'})
+        if p == '/system/silent' and body is None:   # (1.6.4) GET
+            return self.send(200, dict({'ok': True, 'rj45_on': BOARD.get('settings', {}).get('rj45_leds', True)}, **SILENT))
         if p == '/system/silent' and body is not None:   # (1.6.4)
             for k in ('mode', 'from', 'to', 'keep_status', 'keep_link', 'keep_rj45', 'keep_brief'):
                 if k in body: SILENT[k] = body[k]
             if SILENT['mode'] not in ('off', 'always', 'window'): return self.send(400, {'ok': False, 'error': 'mode: off, always or window'})
             SILENT['active'] = SILENT['mode'] == 'always'
-            return self.send(200, dict({'ok': True}, **{k: v for k, v in SILENT.items() if k != 'leds'}))
+            return self.send(200, dict({'ok': True, 'rj45_on': BOARD.get('settings', {}).get('rj45_leds', True)}, **SILENT))
         if p == '/system/identify' and body is not None:
             IDENT['until'] = NOW() + int(body.get('seconds', 10))
             return self.send(200, {'ok': True, 'seconds': int(body.get('seconds', 10))})

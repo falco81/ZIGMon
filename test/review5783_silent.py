@@ -42,7 +42,7 @@ check(re.search(r'if \(quiet\) \{\s*c = led::BLACK;\s*lit2 = false;', q) is not 
 check(q.index('const bool quiet') < q.index('out_.write(pin, c.r, c.g, c.b)'), 'decided before the LEDs are written')
 
 w = rd('api_web.cpp')
-check('d["silent"] = silent::on()' in w and 'silent::toJson(d["silent_set"]' in w and '"/system/silent"' in w, 'status shows silent mode; POST /system/silent')
+check('d["silent"] = silent::on()' in w and 'silentOut(d["silent_set"]' in w and 'systemSilent(c, post)' in w, 'status shows silent mode; GET and POST /system/silent')
 
 if fails:
     print('FAILED: %d' % len(fails)); sys.exit(1)

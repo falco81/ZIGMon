@@ -108,6 +108,7 @@ struct Lock {
   uint32_t lastBatteryMs;
   char heard[64];      // the datapoints it reported last ("8=95 47=1")
   bool secV2On;        // (1.5.8) its protocol-4 advertisement says Security V2 is on (a key the cloud import lacks)
+  bool v2Seen;         // (1.6.4) secV2On comes from an advertisement heard since the start (not kept over a restart)
   char version[48];    // "device 1.2, protocol 3.1, Security V2"
 };
 
@@ -1198,6 +1199,7 @@ void TuyaLock::scanDone(const Found* f, size_t n) {
       l->rssi = f[i].rssi;
       if (f[i].proto) l->proto = f[i].proto;
       l->secV2On = f[i].secV2On;
+      l->v2Seen = true;
     }
     size_t k = 0;
     while (k < nFound_ && strcmp(found_[k].addr, f[i].addr) != 0) k++;
@@ -1230,7 +1232,7 @@ struct LockCopy {
   Mapping map;
   uint8_t scanS, connS;
   uint8_t u71;            // (1.5.8) what DP 71 carries, and the lock's cloud check (wiped after the job)
-  bool haveCheck, secV2On;
+  bool haveCheck, secV2On, v2Seen;
   bool mapKnown;          // (1.6.2) the datapoints to send are known: no status request needed before a command
   uint8_t check[19];
   char sec[17];
@@ -1328,6 +1330,7 @@ void TuyaLock::runAction(const char* lockId, Act act, const char* job) {
     lc.u71 = l->u71;
     lc.haveCheck = l->haveCheck;
     lc.secV2On = l->secV2On;
+    lc.v2Seen = l->v2Seen;
     if (l->haveCheck) memcpy(lc.check, l->check, sizeof lc.check);
     copyStr(lc.sec, sizeof lc.sec, l->sec);
     lc.scanS = set_.scanS;
@@ -1371,6 +1374,7 @@ void TuyaLock::runAction(const char* lockId, Act act, const char* job) {
         lc.addrType = f.addrType;
         if (f.proto) lc.proto = f.proto;
         lc.secV2On = f.secV2On;
+        lc.v2Seen = true;
         rssi = f.rssi;
       }
       NimBLEClient* c = NimBLEDevice::createClient();
@@ -1418,8 +1422,10 @@ void TuyaLock::runAction(const char* lockId, Act act, const char* job) {
     t->resp = !w->canWriteNoResponse();
     t->map = &lc.map;
     // (1.5.9) Security V2 when the lock says it is on and its key is known (else the classic login: a lock that
-    // only supports it keeps the classic one until the app provisions it)
-    bool useV2 = lc.sec[0] && lc.secV2On;
+    // only supports it keeps the classic one until the app provisions it). (1.6.4) With its key known and no
+    // advertisement heard since the start (a known address connects without a scan; the flag is not kept over a
+    // restart): V2 first - a V2 lock ignores the classic login and drops the connection before a second try
+    bool useV2 = lc.sec[0] && (lc.secV2On || !lc.v2Seen);
     if (!t->s.begin(lc.uuid, lc.key, lc.dev, lc.proto ? lc.proto : 2, randomIv, useV2 ? lc.sec : nullptr)) {
       msg = "the uuid, device id or local_key can't be used";
       problem = P_WRONG_KEY;
@@ -1437,11 +1443,13 @@ void TuyaLock::runAction(const char* lockId, Act act, const char* job) {
            (unsigned)lc.proto, useV2 ? "Security V2" : "classic");
       infoOk = t->s.info(&p, &seq, true) && t->exchange(&p, seq, ANSWER_MS, &ans) && t->s.haveSession();
     }
-    if (!infoOk && !t->bad && !useV2 && lc.sec[0] && cl->isConnected()) {
-      // (1.5.9) a key known but the lock did not say V2 is on (no advertisement seen yet): the V2 login too
-      LOGD(MOD_ID, "%s: no answer to the classic login, trying Security V2", lc.name);
-      useV2 = true;
-      if (t->s.begin(lc.uuid, lc.key, lc.dev, lc.proto ? lc.proto : 2, randomIv, lc.sec))
+    if (!infoOk && !t->bad && lc.sec[0] && cl->isConnected()) {
+      // (1.5.9) a key known but the lock did not say V2 is on (no advertisement seen yet): the V2 login too.
+      // (1.6.4) and the other way: V2 tried first on a lock not heard yet, the classic login after it
+      useV2 = !useV2;
+      LOGD(MOD_ID, "%s: no answer to the %s login, trying %s", lc.name, useV2 ? "classic" : "Security V2",
+           useV2 ? "Security V2" : "the classic one");
+      if (t->s.begin(lc.uuid, lc.key, lc.dev, lc.proto ? lc.proto : 2, randomIv, useV2 ? lc.sec : nullptr))
         infoOk = t->s.info(&p, &seq) && t->exchange(&p, seq, ANSWER_MS, &ans) && t->s.haveSession();
     }
     if (!infoOk) {

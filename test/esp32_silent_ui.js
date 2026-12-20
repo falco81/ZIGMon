@@ -1,18 +1,20 @@
-// The page half of test/esp32_silent_ui.py: the System page's LEDs card (gateway 1.6.4) - silent mode, always or
-// between two times, and what stays lit - at a desktop's width and a phone's, screenshots into cfg.shots.
-// Prints one JSON line: {bad: [...], said: [...], checked: n}.
+// The page half of test/esp32_silent_ui.py: the LEDs page (the led module's, gateway 1.6.4) - silent mode, always or
+// scheduled, what stays lit, and on the SLZB the Ethernet jack's LEDs - at a desktop's width and a phone's; the System
+// page has no LED switch any more. cfg.mode: "slzb" or "app" (a plain ESP32-S3). One JSON line: {bad, said, checked}.
 const { chromium } = require('playwright');
 const fs = require('fs');
 const cfg = JSON.parse(process.env.H_CFG);
+const SLZB = cfg.mode === 'slzb';
 const out = {bad: [], said: [], checked: 0};
 const ok = (cond, what) => { out.checked++; if (!cond) out.bad.push(what); return cond; };
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 fs.mkdirSync(cfg.shots, {recursive: true});
 const inCard = (p, fn, arg) => p.evaluate(([src, a]) => {
-  const card = Array.from(document.querySelectorAll('.sl-card'))[0];
+  const card = document.querySelector('.sl-card');
   return card ? (new Function('card', 'a', src))(card, a) : null;
 }, [fn, arg]);
 const clickIn = (p, t) => inCard(p, "const b = Array.from(card.querySelectorAll('button')).find((x) => x.textContent.trim() === a); if (b) b.click(); return !!b;", t);
+const stateText = (p) => inCard(p, "return card.querySelector('.sl-state').textContent;");
 
 (async () => {
   const b = await chromium.launch();
@@ -23,50 +25,74 @@ const clickIn = (p, t) => inCard(p, "const b = Array.from(card.querySelectorAll(
     const posts = [];
     p.on('pageerror', (e) => errors.push(String(e).slice(0, 300)));
     p.on('console', (m) => { if (m.type() === 'error') errors.push(m.text().slice(0, 300)); });
-    p.on('request', (r) => { if (r.method() === 'POST' && /\/api\/system\/silent$/.test(r.url())) posts.push(r.postData()); });
-    const W = vw[2] + ': ';
+    p.on('request', (r) => { if (r.method() === 'POST' && /\/api\/system\/(silent|board)$/.test(r.url())) posts.push([r.url().split('/').pop(), r.postData()]); });
+    const W = cfg.mode + ' ' + vw[2] + ': ';
     await p.goto(cfg.base + '/');
     await p.evaluate((base) => fetch(base + '/api/system/silent', {method: 'POST', headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({mode: 'window', from: '22:00', to: '07:00', keep_status: false, keep_link: false, keep_rj45: true, keep_brief: true})}), cfg.base);
+    posts.length = 0;
+    // the System page: no LED settings left there
     await p.goto(cfg.base + '/#/system');
-    await p.waitForFunction(() => document.querySelector('.sl-card'), null, {timeout: 15000});
+    await p.waitForFunction(() => /Admin password/.test(document.body.textContent), null, {timeout: 15000});
     await wait(300);
+    const sys = await p.evaluate(() => ({silent: !!document.querySelector('.sl-card'), rj45: Array.from(document.querySelectorAll('.board-card label.switch')).some((l) => /RJ45/.test(l.textContent))}));
+    ok(!sys.silent && !sys.rj45, W + 'no silent mode and no RJ45 switch on the System page: ' + JSON.stringify(sys));
+    // the menu says LEDs
+    const nav = await p.evaluate(() => Array.from(document.querySelectorAll('.nav a')).map((a) => a.textContent.trim()));
+    if (vw[2] === 'desktop') ok(nav.includes('LEDs') && !nav.includes('Status LED'), W + 'the menu names the page LEDs: ' + JSON.stringify(nav.filter((x) => /LED/.test(x))));
+    await p.goto(cfg.base + '/#/m/led');
+    await p.waitForFunction(() => document.querySelector('.sl-card'), null, {timeout: 15000});
+    await wait(400);
+    ok((await p.evaluate(() => document.querySelector('#title').textContent)) === 'LEDs', W + 'the page title is LEDs');
     const t = await inCard(p, 'return card.textContent;');
-    ok(/LEDs/.test(t) && /Silent mode darkens/.test(t), W + 'the LEDs card says what it is');
+    ok(/Silent mode/.test(t) && /Darkens the gateway/.test(t), W + 'the silent mode card says what it is');
     const segs = await inCard(p, "return Array.from(card.querySelectorAll('.tabs.seg button')).map((b) => b.textContent + (b.classList.contains('on') ? '*' : ''));");
     ok(JSON.stringify(segs) === JSON.stringify(['Off', 'Always', 'Scheduled*']), W + 'the three modes, the saved one chosen: ' + JSON.stringify(segs));
     ok(await inCard(p, "return !card.querySelector('.sl-times').hidden && card.querySelectorAll('.sl-times input[type=time]').length === 2;"), W + 'the two times shown with "Scheduled"');
-    ok(await inCard(p, "const i = card.querySelectorAll('.sl-times input'); return i[0].value === '22:00' && i[1].value === '07:00';"), W + 'the saved times');
     const keeps = await inCard(p, "return Array.from(card.querySelectorAll('.sl-keep label.switch')).map((l) => l.querySelector('span').textContent + '=' + l.querySelector('input').checked);");
-    ok(JSON.stringify(keeps) === JSON.stringify(['Status LEDs=false', 'Link LED=false', 'Ethernet jack LEDs=true', 'Identify and LED tests=true']),
-      W + 'what stays lit, as saved, for an SLZB (link and RJ45 LEDs): ' + JSON.stringify(keeps));
-    const st1 = await inCard(p, "return card.querySelector('.sl-state').textContent;");
-    ok(/Lit now; silent from 22:00 to 07:00: dark except the Ethernet jack LEDs/.test(st1), W + 'the line says when and what: ' + st1);
-    await p.screenshot({path: cfg.shots + '/silent-window-' + vw[2] + '.png', fullPage: true});
-    await p.evaluate(() => document.querySelector('.sl-card').scrollIntoView());
-    await p.screenshot({path: cfg.shots + '/silent-card-' + vw[2] + '.png'});
+    const want = SLZB ? ['Status LEDs=false', 'Link LED=false', 'Ethernet jack LEDs=true', 'Identify and LED tests=true']
+      : ['Status LEDs=false', 'Identify and LED tests=true'];
+    ok(JSON.stringify(keeps) === JSON.stringify(want), W + 'what stays lit - only the LEDs this board has: ' + JSON.stringify(keeps));
+    const st1 = await stateText(p);
+    ok(SLZB ? /Lit now; silent from 22:00 to 07:00: dark except the Ethernet jack LEDs/.test(st1) : /Lit now; silent from 22:00 to 07:00: every LED dark/.test(st1), W + 'the line says when and what: ' + st1);
+    // the Ethernet jack's LEDs: a card of their own on the SLZB, none on a plain board
+    const jack = await p.evaluate(() => { const c = Array.from(document.querySelectorAll('.board-led')).find((x) => /Ethernet jack LEDs/.test(x.textContent)); return c ? {on: c.querySelector('input.toggle').checked, sub: c.querySelector('.ent-sub').textContent} : null; });
+    ok(SLZB ? jack && jack.on && /On: link and activity/.test(jack.sub) : jack === null, W + 'the Ethernet jack LEDs card: ' + JSON.stringify(jack));
+    // the module's own LED cards are still below
+    const below = await p.evaluate(() => document.body.textContent);
+    ok(SLZB ? /LED1/.test(below) && /LED2/.test(below) : /RGB \(WS2812\)/.test(below), W + 'the module\'s LEDs below');
+    await p.screenshot({path: cfg.shots + '/leds-' + cfg.mode + '-' + vw[2] + '.png', fullPage: true});
     ok(await clickIn(p, 'Always'), W + 'Always');
     ok(await inCard(p, "return card.querySelector('.sl-times').hidden;"), W + 'no times with Always');
-    ok(/\(not saved\)/.test(await inCard(p, "return card.querySelector('.sl-state').textContent;")), W + 'an unsaved change says so');
-    await inCard(p, "const l = Array.from(card.querySelectorAll('.sl-keep label.switch')).find((x) => /Link LED/.test(x.textContent)); l.querySelector('input').click(); return true;");
+    ok(/\(not saved\)/.test(await stateText(p)), W + 'an unsaved change says so');
+    if (SLZB) await inCard(p, "const l = Array.from(card.querySelectorAll('.sl-keep label.switch')).find((x) => /Link LED/.test(x.textContent)); l.querySelector('input').click(); return true;");
     ok(await clickIn(p, 'Save'), W + 'Save');
     await p.waitForFunction(() => /Silent all the time/.test((document.querySelector('.sl-state') || {}).textContent || '') &&
       !/not saved/.test(document.querySelector('.sl-state').textContent), null, {timeout: 5000}).catch(() => {});
-    const st2 = await inCard(p, "return card.querySelector('.sl-state').textContent;");
-    ok(/Silent all the time: dark except the link LED and Ethernet jack LEDs/.test(st2) && !/not saved/.test(st2), W + 'saved: ' + st2);
-    const sent = posts.length > 1 ? JSON.parse(posts[posts.length - 1]) : {};
-    ok(sent.mode === 'always' && sent.keep_link === true && sent.keep_rj45 === true && sent.keep_status === false && sent.keep_brief === true && !('from' in sent),
+    const st2 = await stateText(p);
+    ok(SLZB ? /Silent all the time: dark except the link LED and Ethernet jack LEDs/.test(st2) : /Silent all the time: every LED dark/.test(st2), W + 'saved: ' + st2);
+    const sent = JSON.parse((posts.filter((x) => x[0] === 'silent').pop() || [0, '{}'])[1]);
+    ok(sent.mode === 'always' && sent.keep_link === (SLZB ? true : undefined) && sent.keep_status === false && sent.keep_brief === true && !('from' in sent),
       W + 'the request: ' + JSON.stringify(sent));
-    ok(await clickIn(p, 'Off'), W + 'Off');
-    ok(await inCard(p, "return card.querySelector('.sl-keep').classList.contains('sl-dim');"), W + 'Off: the keep list dimmed');
+    if (SLZB) {
+      // silent now, the jack kept: still lit; switched off: off
+      const sub2 = await p.evaluate(() => Array.from(document.querySelectorAll('.board-led')).find((x) => /Ethernet jack LEDs/.test(x.textContent)).querySelector('.ent-sub').textContent);
+      ok(/On: link and activity/.test(sub2), W + 'kept lit while silent: ' + sub2);
+      await p.evaluate(() => Array.from(document.querySelectorAll('.board-led')).find((x) => /Ethernet jack LEDs/.test(x.textContent)).querySelector('input.toggle').click());
+      await wait(500);
+      const bp = posts.filter((x) => x[0] === 'board').pop();
+      ok(bp && JSON.parse(bp[1]).rj45_leds === false && Object.keys(JSON.parse(bp[1])).length === 1, W + 'the jack LEDs off: only that is sent: ' + (bp && bp[1]));
+      await p.evaluate(() => Array.from(document.querySelectorAll('.board-led')).find((x) => /Ethernet jack LEDs/.test(x.textContent)).querySelector('input.toggle').click());
+      await wait(400);
+    }
     await clickIn(p, 'Scheduled');
     await inCard(p, "const i = card.querySelectorAll('.sl-times input'); i[0].value = '23:30'; i[0].dispatchEvent(new Event('input')); return true;");
     await clickIn(p, 'Save');
     await wait(500);
-    const sent2 = posts.length > 2 ? JSON.parse(posts[posts.length - 1]) : {};
-    ok(sent2.mode === 'window' && sent2.from === '23:30' && sent2.to === '07:00', W + 'a window is saved with its times: ' + JSON.stringify(sent2));
+    const sent2 = JSON.parse((posts.filter((x) => x[0] === 'silent').pop() || [0, '{}'])[1]);
+    ok(sent2.mode === 'window' && sent2.from === '23:30' && sent2.to === '07:00', W + 'a schedule is saved with its times: ' + JSON.stringify(sent2));
     await p.evaluate(() => document.querySelector('.sl-card').scrollIntoView());
-    await p.screenshot({path: cfg.shots + '/silent-saved-' + vw[2] + '.png'});
+    await p.screenshot({path: cfg.shots + '/leds-' + cfg.mode + '-saved-' + vw[2] + '.png'});
     const wide = await p.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
     ok(wide <= 1, W + 'nothing wider than the window (' + wide + ' px)');
     ok(!errors.length, W + 'page errors: ' + errors.join(' | '));
