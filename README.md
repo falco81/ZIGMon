@@ -2387,7 +2387,12 @@ H&T Gen3 and a Plug M Gen3 over `shellies/`:
 * a polled sensor, GET and POST webhook pushes, and a push carrying nothing usable
 * the installer's dry run
 
-Current version: **5.78.1**
+Current version: **5.78.2**
+
+5.78.2 — A newer Zigbee router firmware for the SLZB-06U, in the format SLZB OS takes, and the tool that packs it.
+
+- **SLZB-06U as a Zigbee router**: SMLIGHT offers this adapter no router firmware newer than 20221102, which cannot join a Zigbee 3.0 (Ember) coordinator again once it has been removed - the trust-centre key check times out (`TC_REQUESTER_VERIFY_KEY_TIMEOUT`) and every request to it fails. `firmware/slzb-06u/` has the Z-Stack router 20250403 (Koenkk) packed into SMLIGHT's SLZBv1 format, so SLZB OS flashes it from its Zigbee firmware update; tried on a real SLZB-06U, which joined and was interviewed at once. How to flash it: `firmware/slzb-06u/README.md`.
+- **`tools/slzb-fw.py`** packs any CC26xx/CC13xx Intel hex image into SLZBv1 (`pack`) and checks such a file (`info`): version, segment count, `SLZB`, then each segment's address, length and CRC-32, then the bytes - the program from address 0 with its gaps filled with 0xFF and the CCFG block on its own, as SMLIGHT's images have them (one of theirs unpacks and packs again byte for byte).
 
 5.78.1 — Switches for the alert band; no leftover gateway cards on the Sensors page; the Zigbee survey listens longer and can ask; a gateway's whole configuration in plain text. ESP32 gateway firmware 1.6.1, ZIGMon radio 1.1.4.
 
