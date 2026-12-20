@@ -4573,7 +4573,9 @@
     if (!st || !ui) return;
     if (ctx.zb.sig.why !== st.why) { ctx.zb.sig.why = st.why; clear(ui.why); add(ui.why, rsWhy(st.why)); }
     const c = st.counters || {};
-    const mine = (st.devices || []).filter((d) => d.mine && d.addr !== 'joining' && d.ago < 3600);
+    const mine = (st.devices || []).filter((d) => d.mine && d.addr !== 'joining' && d.addr !== 'long' && d.ago < 3600);
+    // (1.7.0) the devices of the other networks around, heard in the last hour (the filter All shows them too)
+    const others = (st.devices || []).filter((d) => !d.mine && d.addr !== 'joining' && d.ago < 3600).length;
     // (1.5.6) known: on the gateway's own list or on ZIGMon's (by its IEEE or its short address)
     const zbKnown = (d) => !!(d.known || d.zigmon);
     const unknown = mine.filter((d) => d.ieee && !zbKnown(d)).length;
@@ -4588,7 +4590,8 @@
     // (1.5.5) known: on the gateway's own list, or on ZIGMon's (by its IEEE address or its short address) - not the
     // length of the gateway's own list
     const knownN = mine.filter(zbKnown).length;
-    ui.tDev.set(String(mine.length), unknown ? unknown + ' not known' : knownN + ' known' + (mine.length > knownN ? ' · ' + (mine.length - knownN) + ' not named yet' : ''), unknown ? 'warn' : '');
+    ui.tDev.set(String(mine.length), (unknown ? unknown + ' not known' : knownN + ' known' + (mine.length > knownN ? ' · ' + (mine.length - knownN) + ' not named yet' : ''))
+      + (others ? ' · +' + others + ' in other networks' : ''), unknown ? 'warn' : '');
     ui.tRate.set(String(c.per_min || 0), 'frames / min · ' + (c.frames || 0) + ' in all');
     ui.tAir.set((c.airtime || 0) + ' %', 'of the time, from frames heard', (c.airtime || 0) > 30 ? 'warn' : '');
     const req = mine.reduce((a, d) => a + d.ack_req, 0), ack = mine.reduce((a, d) => a + d.acked, 0);
@@ -4626,7 +4629,10 @@
         const row = h('div.rs-row.zb-net' + (sel ? '.sel' : '') + (n.mine ? '.mine' : ''), { tabindex: 0, role: 'button', 'aria-pressed': String(sel),
           title: sel ? 'Show every network\'s devices again' : 'Show only this network\'s devices' },
           h('span.rs-ic' + (n.mine ? '.on' : ''), icon(n.mine ? 'home' : 'globe')),
-          h('div.rs-main', h('div.rs-t', 'PAN ' + n.pan, n.mine ? h('span.zb-yours', 'yours') : null),
+          h('div.rs-main', h('div.rs-t', 'PAN ' + n.pan, n.mine ? h('span.zb-yours', 'yours') : null,
+              // (1.7.0) what it is: a Zigbee network, or Thread (Matter: Apple, Google, IKEA border routers)
+              n.kind === 'thread' ? h('span.zb-kind.thread', { title: 'Thread (6LoWPAN, IPv6): Matter devices and their border routers - Apple TV / HomePod, Google Nest, IKEA Dirigera. Encrypted: only its devices and their signal are seen.' }, 'Thread')
+                : !n.mine && n.kind === 'zigbee' ? h('span.zb-kind', 'Zigbee') : null),
             h('div.rs-m', 'Channel ' + n.channel + ' · ' + (n.devices || 0) + ' device' + (n.devices === 1 ? '' : 's') + (n.rssi != null ? ' · strongest ' + n.rssi + ' dBm' : '') +
               ' · ' + n.frames + ' frames · ' + rsAgoT(n.ago) + (n.ext_pan ? ' · ext ' + n.ext_pan : ''))),
           n.permit_join ? badge('Open for joining', 'warn') : n.coordinator ? badge('Coordinator heard', 'ok') : null);
@@ -4680,7 +4686,7 @@
       const card = h('div.card.rs-dev.zd-open' + (d.ieee && !d.known && !d.zigmon ? '.unknown' : ''), { tabindex: 0, role: 'button', title: 'Everything heard of it',
         onclick: () => zbmonDetail(ctx, d), onkeydown: (e) => { if (e.key === 'Enter') zbmonDetail(ctx, d); } },
         h('div.rs-dev-top', h('span.rs-role.' + d.role.replace(/ /g, '-'), icon(d.role === 'coordinator' ? 'home' : d.role === 'router' ? 'mesh' : d.role === 'end device' ? 'leaf' : 'box')),
-          h('div', { style: 'min-width:0;flex:1' }, h('div.rs-t', d.name || (d.addr === 'joining' ? 'Joining device' : 'Device ' + d.addr),
+          h('div', { style: 'min-width:0;flex:1' }, h('div.rs-t', d.name || (d.addr === 'joining' ? 'Joining device' : d.addr === 'long' ? 'Device ' + (d.ieee || '') : 'Device ' + d.addr),
               d.name_from === 'zigmon' ? h('span.zd-src', { title: "The name ZIGMon gave it" }, 'ZIGMon') : null),
             h('div.rs-m.mono', idLine + ' · ' + d.addr)), d.ieee ? rename : null),
         h('div.rs-dev-mid',
@@ -4697,7 +4703,8 @@
   // (1.5.4) one device: everything this gateway heard of it on the air - nothing taken from ZIGMon but its name and
   // whether it is on ZIGMon's list. Refreshed while open.
   function zbmonDetail(ctx, d0) {
-    const key = { pan: parseInt(d0.pan, 16), addr: d0.addr === 'joining' ? 0xFFFE : parseInt(d0.addr, 16) };
+    const key = { pan: parseInt(d0.pan, 16), addr: d0.addr === 'joining' ? 0xFFFE : d0.addr === 'long' ? 0xFFFD : parseInt(d0.addr, 16) };
+    if (d0.addr === 'long') key.ieee = d0.ieee;   // (1.7.0) heard by its long address only: found by it
     openSheet((p, close) => {
       p.classList.add('zd');
       const head = h('div.zd-head'), tiles = h('div.rs-tiles.zd-tiles'), body = h('div.zd-body');
@@ -4745,7 +4752,7 @@
         const role = x.role || 'unknown';
         clear(head);
         add(head, [h('span.rs-role.' + role.replace(/ /g, '-'), icon(role === 'coordinator' ? 'home' : role === 'router' ? 'mesh' : role === 'end device' ? 'leaf' : 'box')),
-          h('div.zd-hm', h('h2', x.name || (x.addr === 'joining' ? 'Joining device' : 'Device ' + x.addr),
+          h('div.zd-hm', h('h2', x.name || (x.addr === 'joining' ? 'Joining device' : x.addr === 'long' ? 'Device ' + (x.ieee || '') : 'Device ' + x.addr),
               x.name_from === 'zigmon' ? h('span.zd-src', 'ZIGMon') : x.name_from === 'gateway' ? h('span.zd-src', 'named here') : null),
             h('div.mono.dim', (x.ieee || 'IEEE not heard yet') + ' · ' + x.addr + ' · PAN ' + x.pan + (x.channel ? ' · channel ' + x.channel : '')),
             h('div.zd-badges', badge(role, role === 'unknown' ? 'plain' : 'info'), x.mine ? badge('your network', 'ok') : badge('another network', 'warn'),

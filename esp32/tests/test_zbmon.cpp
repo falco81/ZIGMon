@@ -341,6 +341,54 @@ static void testSurvey() {
   g_ch = 15;
 }
 
+// (1.7.0) a Thread network (Matter): MLE advertisements from long MAC addresses, 6LoWPAN payloads - its devices are
+// listed (by their IEEE address) and the network is told apart from a Zigbee one
+static std::vector<uint8_t> threadFrame(uint8_t seq, uint16_t pan, uint64_t src64) {
+  std::vector<uint8_t> v;
+  // data, PAN ID compression, dst short, frame version 2006, src long: 0x41 0xD8
+  v.push_back(0x41); v.push_back(0xD8);
+  v.push_back(seq);
+  put16(v, pan);
+  put16(v, 0xFFFF);
+  put64(v, src64);
+  const uint8_t lowpan[] = {0x7F, 0x33, 0xF0, 0x4D, 0x4C, 0x4D, 0x4C, 0x00, 0x15, 0x00};   // IPHC + UDP to MLE (19788)
+  v.insert(v.end(), lowpan, lowpan + sizeof lowpan);
+  return v;
+}
+
+static void testThread() {
+  printf("Zigbee monitor: a Thread network around - its devices by their long address\n");
+  g_m.reset(9000);
+  g_m.setMyChannel(15);
+  g_ch = 15;
+  feed(beacon(1, PAN, 0x0000, false, EXT), 9001);
+  const uint16_t TPAN = 0xF920;
+  const uint64_t A = 0x9A2B3C4D5E6F7081ull, B = 0x9A2B3C4D5E6F7082ull;
+  g_ch = 25;
+  for (int i = 0; i < 5; i++) feed(threadFrame((uint8_t)(20 + i), TPAN, A), 9002);
+  for (int i = 0; i < 4; i++) feed(threadFrame((uint8_t)(30 + i), TPAN, B), 9003);
+  const zbmon::Net* tn = nullptr;
+  for (size_t i = 0; i < g_m.netCount(); i++) if (g_m.net(i).pan == TPAN) tn = &g_m.net(i);
+  CHECK(tn && tn->ch == 25 && tn->frames == 9 && tn->kind == zbmon::NK_THREAD);
+  CHECK(strcmp(zbmon::netKindName(zbmon::NK_THREAD), "thread") == 0 && strcmp(zbmon::netKindName(zbmon::NK_ZIGBEE), "zigbee") == 0);
+  // its two devices, each by its IEEE address (before: none - the frames had no short source)
+  const zbmon::Dev* da = g_m.findLong(TPAN, A);
+  const zbmon::Dev* db = g_m.findLong(TPAN, B);
+  CHECK(da && db && da != db && da->addr == zbmon::ADDR_LONG && da->frames == 5 && db->frames == 4 && da->nData == 5);
+  size_t nd = 0;
+  for (size_t i = 0; i < g_m.devCount(); i++) nd += g_m.dev(i).pan == TPAN;
+  CHECK(nd == 2);
+  CHECK(g_m.findLong(TPAN, 0x1111ull) == nullptr && g_m.findLong(PAN, A) == nullptr);
+  // a Zigbee network: its kind from its beacon, its NWK frames
+  for (size_t i = 0; i < g_m.netCount(); i++)
+    if (g_m.net(i).pan == PAN) CHECK(g_m.net(i).kind == zbmon::NK_ZIGBEE);
+  // 6LoWPAN dispatches against Zigbee NWK frame controls
+  const uint8_t iphc[] = {0x7A, 0x33}, mesh[] = {0x80, 0x00}, frag[] = {0xC0, 0x50}, nwk[] = {0x08, 0x02}, nwkCmd[] = {0x09, 0x12};
+  CHECK(zbmon::isLowpan(iphc, 2) && zbmon::isLowpan(mesh, 2) && zbmon::isLowpan(frag, 2));
+  CHECK(!zbmon::isLowpan(nwk, 2) && !zbmon::isLowpan(nwkCmd, 2) && !zbmon::isLowpan(iphc, 1));
+  g_ch = 15;
+}
+
 // (1.6.1) the survey: one other channel after another, round and round; a step's length
 static void testSurveyRotation() {
   CHECK(zbmon::nextOtherChannel(10, 26) == 11 && zbmon::nextOtherChannel(0, 11) == 12);
@@ -362,6 +410,7 @@ int main() {
   testMonitor();
   testDetail();
   testSurvey();
+  testThread();
   printf("\nZigbee monitor: %d passed, %d failed\n", g_pass, g_fail);
   return g_fail ? 1 : 0;
 }

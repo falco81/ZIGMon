@@ -78,7 +78,18 @@ struct Net {
   uint32_t permitS;        // since when
   uint8_t stackProfile;
   bool hasCoordinator;     // 0x0000 heard
+  uint8_t kind;            // (1.7.0) NK_*: what its frames carry
 };
+// (1.7.0) a network's kind: Zigbee (a Zigbee beacon or NWK frame heard), Thread (6LoWPAN frames: Matter over Thread,
+// Apple, Google, IKEA border routers), else not known yet
+enum NetKind : uint8_t { NK_UNKNOWN = 0, NK_ZIGBEE = 1, NK_THREAD = 2 };
+const char* netKindName(uint8_t k);   // "unknown" | "zigbee" | "thread"
+// (1.7.0) a device heard only by its long (IEEE) MAC address - Thread devices, a Zigbee device rejoining - kept under
+// this short address with its IEEE address (several of them on one PAN: told apart by the IEEE address)
+static const uint16_t ADDR_LONG = 0xFFFD;
+// 6LoWPAN (RFC 4944 / 6282): the first byte of an 802.15.4 data frame's payload says IPv6 header compression, a mesh or
+// a fragment header - what Thread sends, never a Zigbee NWK frame (whose first byte has protocol version 2 or 3 in it)
+bool isLowpan(const uint8_t* p, size_t n);
 
 enum Kind : uint8_t {
   K_NEW_DEVICE = 1,        // an IEEE address not in the known list
@@ -149,6 +160,7 @@ class Monitor {
   const Dev& dev(size_t i) const { return dev_[i]; }
   const Dev* findIeee(uint64_t ieee) const;
   const Dev* find(uint16_t pan, uint16_t addr) const;   // (1.5.4)
+  const Dev* findLong(uint16_t pan, uint64_t ieee) const;   // (1.7.0) a device heard by its long address only
   // (1.5.4) a device's frames and signal for each of the last `n` (<= MINUTES) minutes up to nowS, oldest first
   static void minutes(const Dev& d, uint32_t nowS, size_t n, uint8_t* frames, int8_t* rssi);
   // (1.5.4) a known device again after alsoKnown changed (ZIGMon sent its list): devices it holds become known, and
@@ -177,6 +189,7 @@ class Monitor {
 
  private:
   Dev* devOf(uint16_t pan, uint16_t addr, uint32_t s, bool make);
+  Dev* devOfLong(uint16_t pan, uint64_t ieee, uint32_t s);   // (1.7.0) by its IEEE address: the short one if known
   Dev* alloc(uint16_t pan, uint16_t addr, uint32_t s);
   Net* netOf(uint16_t pan, uint8_t ch, uint32_t s, bool make);
   void learnIeee(Dev* d, uint64_t ieee, uint32_t s);

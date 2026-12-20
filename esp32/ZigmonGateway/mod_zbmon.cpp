@@ -558,13 +558,22 @@ class Zbmon : public Module {
   int deviceJson(JsonObjectConst in, JsonObject o, String& err) {
     long pan = in["pan"] | -1L, addr = in["addr"] | -1L;
     if (pan < 0 || pan > 0xFFFF || addr < 0 || addr > 0xFFFF) { err = "pan, addr: numbers"; return 400; }
-    const zbmon::Dev* d = mon().find((uint16_t)pan, (uint16_t)addr);
+    const zbmon::Dev* d = nullptr;
+    if (addr == zbmon::ADDR_LONG) {   // (1.7.0) a device heard by its long address only: by its IEEE address
+      uint64_t ie = 0;
+      const char* is = in["ieee"] | "";
+      if (!zb::parseIeee(is, &ie)) { err = "ieee: the device's IEEE address"; return 400; }
+      d = mon().findLong((uint16_t)pan, ie);
+    } else {
+      d = mon().find((uint16_t)pan, (uint16_t)addr);
+    }
     if (!d) { err = "not heard (any more)"; return 404; }
     uint32_t s = nowS();
     uint16_t my = mon().myPan();
     char b[24];
     snprintf(b, sizeof b, "0x%04x", d->addr);
     if (d->addr == 0xFFFE) o["addr"] = "joining";
+    else if (d->addr == zbmon::ADDR_LONG) o["addr"] = "long";   // (1.7.0)
     else o["addr"] = (const char*)b;
     snprintf(b, sizeof b, "0x%04x", d->pan);
     o["pan"] = (const char*)b;
@@ -824,6 +833,9 @@ class Zbmon : public Module {
           sweep_ = false;
           surveyCh_ = 0;
           lastSurveyS_ = s;
+          // (1.7.0) home now, for a whole step: the rotating survey went straight on to its next channel, so after a
+          // Survey now the radio stayed away from our network for another dwell
+          nextSurveyMs_ = nowMs + zbmon::surveyStepMs(set_.surveyMin, dwellMs());
           LOGI(MOD, "survey done: %u networks heard in all", (unsigned)mon().netCount());
         } else {
           surveyCh_ = c;
@@ -922,7 +934,7 @@ class Zbmon : public Module {
     uint32_t s = nowS();
     for (size_t i = 0; i < mon().devCount(); i++) {
       const zbmon::Dev& d = mon().dev(i);
-      if (d.pan != my || d.addr == 0xFFFE || s - d.lastS > 3600) continue;
+      if (d.pan != my || d.addr == 0xFFFE || d.addr == zbmon::ADDR_LONG || s - d.lastS > 3600) continue;
       c.total++;
       if (d.ieee && d.known) c.known++;
       else if (d.ieee) c.unknown++;
@@ -1038,13 +1050,14 @@ class Zbmon : public Module {
       x["ago"] = s - n.lastS;
       x["permit_join"] = n.permitJoin;
       x["coordinator"] = n.hasCoordinator;
+      x["kind"] = zbmon::netKindName(n.kind);   // (1.7.0) zigbee | thread | unknown
       x["mine"] = n.pan == my && ours(n);
       // (1.5.6) its devices heard and their signal (the strongest), for the networks around
       uint32_t nd = 0;
       int best = -128;
       for (size_t k = 0; k < mon().devCount(); k++) {
         const zbmon::Dev& d = mon().dev(k);
-        if (d.pan != n.pan || d.addr == 0xFFFE || s - d.lastS > 3600) continue;
+        if (d.pan != n.pan || d.addr == 0xFFFE || s - d.lastS > 3600) continue;   // (1.7.0) long-address ones count
         nd++;
         int r = (d.rssi8 >= 0 ? d.rssi8 + 4 : d.rssi8 - 4) / 8;
         if (r > best) best = r;
@@ -1075,6 +1088,7 @@ class Zbmon : public Module {
       // (1.5.4) not `cond ? "joining" : a`: a char[8] beside the literal's const char[8] makes that an array reference,
       // which ArduinoJson takes for a string literal and keeps by pointer - every row then showed a dead stack buffer
       if (d.addr == 0xFFFE) x["addr"] = "joining";
+      else if (d.addr == zbmon::ADDR_LONG) x["addr"] = "long";   // (1.7.0) heard by its long address only
       else x["addr"] = (const char*)a;
       x["pan"] = p;
       x["mine"] = d.pan == my;

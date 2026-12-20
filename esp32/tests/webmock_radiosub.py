@@ -62,6 +62,8 @@ class Subs:
             # (1.5.6) a neighbour's network on channel 20, found by the survey
             _dev('0x0000', None, 'coordinator', -82, 90, 30, 0, 0, 0, 120, known=False, mine=False, pan='0x5a5a'),
             _dev('0x6b01', None, 'end device', -88, 60, 9, 0, 0, 0, 130, known=False, mine=False, pan='0x5a5a'),
+            # (1.7.0) a Thread device, heard by its long address only
+            _dev('long', 'a2:b3:c4:d5:e6:f7:08:19', 'unknown', -86, 70, 9, 0, 0, 0, 17, known=False, mine=False, pan='0xf920'),
             # (1.5.4) named by ZIGMon: one by the IEEE address heard, one by its short address (no IEEE heard yet)
             dict(_dev('0x2d4e', '00:15:8d:00:0b:00:2d:4e', 'end device', -68, 172, 140, 60, 58, 2, 8, name='PIR-Chodba'),
                  name_from='zigmon', zigmon=True, zigmon_type='end device'),
@@ -213,7 +215,9 @@ class Subs:
                                       {'pan': '0x7f20', 'channel': 15, 'frames': 12, 'beacons': 0, 'ago': 900, 'permit_join': False, 'coordinator': False, 'mine': False,
                                        'devices': 1, 'rssi': -91},
                                       {'pan': '0x5a5a', 'channel': 20, 'frames': 39, 'beacons': 2, 'ago': 120, 'permit_join': False, 'coordinator': True, 'mine': False,
-                                       'devices': 2, 'rssi': -82}],
+                                       'devices': 2, 'rssi': -82, 'kind': 'zigbee'},
+                                      {'pan': '0xf920', 'channel': 25, 'frames': 9, 'beacons': 0, 'ago': 17, 'permit_join': False, 'coordinator': False, 'mine': False,
+                                       'devices': 1, 'rssi': -86, 'kind': 'thread'}],
                          'survey': {'on': bool(self.zb_set.get('survey')), 'every_min': 15, 'now': 0, 'ago': 125},
                          'devices': self.devs if not why else mine[:0], 'alerts': self.alerts if not why else []}
         if body is None:

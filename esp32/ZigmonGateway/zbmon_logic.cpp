@@ -192,6 +192,33 @@ Dev* Monitor::devOf(uint16_t pan, uint16_t addr, uint32_t s, bool make) {
   return alloc(pan, addr, s);
 }
 
+const char* netKindName(uint8_t k) { return k == NK_ZIGBEE ? "zigbee" : k == NK_THREAD ? "thread" : "unknown"; }
+
+bool isLowpan(const uint8_t* p, size_t n) {
+  if (!p || n < 2) return false;
+  uint8_t b = p[0];
+  return (b & 0xE0) == 0x60 ||   // IPHC (RFC 6282): 011xxxxx
+         (b & 0xC0) == 0x80 ||   // mesh header: 10xxxxxx
+         (b & 0xF8) == 0xC0 ||   // first fragment: 11000xxx
+         (b & 0xF8) == 0xE0 ||   // next fragment: 11100xxx
+         b == 0x41;              // an uncompressed IPv6 header
+}
+
+Dev* Monitor::devOfLong(uint16_t pan, uint64_t ieee, uint32_t s) {
+  for (size_t i = 0; i < nDev_; i++)   // the device with that IEEE address on that PAN, by its short address if it has one
+    if (dev_[i].pan == pan && dev_[i].ieee == ieee && dev_[i].addr != 0xFFFE) return &dev_[i];
+  Dev* d = alloc(pan, ADDR_LONG, s);
+  d->ieee = ieee;
+  d->known = isKnown(ieee);
+  return d;
+}
+
+const Dev* Monitor::findLong(uint16_t pan, uint64_t ieee) const {
+  for (size_t i = 0; i < nDev_; i++)
+    if (dev_[i].pan == pan && dev_[i].ieee == ieee && dev_[i].addr == ADDR_LONG) return &dev_[i];
+  return nullptr;
+}
+
 Dev* Monitor::alloc(uint16_t pan, uint16_t addr, uint32_t s) {
   Dev* d;
   if (nDev_ < MAX_DEV) {
@@ -302,8 +329,11 @@ void Monitor::feed(const Frame& f) {
     }
   }
   Dev* d = nullptr;
-  if (m.srcMode == A_SHORT && pan != 0xFFFF) {
-    d = devOf(pan, m.src16, f.s, true);
+  // (1.7.0) also a device heard by its long address only (Thread, a Zigbee rejoin): before, such frames made a network
+  // without devices; an association request stays the joiner's (below)
+  const bool longSrc = m.srcMode == A_EXT && m.src64 && !(m.type == F_CMD && m.cmd == 0x01);
+  if ((m.srcMode == A_SHORT || longSrc) && pan != 0xFFFF) {
+    d = m.srcMode == A_SHORT ? devOf(pan, m.src16, f.s, true) : devOfLong(pan, m.src64, f.s);
     if (d->frames && d->lastSeq == m.seq && f.us - d->lastUs < 100000u) d->retries++;   // sent again: no ack came
     d->lastSeq = m.seq;
     d->lastUs = f.us;
@@ -333,9 +363,9 @@ void Monitor::feed(const Frame& f) {
     d->bytes += f.n;
     if (d->silentSaid) d->silentSaid = false;
     d->lastS = f.s;
-    if (m.src16 == 0x0000 && n) n->hasCoordinator = true;
+    if (m.srcMode == A_SHORT && m.src16 == 0x0000 && n) n->hasCoordinator = true;
     bool unicast = m.dstMode == A_EXT || (m.dstMode == A_SHORT && m.dst16 != BROADCAST);
-    if (m.ackReq && unicast) {
+    if (m.ackReq && unicast && m.srcMode == A_SHORT) {
       ackWait_ = true;
       ackSeq_ = m.seq;
       ackPan_ = pan;
@@ -356,6 +386,7 @@ void Monitor::feed(const Frame& f) {
           alert(K_PAN_CONFLICT, f.s, pan, 0xFFFF, 0, t);
         }
         if (!n->extPan) n->extPan = b.extPan;
+      n->kind = NK_ZIGBEE;
         n->stackProfile = b.stackProfile;
       }
       if (b.permitJoin && !n->permitJoin) {
@@ -426,8 +457,13 @@ void Monitor::feed(const Frame& f) {
     const uint8_t* p = f.d + m.hdrLen;
     size_t pn = f.n - m.hdrLen;
     if (isGreenPower(p, pn)) { gp_++; return; }
+    if (isLowpan(p, pn)) {   // (1.7.0) Thread: an IPv6 network, not Zigbee - its devices are counted, nothing more is read
+      if (n) n->kind = NK_THREAD;
+      return;
+    }
     Nwk w;
     if (!parseNwk(p, pn, &w)) return;
+    if (n && n->kind != NK_THREAD) n->kind = NK_ZIGBEE;
     if (d && w.hasSecSrc64) learnIeee(d, w.secSrc64, f.s);   // NWK security is per hop: the MAC sender's address
     if (d) {   // (1.5.4)
       if (w.security) d->nSecured++;

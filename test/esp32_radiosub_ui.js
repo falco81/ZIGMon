@@ -78,14 +78,19 @@ const NAMES = {zbmon: 'Zigbee monitor', rfguard: 'Interference guard', gpower: '
     ok(await click(p, 'Not known'), W + 'the Not known filter');
     await wait(300);
     const unknown = await p.evaluate(() => document.querySelectorAll('.rs-dev').length);
-    ok(unknown >= 1 && unknown < 7, W + 'only the devices not known: ' + unknown);
+    ok(unknown >= 1 && unknown < 8, W + 'only the devices not known: ' + unknown);
     // (1.5.6) a device ZIGMon names by its short address is known: not under Not known
     ok(!/Temp-Venek/.test(await p.evaluate(() => Array.from(document.querySelectorAll('.rs-dev')).map((c) => c.innerText).join('|'))),
       W + 'Not known: no device of ZIGMon\'s list');
     // (1.5.6) the networks around: yours first and marked, a neighbour's by its channel; a click shows its devices only
     const nets = await p.evaluate(() => Array.from(document.querySelectorAll('.zb-net')).map((r) => r.innerText.replace(/\s+/g, ' ')));
-    ok(nets.length === 3 && /PAN 0x1a62\s*yours/.test(nets[0]) && !nets.some((t) => /now ago/.test(t)) && nets.some((t) => /PAN 0x5a5a/.test(t) && /Channel 20 · 2 devices/.test(t)),
+    ok(nets.length === 4 && /PAN 0x1a62\s*yours/.test(nets[0]) && !nets.some((t) => /now ago/.test(t)) && nets.some((t) => /PAN 0x5a5a/.test(t) && /Channel 20 · 2 devices/.test(t)),
       W + 'Networks around: ' + JSON.stringify(nets));
+    // (1.7.0) a Thread network says so, and its device (by its long address only) is listed under its IEEE address
+    ok(nets.some((t) => /PAN 0xf920\s*Thread/.test(t) && /Channel 25 · 1 device\b/.test(t)) && nets.some((t) => /PAN 0x5a5a\s*Zigbee/.test(t)),
+      W + 'the networks\' kind: ' + JSON.stringify(nets));
+    const tdev = await p.evaluate(() => (document.querySelector('.rs-tile') ? Array.from(document.querySelectorAll('.rs-tile')).map((t) => t.innerText).join('|') : ''));
+    ok(/in other networks/.test(tdev), W + 'the Devices tile: the other networks\' devices counted apart: ' + tdev);
     ok(/Surveyed .* ago|surveyed/.test(await p.evaluate(() => (document.querySelector('.zb-survey') || {}).textContent || '')), W + 'the survey line');
     ok(await p.evaluate(() => { const r = Array.from(document.querySelectorAll('.zb-net')).find((x) => /0x5a5a/.test(x.innerText)); if (r) r.click(); return !!r; }), W + 'a neighbour network picked');
     await wait(300);
