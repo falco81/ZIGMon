@@ -82,6 +82,7 @@ ovládat nedovolí, mají zámek, a živý náhled ukazuje, jak bude tlačítko 
 | **Security alerts** | Otevřené bezpečnostní výstrahy (IDS na serveru vpředu a Wi-Fi sniffery bran ESP32, posledních 24 h), barva podle nejzávažnější: zelená žádná, modrá nízká, oranžová střední, červená vysoká. Stisk = otevřít výstrahu v ZIGMonu; podržení 1,5 s = ztlumit upozornění na 1 h (znovu = zrušit). | Stisk = totéž, dotyk = otevřít. |
 | **Power & cost** | Příkon domu teď s grafem poslední hodiny; stisk = dnešní kWh a cena, další stisk = zpět. | Stisk / dotyk = teď / dnes. |
 | **Gateway health** | Zelená / oranžová / červená přes brány ESP32 a jejich rádia, **2/3** v pořádku; stisk = postupně problémové brány jménem a důvodem (~5 s). | Stisk / dotyk = která. |
+| **Smoke detectors** *(1.6, ZIGMon 5.79)* | Všechny hlásiče kouře, plynu a CO: zeleně **Clear** a kolik jich je, červeně **ALARM** a který, oranžově hlásič offline; dílek za každý hlásič. Stisk se zeptá znovu, nebo otevře okno Smoke detectors v aplikaci. | Stisk / dotyk = zeptat se znovu. |
 | **Computed** *(1.3)* | Hodnota spočítaná ZIGMonem přes dům - celkový příkon, svítící světla, nejchladnější místnost... - ukázaná jako Reading; vybraná skládačkou Co / Jak / Kde nebo jednou z Popular. | Lišta: jako u Reading. |
 
 Otáčení ovladačem posune hodnotu na liště okamžitě; cvaky se sečtou a do ZIGMonu odejdou

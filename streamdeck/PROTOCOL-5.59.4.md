@@ -655,3 +655,21 @@ ignores them); nothing that was there changes. Shown in the extended catalogue o
   no install going on; warn = not reached yet, no answer for 300 s, 3 drops in an hour, a firmware or radio update
   failed or rolled back, a radio update going on or waiting, `health.diag` heap_free below 20000, RSSI below -80 dBm.
   Gateways switched off are not counted. Worked out at most every 5 s.
+
+## Addendum: Smoke detectors (hello feature `smoke`, ZIGMon 5.79, plugin 1.6.0)
+
+One item for every smoke, gas and carbon monoxide detector of the house, in the extended catalogue of a ZIGMon
+whose hello's features say `smoke`; absent while there is no detector.
+
+| field | value |
+|---|---|
+| id | `house:smoke` |
+| kind | `smoke` |
+| cap | `view` |
+| state.value | detectors in alarm now |
+| state.value_text | `all clear`, `<n> offline`, or `SMOKE: <name>` (`GAS`, `CO`) |
+| state.on | true when none is in alarm and none is offline |
+| attrs | `alarm` (n), `detectors` (n), `offline` (n), `testing` (n, a self-test running), `names` (those in alarm, at most 6) |
+
+Names only - never a Zigbee address. A press does nothing on the server: the key asks again (or opens the desktop
+app's Smoke detectors window, a topic of its own: `GET /api/notifier/topic/smoke`).

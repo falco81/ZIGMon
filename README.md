@@ -2387,7 +2387,16 @@ H&T Gen3 and a Plug M Gen3 over `shellies/`:
 * a polled sensor, GET and POST webhook pushes, and a push carrying nothing usable
 * the installer's dry run
 
-Current version: **5.78.4**
+Current version: **5.79.0**
+
+5.79.0 — Smoke, gas and carbon monoxide detectors, all the way: a kind of their own with their own icon, a card that says Clear or SMOKE large, a section of their own on the Sensors page, a Smoke detectors window in the desktop app (1.10.0) and a key on the Stream Deck (1.6.0).
+
+- **A kind of their own**: a detector (an Aqara JY-GZ-01AQ, or any that reports `smoke`, `gas` or `carbon_monoxide`) is no longer filed with the doors and windows: its own icon 🧯, its own place in every list (*Smoke & gas detectors*), its own patience in the watchdog (12 hours), its own kind on Settings → Devices → The Sensors page.
+- **Its card**: the state large - **Clear** in green, **SMOKE** (or GAS, CARBON MONOXIDE) pulsing red, *Self-test* in blue, *Offline* - then the density (dB/m), when it last **tested** itself (amber after a month) and its power outages. **Self-test** asks for one (loud beeps for a few seconds); **Mute siren** silences an alarm for 80 seconds (only during one - a detector cannot be muted before). Its **Green blink every minute** and **Linkage alarm** are switches. A detector in alarm makes its card - and the house - critical, and ZIGMon tells you as it always did (Smoke or gas: …).
+- **The Sensors page's own section**: every detector above the cards, an alarm first, a summary (*All 3 are clear · 1 not tested this month*, or *ALARM: Smoke-Kuchyne*), each one a chip that takes you to its card, and **Test all** - a self-test of each, one after the other.
+- **Settings that are true or false reach Zigbee2MQTT as true or false**: a binary setting was sent as the word "false", which some converters took for true (the detector's green blink could not be switched off).
+- **Desktop app 1.10.0 - a Smoke detectors window**: every detector, alarm first, its state, room, what it detects, battery and last self-test; beside it the alarms since ZIGMon started; it asks again by itself on an alarm. In the tray's *Windows ›* and from a Stream Deck key.
+- **Stream Deck 1.6.0 - a Smoke detectors key**: **Clear** and how many in green, **ALARM** and which one in red, a detector offline in orange, a segment for each detector; it can open the app's Smoke detectors window instead.
 
 5.78.4 — Tuya locks with Security V2 work again after a gateway restart; silent mode your way: always or on a schedule, with the LEDs you choose still lit. ESP32 gateway firmware 1.6.4.
 

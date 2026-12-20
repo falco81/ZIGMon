@@ -94,6 +94,12 @@ aktuální, červená chyba) a slovy pod řádkem.
    rozložení) a **Gateways** ukáže stav každé ESP32 brány. Otevřou je i klávesy
    Stream Decku: Gateway health svoje okno, Zigbee network seznam nebo mapu.
 
+   **(1.10.0) Smoke detectors** (ZIGMon 5.79): všechny hlásiče kouře, plynu
+   a CO, nejdřív ten v poplachu, pak offline – stav (Clear, SMOKE, GAS,
+   CARBON MONOXIDE, Self-test, Offline), místnost, co hlídá, baterie a kdy se
+   naposledy otestoval (po měsíci oranžově); vedle poplachy od startu ZIGMonu.
+   Při poplachu se samo zeptá znovu. Otevře ho i klávesa Smoke detectors.
+
    Záložka **ZIGMon alerts** totéž pro trvalá upozornění ZIGMonu podle druhu:
    zlé dvojče Wi-Fi, útoky na vaši Wi-Fi (deautentizace), rušení Wi-Fi, záplavy
    a ostatní Wi-Fi, kritické zprávy vašich pravidel, ostatní bezpečnostní
