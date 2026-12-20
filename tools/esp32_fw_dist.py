@@ -767,7 +767,7 @@ def check(dist=DIST, sketch=SKETCH):
         key = (e.get('chip'), e.get('board') or GENERIC)
         if key not in var:
             bad.append('the build for %s/%s has no folder in the source package (VARIANTS)' % key)
-        elif e.get('ide') != var[key]:
+        elif e.get('ide') and e.get('ide') != var[key]:
             bad.append('the build for %s/%s names other Arduino IDE settings than its folder in the source package' % key)
     src = m.get('source') or {}
     factories = [dict(e['factory'], _app=e) for e in entries + others if isinstance(e.get('factory'), dict)]

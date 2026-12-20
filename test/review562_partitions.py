@@ -64,15 +64,18 @@ check(head.startswith('# Name') and 'Offset' in head and 'Flags' in head, 'parti
 # ---- the source package ----------------------------------------------------------------------------
 work = Path(tempfile.mkdtemp(prefix='zigmon-parts-'))
 check('partitions.csv' in d.sketch_files(), 'sketch_files() leaves partitions.csv out')
-check('ZigmonGateway/partitions.csv' in d.expected_zip_names(), 'expected_zip_names() leaves partitions.csv out')
+# (5.80) a folder per board, each with the sketch folder ZigmonGateway/
+FOLDERS = [v[0] for v in d.VARIANTS]
+check(all(f + '/ZigmonGateway/partitions.csv' in d.expected_zip_names() for f in FOLDERS), 'expected_zip_names() leaves partitions.csv out')
 d.make_src_zip(d.SKETCH, work / 'src.zip')
 with zipfile.ZipFile(work / 'src.zip') as z:
     names = z.namelist()
     check(sorted(names) == d.expected_zip_names(), 'the source zip is not exactly the sketch folder')
-    check('ZigmonGateway/partitions.csv' in names and z.read('ZigmonGateway/partitions.csv') == csv.read_bytes(),
-          'the source zip does not hold ZigmonGateway/partitions.csv as the sketch has it')
-    # next to the .ino, where Arduino IDE (core 3.x, {build.source.path}) looks for it
-    check('ZigmonGateway/ZigmonGateway.ino' in names, 'the source zip has no ZigmonGateway.ino')
+    for f in FOLDERS:
+        check(f + '/ZigmonGateway/partitions.csv' in names and z.read(f + '/ZigmonGateway/partitions.csv') == csv.read_bytes(),
+              'the source zip does not hold %s/ZigmonGateway/partitions.csv as the sketch has it' % f)
+        # next to the .ino, where Arduino IDE (core 3.x, {build.source.path}) looks for it
+        check(f + '/ZigmonGateway/ZigmonGateway.ino' in names, 'the source zip has no %s/ZigmonGateway/ZigmonGateway.ino' % f)
 
 # ---- the 6 MB limit, the 3 MB warning ---------------------------------------------------------------
 check(d.OTA_MAX == 6 * MB, 'OTA_MAX is not 6 MB: %r' % d.OTA_MAX)
@@ -172,8 +175,8 @@ sh = (ROOT / 'tools' / 'build-firmware.sh').read_text()
 r = subprocess.run(['bash', '-c', 'eval "$(sed -n "/^BUILDS=(/,/^)/p" "$1")"; printf "%s\\n" "${BUILDS[@]}"', '-',
                     str(ROOT / 'tools' / 'build-firmware.sh')], capture_output=True, text=True)
 rows = [x.split('|', 3) for x in r.stdout.splitlines() if x]
-check(r.returncode == 0 and len(rows) == 2 and all(len(x) == 4 for x in rows),
-      'build-firmware.sh: the two builds: %s %r' % (r.returncode, [x[:2] for x in rows]))
+check(r.returncode == 0 and len(rows) == 4 and all(len(x) == 4 for x in rows),   # (5.80) and the ESP32-C5's two
+      'build-firmware.sh: the four builds: %s %r' % (r.returncode, [x[:2] for x in rows]))
 for chip, prof, fqbn, ide in (x for x in rows if len(x) == 4):
     words = json.loads(ide)
     check(words.get('partition_scheme') == "Custom (the sketch's partitions.csv: 2 x 6 MB app slots)",

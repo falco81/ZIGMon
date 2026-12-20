@@ -7005,8 +7005,15 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .esp-gwt-fine{font-size:12px;color:var(--ok);white-space:nowrap;overflow:hidden;text-overflow:ellipsis} .esp-gwt-fine.dim{color:var(--tx-mut)}
   .esp-gwt-go{display:inline-flex;align-items:center;gap:2px;font-size:12px;font-weight:600;color:var(--tx-dim);flex:0 0 auto;transition:color .15s}
   .esp-gwt:hover .esp-gwt-go,.esp-gwt:focus-visible .esp-gwt-go{color:var(--info)}
+  /* (5.80) the gateway's own web page, in a new tab */
+  .esp-gwt-web,.esp-sh-web{display:inline-flex;align-items:center;gap:5px;flex:0 0 auto;font-size:12px;font-weight:600;color:var(--tx-dim);
+    text-decoration:none;padding:4px 9px;border-radius:999px;border:1px solid var(--line);background:transparent;transition:color .15s,border-color .15s,background .15s;margin-right:8px}
+  .esp-gwt-web:hover,.esp-gwt-web:focus-visible,.esp-sh-web:hover,.esp-sh-web:focus-visible{color:var(--info);border-color:var(--info);background:rgba(88,166,255,.08);outline:none}
+  .esp-sh-web{margin:0 0 0 4px}
+  .esp-gwl-web{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;border-radius:8px;color:var(--tx-dim);flex:0 0 auto;transition:color .15s,background .15s}
+  .esp-gwl-web:hover,.esp-gwl-web:focus-visible{color:var(--info);background:rgba(88,166,255,.1);outline:none}
   .esp-gwgrid.list{display:flex;flex-direction:column;border:1px solid var(--line);border-radius:12px;overflow:hidden;background:var(--panel)}
-  .esp-gwl,.esp-gwlh{display:grid;grid-template-columns:10px minmax(150px,1.6fr) minmax(90px,.8fr) minmax(70px,.6fr) minmax(90px,.7fr) minmax(110px,1.2fr) 64px minmax(90px,1fr) 16px;
+  .esp-gwl,.esp-gwlh{display:grid;grid-template-columns:10px minmax(150px,1.6fr) minmax(90px,.8fr) minmax(70px,.6fr) minmax(90px,.7fr) minmax(110px,1.2fr) 64px minmax(90px,1fr) 28px 16px;
     align-items:center;gap:12px;padding:8px 14px;border-top:1px solid var(--line);cursor:pointer;min-width:0;font-size:13px;outline:0}
   .esp-gwl:first-child,.esp-gwlh + .esp-gwl{border-top:0}
   .esp-gwlh{border-top:0;cursor:default;font-size:10.5px;letter-spacing:.08em;text-transform:uppercase;color:var(--tx-mut);padding:8px 14px;border-bottom:1px solid var(--line);background:rgba(0,0,0,.12)}
@@ -7027,7 +7034,8 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
     .esp-gwtools{margin-left:0;width:100%}
     .esp-gwq{flex:1 1 100%;width:auto}
     .esp-gwsel{flex:1 1 0;max-width:none;min-width:0}
-    .esp-gwl{grid-template-columns:10px minmax(0,1fr) auto auto 14px;gap:4px 10px;padding:9px 12px}
+    .esp-gwl{grid-template-columns:10px minmax(0,1fr) auto auto 22px 14px;gap:4px 10px;padding:9px 12px}
+    .esp-gwl-web{width:22px;height:22px;border-radius:6px}
     .esp-gwl .esp-gwl-c.board,.esp-gwl .esp-gwl-c.link,.esp-gwl .esp-gwl-c.radio{display:none}
     .esp-gwlh{display:none}
     .esp-gwl-bs{grid-column:2 / 5;grid-row:2}
@@ -45943,6 +45951,7 @@ function ntfGuessType(rule) {
    ========================================================================== */
 var ESP = {d: null, sig: '', wiz: null};
 var ESP_SVG = {
+  extlink: '<path d="M14 4h6v6"/><path d="M20 4l-9 9"/><path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/>',
   copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h8"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   download: '<path d="M12 4v11"/><path d="M7 10.5l5 5 5-5"/><path d="M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/>',
@@ -48272,6 +48281,25 @@ function espGwLink(g) {
   if (h.net === 'eth') { var e = el('span', 'esp-eth'); e.innerHTML = espSvg('eth', 14); e.appendChild(el('span', '', 'Ethernet')); return e; }
   return espRssi(h.rssi);
 }
+/* (5.80) the gateway's own management page, in a new tab: https://<its address>/ (only an address ZIGMon checked) */
+function espGwWebUrl(g) {
+  var a = String((g && g.address) || '');
+  return /^(\[[0-9A-Fa-f:.%]{2,64}\]|[A-Za-z0-9.-]{1,253})(:\d{1,5})?$/.test(a) ? 'https://' + a + '/' : '';
+}
+function espGwWebLink(g, cls, words) {
+  var u = espGwWebUrl(g);
+  if (!u) return null;
+  var a = el('a', cls);
+  a.href = u; a.target = '_blank'; a.rel = 'noopener noreferrer';
+  a.title = 'Open ' + g.name + '\u2019s own web page (' + u + ') in a new tab';
+  a.setAttribute('aria-label', a.title);
+  a.innerHTML = espSvg('extlink', 14);
+  if (words) a.appendChild(el('span', '', words));
+  // the card opens the details when clicked: this link does not
+  a.addEventListener('click', function (ev) { ev.stopPropagation(); });
+  a.addEventListener('keydown', function (ev) { if (ev.key === 'Enter' || ev.key === ' ') ev.stopPropagation(); });
+  return a;
+}
 function espGwSub(g) {
   return [g.address, g.board && g.board !== 'generic' ? g.board_name || espBoardName(g.board) : '', g.room || ''].filter(Boolean).join(' · ');
 }
@@ -48400,7 +48428,7 @@ function espGwList() {
   grid.innerHTML = '';
   if (dense && shown.length) {
     var hd = el('div', 'esp-gwlh');
-    ['', 'Gateway', 'Board', 'Firmware', 'Link', 'Radio', 'In use', '', ''].forEach(function (w, i) { hd.appendChild(el('span', 'c' + i, w)); });
+    ['', 'Gateway', 'Board', 'Firmware', 'Link', 'Radio', 'In use', '', '', ''].forEach(function (w, i) { hd.appendChild(el('span', 'c' + i, w)); });
     grid.appendChild(hd);
   }
   shown.forEach(function (g) { grid.appendChild(dense ? espGwRow(g) : espGwTile(g)); });
@@ -48486,6 +48514,8 @@ function espGwTile(g) {
   if (!bw.children.length && stt[0] === 'on') bw.appendChild(el('span', 'esp-gwt-fine', 'All good'));
   else if (!bw.children.length) bw.appendChild(el('span', 'esp-gwt-fine dim', g.error ? g.error : stt[1]));
   ft.appendChild(bw);
+  var web = espGwWebLink(g, 'esp-gwt-web', 'Web page');
+  if (web) ft.appendChild(web);
   var go = el('span', 'esp-gwt-go');
   go.appendChild(el('span', '', 'Details'));
   go.insertAdjacentHTML('beforeend', espSvg('chev', 14));
@@ -48515,6 +48545,7 @@ function espGwRow(g) {
   var bs = el('span', 'esp-gwl-bs');
   espGwBadges(g).slice(0, 2).forEach(function (b) { bs.appendChild(espGwBadge(b)); });
   r.appendChild(bs);
+  r.appendChild(espGwWebLink(g, 'esp-gwl-web') || el('span', 'esp-gwl-web none'));   // (5.80) its column even without a link
   var ch = el('span', 'esp-gwl-go'); ch.innerHTML = espSvg('chev', 15); r.appendChild(ch);
   return r;
 }
@@ -48635,6 +48666,8 @@ function espSheetDraw(fresh) {
   var pill = el('span', 'esp-status ' + stt[0]); pill.appendChild(el('i')); pill.appendChild(el('span', '', stt[1]));
   if (g.since) pill.title = 'since ' + stamp(g.since);
   h.appendChild(pill);
+  var shw = espGwWebLink(g, 'esp-sh-web', 'Web page');
+  if (shw) h.appendChild(shw);
   var x = el('button', 'esp-sh-x');
   x.type = 'button'; x.setAttribute('aria-label', 'Close'); x.title = 'Close (Esc)';
   x.innerHTML = espSvg('close', 20);

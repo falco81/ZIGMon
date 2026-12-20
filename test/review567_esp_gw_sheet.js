@@ -76,6 +76,22 @@ const N = cfg.names, I = cfg.ids;
       ok(ov.gone.status === 'Offline' && /\boff\b/.test(ov.gone.cls), W + 'the gone gateway\'s tile: ' + JSON.stringify([ov.gone.status, ov.gone.cls]));
       ok(JSON.stringify(ov.counts) === JSON.stringify(['all=3', 'online=2', 'offline=1', 'attention=1', 'update=1']), W + 'the bar\'s counts: ' + JSON.stringify(ov.counts));
       ok(!ov.wide && !ov.past, W + 'the gateways run past the page: ' + JSON.stringify([ov.wide, ov.past]));
+      // (5.80) each tile opens the gateway's own web page in a new tab - without opening the details
+      const wp = await p.evaluate(() => {
+        const out = Array.from(document.querySelectorAll('#esp-host .esp-gwt')).map((t) => {
+          const a = t.querySelector('a.esp-gwt-web');
+          return a ? {href: a.getAttribute('href'), target: a.target, rel: a.rel, words: a.textContent.trim(), inFoot: !!a.closest('.esp-gwt-f')} : null;
+        });
+        const stop = (e) => e.preventDefault();          // no navigation in the test
+        document.addEventListener('click', stop, true);
+        document.querySelector('#esp-host .esp-gwt a.esp-gwt-web').click();
+        document.removeEventListener('click', stop, true);
+        const sheet = document.getElementById('esp-sheet');
+        return {out, sheetOpen: !!(sheet && !sheet.hidden)};
+      });
+      ok(wp.out.length === 3 && wp.out.every((x) => x && /^https:\/\/127\.0\.0\.1:\d+\/$/.test(x.href) && x.target === '_blank' && /noopener/.test(x.rel)
+         && x.words === 'Web page' && x.inFoot), W + 'the tiles\' web page links: ' + JSON.stringify(wp.out));
+      ok(!wp.sheetOpen, W + 'the web page link opened the details too');
       await p.evaluate(() => document.getElementById('esp-card').scrollIntoView());
       await shot('overview');
       await shot('overview-card', '#esp-card');
@@ -93,6 +109,9 @@ const N = cfg.names, I = cfg.ids;
       await p.click('#esp-host .esp-gwt[data-gw="' + I.esp + '"]');
       await p.waitForSelector('#esp-sheet:not([hidden]) .esp-sh-box', {timeout: 5000});
       await p.waitForTimeout(350);
+      // (5.80) the sheet's head: the web page link too
+      const shWeb = await p.evaluate(() => { const a = document.querySelector('#esp-sheet .esp-sh-h a.esp-sh-web'); return a ? [a.getAttribute('href'), a.target] : null; });
+      ok(shWeb && /^https:\/\/127\.0\.0\.1:\d+\/$/.test(shWeb[0]) && shWeb[1] === '_blank', W + 'the sheet\'s web page link: ' + JSON.stringify(shWeb));
       const sh = await p.evaluate((c) => {
         const box = document.querySelector('#esp-sheet .esp-sh-box'), r = box.getBoundingClientRect();
         const all = (sel) => Array.from(box.querySelectorAll(sel));
@@ -246,6 +265,7 @@ const N = cfg.names, I = cfg.ids;
                      qShown: !host.querySelector('.esp-gwq').hidden};
         const q = host.querySelector('.esp-gwq input');
         q.value = 'field gw 05'; q.dispatchEvent(new Event('input'));
+        res.rowWeb = rows.filter((r) => /^https:\/\//.test((r.querySelector('a.esp-gwl-web') || {}).href || '')).length;   // (5.80)
         res.found = Array.from(grid.querySelectorAll('.esp-gwl')).map((r) => r.querySelector('b').textContent);
         res.cnt = (host.querySelector('.esp-gwcount') || {}).textContent;
         q.value = ''; q.dispatchEvent(new Event('input'));
@@ -259,6 +279,7 @@ const N = cfg.names, I = cfg.ids;
         return res;
       }, cfg);
       ok(big.list && big.rows === 103 && big.tiles === 0, W + '103 gateways not a list: ' + JSON.stringify([big.list, big.rows, big.tiles]));
+      ok(big.rowWeb === big.rows, W + 'not every row has its web page link: ' + big.rowWeb + ' of ' + big.rows);
       ok(big.maxRow <= (desk ? 56 : 70) && big.gridH <= 103 * (desk ? 56 : 70), W + 'the list is not compact: ' + JSON.stringify([big.maxRow, big.gridH]));
       ok(big.heavy === 0 && big.qShown, W + 'the list carries details, or no search: ' + JSON.stringify([big.heavy, big.qShown]));
       ok(big.found.length === 10 && big.found[0] === 'Field gw 050' && /10 of 103/.test(big.cnt), W + 'found by name: ' + JSON.stringify([big.found, big.cnt]));

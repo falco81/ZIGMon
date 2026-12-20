@@ -711,6 +711,18 @@ class Zbmon : public Module {
       }
       return;
     }
+    if (surveyCh_ && z.ch == surveyCh_) {   // (1.7.0) what each surveyed channel gave, for the log
+      svFrames_++;
+      if (!z.fcsOk) svBad_++;
+      else {
+        zb::Mac m;
+        if (zb::parseMac(z.d, z.n, &m)) {
+          uint16_t pan = m.srcMode ? m.srcPan : m.dstPan;
+          if (pan != 0xFFFF && pan != svPan_[0] && pan != svPan_[1] && pan != svPan_[2] && svNPan_ < 3) svPan_[svNPan_++] = pan;
+          if (m.type == zb::F_BEACON) svBeacons_++;
+        }
+      }
+    }
     if (z.ch != channel() && !(surveyCh_ && z.ch == surveyCh_)) return;   // (1.5.6) or the channel surveyed now
     zbmon::Frame f{z.ch, z.rssi, z.lqi, z.fcsOk, z.timeUs, s, z.d, z.n};
     mon().feed(f);
@@ -805,6 +817,7 @@ class Zbmon : public Module {
       }
       if (nowMs - surveyAt_ < dwellMs()) return;
       uint8_t was = surveyCh_;
+      svLog(was);
       if (sweep_) {
         uint8_t c = nextOther(was);
         if (!c || c <= was) {         // every channel had its turn
@@ -836,6 +849,24 @@ class Zbmon : public Module {
     surveyAt_ = nowMs;
     askPending_ = set_.surveyAsk;
     efr32radioRefresh();
+  }
+  // (1.7.0) one log line per surveyed channel: frames heard at all (a channel with none at all, while ours is busy,
+  // points at the radio, not at the neighbours), bad FCS, beacons, the PANs (up to 3), whether it asked
+  uint32_t svFrames_ = 0, svBad_ = 0, svBeacons_ = 0;
+  uint16_t svPan_[3] = {0xFFFF, 0xFFFF, 0xFFFF};
+  uint8_t svNPan_ = 0;
+  void svLog(uint8_t ch) {
+    char pans[24] = "";
+    for (uint8_t i = 0; i < svNPan_; i++) {
+      size_t l = strlen(pans);
+      snprintf(pans + l, sizeof pans - l, "%s0x%04x", i ? " " : "", svPan_[i]);
+    }
+    LOGI(MOD, "survey: channel %u: %lu frames heard (%lu bad FCS, %lu beacons), %s%s%s", (unsigned)ch, (unsigned long)svFrames_,
+         (unsigned long)svBad_, (unsigned long)svBeacons_, svNPan_ ? "PAN " : "no network", pans,
+         set_.surveyAsk ? " - asked with a beacon request" : " - listened only (Ask on each channel is off)");
+    svFrames_ = svBad_ = svBeacons_ = 0;
+    svNPan_ = 0;
+    svPan_[0] = svPan_[1] = svPan_[2] = 0xFFFF;
   }
   static const uint32_t ASK_AFTER_MS = 600;   // (1.6.1) the receiver is on the channel by then
   bool askPending_ = false, askWarned_ = false;

@@ -211,11 +211,20 @@ if dist.exists():
     gen = [b['chip'] for b in m['builds']]
     check(len(gen) == len(set(gen)) and all(b.get('board') == 'generic' for b in m['builds']),
           'esp32/dist: builds[] is one generic build per chip (a 5.60 reader refuses two): %r' % gen)
-    check([b['board'] for b in m.get('board_builds', [])] == [SLZB], 'esp32/dist: board_builds: %r' % m.get('board_builds'))
+    # (5.80) and the Waveshare ESP32-C5-WIFI6-KIT's, and a generic ESP32-C5 build
+    check(sorted(b['board'] for b in m.get('board_builds', [])) == [SLZB, 'ws-c5-wifi6-kit'], 'esp32/dist: board_builds: %r'
+          % [b['board'] for b in m.get('board_builds', [])])
     got = zigmon.esp_gh_manifest(dist.read_bytes())
-    check(sorted((b['chip'], b['board']) for b in got['builds']) == [('esp32s3', 'generic'), ('esp32s3', SLZB)],
-          'esp32/dist read: %r' % got['builds'])
-    sb = m['board_builds'][0]
+    check(sorted((b['chip'], b['board']) for b in got['builds']) == [('esp32c5', 'generic'), ('esp32c5', 'ws-c5-wifi6-kit'),
+                                                                      ('esp32s3', 'generic'), ('esp32s3', SLZB)],
+          'esp32/dist read: %r' % [(b['chip'], b['board']) for b in got['builds']])
+    sb = next(b for b in m['board_builds'] if b['board'] == SLZB)
+    wb = next(b for b in m['board_builds'] if b['board'] == 'ws-c5-wifi6-kit')
+    check(wb['chip'] == 'esp32c5' and wb['file'].endswith('-esp32c5-ws-c5-wifi6-kit.bin') and 'CDCOnBoot=default' in wb['fqbn']
+          and wb['factory']['offset'] == 0 and esp32_fw_dist.check_factory((HERE / 'esp32' / 'dist' / wb['factory']['file']).read_bytes(),
+                                                                           (HERE / 'esp32' / 'dist' / wb['file']).read_bytes()) is None,
+          'the Waveshare C5 build and its factory image (bootloader at 0x2000)')
+    check(zigmon.esp_fw_inspect((HERE / 'esp32' / 'dist' / wb['file']).read_bytes())['chip'] == 'esp32c5', 'the C5 kit image is an esp32c5')
     check(sb['file'].endswith('-esp32s3-slzb-06mg26u.bin') and 'CDCOnBoot=cdc' in sb['fqbn'] and 'PSRAM=enabled' in sb['fqbn']
           and sb['factory']['offset'] == 0 and sb['factory']['file'].endswith('-factory.bin'), 'the SLZB build: %r' % sb)
     check(esp32_fw_dist.check() == [], 'esp32_fw_dist check: %r' % esp32_fw_dist.check())
