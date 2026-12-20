@@ -84,6 +84,8 @@ const char* chipModel() {
   return "esp32s3";
 #elif defined(CONFIG_IDF_TARGET_ESP32C3)
   return "esp32c3";
+#elif defined(CONFIG_IDF_TARGET_ESP32C5)
+  return "esp32c5";
 #elif defined(CONFIG_IDF_TARGET_ESP32)
   return "esp32";
 #elif defined(CONFIG_IDF_TARGET)

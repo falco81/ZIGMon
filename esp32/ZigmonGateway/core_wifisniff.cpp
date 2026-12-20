@@ -433,6 +433,12 @@ uint32_t airtimeUs(uint16_t bytes, uint8_t sigMode, uint8_t rate, uint8_t mcs, b
     uint32_t sym = (16 + bits + 6 + perSym - 1) / perSym;
     return 20 + 4 * sym;
   }
+  if (sigMode == 4) {
+    // (1.7.0) HE (Wi-Fi 6, heard by an ESP32-C5): its MCS is not in the frame's header the driver gives, so a
+    // typical one, HE-MCS 7 one stream at 20 MHz (86 Mbit/s); the HE SU preamble is 36 us + one HE-LTF (8 us)
+    const uint32_t k = 86000;
+    return 44 + (uint32_t)(((uint64_t)(bits + 22) * 1000 + k - 1) / k);
+  }
   // HT / VHT: the rate of one stream at 20 MHz, long GI (kbit/s), by MCS within a stream
   static const uint32_t S20[10] = {6500, 13000, 19500, 26000, 39000, 52000, 58500, 65000, 78000, 86700};
   uint8_t ss = (uint8_t)(sigMode == 1 ? mcs / 8 + 1 : 1);

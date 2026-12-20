@@ -32,6 +32,7 @@ static int g_fail = 0, g_pass = 0;
 
 static const board::Profile& G = board::of(GW_BOARD_GENERIC_S3);
 static const board::Profile& S = board::of(GW_BOARD_SLZB06MG26U);
+static const board::Profile& W = board::of(GW_BOARD_WS_C5KIT);   // (1.7.0)
 
 static void testProfiles() {
   printf("board profiles: the defaults\n");
@@ -70,11 +71,41 @@ static void testProfiles() {
   CHECK(board::byKey("slzb-06mg26u") == &S && board::byKey("generic") == &G && board::byKey("") == &G);
   CHECK(board::byKey(nullptr) == &G && board::byKey("other-board") == nullptr && board::byKey("SLZB") == nullptr);
   CHECK(&board::of(99) == &G);
+  // (1.7.0) the Waveshare ESP32-C5-WIFI6-KIT, from its schematic: WS2812B on 27, BOOT on 28, the battery on 6 (1:3),
+  // UART0 and the native USB reserved, the two red LEDs named as what silent mode cannot darken
+  CHECK_STR(W.key, "ws-c5-wifi6-kit");
+  CHECK(board::byKey("ws-c5-wifi6-kit") == &W && W.id == GW_BOARD_WS_C5KIT);
+  CHECK(W.rgbLed == 27 && W.button == 28 && W.batteryAdc == 6 && W.batteryDiv == 3 && W.gpioHeader);
+  CHECK(!W.ethernet && W.statusLed < 0 && W.linkLed < 0 && W.rj45Led < 0 && W.radioRst < 0 && !W.psramOctal && !W.smallPsram);
+  CHECK(W.fixedLeds && strstr(W.fixedLeds, "power") && strstr(W.fixedLeds, "charge"));
+  CHECK(!G.fixedLeds[0] && !S.fixedLeds[0] && !board::hasBattery(G) && !board::hasBattery(S) && board::hasBattery(W));
+  {
+    bool r6 = false, r11 = false, r12 = false, r13 = false, r14 = false;
+    for (size_t i = 0; i < W.nReserved; i++) {
+      int p = W.reserved[i].pin;
+      r6 = r6 || p == 6; r11 = r11 || p == 11; r12 = r12 || p == 12; r13 = r13 || p == 13; r14 = r14 || p == 14;
+      CHECK(W.reserved[i].role && *W.reserved[i].role);
+    }
+    CHECK(r6 && r11 && r12 && r13 && r14);
+  }
+  // its battery: the pin's mV times 3; under 2.5 V no battery; Li-ion 3.30 V empty .. 4.15 V full
+  CHECK(board::batteryMv(W, 1400) == 4200 && board::batteryMv(W, 700) == 0 && board::batteryMv(G, 1400) == 0);
+  CHECK(board::batteryPercent(3200) == 0 && board::batteryPercent(4200) == 100 && board::batteryPercent(3850) == 50);
+  CHECK(board::batteryPercent(3725) == 25 && board::batteryPercent(4125) == 95);
+  for (uint32_t mv = 3300, last = 0; mv <= 4200; mv += 10) {
+    uint8_t pc = board::batteryPercent(mv);
+    CHECK(pc >= last && pc <= 100);
+    last = pc;
+  }
   // the build's own profile
 #if GW_BOARD == GW_BOARD_SLZB06MG26U
   CHECK(&board::current() == &S);
   CHECK_STR(GW_BOARD_KEY, "slzb-06mg26u");
   CHECK(GW_SMALL_PSRAM);
+#elif GW_BOARD == GW_BOARD_WS_C5KIT
+  CHECK(&board::current() == &W);
+  CHECK_STR(GW_BOARD_KEY, "ws-c5-wifi6-kit");
+  CHECK(!GW_SMALL_PSRAM && !GW_WITH_EFR32);
 #else
   CHECK(&board::current() == &G);
   CHECK_STR(GW_BOARD_KEY, "generic");

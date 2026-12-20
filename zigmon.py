@@ -31,7 +31,7 @@ command line for testing:
 """
 
 # Bumped by hand with every change to this file.
-__version__ = '5.79.1'
+__version__ = '5.80.0'
 # (5.44) the level of the system parts this version needs install.sh to have
 # put in - the same number as SYSTEM_LEVEL in install.sh, which writes it to
 # /etc/zigmon-system.json. Raised by a release whose system parts must be put
@@ -12003,10 +12003,10 @@ def esp_clean_state(raw):
 # gateway, and never goes into the log, an event, a template or meta.
 ESP_FW_MAGIC = 0xE9
 ESP_FW_MOST = 4 * 1024 * 1024
-ESP_FW_CHIPS = ('esp32', 'esp32s3', 'esp32c3')
+ESP_FW_CHIPS = ('esp32', 'esp32s3', 'esp32c3', 'esp32c5')   # (5.80) the ESP32-C5
 # esp_image_header_t.chip_id (bytes 12-13, little-endian) - only to catch a marker that lies
 ESP_FW_CHIP_IDS = {0x0000: 'esp32', 0x0002: 'esp32s2', 0x0005: 'esp32c3', 0x0009: 'esp32s3', 0x000C: 'esp32c2',
-                   0x000D: 'esp32c6', 0x0010: 'esp32h2'}
+                   0x000D: 'esp32c6', 0x0010: 'esp32h2', 0x0017: 'esp32c5'}
 ESP_FW_MARKER_RE = re.compile(rb'ZGWFW1\|([^|\x00]{1,24})\|([^|\x00]{1,16})\|([^|\x00]{1,8})\|([^|\x00]{1,16})\|'
                               rb'(?:([a-z][a-z0-9-]{2,15})\|)?')
 # (5.61) The board a firmware is built for (esp32/ZigmonGateway/core_board.h): the marker's sixth field,
@@ -12014,7 +12014,8 @@ ESP_FW_MARKER_RE = re.compile(rb'ZGWFW1\|([^|\x00]{1,24})\|([^|\x00]{1,16})\|([^
 # gateway and image from before the board profiles; a gateway never takes another board's image.
 ESP_FW_BOARD = 'generic'
 ESP_FW_BOARD_RE = re.compile(r'^[a-z][a-z0-9-]{2,15}$')
-ESP_FW_BOARD_NAMES = {'generic': 'ESP32 board (generic)', 'slzb-06mg26u': 'SMLIGHT SLZB-06Mg26U'}
+ESP_FW_BOARD_NAMES = {'generic': 'ESP32 board (generic)', 'slzb-06mg26u': 'SMLIGHT SLZB-06Mg26U',
+                      'ws-c5-wifi6-kit': 'Waveshare ESP32-C5-WIFI6-KIT'}   # (5.80)
 
 
 def esp_board(v):
@@ -12119,7 +12120,7 @@ def esp_fw_inspect(data):
     if esp_version_key(version) is None:
         raise ValueError('its marker gives the version %r - a version is like 1.0.3' % esp_words(version, 24))
     if chip not in ESP_FW_CHIPS:
-        raise ValueError('its marker names the chip %r - a gateway is an esp32, esp32s3 or esp32c3' % esp_words(chip, 16))
+        raise ValueError('its marker names the chip %r - a gateway is an esp32, esp32s3, esp32c3 or esp32c5' % esp_words(chip, 16))
     if not proto.isdigit() or not build.isdigit():
         raise ValueError('its marker is not well formed (the protocol and the build are numbers)')
     head_chip = ESP_FW_CHIP_IDS.get(data[12] | (data[13] << 8))

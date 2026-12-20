@@ -17,6 +17,8 @@ Target buildTarget() {
   return T_ESP32S3;
 #elif defined(CONFIG_IDF_TARGET_ESP32C3)
   return T_ESP32C3;
+#elif defined(CONFIG_IDF_TARGET_ESP32C5)
+  return T_ESP32C5;
 #elif defined(CONFIG_IDF_TARGET_ESP32)
   return T_ESP32;
 #else
@@ -56,6 +58,17 @@ const char* pinProblem(int pin, Target t, int boardPin) {
       if (pin == 2 || pin == 8 || pin == 9) return "a strapping pin (2, 8, 9)";
       if (pin == 18 || pin == 19) return "GPIO 18/19 are the native USB (the serial console)";
       if (pin == 20 || pin == 21) return "GPIO 20/21 are UART0 (the serial console)";
+      return nullptr;
+    case T_ESP32C5:
+      // (1.7.0) the ESP32-C5 (ESP32-C5-WIFI6-N16R8, DevKitC-1): GPIO 0-28; 15-22 its flash and PSRAM (the SDK's
+      // spi_pins.h); strapping pins 2, 3 (MTMS, MTDI), 25, 26, 27, 28 (io_mux_reg.h) - the boards' RGB LED is on 27
+      // and their BOOT button on 28 (boardPin allows the LED)
+      if (pin > 28) return "the ESP32-C5 has GPIO 0-28";
+      if (in(pin, 15, 22)) return "GPIO 15-22 belong to the SPI flash and PSRAM";
+      if (pin == boardPin) return nullptr;
+      if (pin == 2 || pin == 3 || in(pin, 25, 28)) return "a strapping pin (2, 3, 25-28)";
+      if (pin == 13 || pin == 14) return "GPIO 13/14 are the native USB (the serial console)";
+      if (pin == 11 || pin == 12) return "GPIO 11/12 are UART0 (the serial console)";
       return nullptr;
     default:
       return pin > 63 ? "no such GPIO" : nullptr;

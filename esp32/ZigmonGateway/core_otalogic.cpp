@@ -193,7 +193,8 @@ static const ChipId kChips[] = {
     {"esp32c3", 5, "the image is for the ESP32-C3, not for this gateway's chip"},
     {"esp32s3", 9, "the image is for the ESP32-S3, not for this gateway's chip"},
     {"esp32c2", 12, "the image is for the ESP32-C2, not for this gateway's chip"},
-    {"esp32c6", 13, "the image is for the ESP32-C6, not for this gateway's chip"}};
+    {"esp32c6", 13, "the image is for the ESP32-C6, not for this gateway's chip"},
+    {"esp32c5", 23, "the image is for the ESP32-C5, not for this gateway's chip"}};
 
 int chipId(const char* chip) {
   for (const auto& c : kChips)

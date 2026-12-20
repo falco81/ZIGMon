@@ -58,8 +58,8 @@ const char* opt(JsonObjectConst in, const char* key, size_t maxLen, const char* 
 
 #if GW_WITH_ETH
 spi_host_device_t spiHost() {
-#  if defined(CONFIG_IDF_TARGET_ESP32C3)
-  return SPI2_HOST;   // the C3 has one general-purpose SPI
+#  if defined(CONFIG_IDF_TARGET_ESP32C3) || defined(CONFIG_IDF_TARGET_ESP32C5) || defined(CONFIG_IDF_TARGET_ESP32C6)
+  return SPI2_HOST;   // the C3 / C5 / C6 have one general-purpose SPI (the W5500 then shares it)
 #  else
   return SPI3_HOST;   // SPI2 (FSPI) stays the Arduino SPI's (the CC1101 of rf433)
 #  endif

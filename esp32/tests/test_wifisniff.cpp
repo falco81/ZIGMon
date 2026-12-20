@@ -398,6 +398,9 @@ static void testAirtime() {
   printf("air time: DSSS, OFDM, HT; channel utilisation\n");
   // 1 Mbit/s, long preamble: 192 us + 8 us per byte
   CHECK(airtimeUs(100, 0, 0, 0, false, false) == 192 + 800);
+  // (1.7.0) HE (Wi-Fi 6, an ESP32-C5): 86 Mbit/s and a 44 us preamble, whatever MCS field it carries
+  CHECK(airtimeUs(1500, 4, 0, 0, false, false) == 44 + (uint32_t)(((uint64_t)(8 * 1500 + 22) * 1000 + 85999) / 86000));
+  CHECK(airtimeUs(1500, 4, 0, 0, false, false) < airtimeUs(1500, 3, 0, 0, false, false));   // not HT/VHT MCS 0
   CHECK(airtimeUs(100, 0, 5, 0, false, false) == 96 + 400);          // 2 Mbit/s short preamble
   // 6 Mbit/s OFDM, 100 bytes: 20 + 4 * ceil((16 + 800 + 6) / 24) = 20 + 4 * 35
   CHECK(airtimeUs(100, 0, 11, 0, false, false) == 160);

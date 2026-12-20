@@ -10,14 +10,16 @@
 #  include "esp_idf_version.h"   // ESP_IDF_VERSION_MAJOR/MINOR
 #endif
 
-#define GW_FW_VERSION        "1.6.5"
+#define GW_FW_VERSION        "1.7.0"
 #define GW_PROTOCOL_VERSION  1
 
 // ---- The board (core_board.h) -----------------------------------------------------------
-// Nothing to set for an ESP32 / ESP32-S3 / ESP32-C3 board. For the SMLIGHT SLZB-06Mg26U (Ethernet,
-// PoE, its Zigbee radio kept in reset) uncomment this line, or build with -DGW_BOARD=... as
-// tools/build-firmware.sh does (esp32/README.md section 16):
+// Nothing to set for an ESP32 / ESP32-S3 / ESP32-C3 / ESP32-C5 board. For the SMLIGHT SLZB-06Mg26U (Ethernet,
+// PoE, its Zigbee radio kept in reset) or the Waveshare ESP32-C5-WIFI6-KIT (its battery, its LEDs) uncomment
+// its line, or build with -DGW_BOARD=... as tools/build-firmware.sh does (esp32/README.md section 16). The
+// source package (Download source for Arduino IDE) has a folder per board with its line already set.
 // #define GW_BOARD GW_BOARD_SLZB06MG26U
+// #define GW_BOARD GW_BOARD_WS_C5KIT
 
 // ---- Limits (contract section 2) -------------------------------------------------------
 #define GW_MAX_BODY              8192     // bytes, any request body

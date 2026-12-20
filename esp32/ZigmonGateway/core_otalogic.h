@@ -65,7 +65,7 @@ class MarkerScanner {
 // ---- the image -----------------------------------------------------------------------------------
 static const size_t APP_DESC_AT = 32;     // esp_image_header_t (24) + the first segment's header (8)
 static const size_t IMAGE_HEAD_MIN = 36;  // ... + esp_app_desc_t's magic word: the first chunk holds at least this
-// The image header's chip id: esp32 0, esp32s2 2, esp32c3 5, esp32s3 9, esp32c2 12, esp32c6 13;
+// The image header's chip id: esp32 0, esp32s2 2, esp32c3 5, esp32s3 9, esp32c2 12, esp32c6 13, esp32c5 23;
 // -1 for a name it does not know.
 int chipId(const char* chip);
 const char* chipOfId(int id);            // "chip id N" style names are not made: nullptr if unknown

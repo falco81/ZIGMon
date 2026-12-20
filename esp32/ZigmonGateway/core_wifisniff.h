@@ -94,6 +94,7 @@ uint16_t reasonCode(const uint8_t* f, size_t n);
 // ---- air time ----------------------------------------------------------------------------------------
 // How long a frame of `bytes` (with its FCS) kept the channel busy, in us, from the radio's rx metadata:
 // sigMode 0 non-HT (rate: the ESP-IDF rate code), 1 HT, 3 VHT (mcs), cwb 40 MHz, sgi short guard interval.
+// (1.7.0) sigMode 4: HE (Wi-Fi 6, an ESP32-C5), its MCS unknown: HE-MCS 7, one stream, 20 MHz.
 uint32_t airtimeUs(uint16_t bytes, uint8_t sigMode, uint8_t rate, uint8_t mcs, bool cwb, bool sgi);
 // The non-HT rate code's speed in kbit/s (0 unknown).
 uint32_t legacyKbps(uint8_t rate);

@@ -216,11 +216,25 @@ void onPkt(void* buf, wifi_promiscuous_pkt_type_t type) {
   m.rssi = (int8_t)p->rx_ctrl.rssi;
   m.noise = (int8_t)p->rx_ctrl.noise_floor;
   m.channel = (uint8_t)p->rx_ctrl.channel;
+#if CONFIG_SOC_WIFI_HE_SUPPORT
+  // (1.7.0) a Wi-Fi 6 chip (the ESP32-C5): another rx_ctrl, with the frame's format in place of sig_mode
+  // (11b/11g 0, HT 1, VHT 3, HE 4 - as sig_mode counts them, HE added); its MCS, width and GI are in the
+  // HE-SIG fields this header does not carry, so they stay 0 (the rate is right for 11b/g)
+  {
+    unsigned f = p->rx_ctrl.cur_bb_format;
+    m.sigMode = f <= 1 ? 0 : f == 2 ? 1 : f == 3 || f == 11 ? 3 : 4;
+  }
+  m.rate = (uint8_t)p->rx_ctrl.rate;
+  m.mcs = 0;
+  m.cwb = p->rx_ctrl.second != 0;
+  m.sgi = false;
+#else
   m.sigMode = (uint8_t)p->rx_ctrl.sig_mode;
   m.rate = (uint8_t)p->rx_ctrl.rate;
   m.mcs = (uint8_t)p->rx_ctrl.mcs;
   m.cwb = p->rx_ctrl.cwb != 0;
   m.sgi = p->rx_ctrl.sgi != 0;
+#endif
   m.len = (uint16_t)len;
   g_q.push(m, p->payload, n);
 }

@@ -19,8 +19,9 @@ esp32/dist/ holds only the latest build:
   ZigmonGateway-<ver>-<chip>-<board>.bin          the same for a board profile (the SLZB-06Mg26U)
   ZigmonGateway-<ver>-<chip>-<board>-factory.bin  ... its first flash over USB at 0x0: the bootloader,
                                    the partition table, boot_app0 and the app (esp32/README.md 16)
-  ZigmonGateway-<ver>.zip          the source package for Arduino IDE: one folder ZigmonGateway/
-                                   with exactly the files of esp32/ZigmonGateway/, nothing added
+  ZigmonGateway-<ver>.zip          the source package for Arduino IDE: (1.7.0) README.txt and a folder per board
+                                   (VARIANTS), each with ARDUINO-IDE.txt and the sketch folder ZigmonGateway/ (exactly
+                                   the files of esp32/ZigmonGateway/, gw_config.h naming that board)
   firmware.json                    what they are (signed by make-release.sh into firmware.json.sig)
   zigmon-radio-<ver>.gbl           (1.3.0) the EFR32's ZIGMon radio (radio_builds)
   slzb06Mg26_*.gbl, efr32-third-party-NOTICE.txt   (radio modes) the third-party images of the EFR32's radio modes
@@ -66,7 +67,7 @@ SKETCH = ROOT / 'esp32' / 'ZigmonGateway'
 DIST = ROOT / 'esp32' / 'dist'
 PRODUCT = 'ZIGMon Gateway'
 NAME = 'ZigmonGateway'
-CHIPS = ('esp32', 'esp32s3', 'esp32c3')
+CHIPS = ('esp32', 'esp32s3', 'esp32c3', 'esp32c5')
 MARKER_RE = re.compile(rb'ZGWFW1\|([^|\x00]{1,24})\|([^|\x00]{1,16})\|([^|\x00]{1,8})\|([^|\x00]{1,16})\|'
                        rb'(?:([a-z][a-z0-9-]{2,15})\|)?')
 GENERIC = 'generic'
@@ -389,26 +390,107 @@ def embedded_radio(sketch=SKETCH):
     return (v.group(1), h.group(1)) if v and h else None
 
 
-def make_src_zip(sketch, out):
-    """ZigmonGateway.zip as it has always been sent: the folder ZigmonGateway/ (and its web/)
-    as directory entries, then every file of the sketch under it - nothing else."""
+# (1.7.0) The source package holds one Arduino IDE project per board this release is built for: a folder per
+# variant, the sketch folder ZigmonGateway/ in it (Arduino IDE opens a sketch from a folder named like its .ino)
+# with gw_config.h already naming the board, and ARDUINO-IDE.txt with the Tools menu to set. (folder, chip, board
+# id, the GW_BOARD line of gw_config.h to uncomment or None, the Tools menu as build-firmware.sh's "ide" JSON says it.)
+_CUSTOM = "Custom (the sketch's partitions.csv: 2 x 6 MB app slots)"
+VARIANTS = (
+    ('ESP32-S3-N16R8', 'esp32s3', GENERIC, None,
+     {"board": "ESP32S3 Dev Module", "flash_mode": "QIO 80MHz", "flash_size": "16MB (128Mb)", "partition_scheme": _CUSTOM,
+      "psram": "OPI PSRAM", "usb_cdc_on_boot": "Disabled", "usb_mode": "Hardware CDC and JTAG", "cpu_frequency": "240MHz (WiFi)",
+      "core_debug_level": "None"}),
+    ('SMLIGHT-SLZB-06Mg26U', 'esp32s3', 'slzb-06mg26u', 'GW_BOARD_SLZB06MG26U',
+     {"board": "ESP32S3 Dev Module", "flash_mode": "DIO 80MHz", "flash_size": "16MB (128Mb)", "partition_scheme": _CUSTOM,
+      "psram": "QSPI PSRAM", "usb_cdc_on_boot": "Enabled", "usb_mode": "Hardware CDC and JTAG", "cpu_frequency": "240MHz (WiFi)",
+      "core_debug_level": "None", "defines": "GW_BOARD=GW_BOARD_SLZB06MG26U (or in gw_config.h)"}),
+    ('Waveshare-ESP32-C5-WIFI6-KIT', 'esp32c5', 'ws-c5-wifi6-kit', 'GW_BOARD_WS_C5KIT',
+     {"board": "ESP32C5 Dev Module", "flash_mode": "QIO", "flash_freq": "80MHz", "flash_size": "16MB (128Mb)",
+      "partition_scheme": _CUSTOM, "psram": "Enabled", "usb_cdc_on_boot": "Disabled", "cpu_frequency": "240MHz (WiFi)",
+      "core_debug_level": "None", "defines": "GW_BOARD=GW_BOARD_WS_C5KIT (or in gw_config.h)"}),
+    ('ESP32-C5-N16R8', 'esp32c5', GENERIC, None,
+     {"board": "ESP32C5 Dev Module", "flash_mode": "QIO", "flash_freq": "80MHz", "flash_size": "16MB (128Mb)",
+      "partition_scheme": _CUSTOM, "psram": "Enabled", "usb_cdc_on_boot": "Disabled", "cpu_frequency": "240MHz (WiFi)",
+      "core_debug_level": "None"}),
+)
+_IDE_WORDS = (('board', 'Board'), ('flash_mode', 'Flash Mode'), ('flash_freq', 'Flash Frequency'), ('flash_size', 'Flash Size'),
+              ('partition_scheme', 'Partition Scheme'), ('psram', 'PSRAM'), ('usb_cdc_on_boot', 'USB CDC On Boot'),
+              ('usb_mode', 'USB Mode'), ('cpu_frequency', 'CPU Frequency'), ('core_debug_level', 'Core Debug Level'))
+_TITLES = {'ESP32-S3-N16R8': 'an ESP32-S3 board (ESP32-S3-N16R8, DevKitC-1 and clones)',
+           'SMLIGHT-SLZB-06Mg26U': 'the SMLIGHT SLZB-06Mg26U',
+           'Waveshare-ESP32-C5-WIFI6-KIT': 'the Waveshare ESP32-C5-WIFI6-KIT (N16R8, N16R4, ...)',
+           'ESP32-C5-N16R8': 'another ESP32-C5 board (ESP32-C5-DevKitC-1 and clones)'}
+
+
+def variant_sources(sketch, define):
+    """{relative path: bytes} of one variant's sketch: the sketch, gw_config.h naming the board."""
     sketch = Path(sketch)
-    files = sketch_files(sketch)
-    dirs = sorted({'/'.join(f.split('/')[:i]) for f in files for i in range(1, f.count('/') + 1)})
+    out = {f: (sketch / f).read_bytes() for f in sketch_files(sketch)}
+    if define:
+        line = ('// #define GW_BOARD %s' % define).encode()
+        cfg = out['gw_config.h']
+        if cfg.count(line) != 1:
+            raise ValueError('gw_config.h has no line "%s"' % line.decode())
+        out['gw_config.h'] = cfg.replace(line, line[3:] + b'   // this folder\'s board (the source package)', 1)
+    return out
+
+
+def ide_text(folder, chip, board, define, ide, version=None):
+    lines = ['ZIGMon ESP32 Gateway%s for %s' % (' ' + version if version else '', _TITLES.get(folder, folder)), '',
+             'Arduino IDE: File > Open > %s/%s/%s.ino, then Tools:' % (folder, NAME, NAME)]
+    for k, w in _IDE_WORDS:
+        if ide.get(k):
+            lines.append('  %-18s %s' % (w + ':', ide[k]))
+    lines.append('')
+    if define:
+        lines.append('gw_config.h already sets #define GW_BOARD %s (board id "%s").' % (define, board))
+    else:
+        lines.append('gw_config.h sets no board: the generic profile of the %s.' % chip.upper().replace('ESP32', 'ESP32-'))
+    lines += ['Libraries and the core: esp32/README.md (the ESP32 core 3.3.x by Espressif).',
+              'Then Sketch > Export Compiled Binary: ZigmonGateway.ino.bin is the image ZIGMon installs over the air.', '']
+    return '\n'.join(lines).encode()
+
+
+def readme_text():
+    lines = ['ZIGMon ESP32 Gateway - the sources for Arduino IDE, one folder per board:', '']
+    for folder, chip, board, define, ide in VARIANTS:
+        lines.append('  %-30s %s' % (folder + '/', _TITLES.get(folder, folder)))
+    lines += ['', 'Each folder holds the sketch folder ZigmonGateway/ (open ZigmonGateway.ino in it) with gw_config.h set for',
+              'that board, and ARDUINO-IDE.txt with the settings of the Tools menu. The sketches differ only in that line.', '']
+    return '\n'.join(lines).encode()
+
+
+def src_zip_entries(sketch):
+    """[(name, bytes or None for a directory)] of the source package, in order."""
+    out = [('README.txt', readme_text())]
+    for folder, chip, board, define, ide in VARIANTS:
+        files = variant_sources(sketch, define)
+        dirs = sorted({'/'.join(f.split('/')[:i]) for f in files for i in range(1, f.count('/') + 1)})
+        out.append((folder + '/', None))
+        out.append((folder + '/ARDUINO-IDE.txt', ide_text(folder, chip, board, define, ide)))
+        for d in [''] + dirs:
+            out.append(('%s/%s/%s' % (folder, NAME, d + '/' if d else ''), None))
+        for f in sorted(files, key=lambda s: s.encode('utf-8')):
+            out.append(('%s/%s/%s' % (folder, NAME, f), files[f]))
+    return out
+
+
+def make_src_zip(sketch, out):
+    """ZigmonGateway.zip: (1.7.0) README.txt and a folder per board (VARIANTS), each with ARDUINO-IDE.txt and the
+    sketch folder ZigmonGateway/ (gw_config.h naming its board) - nothing else."""
     when = time.localtime()[:6]          # every entry dated the build's time, as a zip made by hand is
     tmp = Path(str(out) + '.part')
     with zipfile.ZipFile(tmp, 'w', zipfile.ZIP_DEFLATED, compresslevel=9) as z:
-        for d in [''] + dirs:
-            zi = zipfile.ZipInfo(NAME + '/' + (d + '/' if d else ''), when)
+        for name, data in src_zip_entries(sketch):
+            zi = zipfile.ZipInfo(name, when)
             zi.create_system = 3
-            zi.external_attr = (0o40755 << 16) | 0x10
-            z.writestr(zi, b'')
-        for f in files:
-            zi = zipfile.ZipInfo(NAME + '/' + f, when)
-            zi.create_system = 3
-            zi.external_attr = 0o100644 << 16
-            zi.compress_type = zipfile.ZIP_DEFLATED
-            z.writestr(zi, (sketch / f).read_bytes(), compresslevel=9)
+            if data is None:
+                zi.external_attr = (0o40755 << 16) | 0x10
+                z.writestr(zi, b'')
+            else:
+                zi.external_attr = 0o100644 << 16
+                zi.compress_type = zipfile.ZIP_DEFLATED
+                z.writestr(zi, data, compresslevel=9)
     os.replace(str(tmp), str(out))
 
 
@@ -418,9 +500,17 @@ def zip_names(path):
 
 
 def expected_zip_names(sketch=SKETCH):
-    files = sketch_files(sketch)
-    dirs = {'/'.join(f.split('/')[:i]) for f in files for i in range(1, f.count('/') + 1)}
-    return sorted([NAME + '/'] + [NAME + '/' + d + '/' for d in dirs] + [NAME + '/' + f for f in files])
+    return sorted(n for n, _d in src_zip_entries(sketch))
+
+
+def zip_problems(path, sketch=SKETCH):
+    """What is wrong with a source package: its names, and every file's bytes, against src_zip_entries()."""
+    want = src_zip_entries(sketch)
+    with zipfile.ZipFile(path) as z:
+        if sorted(z.namelist()) != sorted(n for n, _d in want):
+            return ['the names are not README.txt and a folder per board with the sketch\'s files']
+        bad = [n for n, d in want if d is not None and z.read(n) != d]
+    return ['%s differs from the sketch' % n for n in bad[:5]]
 
 
 def inspect_bin(data):
@@ -440,6 +530,15 @@ def inspect_bin_board(data):
     return v, chip, int(proto), int(build), board or GENERIC
 
 
+def _has_bootloader(data):
+    """The chip's bootloader where its ROM reads it: 0x0 (S3, C3), 0x1000 (the classic ESP32), (1.7.0) 0x2000 (C5),
+    with only erased flash (0xFF) before it."""
+    for at in (0, 0x1000, 0x2000):
+        if len(data) > at and data[at] == 0xE9 and all(b == 0xFF for b in data[:at]):
+            return True
+    return False
+
+
 def make_factory(merged, app, out):
     """The first flash over USB, written at 0x0: the first 64 KB of the core's merged image (bootloader,
     partition table, boot_app0) and then exactly the app - not padded to the flash size."""
@@ -447,7 +546,7 @@ def make_factory(merged, app, out):
     if len(m) < APP_AT + len(a) or m[APP_AT:APP_AT + len(a)] != a:
         raise ValueError('%s does not hold %s at 0x%x' % (merged, app, APP_AT))
     head = m[:APP_AT]
-    if head[0] != 0xE9 and head[0x1000:0x1001] != b'\xe9':
+    if not _has_bootloader(head):
         raise ValueError('%s does not start with a bootloader' % merged)
     Path(out).write_bytes(head + a)
 
@@ -457,8 +556,8 @@ def check_factory(data, app, table=None):
     app at 0x10000), else why. table: the partition table it must carry (sketch_partitions()), if any."""
     if len(data) != APP_AT + len(app) or data[APP_AT:] != app:
         return 'it does not end with the app image at 0x10000'
-    if data[0] != 0xE9:
-        return 'it does not start with a bootloader at 0x0'
+    if not _has_bootloader(data):
+        return 'it does not start with a bootloader (at 0x0, 0x1000 or 0x2000)'
     if data[PT_AT:PT_AT + 2] != b'\xaa\x50':
         return 'it has no partition table at 0x8000'
     if table is not None and read_partition_table(data[PT_AT:APP_AT]) != table:
@@ -662,6 +761,14 @@ def check(dist=DIST, sketch=SKETCH):
     stale = sorted(x.name for x in dist.glob('zigmon-radio-*.gbl') if x.name not in {str(r.get('file')) for r in radios})
     if stale:
         bad.append('esp32/dist holds radio images firmware.json does not list: %s' % ', '.join(stale))
+    # (1.7.0) the source package's folders are the builds: each build has its folder with the same Tools menu
+    var = {(c, b): ide for _f, c, b, _d, ide in VARIANTS}
+    for e in entries + others:
+        key = (e.get('chip'), e.get('board') or GENERIC)
+        if key not in var:
+            bad.append('the build for %s/%s has no folder in the source package (VARIANTS)' % key)
+        elif e.get('ide') != var[key]:
+            bad.append('the build for %s/%s names other Arduino IDE settings than its folder in the source package' % key)
     src = m.get('source') or {}
     factories = [dict(e['factory'], _app=e) for e in entries + others if isinstance(e.get('factory'), dict)]
     for e in entries + others + [src] + factories:
@@ -678,8 +785,10 @@ def check(dist=DIST, sketch=SKETCH):
             bad.append('esp32/dist/%s is not the file firmware.json describes (size or SHA-256)' % name)
             continue
         if e is src:
-            if sorted(zip_names(dist / name)) != expected_zip_names(sketch):
-                bad.append('esp32/dist/%s does not hold exactly the files of esp32/ZigmonGateway/' % name)
+            zp = zip_problems(dist / name, sketch)
+            if zp:
+                bad.append('esp32/dist/%s does not hold exactly a folder per board with the files of esp32/ZigmonGateway/ (%s)'
+                           % (name, '; '.join(zp)))
         elif '_app' in e:
             try:
                 app = (dist / str(e['_app'].get('file'))).read_bytes()

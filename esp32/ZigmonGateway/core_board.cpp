@@ -34,14 +34,55 @@ const Profile kGeneric = {
     -1, false,
     -1, false,
     -1, false, -1,
+#if defined(CONFIG_IDF_TARGET_ESP32C5)
+    28,                          // (1.7.0) the ESP32-C5 DevKitC-1's BOOT button
+#else
     0,
+#endif
     true,
     0,
+#if defined(CONFIG_IDF_TARGET_ESP32C5)
+    false,                       // (1.7.0) the ESP32-C5-WIFI6-N16R8: quad PSRAM (and no GPIO 33-37)
+#else
     true,                        // an N16R8: octal PSRAM
+#endif
     false,
     false,
+    -1, 0, "",
     nullptr, 0,
     "",
+};
+
+// (1.7.0) the Waveshare ESP32-C5-WIFI6-KIT: its schematic (ESP32-C5-WIFI6-KIT-NXRX) - GPIO 6 the battery's voltage
+// (BAT over 200k / 100k), 27 the WS2812B, 28 BOOT, 11/12 UART0 to the CH343P, 13/14 the native USB
+const Reserved kWsC5Fixed[] = {
+    {6, "battery voltage (BAT_ADC)"}, {11, "UART0 TX (CH343P)"}, {12, "UART0 RX (CH343P)"},
+    {13, "native USB D-"},            {14, "native USB D+"},
+};
+
+const Profile kWsC5 = {
+    GW_BOARD_WS_C5KIT,
+    "ws-c5-wifi6-kit",
+    "Waveshare ESP32-C5-WIFI6-KIT",
+    false,                       // a W5500 can be wired: its pins are settings
+    {-1, -1, -1, -1, -1, -1},
+    20,
+    0,                           // Wi-Fi only (2.4 and 5 GHz)
+    27,                          // the WS2812B (RGB_CTRL)
+    -1, false, 0,
+    -1, false,
+    -1, false,
+    -1, false, -1,
+    28,                          // BOOT (Key2)
+    true,                        // two 16-pin headers
+    0,                           // N16R8, N16R4, N8R4...: the module tells
+    false,                       // quad PSRAM
+    false,
+    false,                       // the CLI on the UART USB-C (CH343P); the other USB-C is the native USB
+    6, 3,                        // BAT_ADC: 200k / 100k
+    "the red power LED (3.3 V) and the red charge LED (the ETA6098 charger)",
+    kWsC5Fixed, sizeof kWsC5Fixed / sizeof kWsC5Fixed[0],
+    "Waveshare ESP32-C5-WIFI6-KIT-NXRX schematic; the SDK's esp32c5 spi_pins.h, uart_pins.h, io_mux_reg.h",
 };
 
 const Profile kSlzb = {
@@ -63,6 +104,7 @@ const Profile kSlzb = {
     false,                       // quad PSRAM: GPIO 33-37 are free (but not wired out)
     true,
     true,                        // the CLI on USB-C: GPIO 43/44 are the board's I2C
+    -1, 0, "",
     kSlzbFixed, sizeof kSlzbFixed / sizeof kSlzbFixed[0],
     "SMLIGHT slzb-esphome hw_defs/06xu/r1_73.yaml; ostaninkf/slzb-06mu-bridge main/board.h (read over JTAG)",
 };
@@ -93,18 +135,21 @@ bool parseRadio(const char* s, uint8_t* out) {
 const Profile& current() {
 #if GW_BOARD == GW_BOARD_SLZB06MG26U
   return kSlzb;
+#elif GW_BOARD == GW_BOARD_WS_C5KIT
+  return kWsC5;
 #else
   return kGeneric;
 #endif
 }
 
-const Profile& of(uint8_t id) { return id == GW_BOARD_SLZB06MG26U ? kSlzb : kGeneric; }
+const Profile& of(uint8_t id) { return id == GW_BOARD_SLZB06MG26U ? kSlzb : id == GW_BOARD_WS_C5KIT ? kWsC5 : kGeneric; }
 
 const Profile* byKey(const char* key) {
   const char* k = normKey(key);
   if (!k) return nullptr;
   if (strcmp(k, kGeneric.key) == 0) return &kGeneric;
   if (strcmp(k, kSlzb.key) == 0) return &kSlzb;
+  if (strcmp(k, kWsC5.key) == 0) return &kWsC5;
   return nullptr;
 }
 
@@ -147,6 +192,24 @@ size_t scaled(const Profile& p, size_t full, size_t lo) {
   if (!p.smallPsram) return full;
   size_t s = full * 3 / 4;
   return s < lo ? lo : s;
+}
+
+uint32_t batteryMv(const Profile& p, uint32_t pinMv) {
+  if (!hasBattery(p)) return 0;
+  uint32_t mv = pinMv * p.batteryDiv;
+  return mv < 2500 ? 0 : mv;
+}
+
+uint8_t batteryPercent(uint32_t mv) {
+  // the discharge curve of a Li-ion cell at a light load, in steps (mV, %)
+  static const uint16_t V[] = {3300, 3500, 3600, 3700, 3750, 3800, 3850, 3900, 4000, 4100, 4150};
+  static const uint8_t P[] = {0, 5, 10, 20, 30, 40, 50, 60, 75, 90, 100};
+  const size_t n = sizeof V / sizeof V[0];
+  if (mv <= V[0]) return 0;
+  if (mv >= V[n - 1]) return 100;
+  for (size_t i = 1; i < n; i++)
+    if (mv < V[i]) return (uint8_t)(P[i - 1] + (uint32_t)(P[i] - P[i - 1]) * (mv - V[i - 1]) / (V[i] - V[i - 1]));
+  return 100;
 }
 
 Settings defaults(const Profile& p) {

@@ -2387,7 +2387,13 @@ H&T Gen3 and a Plug M Gen3 over `shellies/`:
 * a polled sensor, GET and POST webhook pushes, and a push carrying nothing usable
 * the installer's dry run
 
-Current version: **5.79.1**
+Current version: **5.80.0**
+
+5.80.0 — ESP32 gateways on the ESP32-C5 (Wi-Fi 6, 2.4 and 5 GHz) and the Waveshare ESP32-C5-WIFI6-KIT; gateway firmware 1.7.0; the Arduino IDE source package has a project per board.
+
+- **The ESP32-C5**: gateway firmware 1.7.0 runs on it as on the S3 - every module, BLE, the Wi-Fi sniffer (Wi-Fi 6 frames counted too), Ethernet over a W5500, updates from ZIGMon and from GitHub (signed; the chip, now also esp32c5, and the board checked), backups, configuration from ZIGMon. ZIGMon knows the chip (its image's chip id 23) and keeps, offers and installs its builds: **esp32c5** (any C5 board) and **esp32c5 · Waveshare ESP32-C5-WIFI6-KIT**.
+- **The Waveshare ESP32-C5-WIFI6-KIT** (from its schematic): its RGB LED on GPIO 27 is the status LED, which silent mode darkens; its BOOT button on GPIO 28 is the gateway button; **its battery** (GPIO 6) is a new sensor, *Gateway battery* (voltage and charge in %), in the gateway's Health module. Its red power and charge LEDs are wired to the supply and the charger - the LEDs page says that no setting darkens them. The pins the board uses and the ones the chip does not allow are refused to every module; the gateway's GPIO and LED help shows the C5's pins.
+- **Download source for Arduino IDE**: the zip has a folder per board - *ESP32-S3-N16R8*, *SMLIGHT-SLZB-06Mg26U*, *Waveshare-ESP32-C5-WIFI6-KIT*, *ESP32-C5-N16R8* - each with the sketch (its board already set in gw_config.h) and ARDUINO-IDE.txt with the Tools menu.
 
 5.79.1 — A smoke detector has its own heading in the device pickers; gateway firmware 1.6.5.
 

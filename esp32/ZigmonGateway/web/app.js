@@ -1724,7 +1724,10 @@
     draw();
     return h('div.card.sl-card', h('h2', icon('moon'), 'Silent mode', h('span.right', s.active ? badge('silent now', 'info') : null)),
       h('div.help', { style: 'margin-bottom:12px' }, 'Darkens the gateway\'s LEDs, whatever their own settings below say - for a bedroom or a dark cabinet.'),
-      seg.el, state, times, keepBox, h('div.card-foot', save));
+      seg.el, state, times, keepBox,
+      // (1.7.0) LEDs wired to the supply or a charger (the Waveshare ESP32-C5-WIFI6-KIT's red ones): said, not hidden
+      leds.fixed ? h('div.sl-fixed', icon('info'), h('span', 'Also on this board: ' + leds.fixed + ' - wired to the power, no setting can darken them.')) : null,
+      h('div.card-foot', save));
   }
   // (1.6.4) The Ethernet jack's LEDs (a board that can switch them: the SLZB-06Mg26U): on or off; silent mode above
   // may darken them for a while too.
@@ -2002,13 +2005,15 @@
   // (Ethernet) a board's own image carries its board as a sixth field; none = the generic board
   const FW_MARK = /ZGWFW1\|([0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5})\|([a-z0-9]{3,11})\|([0-9]{1,3})\|([0-9]{1,10})\|(?:([a-z][a-z0-9-]{2,15})\|)?/;
   function sameBoard(a, b) { return (a || 'generic') === (b || 'generic'); }
-  const CHIP_ID = { esp32: 0, esp32s2: 2, esp32c3: 5, esp32s3: 9, esp32c2: 12, esp32c6: 13 };
-  const CHIP_NAME = { esp32: 'ESP32', esp32s2: 'ESP32-S2', esp32c3: 'ESP32-C3', esp32s3: 'ESP32-S3', esp32c2: 'ESP32-C2', esp32c6: 'ESP32-C6' };
+  const CHIP_ID = { esp32: 0, esp32s2: 2, esp32c3: 5, esp32s3: 9, esp32c2: 12, esp32c6: 13, esp32c5: 23 };
+  const CHIP_NAME = { esp32: 'ESP32', esp32s2: 'ESP32-S2', esp32c3: 'ESP32-C3', esp32s3: 'ESP32-S3', esp32c2: 'ESP32-C2', esp32c6: 'ESP32-C6', esp32c5: 'ESP32-C5' };
   function vcmp(a, b) {
     const x = String(a).split('.').map(Number), y = String(b).split('.').map(Number);
     for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) < (y[i] || 0) ? -1 : 1;
     return 0;
   }
+  // (1.7.0) the chip this gateway runs on (the session says it): chip-specific help, pins
+  function isC5() { return !!(S.session && S.session.chip === 'esp32c5'); }
   function chipName(c) { return CHIP_NAME[c] || String(c || '').toUpperCase(); }
   function built(ts) { return ts ? fmtDate(ts) + ' ' + fmtTime(ts, false) : 'unknown'; }
   // What a .bin is: its marker and whether the gateway would take it (the same checks as the gateway's).
@@ -2546,12 +2551,14 @@
           h('div.ent-sub', has2 ? 'GPIO ' + pin2 + ' · active ' + (low2 ? 'low' : 'high') : 'A plain LED on a GPIO: none set')),
         h('div.spacer'), tog),
       has2 ? null : banner('info', 'info', h('div', h('b', 'Often it cannot be switched. '),
-        'On most ESP32-S3 N16R8 boards the red LED is the power LED: wired to 3V3, lit whenever the board has power, and no GPIO reaches it. ',
-        'Some clones have a user LED on GPIO 2 or 21. ', h('b', 'Find the pin'), ' blinks every free GPIO in turn so you can see.')),
+        isC5() ? 'On the ESP32-C5 boards (the Waveshare ESP32-C5-WIFI6-KIT, the DevKitC-1) the red LEDs are the power LED and the charge LED: wired to the supply and the charger, and no GPIO reaches them. '
+          : 'On most ESP32-S3 N16R8 boards the red LED is the power LED: wired to 3V3, lit whenever the board has power, and no GPIO reaches it. ',
+        isC5() ? '' : 'Some clones have a user LED on GPIO 2 or 21. ', h('b', 'Find the pin'), ' blinks every free GPIO in turn so you can see.')),
       ctx.finderEl,
       h('div.field', { style: 'margin:0' }, h('span.lbl', 'Mode'), disableAll(seg2.el, !has2 || finding), h('div.help', has2 ? LED2_HELP[mode2] || '' : 'Set its GPIO first.')),
       h('div.pin-row', h('label.field', h('span', 'GPIO'), pinIn), h('label.field.switch', { style: 'margin:0' }, lowIn, h('span', 'Active low')), disableAll(savePin, finding)),
-      h('div.help', { style: 'margin:0' }, '-1 = none. Strapping, flash/PSRAM (33-37), USB (19/20) and console pins are refused, and so is the RGB LED\'s pin.'),
+      h('div.help', { style: 'margin:0' }, isC5() ? '-1 = none. Strapping (2, 3, 25-28), flash/PSRAM (15-22), USB (13/14) and console (11/12) pins are refused, and so is the RGB LED\'s pin.'
+        : '-1 = none. Strapping, flash/PSRAM (33-37), USB (19/20) and console pins are refused, and so is the RGB LED\'s pin.'),
       h('div.card-foot', h('div.left', findBtn), testBtn));
     disableAll(pinIn.parentNode, finding);
     disableAll(lowIn.parentNode, finding);
@@ -8320,18 +8327,29 @@
   function valueLine(v, unit) { return v === null || v === undefined ? '-' : (typeof v === 'number' ? String(+v.toFixed(Math.abs(v) >= 1000 ? 1 : Math.abs(v) >= 10 ? 2 : 3)).replace(/^-/, '\u2212') : String(v)) + (unit ? ' ' + unit : ''); }
 
   // ---- GPIO ----------------------------------------------------------------------------------------------------
-  const GPIO_WIRING = [
+  const GPIO_WIRING_HEAD = [
     'ESP32-S3-DevKitC-1, free for wires:',
     '  out/in/PWM  15 16 17 18 21 38-42 47',
     '  ADC1        1 2 4-10',
     '  never       0 3 45 46 19 20 26-37 43 44 48',
     '',
+  ];
+  // (1.7.0) the ESP32-C5 (the Waveshare ESP32-C5-WIFI6-KIT: GPIO 6 is its battery's voltage)
+  const GPIO_WIRING_C5 = [
+    'ESP32-C5 (WIFI6-KIT, DevKitC-1), free for wires:',
+    '  out/in/PWM  0 1 4-10 23 24',
+    '  ADC1        1 4 5 6 (6: the kit\'s battery)',
+    '  never       2 3 25-28 11-14 15-22',
+    '',
+  ];
+  const GPIO_WIRING_TAIL = [
     'Relay board:  GPIO ── IN, 5V ── VCC',
     'Contact:      GPIO ── contact ── GND',
     '              (pull-up, invert)',
     'S0 meter:     GPIO ── S0+, S0- ── GND',
     'Analog:       at most 3.1 V at the pin',
-  ].join('\n');
+  ];
+  const gpioWiring = () => (isC5() ? GPIO_WIRING_C5 : GPIO_WIRING_HEAD).concat(GPIO_WIRING_TAIL).join('\n');
   const GPIO_KIND = { output: 'Output', input: 'Input', button: 'Button', pwm: 'PWM', adc: 'Analog', counter: 'Counter' };
   const GPIO_ICON = { output: 'switch', input: 'shield', button: 'bolt', pwm: 'gauge', adc: 'wave', counter: 'drop' };
   function gpioView(ctx) {
@@ -8342,7 +8360,7 @@
     add(ctx.cards, [
       st.problem ? banner('crit', 'alert', st.problem) : null,
       h('div.grid.g2', modCard13(ctx, 'GPIO', 'switch', [], 'Each pin is one item below: a relay, a contact, a button, a dimmer or fan, an analog input or a meter\'s pulses.'),
-        wiringCard('Wiring', GPIO_WIRING, 'Strapping, flash and PSRAM pins are refused, and so is a pin another module holds.', ctx.pins, 'gpio'))]);
+        wiringCard('Wiring', gpioWiring(), 'Strapping, flash and PSRAM pins are refused, and so is a pin another module holds.', ctx.pins, 'gpio'))]);
     const items = st.items || [];
     const fields = objField(ctx, 'items').item_fields || [];
     const addBtn = h('button.primary', { type: 'button', onclick: () => gpioSheet(ctx, { kind: 'output' }, fields) }, icon('plus'), 'Add a pin');

@@ -181,7 +181,7 @@ def fw_image(version='1.0.3', chip='esp32s3', size=40000, build=1764400000, magi
              board=None):
     """A fake gateway firmware: the ESP app-image header (magic, chip id), filler, the ZGWFW1 marker
     (with a sixth field, the board, for a board's own image - ZIGMon 5.61)."""
-    ids = {'esp32': 0x0000, 'esp32s3': 0x0009, 'esp32c3': 0x0005}
+    ids = {'esp32': 0x0000, 'esp32s3': 0x0009, 'esp32c3': 0x0005, 'esp32c5': 0x0017}
     cid = ids.get(chip, 0x0009) if chip_id is None else chip_id
     head = bytes([magic, 4, 2, 0x20]) + b'\x00\x00\x38\x40' + b'\xee\x00\x00\x00' + bytes([cid & 0xff, cid >> 8]) \
         + b'\x00' * 10

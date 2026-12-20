@@ -23,6 +23,8 @@
 #  define GW_CHIP_NAME "esp32s3"
 #elif defined(CONFIG_IDF_TARGET_ESP32C3)
 #  define GW_CHIP_NAME "esp32c3"
+#elif defined(CONFIG_IDF_TARGET_ESP32C5)
+#  define GW_CHIP_NAME "esp32c5"
 #elif defined(CONFIG_IDF_TARGET_ESP32)
 #  define GW_CHIP_NAME "esp32"
 #elif defined(CONFIG_IDF_TARGET)

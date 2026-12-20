@@ -551,6 +551,8 @@ static void testGpio() {
   NEAR(gpio::adcValue(1650, 0.002f, 0.0f), 3.3, 1e-5);  // a 1:2 divider read in V
   NEAR(gpio::roundTo(3.14159f, 2), 3.14, 1e-5);
   CHECK(gpio::adcPin(1, 1) && gpio::adcPin(10, 1) && !gpio::adcPin(11, 1) && gpio::adcPin(34, 0) && !gpio::adcPin(5, 2));
+  CHECK(gpio::adcPin(1, 4) && gpio::adcPin(6, 4) && !gpio::adcPin(0, 4) && !gpio::adcPin(7, 4));   // (1.7.0) the C5
+  CHECK(strcmp(gpio::adcPins(4), "GPIO 1-6 (ADC1)") == 0);
   gpio::Item it;
   gpio::defaults(&it, gpio::K_OUTPUT);
   strcpy(it.id, "relay");

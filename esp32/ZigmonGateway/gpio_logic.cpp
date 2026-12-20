@@ -162,6 +162,7 @@ bool adcPin(int pin, uint8_t target) {
     case 1: return pin >= 1 && pin <= 10;     // ESP32-S3: ADC1_CH0-9
     case 0: return pin >= 32 && pin <= 39;    // ESP32: ADC1_CH0-7
     case 2: return pin >= 0 && pin <= 4;      // ESP32-C3: ADC1_CH0-4
+    case 4: return pin >= 1 && pin <= 6;      // (1.7.0) ESP32-C5: ADC1_CH0-5
     default: return pin >= 0;
   }
 }
@@ -171,6 +172,7 @@ const char* adcPins(uint8_t target) {
     case 1: return "GPIO 1-10 (ADC1)";
     case 0: return "GPIO 32-39 (ADC1)";
     case 2: return "GPIO 0-4 (ADC1)";
+    case 4: return "GPIO 1-6 (ADC1)";
     default: return "an ADC1 pin";
   }
 }

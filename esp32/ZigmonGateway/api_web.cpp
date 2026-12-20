@@ -83,6 +83,8 @@ void sessionInfo(Ctx& c) {
   d["lockout"] = auth::lockoutLeft();
   d["name"] = config::net().name;
   d["fw"] = GW_FW_VERSION;
+  d["chip"] = chipModel();          // (1.7.0) the page's chip-specific help (pins, LEDs)
+  d["board"] = board::key();
   settings::formatJson(d["fmt"].to<JsonObject>());
   ok(*c.r, d);
 }
@@ -516,6 +518,7 @@ void silentOut(JsonObject o) {
   l["status"] = true;   // the led module's RGB LED or second LED (a pin can be set on any board)
   l["link"] = board::linkPin() >= 0;
   l["rj45"] = bp.rj45Led >= 0;
+  if (bp.fixedLeds && *bp.fixedLeds) l["fixed"] = bp.fixedLeds;   // (1.7.0) wired to the supply: no GPIO darkens them
   JsonDocument b(jsonAlloc());
   board::settingsGet(b.to<JsonObject>());
   o["rj45_on"] = b["rj45_leds"] | true;

@@ -1794,7 +1794,9 @@ cache outside the repository (`$XDG_CACHE_HOME/zigmon-fw`, else `~/.cache/zigmon
 | `ZigmonGateway-<ver>-esp32s3.bin` | the OTA app image (what *Export Compiled Binary* gives); carries the `ZGWFW1` marker |
 | `ZigmonGateway-<ver>-esp32s3-slzb-06mg26u.bin` | the same for the SLZB-06Mg26U (`-DGW_BOARD=GW_BOARD_SLZB06MG26U`); its marker ends `\|slzb-06mg26u\|` |
 | `ZigmonGateway-<ver>-esp32s3-slzb-06mg26u-factory.bin` | its first flash over USB-C, written at 0x0: bootloader, partition table, boot_app0, the app (section 16) |
-| `ZigmonGateway-<ver>.zip` | the source package for Arduino IDE: one folder `ZigmonGateway/` with exactly the files of `esp32/ZigmonGateway/`, nothing added (ZIGMon hands it to the browser as `ZigmonGateway.zip`) |
+| `ZigmonGateway-<ver>-esp32c5.bin` | (1.7.0) the OTA app image for a generic ESP32-C5 board (section 20) |
+| `ZigmonGateway-<ver>-esp32c5-ws-c5-wifi6-kit.bin` | (1.7.0) the same for the Waveshare ESP32-C5-WIFI6-KIT (`-DGW_BOARD=GW_BOARD_WS_C5KIT`), and `...-factory.bin` its first flash over USB, written at 0x0 (its bootloader sits at 0x2000 in it) |
+| `ZigmonGateway-<ver>.zip` | the source package for Arduino IDE: (1.7.0) `README.txt` and a folder per board (`ESP32-S3-N16R8/`, `SMLIGHT-SLZB-06Mg26U/`, `Waveshare-ESP32-C5-WIFI6-KIT/`, `ESP32-C5-N16R8/`), each with `ARDUINO-IDE.txt` (the Tools menu) and the sketch folder `ZigmonGateway/`: exactly the files of `esp32/ZigmonGateway/`, `gw_config.h` naming that board (ZIGMon hands it to the browser as `ZigmonGateway.zip`) |
 | `firmware.json` | the version, the protocol, each build (chip, file, size, SHA-256, build time, FQBN, board settings), the source package, what it was built with, `sources_sha256` (a hash over the sketch's files) |
 | `firmware.json.sig` | its Ed25519 signature by the release key, made by `tools/make-release.sh` |
 
@@ -2365,3 +2367,47 @@ Escape, Home and Menu it takes, whether the power key or Sleep does anything, wh
 an Android TV, a Fire TV, an Apple TV, Windows and macOS; the key timing (the 40 ms press) and typing speed; the
 connection parameters each host grants; the BLE scan and a Yeelock command while a host is connected; a light
 remote's burst while advertising.
+
+## 20. The ESP32-C5 and the Waveshare ESP32-C5-WIFI6-KIT (1.7.0, ZIGMon 5.80)
+
+The gateway runs on the **ESP32-C5** too: one RISC-V core at 240 MHz, Wi-Fi 6 on **2.4 and 5 GHz**, BLE 5,
+16 MB flash and 4-8 MB quad PSRAM on the ESP32-C5-WROOM-1 (N16R8, N16R4). Everything works as on the S3: the
+modules, BLE, the Wi-Fi sniffer, Ethernet over a W5500 on SPI2 (the C5's one free SPI, as on the C3: a W5500 and an SPI radio
+module - `rf433`'s CC1101, `lightremote`'s nRF24 - are not used together on a C5), updates over the air from ZIGMon and from GitHub (signed, the chip and the board
+checked), backups, the web page, the CLI.
+
+Two builds are released: **`esp32c5`** (generic: the ESP32-C5-DevKitC-1 and the like) and
+**`esp32c5-ws-c5-wifi6-kit`**, the board profile of the **Waveshare ESP32-C5-WIFI6-KIT**. A gateway only takes
+its own chip and board's image (an ESP32-C5 image header has chip id 23).
+
+**Arduino IDE** (`Waveshare-ESP32-C5-WIFI6-KIT/ARDUINO-IDE.txt` in the source package): Board **ESP32C5 Dev
+Module**, Flash Mode QIO, Flash Size 16MB, Partition Scheme **Custom**, PSRAM **Enabled**, USB CDC On Boot
+**Disabled** (the CLI on the UART USB-C), CPU 240 MHz. The kit's folder already has `#define GW_BOARD
+GW_BOARD_WS_C5KIT` in `gw_config.h`.
+
+**The kit, from its schematic (ESP32-C5-WIFI6-KIT-NXRX):**
+
+| Part | GPIO | In the firmware |
+|---|---|---|
+| WS2812B RGB LED (LED2, RGB_CTRL) | 27 | the status LED (module `led`); silent mode darkens it |
+| BOOT button (Key2) | 28 | the gateway button (module `button`) |
+| RESET (Key1) | CHIP_PU | - |
+| UART USB-C (CH343P, auto download) | 11 TX / 12 RX | the CLI (USB CDC On Boot disabled); reserved |
+| USB USB-C (native USB) | 13 D- / 14 D+ | reserved |
+| Battery (ETA6098 charger, PH1.25) | 6 (BAT over 200k / 100k) | **health.battery**: voltage and charge (%), module `health`; reserved |
+| Red power LED (LED1) | - (3.3 V) | always lit: wired to the supply |
+| Red charge LED (LED3) | - (the charger's STAT) | lit while charging: wired to the charger |
+
+The two red LEDs have no GPIO, so silent mode cannot darken them; the LEDs page says so. Free for wires:
+GPIO 0, 1, 4, 5, 7-10, 23, 24 (ADC1: 1, 4, 5). Refused for every module: the strapping pins 2, 3, 25-28,
+flash and PSRAM 15-22, USB 13/14, UART0 11/12 (and on the kit GPIO 6, the battery).
+
+**First flash over USB:** with esptool, `ZigmonGateway-<ver>-esp32c5-ws-c5-wifi6-kit-factory.bin` at **0x0**
+on the UART USB-C (`esptool.py --chip esp32c5 -p PORT write_flash 0x0 ...-factory.bin`); the CH343P's auto
+download puts it in the bootloader. Afterwards updates go over the air.
+
+**5 GHz:** the gateway connects to a 2.4 or a 5 GHz network. The Wi-Fi sniffer hops the 2.4 GHz channels (as
+on the S3); while connected on 5 GHz in Client mode it hears that channel's frames and lists the 5 GHz access
+points it hears. Wi-Fi 6 (HE) frames are counted with an estimate of their air time (HE-MCS 7, the driver does
+not report their MCS).
+

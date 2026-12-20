@@ -412,8 +412,10 @@ try:
     check(code == 200 and out.get('file') == 'ZigmonGateway.zip' and data == SRC_ZIP.read_bytes()
           and out.get('sha256') == hashlib.sha256(data).hexdigest(), 'the source: %s %r' % (code, {k: v for k, v in out.items() if k != 'data'}))
     names = zipfile.ZipFile(io.BytesIO(data)).namelist()
-    check(names[0] == 'ZigmonGateway/' and 'ZigmonGateway/ZigmonGateway.ino' in names
-          and all(n.startswith('ZigmonGateway/') for n in names), 'the zip: %r' % names[:5])
+    # (5.80) README.txt and a folder per board, each with the sketch folder ZigmonGateway/
+    check(names[0] == 'README.txt' and 'ESP32-S3-N16R8/ZigmonGateway/ZigmonGateway.ino' in names
+          and 'Waveshare-ESP32-C5-WIFI6-KIT/ZigmonGateway/ZigmonGateway.ino' in names
+          and all(n == 'README.txt' or n.split('/')[0] in [v[0] for v in esp32_fw_dist.VARIANTS] for n in names), 'the zip: %r' % names[:5])
     release('1.0.6', tamper='zip')
     code, out = esp({'action': 'fw_source'})
     check(code == 400 and 'is not the file firmware.json describes' in out.get('error', ''), 'a changed zip: %s %r' % (code, out))

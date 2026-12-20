@@ -1661,4 +1661,8 @@ input.ws-from-zigmon { opacity: .7; cursor: default; }
 .sl-arrow { color: var(--dim); padding-bottom: 12px; }
 .sl-keep { transition: opacity .15s; }
 .sl-keep.sl-dim { opacity: .45; }
+/* (1.7.0) LEDs no setting can darken (wired to the power or a charger) */
+.sl-fixed { display: flex; align-items: flex-start; gap: 8px; margin-top: 12px; padding: 9px 12px; border-radius: 10px;
+  border: 1px dashed var(--line2); color: var(--dim); font-size: 12.5px; line-height: 1.45; }
+.sl-fixed svg { flex: none; width: 15px; height: 15px; margin-top: 1px; opacity: .8; }
 .sl-keep .sub-h { margin: 6px 0 10px; }

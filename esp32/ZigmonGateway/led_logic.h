@@ -13,7 +13,7 @@ namespace gw {
 namespace led {
 
 // ---- pins -------------------------------------------------------------------------------------
-enum Target : uint8_t { T_ESP32 = 0, T_ESP32S3, T_ESP32C3, T_OTHER };
+enum Target : uint8_t { T_ESP32 = 0, T_ESP32S3, T_ESP32C3, T_OTHER, T_ESP32C5 };   // (1.7.0) C5 last: backups keep the number
 
 // The chip this build is for (from CONFIG_IDF_TARGET_*).
 Target buildTarget();

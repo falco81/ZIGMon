@@ -4,6 +4,10 @@
 // The board is chosen at COMPILE time (GW_BOARD, below or -DGW_BOARD=... from tools/build-firmware.sh):
 //   GW_BOARD_GENERIC_S3   any ESP32 / ESP32-S3 / ESP32-C3 board; the primary target is an
 //                         ESP32-S3-N16R8 (16 MB flash, 8 MB octal PSRAM). The default.
+//   GW_BOARD_WS_C5KIT     (1.7.0) Waveshare ESP32-C5-WIFI6-KIT (N16R8 and its siblings): an ESP32-C5-WROOM-1,
+//                         a WS2812B on GPIO 27, BOOT on GPIO 28, the battery's voltage on GPIO 6 (a 200k/100k
+//                         divider), a CH343P on UART0 (GPIO 11/12) and the native USB on GPIO 13/14; its red
+//                         power LED and red charge LED are wired to the supply and the charger: no GPIO darkens them
 //   GW_BOARD_SLZB06MG26U  SMLIGHT SLZB-06Mg26U: an ESP32-S3R2 (2 MB quad PSRAM, 16 MB flash), a
 //                         WIZnet W5500 Ethernet (PoE or USB-C power) and an EFR32MG26 Zigbee radio,
 //                         which this firmware keeps in reset (no Zigbee here).
@@ -31,13 +35,17 @@
 
 #define GW_BOARD_GENERIC_S3 1
 #define GW_BOARD_SLZB06MG26U 2
+#define GW_BOARD_WS_C5KIT 3
 
 #ifndef GW_BOARD
 #  define GW_BOARD GW_BOARD_GENERIC_S3
 #endif
 
-#if GW_BOARD != GW_BOARD_GENERIC_S3 && GW_BOARD != GW_BOARD_SLZB06MG26U
-#  error "GW_BOARD: GW_BOARD_GENERIC_S3 or GW_BOARD_SLZB06MG26U"
+#if GW_BOARD != GW_BOARD_GENERIC_S3 && GW_BOARD != GW_BOARD_SLZB06MG26U && GW_BOARD != GW_BOARD_WS_C5KIT
+#  error "GW_BOARD: GW_BOARD_GENERIC_S3, GW_BOARD_SLZB06MG26U or GW_BOARD_WS_C5KIT"
+#endif
+#if GW_BOARD == GW_BOARD_WS_C5KIT && defined(ESP_PLATFORM) && !defined(CONFIG_IDF_TARGET_ESP32C5)
+#  error "GW_BOARD_WS_C5KIT is an ESP32-C5 board: Tools > Board > ESP32C5 Dev Module"
 #endif
 #if GW_BOARD == GW_BOARD_SLZB06MG26U && defined(ESP_PLATFORM) && !defined(CONFIG_IDF_TARGET_ESP32S3)
 #  error "GW_BOARD_SLZB06MG26U is an ESP32-S3 board: Tools > Board > ESP32S3 Dev Module"
@@ -59,6 +67,8 @@
 // The runtime id this build reports (hello, describe, the marker). Lower case, [a-z0-9-], 3-16.
 #if GW_BOARD == GW_BOARD_SLZB06MG26U
 #  define GW_BOARD_KEY "slzb-06mg26u"
+#elif GW_BOARD == GW_BOARD_WS_C5KIT
+#  define GW_BOARD_KEY "ws-c5-wifi6-kit"
 #else
 #  define GW_BOARD_KEY "generic"
 #endif
@@ -87,7 +97,7 @@ struct Reserved {
 
 struct Profile {
   uint8_t id;                  // GW_BOARD_*
-  const char* key;             // "generic" | "slzb-06mg26u"
+  const char* key;             // "generic" | "slzb-06mg26u" | "ws-c5-wifi6-kit"
   const char* name;            // what the System page shows
   // ---- Ethernet ----
   bool ethernet;               // a W5500 is on the board
@@ -114,6 +124,9 @@ struct Profile {
   bool psramOctal;             // octal (OPI) PSRAM: GPIO 33-37 are taken
   bool smallPsram;             // scale the RAM-hungry tables down (scaled())
   bool consoleUsb;             // the CLI is on the native USB (USB CDC On Boot): GPIO 43/44 are not the console
+  int8_t batteryAdc;           // (1.7.0) the battery's voltage through a divider on this ADC pin; -1 = none
+  uint8_t batteryDiv;          // ... the divider's ratio (3: 200k over 100k)
+  const char* fixedLeds;       // (1.7.0) LEDs wired to the supply or a charger (no GPIO): what silent mode cannot darken
   const Reserved* reserved;    // the pins the board wires to its own parts
   size_t nReserved;
   // ---- sources and confidence of the pin map (esp32/README.md section 16) ----
@@ -132,6 +145,13 @@ bool sameBoard(const char* a, const char* b);  // normKey(a) == normKey(b), both
 
 // (1.3.0) A board without a WS2812 (rgbLed == -1: the SLZB-06Mg26U) has no RGB settings at all.
 inline bool hasRgb(const Profile& p) { return p.rgbLed != -1; }
+
+// (1.7.0) A board that measures its Li-ion battery (the Waveshare ESP32-C5-WIFI6-KIT: GPIO 6 over 200k/100k).
+inline bool hasBattery(const Profile& p) { return p.batteryAdc >= 0 && p.batteryDiv > 0; }
+// The battery's millivolts from the ADC pin's millivolts; 0 when it reads as no battery (under 2.5 V).
+uint32_t batteryMv(const Profile& p, uint32_t pinMv);
+// A single Li-ion cell's charge from its resting voltage (3.30 V empty .. 4.15 V full), 0-100.
+uint8_t batteryPercent(uint32_t mv);
 inline bool hasRgb() { return hasRgb(current()); }
 // The names the LED page gives the board's own LEDs: "LED1 (status)", "LED2 (link)" on the SLZB;
 // nullptr when the board has none (a generic board: "Second LED").

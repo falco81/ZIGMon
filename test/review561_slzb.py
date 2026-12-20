@@ -175,6 +175,20 @@ check(zigmon.esp_board(None) == 'generic' and zigmon.esp_board('') == 'generic' 
 check(zigmon.esp_fw_for({'chip': 'esp32s3', 'board': 'generic'}) == 'esp32s3'
       and zigmon.esp_fw_for({'chip': 'esp32s3', 'board': SLZB}) == 'esp32s3 (SMLIGHT SLZB-06Mg26U)', 'esp_fw_for')
 
+# (5.80) the ESP32-C5: its image (chip id 23), the Waveshare kit's board, an S3 marker on a C5 image refused
+WS = 'ws-c5-wifi6-kit'
+c5 = zigmon.esp_fw_inspect(mockesp.fw_image('1.7.0', chip='esp32c5', board=WS))
+check(c5['chip'] == 'esp32c5' and c5['board'] == WS, 'inspect a C5 image: %r' % c5)
+check(zigmon.esp_fw_inspect(mockesp.fw_image('1.7.0', chip='esp32c5'))['board'] == 'generic', 'a generic C5 image')
+try:
+    zigmon.esp_fw_inspect(mockesp.fw_image('1.7.0', chip='esp32s3', chip_id=0x0017))
+    check(False, 'an S3 marker on a C5 image is taken')
+except ValueError as e:
+    check('esp32c5' in str(e), 'the C5 header named: %s' % e)
+check(zigmon.esp_fw_for({'chip': 'esp32c5', 'board': WS}) == 'esp32c5 (Waveshare ESP32-C5-WIFI6-KIT)', 'esp_fw_for, the kit')
+check(esp32_fw_dist.inspect_bin_board(mockesp.fw_image('1.7.0', chip='esp32c5', board=WS))[1:5:3] == ('esp32c5', WS),
+      'esp32_fw_dist reads the C5 kit')
+
 print('firmware.json: builds and board_builds')
 man = zigmon.esp_gh_manifest(json.dumps(release('1.2.0')).encode())
 pairs = sorted((b['chip'], b['board']) for b in man['builds'])

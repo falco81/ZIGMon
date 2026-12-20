@@ -49535,7 +49535,7 @@ function espVerCmp(a, b) {
 }
 function espFwData() { return (ESP.d && ESP.d.firmware) || {repo: [], settings: {}, batches: []}; }
 /* the marker of a .bin, read here before it is sent (PROTOCOL.md 10.1) - the daemon reads it again */
-var ESP_CHIP_IDS = {0: 'esp32', 2: 'esp32s2', 5: 'esp32c3', 9: 'esp32s3', 12: 'esp32c2', 13: 'esp32c6', 16: 'esp32h2'};
+var ESP_CHIP_IDS = {0: 'esp32', 2: 'esp32s2', 5: 'esp32c3', 9: 'esp32s3', 12: 'esp32c2', 13: 'esp32c6', 16: 'esp32h2', 23: 'esp32c5'};
 function espFwParse(buf) {
   var b = new Uint8Array(buf);
   if (!b.length) return {error: 'The file is empty.'};
@@ -49550,7 +49550,7 @@ function espFwParse(buf) {
   if (keys.length > 1) return {error: 'The image carries ' + keys.length + ' different ZGWFW1 markers.'};
   var f = found[keys[0]], chip = f[1], head = ESP_CHIP_IDS[b[12] | (b[13] << 8)];
   if (!/^\d{1,4}\.\d{1,4}\.\d{1,4}$/.test(f[0])) return {error: 'Its marker gives the version “' + f[0] + '” - a version is like 1.0.3.'};
-  if ((espFwData().chips || ['esp32', 'esp32s3', 'esp32c3']).indexOf(chip) < 0) return {error: 'Its marker names the chip “' + chip + '” - a gateway is an esp32, esp32s3 or esp32c3.'};
+  if ((espFwData().chips || ['esp32', 'esp32s3', 'esp32c3', 'esp32c5']).indexOf(chip) < 0) return {error: 'Its marker names the chip “' + chip + '” - a gateway is an esp32, esp32s3, esp32c3 or esp32c5.'};
   if (head && head !== chip) return {error: 'Its marker says ' + chip + ', but the image is built for ' + head + '.'};
   return {version: f[0], chip: chip, protocol: +f[2], build: +f[3], size: b.length, board: f[4] || 'generic'};
 }
@@ -49808,7 +49808,7 @@ function espFwGithubRow(g) {
     });
   };
   var src = espBtn('Download source for Arduino IDE', 'download', 'espfw-gh-src');
-  src.title = 'ZigmonGateway.zip - the folder ZigmonGateway/ to open in Arduino IDE, checked against the signed firmware.json';
+  src.title = 'ZigmonGateway.zip - a folder per board (ESP32-S3, SLZB-06Mg26U, ESP32-C5, Waveshare ESP32-C5-WIFI6-KIT), each with the sketch to open in Arduino IDE and its Tools settings in ARDUINO-IDE.txt; checked against the signed firmware.json';
   src.onclick = function () {
     espGo('Download the gateway source', '', function () {
       return espAsk({action: 'fw_source'}, src).then(function (r) {

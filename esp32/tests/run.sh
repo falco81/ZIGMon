@@ -63,7 +63,7 @@ echo "== unit tests"
 # (1.3) the generic modules and core features: I2C drivers (datasheet maths), 1-Wire, GPIO, several Wi-Fi
 # networks, the backup (AES-256-GCM, the passphrase round trip, partial restore, pins across boards), local
 # rules, safe mode - once per board profile
-for b in GW_BOARD_GENERIC_S3 GW_BOARD_SLZB06MG26U; do
+for b in GW_BOARD_GENERIC_S3 GW_BOARD_SLZB06MG26U GW_BOARD_WS_C5KIT; do
   "$CXX" -std=gnu++17 -O1 $WARN -Werror -g $SAN -DGW_BOARD=$b -I"$here" \
     "$here/test_generic.cpp" "$here/shim_crypto.cpp" "$sketch/core_crypto_portable.cpp" "$sketch/core_util.cpp" \
     "$sketch/core_localevents.cpp" "$sketch/drv_i2c.cpp" "$sketch/drv_bosch.cpp" "$sketch/drv_sensirion.cpp" \
@@ -89,7 +89,7 @@ done
   "$sketch/core_util.cpp" "$sketch/core_board.cpp" "$sketch/led_logic.cpp" -o "$out/unit_gh"
 "$out/unit_gh"
 # (Ethernet) the board profiles, Ethernet, the marker's board field: once per board profile
-for b in GW_BOARD_GENERIC_S3 GW_BOARD_SLZB06MG26U; do
+for b in GW_BOARD_GENERIC_S3 GW_BOARD_SLZB06MG26U GW_BOARD_WS_C5KIT; do
   "$CXX" -std=gnu++17 -O1 $WARN -Werror -g $SAN -DGW_BOARD=$b \
     "$here/test_board.cpp" "$sketch/core_board.cpp" "$sketch/core_ethlogic.cpp" "$sketch/core_netcfg.cpp" \
     "$sketch/core_util.cpp" "$sketch/core_ghlogic.cpp" "$sketch/core_otalogic.cpp" "$sketch/led_logic.cpp" -o "$out/board_$b"
@@ -106,21 +106,28 @@ python3 - "$here/../../tools/build-firmware.sh" "$here/../dist/firmware.json" <<
 import json, os, re, sys
 src = open(sys.argv[1]).read()
 rows = re.findall(r"^\s+'([a-z0-9]+)\|([a-z0-9-]+)\|([^|']+)\|", src, re.M)
-byb = {b: (chip, fqbn) for chip, b, fqbn in rows}
-assert set(byb) == {'generic', 'slzb-06mg26u'}, 'build-firmware.sh: one build per board: %r' % sorted(byb)
-g, s = byb['generic'][1], byb['slzb-06mg26u'][1]
+byb = {(chip, b): fqbn for chip, b, fqbn in rows}
+# (1.7.0) the ESP32-C5: a generic build and the Waveshare ESP32-C5-WIFI6-KIT's
+assert set(byb) == {('esp32s3', 'generic'), ('esp32s3', 'slzb-06mg26u'), ('esp32c5', 'generic'), ('esp32c5', 'ws-c5-wifi6-kit')}, \
+    'build-firmware.sh: one build per chip and board: %r' % sorted(byb)
+g, s = byb[('esp32s3', 'generic')], byb[('esp32s3', 'slzb-06mg26u')]
 assert 'CDCOnBoot=default' in g and 'CDCOnBoot=cdc' not in g, 'the generic release build must have USB CDC On Boot disabled'
 assert 'PSRAM=opi' in g and 'FlashMode=qio' in g
 assert 'CDCOnBoot=cdc' in s and 'PSRAM=enabled' in s and 'FlashMode=dio' in s and 'PartitionScheme=custom' in s and 'PartitionScheme=custom' in g
-assert 'FlashSize=16M' in s and byb['slzb-06mg26u'][0] == 'esp32s3'
+assert 'FlashSize=16M' in s
+for k in (('esp32c5', 'generic'), ('esp32c5', 'ws-c5-wifi6-kit')):
+    c = byb[k]
+    assert c.startswith('esp32:esp32:esp32c5:') and 'CDCOnBoot=default' in c and 'PSRAM=enabled' in c and 'FlashMode=qio' in c, c
+    assert 'FlashSize=16M' in c and 'PartitionScheme=custom' in c, c
 if os.path.exists(sys.argv[2]):
     m = json.load(open(sys.argv[2]))
     for b in m['builds']:
         assert b.get('board', 'generic') == 'generic', 'builds[] holds the generic builds only'
-        assert 'CDCOnBoot=default' in json.dumps(b) and '"Enabled"' not in json.dumps(b), 'esp32/dist was built with USB CDC On Boot enabled'
+        assert 'CDCOnBoot=default' in json.dumps(b) and '"Enabled"' not in json.dumps(b).replace('"psram": "Enabled"', ''), 'esp32/dist was built with USB CDC On Boot enabled'
     for b in m.get('board_builds', []):
-        assert b['board'] != 'generic' and 'CDCOnBoot=cdc' in b['fqbn']
-print('the generic release build has USB CDC On Boot disabled; the SLZB-06Mg26U build enabled, QSPI PSRAM, DIO')
+        assert b['board'] != 'generic'
+        assert ('CDCOnBoot=cdc' in b['fqbn']) == (b['board'] == 'slzb-06mg26u'), b['fqbn']
+print('the generic release builds have USB CDC On Boot disabled (the S3, the C5, the Waveshare C5 kit); the SLZB-06Mg26U build enabled, QSPI PSRAM, DIO')
 PY
 
 # ... and the release key compiled in is deploy/release-keys/zigmon-release-1.pub
@@ -134,23 +141,55 @@ der = base64.b64decode(''.join(l for l in pem.splitlines() if not l.startswith('
 assert len(got) == 32 and got == der[-32:], 'RELEASE_KEY in core_ghlogic.cpp is not deploy/release-keys/zigmon-release-1.pub'
 print('the release key in core_ghlogic.cpp is deploy/release-keys/zigmon-release-1.pub')
 PY
-# ... and the Arduino IDE source package holds the folder ZigmonGateway/ with exactly the sketch's files
+# ... and the Arduino IDE source package: (1.7.0) README.txt and a folder per board, each with ARDUINO-IDE.txt and
+# the sketch folder ZigmonGateway/ - exactly the sketch's files, gw_config.h naming that board
 python3 - "$here/../../tools" "$sketch" "$out/src.zip" <<'PY'
 import os, sys, zipfile
 sys.path.insert(0, sys.argv[1])
 import esp32_fw_dist as d
 d.make_src_zip(sys.argv[2], sys.argv[3])
-names = zipfile.ZipFile(sys.argv[3]).namelist()
-want = ['ZigmonGateway/'] + ['ZigmonGateway/' + f for f in d.sketch_files(sys.argv[2])]
-for root, dirs, _f in os.walk(sys.argv[2]):
-    for x in dirs:
-        want.append('ZigmonGateway/' + os.path.relpath(os.path.join(root, x), sys.argv[2]).replace(os.sep, '/') + '/')
-assert sorted(names) == sorted(want) == d.expected_zip_names(sys.argv[2]), 'the source zip is not exactly the sketch folder'
-assert all(n.startswith('ZigmonGateway/') for n in names) and 'ZigmonGateway/ZigmonGateway.ino' in names
-# (5.62) the sketch's own partition table (2 x 6 MB app slots), next to the .ino where core 3.x looks for it
-assert 'ZigmonGateway/partitions.csv' in names, 'the source zip has no partitions.csv'
-assert zipfile.ZipFile(sys.argv[3]).read('ZigmonGateway/partitions.csv') == open(os.path.join(sys.argv[2], 'partitions.csv'), 'rb').read()
-print('the source zip: ZigmonGateway/ and its %d files, nothing else' % (len(names) - names.count('ZigmonGateway/web/') - 1))
+z = zipfile.ZipFile(sys.argv[3])
+names = z.namelist()
+assert names[0] == 'README.txt' and sorted(names) == d.expected_zip_names(sys.argv[2]) and not d.zip_problems(sys.argv[3], sys.argv[2])
+folders = [v[0] for v in d.VARIANTS]
+assert folders == ['ESP32-S3-N16R8', 'SMLIGHT-SLZB-06Mg26U', 'Waveshare-ESP32-C5-WIFI6-KIT', 'ESP32-C5-N16R8'], folders
+files = d.sketch_files(sys.argv[2])
+cfg = open(os.path.join(sys.argv[2], 'gw_config.h'), 'rb').read()
+for folder, chip, board, define, ide in d.VARIANTS:
+    want = [folder + '/', folder + '/ARDUINO-IDE.txt', folder + '/ZigmonGateway/'] + [folder + '/ZigmonGateway/' + f for f in files]
+    for root, dirs, _f in os.walk(sys.argv[2]):
+        for x in dirs:
+            want.append(folder + '/ZigmonGateway/' + os.path.relpath(os.path.join(root, x), sys.argv[2]).replace(os.sep, '/') + '/')
+    have = [n for n in names if n.startswith(folder + '/')]
+    assert sorted(have) == sorted(want), (folder, sorted(set(have) ^ set(want))[:5])
+    for f in files:
+        if f != 'gw_config.h':
+            assert z.read(folder + '/ZigmonGateway/' + f) == open(os.path.join(sys.argv[2], f), 'rb').read(), (folder, f)
+    g = z.read(folder + '/ZigmonGateway/gw_config.h')
+    active = [l.strip() for l in g.decode().splitlines() if l.startswith('#define GW_BOARD ')]
+    assert active == ([] if define is None else ['#define GW_BOARD %s   // this folder\'s board (the source package)' % define]), (folder, active)
+    if define is None:
+        assert g == cfg
+    txt = z.read(folder + '/ARDUINO-IDE.txt').decode()
+    assert ide['board'] in txt and 'Partition Scheme:' in txt and folder + '/ZigmonGateway/ZigmonGateway.ino' in txt, txt
+    # (5.62) the sketch's own partition table (2 x 6 MB app slots), next to the .ino where core 3.x looks for it
+    assert z.read(folder + '/ZigmonGateway/partitions.csv') == open(os.path.join(sys.argv[2], 'partitions.csv'), 'rb').read()
+assert 'ESP32C5 Dev Module' in z.read('Waveshare-ESP32-C5-WIFI6-KIT/ARDUINO-IDE.txt').decode()
+for folder in folders:
+    assert folder + '/' in z.read('README.txt').decode()
+# a changed file in one folder is found
+import shutil, tempfile
+t = tempfile.mkdtemp()
+bad = os.path.join(t, 'bad.zip')
+with zipfile.ZipFile(sys.argv[3]) as zi, zipfile.ZipFile(bad, 'w') as zo:
+    for n in zi.namelist():
+        data = zi.read(n)
+        if n == 'ESP32-C5-N16R8/ZigmonGateway/core_board.cpp':
+            data += b'// x'
+        zo.writestr(zi.getinfo(n), data)
+assert d.zip_problems(bad, sys.argv[2]), 'a changed file is not found'
+shutil.rmtree(t)
+print('the source zip: README.txt and %d board folders, each the sketch\'s %d files with its board set' % (len(folders), len(files)))
 PY
 "$out/unit"
 # (1.1.0) The BLE sensor formats and the presence logic, against advertisement byte vectors.
@@ -387,6 +426,8 @@ check "ESP32S3, GW_BOARD_SLZB06MG26U, GW_WITH_ETH=0" $base -DCONFIG_IDF_TARGET_E
 check "ESP32S3, GW_BOARD_SLZB06MG26U, GW_WITH_EFR32=0" $base -DCONFIG_IDF_TARGET_ESP32S3=1 -DGW_BOARD=GW_BOARD_SLZB06MG26U -DGW_WITH_EFR32=0
 STUBS_FIRST="$here/stubs-nimble2" check "ESP32S3, GW_BOARD_SLZB06MG26U, NimBLE 2.x, without RF24" $base -DCONFIG_IDF_TARGET_ESP32S3=1 \
   -DGW_BOARD=GW_BOARD_SLZB06MG26U -DGW_WITH_RF24=0
+# (1.7.0) the Waveshare ESP32-C5-WIFI6-KIT profile (its WS2812B on 27, the battery on 6)
+check "ESP32C5, GW_BOARD_WS_C5KIT" $base -DCONFIG_IDF_TARGET_ESP32C5=1 -DSOC_GPIO_PIN_COUNT=29 -DPIN_RGB_LED=27 -DGW_BOARD=GW_BOARD_WS_C5KIT
 # ... and GW_WITH_EFR32 is refused on a board without an EFR32
 if echo '#include "core_board.h"' | "$CXX" -std=gnu++17 -fsyntax-only $base -DCONFIG_IDF_TARGET_ESP32S3=1 \
     -DGW_WITH_EFR32=1 -I"$here/stubs" -I"$sketch" -x c++ - 2>/dev/null; then

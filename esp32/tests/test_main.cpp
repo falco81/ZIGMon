@@ -1020,6 +1020,13 @@ static void testLed() {
   for (int p : {35, 36, 37, 33, 34, 26, 30, 32}) CHECK(pinProblem(p, T_ESP32S3, -1) != nullptr);  // flash/PSRAM
   for (int p : {0, 3, 45, 46}) CHECK(pinProblem(p, T_ESP32S3, -1) != nullptr);                  // strapping
   for (int p : {19, 20, 43, 44, 22, 25, 49, -2, 200}) CHECK(pinProblem(p, T_ESP32S3, -1) != nullptr);
+  // (1.7.0) the ESP32-C5: GPIO 0-28, flash/PSRAM 15-22, strapping 2, 3, 25-28, USB 13/14, UART0 11/12
+  for (int p : {0, 1, 4, 5, 6, 8, 9, 10, 23, 24}) CHECK(pinProblem(p, T_ESP32C5, -1) == nullptr);
+  for (int p : {15, 16, 19, 22}) CHECK(pinProblem(p, T_ESP32C5, -1) != nullptr);
+  for (int p : {2, 3, 25, 26, 27, 28}) CHECK(pinProblem(p, T_ESP32C5, -1) != nullptr);
+  for (int p : {11, 12, 13, 14, 29, 48}) CHECK(pinProblem(p, T_ESP32C5, -1) != nullptr);
+  CHECK(pinProblem(27, T_ESP32C5, 27) == nullptr);                                            // the board's RGB LED
+  CHECK(T_ESP32C5 == 4 && T_OTHER == 3);                                                      // backups keep the number
   CHECK(pinProblem(35, T_ESP32S3, 35) != nullptr);   // not even as the "board pin": the PSRAM wins
   CHECK(strstr(pinProblem(36, T_ESP32S3, -1), "PSRAM") != nullptr);
   CHECK(strstr(pinProblem(45, T_ESP32S3, -1), "strapping") != nullptr);
@@ -1387,6 +1394,12 @@ static void testImageAndUpload() {
   CHECK(strstr(ota::imageProblem(h, 40, "esp32"), "ESP32-C3") != nullptr);
   h[12] = 0;
   CHECK(ota::imageProblem(h, 40, "esp32") == nullptr);
+  h[12] = 23;   // (1.7.0) the ESP32-C5
+  CHECK(ota::imageProblem(h, 40, "esp32c5") == nullptr);
+  CHECK(strstr(ota::imageProblem(h, 40, "esp32s3"), "ESP32-C5") != nullptr);
+  CHECK(ota::chipId("esp32c5") == 23 && strcmp(ota::chipOfId(23), "esp32c5") == 0);
+  h[12] = 9;
+  CHECK(strstr(ota::imageProblem(h, 40, "esp32c5"), "ESP32-S3") != nullptr);
   h[12] = 77;
   CHECK(ota::imageProblem(h, 40, "esp32") != nullptr);
   h[12] = 9;
