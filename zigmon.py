@@ -3265,6 +3265,8 @@ SETTABLE_KEYS = {
     'window_detection', 'child_lock', 'valve_detection', 'frost_protection', 'heating_stop',
     'boost_heating', 'brightness', 'color_temp', 'position',
     'color',            # (5.61) a colour light's colour: set:<hue 0-359> or set:#rrggbb
+    # (5.79) a smoke detector: its self-test, its siren (mute / alarm), its green blink and its linkage alarm
+    'selftest', 'buzzer', 'heartbeat_indicator', 'linkage_alarm',
 }
 
 
@@ -62345,7 +62347,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
 
     # (5.78.1) Kinds of card left off the Sensors page (Settings > Devices > The Sensors page): keys the page makes
     # ("esp:<module>:<entity with its numbers as #>", "src:<source>"), only these characters, at most this many
-    SENSORS_HIDDEN_KEY = re.compile(r'^(esp|src):[A-Za-z0-9_.#:-]{1,80}$')
+    SENSORS_HIDDEN_KEY = re.compile(r'^(esp|src|cat):[A-Za-z0-9_.#:-]{1,80}$')    # (5.79) cat:smoke, the detectors
     SENSORS_HIDDEN_MOST = 400
 
     def sensors_hidden(self):

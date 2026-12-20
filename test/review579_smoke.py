@@ -112,6 +112,10 @@ report('Smoke-Satna', {'smoke': False, 'smoke_density_dbm': 0})
 check(desc(SMOKE)['level'] == 'ok', 'clear again')
 
 print('commands to it')
+for k in ('selftest', 'buzzer', 'heartbeat_indicator', 'linkage_alarm'):
+    check(d._valid_target('zb:%s:%s' % (SMOKE, k)) == 'zb:%s:%s' % (SMOKE, k), 'the dashboard may set %s' % k)
+    check(any(t['value'] == 'zb:%s:%s' % (SMOKE, k) for t in d.zigbee_targets()), '%s among the targets' % k)
+check(d._valid_target('zb:%s:test' % SMOKE) is None, 'a read-only key is not a target')
 sent = []
 d.connected, d.client = True, object()
 d.say = lambda topic, payload, **k: sent.append((topic, json.loads(payload)))
@@ -156,6 +160,10 @@ check(item[0]['state']['value_text'] == 'SMOKE: Smoke-Satna' and item[0]['state'
 report('Smoke-Satna', {'smoke': False})
 item = d._deck_smoke_item(d._ntf_rooms())
 check(item[0]['state']['value_text'] == 'all clear' and item[0]['state']['on'] is True, 'all clear: %s' % item[0]['state'])
+
+print('the Sensors page: the detectors a kind of their own')
+check(d.set_sensors_hidden(['cat:smoke']) == ['cat:smoke'], 'the detectors can be left off the Sensors page')
+d.set_sensors_hidden([])
 
 print('FAILED: %d' % len(bad) if bad else 'all passed')
 sys.exit(1 if bad else 0)

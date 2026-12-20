@@ -2597,6 +2597,69 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .dev .foot .reason{color:var(--warn)}
   .dev.crit .foot .reason{color:var(--crit)}
   .dev.stale .reading .v{color:var(--tx-dim)}
+  /* (5.79) a smoke, gas or CO detector's card: its state large, then what it measures, then what can be done */
+  .dev .readings > .smk{flex:1 1 100%;min-width:0}
+  .smk{display:flex;flex-direction:column;gap:10px}
+  .smk-hero{display:flex;align-items:center;gap:12px;padding:10px 12px;border-radius:12px;
+    background:var(--ok-bg);border:1px solid rgba(63,185,80,.28)}
+  .smk-ring{flex:0 0 auto;width:44px;height:44px;border-radius:50%;display:inline-flex;align-items:center;
+    justify-content:center;color:var(--ok);background:rgba(63,185,80,.14);box-shadow:inset 0 0 0 1px rgba(63,185,80,.35)}
+  .smk-words{min-width:0}
+  .smk-state{font-size:24px;font-weight:720;letter-spacing:-.3px;line-height:1.1;color:var(--ok)}
+  .smk-sub{font-size:12.5px;color:var(--tx-dim);margin-top:2px}
+  .smk-alarm .smk-hero{background:var(--crit-bg);border-color:rgba(248,81,73,.55);animation:smkpulse 1.2s ease-in-out infinite}
+  .smk-alarm .smk-ring{color:#fff;background:var(--crit);box-shadow:0 0 0 0 rgba(248,81,73,.6);animation:smkring 1.2s ease-out infinite}
+  .smk-alarm .smk-state{color:var(--crit);letter-spacing:.6px}
+  .smk-test .smk-hero{background:var(--info-bg);border-color:rgba(88,166,255,.4)}
+  .smk-test .smk-ring{color:var(--info);background:rgba(88,166,255,.14);box-shadow:inset 0 0 0 1px rgba(88,166,255,.4)}
+  .smk-test .smk-state{color:var(--info)}
+  .smk-test .smk-ring svg{animation:pulse 1s ease-in-out infinite}
+  .smk-off .smk-hero,.smk-unknown .smk-hero{background:var(--panel2);border-color:var(--line)}
+  .smk-off .smk-ring,.smk-unknown .smk-ring{color:var(--tx-mut);background:rgba(110,118,129,.12);box-shadow:inset 0 0 0 1px var(--line)}
+  .smk-off .smk-state{color:var(--warn)} .smk-unknown .smk-state{color:var(--tx-dim)}
+  @keyframes smkpulse{0%,100%{box-shadow:0 0 0 0 rgba(248,81,73,0)}50%{box-shadow:0 0 18px 2px rgba(248,81,73,.35)}}
+  @keyframes smkring{0%{box-shadow:0 0 0 0 rgba(248,81,73,.6)}100%{box-shadow:0 0 0 12px rgba(248,81,73,0)}}
+  @media (prefers-reduced-motion:reduce){.smk-alarm .smk-hero,.smk-alarm .smk-ring,.smk-test .smk-ring svg{animation:none}}
+  .smk-facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(92px,1fr));gap:8px}
+  .smk-fact{background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:7px 10px;min-width:0}
+  .smk-fact .v{font-size:17px;font-weight:680;line-height:1.15;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .smk-fact .v .unit{font-size:11.5px;font-weight:600;color:var(--tx-dim);margin-left:2px}
+  .smk-fact .l{font-size:10.5px;letter-spacing:.5px;text-transform:uppercase;color:var(--tx-mut);font-weight:700}
+  .smk-fact.due .v{color:var(--warn)}
+  .smk-acts{display:flex;flex-wrap:wrap;gap:8px}
+  .smk-btn{flex:1 1 120px}
+  .smk-btn.smk-mute:not(:disabled){background:var(--crit);border-color:var(--crit);color:#fff}
+  .smk-opts{display:flex;flex-direction:column;gap:6px;padding-top:2px;border-top:1px dashed var(--line)}
+  .smk-opts .swrow{padding-top:6px}
+  .smk-opts .swlbl{font-size:13px;color:var(--tx-dim)}
+  /* the Sensors page's own section for them */
+  .smk-section{margin:0 0 16px;padding:14px 16px;border-radius:var(--r);background:var(--panel);border:1px solid var(--line)}
+  .smk-section[hidden]{display:none}
+  .smk-section-alarm{border-color:rgba(248,81,73,.6);background:linear-gradient(0deg,var(--crit-bg),var(--crit-bg)),var(--panel);
+    animation:smkpulse 1.2s ease-in-out infinite}
+  .smk-shead{display:flex;align-items:center;gap:12px;margin-bottom:12px}
+  .smk-sic{width:38px;height:38px;border-radius:11px;display:inline-flex;align-items:center;justify-content:center;
+    color:var(--ok);background:var(--ok-bg);flex:0 0 auto}
+  .smk-section-alarm .smk-sic{color:#fff;background:var(--crit)}
+  .smk-shw{flex:1;min-width:0}
+  .smk-stitle{font-weight:680;font-size:15.5px}
+  .smk-ssum{font-size:12.5px;color:var(--tx-dim);overflow-wrap:anywhere}
+  .smk-section-alarm .smk-ssum{color:var(--crit);font-weight:650}
+  .smk-chips{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:8px}
+  .smk-chip{appearance:none;font:inherit;color:inherit;text-align:left;cursor:pointer;display:flex;align-items:center;gap:10px;
+    padding:9px 12px;border-radius:11px;background:var(--panel2);border:1px solid var(--line);min-width:0;
+    transition:border-color .15s,transform .15s}
+  .smk-chip:hover,.smk-chip:focus-visible{border-color:var(--info);outline:none;transform:translateY(-1px)}
+  .smk-dot{width:10px;height:10px;border-radius:50%;flex:0 0 auto;background:var(--ok);box-shadow:0 0 0 3px rgba(63,185,80,.18)}
+  .smk-chip.smk-alarm{border-color:rgba(248,81,73,.6);background:var(--crit-bg)}
+  .smk-chip.smk-alarm .smk-dot{background:var(--crit);box-shadow:0 0 0 3px rgba(248,81,73,.25);animation:pulse 1s ease-in-out infinite}
+  .smk-chip.smk-test .smk-dot{background:var(--info);box-shadow:0 0 0 3px rgba(88,166,255,.2)}
+  .smk-chip.smk-off .smk-dot{background:var(--warn);box-shadow:0 0 0 3px rgba(210,153,34,.2)}
+  .smk-chip.smk-unknown .smk-dot{background:var(--tx-mut);box-shadow:none}
+  .smk-ct{display:flex;flex-direction:column;min-width:0}
+  .smk-cn{font-weight:640;font-size:13.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .smk-cs{font-size:11.5px;color:var(--tx-dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  @media (max-width:560px){.smk-section{padding:12px}.smk-shead{flex-wrap:wrap}.smk-state{font-size:21px}}
   /* (5.45) the SSLProxy card: the server in front, its nginx and Suricata */
   .dev.proxy-tile{cursor:pointer}
   .dev.proxy-tile .name .pt-icon{display:inline-flex;vertical-align:-3px;margin-right:6px;color:var(--info)}
@@ -13068,6 +13131,193 @@ function watchDeviceFeet(host) {
 }
 // One device (sensor, button, router - anything that isn't a plug) as a card.
 // Shared by the Sensors tab, the Buttons tab, and a curated Overview.
+// ---- (5.79) smoke, gas and carbon monoxide detectors ------------------------------------------------------------
+// A detector's card says one thing first, large: clear, SMOKE (red, pulsing), a self-test running, or nothing heard
+// yet. Under it the density, when it last tested itself and how often it lost power; then what can be done from here
+// (a self-test, the siren muted during an alarm) and its two settings (the green blink, the linkage alarm), each only
+// when the detector has it. The Sensors page puts every detector in a section of its own above the cards.
+var SMOKE_SVG = '<svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.6" '
+  + 'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/>'
+  + '<circle cx="12" cy="12" r="4.3"/><circle cx="12" cy="12" r="1.2" fill="currentColor" stroke="none"/>'
+  + '<path d="M12 3.9v1.6M12 18.5v1.6M3.9 12h1.6M18.5 12h1.6M6.3 6.3l1.1 1.1M16.6 16.6l1.1 1.1M6.3 17.7l1.1-1.1M16.6 7.4l1.1-1.1"/></svg>';
+var SMOKE_WORDS = {smoke: 'Smoke', gas: 'Gas', co: 'Carbon monoxide'};
+function smokeState(d) {
+  var v = d.values || {}, val = function (k) { return v[k] ? v[k].value : undefined; };
+  var yes = function (x) { return x === true || x === 1 || String(x).toLowerCase() === 'true'; };
+  var alarm = yes(val('smoke')) ? 'smoke' : yes(val('gas')) ? 'gas' : yes(val('carbon_monoxide')) ? 'co' : '';
+  var known = ['smoke', 'gas', 'carbon_monoxide'].some(function (k) { return val(k) !== undefined && val(k) !== null; });
+  var dens = isNum(val('smoke_density_dbm')) ? val('smoke_density_dbm') : (isNum(val('gas_density')) ? val('gas_density') : null);
+  return {alarm: alarm, known: known, testing: yes(val('test')), density: dens,
+          unit: isNum(val('smoke_density_dbm')) ? 'dB/m' : (isNum(val('gas_density')) ? '%LEL' : ''),
+          outages: isNum(val('power_outage_count')) ? val('power_outage_count') : null,
+          muted: yes(val('buzzer_manual_mute')), blink: val('heartbeat_indicator'), linkage: val('linkage_alarm'),
+          detects: ['smoke', 'gas', 'carbon_monoxide'].filter(function (k) { return k in v; })};
+}
+function smokeTarget(d, st, key) {
+  return (st.switch_targets || []).filter(function (t) { return t.id === d.id && t.key === key; })[0] || null;
+}
+function smokeSend(d, t, value, title, text, back) {
+  withPin(title, text, function (pin) {
+    return post('target-set', {target: t.value, do: 'set:' + value, pin: pin}).then(function (r) {
+      if (!r.ok) throw new Error(r.error || 'the detector did not take it');
+      return r.message || 'Sent';
+    });
+  }, false, back);
+}
+function smokeLook(d, ss) {
+  if (!d.online && d.availability === 'offline') return {cls: 'off', word: 'Offline', sub: 'not heard from ' + ago(d.last_seen)};
+  if (ss.alarm) return {cls: 'alarm', word: SMOKE_WORDS[ss.alarm].toUpperCase(), sub: ss.muted ? 'siren muted for now' : 'the detector is sounding'};
+  if (ss.testing) return {cls: 'test', word: 'Self-test', sub: 'it beeps and flashes for a few seconds'};
+  if (!ss.known) return {cls: 'unknown', word: 'Not heard yet', sub: 'waiting for its first report'};
+  var what = ss.detects.map(function (k) { return {smoke: 'smoke', gas: 'gas', carbon_monoxide: 'carbon monoxide'}[k]; });
+  return {cls: 'clear', word: 'Clear', sub: 'no ' + (what.length ? what.join(' or ') : 'smoke')};
+}
+function smokeBlock(d, st) {
+  var ss = smokeState(d), look = smokeLook(d, ss);
+  var box = el('div', 'smk smk-' + look.cls);
+  var hero = el('div', 'smk-hero');
+  var ring = el('span', 'smk-ring'); ring.innerHTML = SMOKE_SVG;
+  hero.appendChild(ring);
+  var words = el('div', 'smk-words');
+  words.appendChild(el('div', 'smk-state', look.word));
+  words.appendChild(el('div', 'smk-sub', look.sub));
+  hero.appendChild(words);
+  box.appendChild(hero);
+  var facts = el('div', 'smk-facts');
+  var fact = function (v, unit, label, title, cls) {
+    var f = el('div', 'smk-fact' + (cls ? ' ' + cls : ''));
+    var vv = el('div', 'v'); vv.innerHTML = esc(v) + (unit ? '<span class="unit">' + esc(unit) + '</span>' : '');
+    f.appendChild(vv); f.appendChild(el('div', 'l', label));
+    if (title) f.title = title;
+    facts.appendChild(f);
+  };
+  if (ss.density !== null) fact(fmt(ss.density, ss.unit === 'dB/m' ? 2 : 0), ss.unit, 'density', 'How much smoke (or gas) it measures now');
+  var old = !d.smoke_tested || Date.now() / 1000 - d.smoke_tested > 31 * 86400;
+  if (smokeTarget(d, st, 'selftest') || d.smoke_tested) {
+    fact(d.smoke_tested ? ago(d.smoke_tested) : 'never', '', 'tested',
+         d.smoke_tested ? 'Its last self-test began ' + stamp(d.smoke_tested) + (old ? ' - worth one a month' : '')
+                        : 'ZIGMon has not seen it test itself yet - worth one a month', old ? 'due' : '');
+  }
+  if (ss.outages !== null) fact(fmt(ss.outages, 0), '', 'power outages', 'How many times it has lost power (a battery out, a cell too low)');
+  if (facts.children.length) box.appendChild(facts);
+  var acts = el('div', 'smk-acts');
+  var testT = smokeTarget(d, st, 'selftest'), buzzT = smokeTarget(d, st, 'buzzer');
+  if (testT) {
+    var tb = el('button', 'btn cmd small smk-btn', 'Self-test'); tb.type = 'button';
+    tb.disabled = !d.online || ss.testing || !!ss.alarm;
+    tb.title = ss.alarm ? 'Not during an alarm' : 'It checks its light and its siren: a few loud beeps';
+    tb.onclick = function () {
+      smokeSend(d, testT, 'selftest', 'Self-test ' + esc(d.name), 'The detector checks its light and its siren: it beeps loudly for a few seconds. A sleeping detector does it when it next wakes, within a minute or so.');
+    };
+    acts.appendChild(tb);
+  }
+  if (buzzT) {
+    var mb = el('button', 'btn cmd small smk-btn' + (ss.alarm ? ' smk-mute' : ''), ss.muted ? 'Siren muted' : 'Mute siren'); mb.type = 'button';
+    mb.disabled = !ss.alarm || ss.muted || !d.online;
+    mb.title = ss.alarm ? 'Silences the siren for 80 seconds; the alarm itself stays until the smoke is gone'
+                        : 'Only during an alarm: the detector cannot be muted before one';
+    mb.onclick = function () {
+      smokeSend(d, buzzT, 'mute', 'Mute ' + esc(d.name), 'The siren goes quiet for 80 seconds. The alarm stays until the detector clears it, and it sounds again if the smoke is still there.');
+    };
+    acts.appendChild(mb);
+  }
+  if (acts.children.length) box.appendChild(acts);
+  var opts = el('div', 'smk-opts');
+  [['heartbeat_indicator', ss.blink, 'Green blink every minute', 'In normal watch the green light flashes once a minute'],
+   ['linkage_alarm', ss.linkage, 'Linkage alarm', 'Says when its alarm is on or muted (linkage_alarm_state) - other things can follow it']].forEach(function (o) {
+    var t = smokeTarget(d, st, o[0]);
+    if (!t || (o[1] === undefined || o[1] === null)) return;
+    var on = o[1] === true || String(o[1]).toLowerCase() === 'true';
+    var row = switchRow(o[2], on, function (val, box2) {
+      smokeSend(d, t, val ? 'true' : 'false', o[2] + ' ' + (val ? 'on' : 'off'), esc(d.name) + ': ' + esc(o[3]) + '.',
+                function () { box2.checked = !val; });
+    }, {small: true, title: o[3], disabled: !d.online});
+    opts.appendChild(row);
+  });
+  if (opts.children.length) box.appendChild(opts);
+  return box;
+}
+// the Sensors page's own section: every detector at a glance, alarm first, and one press to test them all
+function smokeSection(st, shown) {
+  var dets = shown.filter(function (d) { return deviceCategory(d) === 'smoke'; });
+  var sec = $('smoke-section');
+  if (!dets.length) { if (sec) sec.hidden = true; return; }
+  if (!sec) {
+    sec = el('section', 'smk-section'); sec.id = 'smoke-section';
+    var host = $('sensor-cards');
+    if (!host) return;
+    host.parentNode.insertBefore(sec, host);
+  }
+  sec.hidden = false;
+  var rank = function (d) { var ss = smokeState(d); return ss.alarm ? 0 : (!d.online ? 1 : (ss.testing ? 2 : 3)); };
+  dets = dets.slice().sort(function (a, b) { return rank(a) - rank(b) || arrangeCmp(a.name, b.name); });
+  var alarm = dets.filter(function (d) { return smokeState(d).alarm; });
+  var off = dets.filter(function (d) { return !d.online; });
+  var due = dets.filter(function (d) { return !d.smoke_tested || Date.now() / 1000 - d.smoke_tested > 31 * 86400; });
+  var sig = JSON.stringify([dets.map(function (d) { return [d.id, d.name, d.online, d.values, d.smoke_tested, d.battery]; }),
+                            Math.floor(Date.now() / 60000), signedIn()]);
+  if (sec._sig === sig) return;
+  sec._sig = sig;
+  sec.innerHTML = '';
+  sec.className = 'smk-section' + (alarm.length ? ' smk-section-alarm' : '');
+  var head = el('div', 'smk-shead');
+  var ic = el('span', 'smk-sic'); ic.innerHTML = SMOKE_SVG;
+  head.appendChild(ic);
+  var hw = el('div', 'smk-shw');
+  hw.appendChild(el('div', 'smk-stitle', 'Smoke & gas detectors'));
+  hw.appendChild(el('div', 'smk-ssum', alarm.length
+    ? (alarm.length === 1 ? 'ALARM: ' + alarm[0].name : 'ALARM on ' + alarm.length + ': ' + alarm.map(function (d) { return d.name; }).join(', '))
+    : (dets.length === 1 ? 'The detector is' : 'All ' + dets.length + ' are') + ' clear'
+      + (off.length ? ' \u00b7 ' + off.length + ' offline' : '')
+      + (due.length ? ' \u00b7 ' + due.length + ' not tested this month' : '')));
+  head.appendChild(hw);
+  var testable = dets.filter(function (d) { return d.online && smokeTarget(d, st, 'selftest') && !smokeState(d).alarm; });
+  if (testable.length > 1) {
+    var all = el('button', 'btn cmd small', 'Test all'); all.type = 'button';
+    all.title = 'A self-test of every detector, one after the other: each beeps loudly for a few seconds';
+    all.onclick = function () {
+      withPin('Test every detector', 'Each of the ' + testable.length + ' detectors checks its light and its siren, one a few seconds after the other: loud beeps all over the house.', function (pin) {
+        var i = 0;
+        var next = function () {
+          if (i >= testable.length) return Promise.resolve(testable.length + ' self-tests asked for');
+          var d = testable[i++];
+          return post('target-set', {target: smokeTarget(d, st, 'selftest').value, do: 'set:selftest', pin: pin}).then(function (r) {
+            if (!r.ok) throw new Error(d.name + ': ' + (r.error || 'not taken'));
+            return new Promise(function (res) { setTimeout(res, 4000); }).then(next);
+          });
+        };
+        return next();
+      });
+    };
+    head.appendChild(all);
+  }
+  sec.appendChild(head);
+  var grid = el('div', 'smk-chips');
+  dets.forEach(function (d) {
+    var ss = smokeState(d), look = smokeLook(d, ss);
+    var chip = el('button', 'smk-chip smk-' + look.cls); chip.type = 'button';
+    var dot = el('span', 'smk-dot');
+    chip.appendChild(dot);
+    var t = el('span', 'smk-ct');
+    t.appendChild(el('span', 'smk-cn', d.name));
+    var map = st.room_of || {}, rid = map[d.id] || map[d.name];
+    var room = rid ? (st.rooms || []).filter(function (r) { return r.id === rid; })[0] : null;
+    t.appendChild(el('span', 'smk-cs', look.word + (room ? ' \u00b7 ' + (room.name || room.id) : '')
+      + (isNum(d.battery) ? ' \u00b7 ' + fmt(d.battery, 0) + '%' : '')));
+    chip.appendChild(t);
+    chip.title = d.name + ': ' + look.word + ' - ' + look.sub + '. Shows its card.';
+    chip.onclick = function () {
+      var c = (($('sensor-cards') || {})._cards || {})[d.id];
+      if (!c || !c.node) return;
+      c.node.scrollIntoView({block: 'center', behavior: 'smooth'});
+      c.node.classList.add('found');
+      setTimeout(function () { c.node.classList.remove('found'); }, 2000);
+    };
+    grid.appendChild(chip);
+  });
+  sec.appendChild(grid);
+}
+
 function buildDeviceCard(d, st) {
     // (5.59.4) a thing of an ESP32 gateway, or the gateway: a card by its type, in this card's style
     var espCard = d.source === 'esp' ? buildEspDeviceCard(d, st) : null;
@@ -13155,7 +13405,9 @@ function buildDeviceCard(d, st) {
       readings.appendChild(el('span', 'muted small', d.age_s === null ? 'Waiting for the first report'
         : 'No measurements — see All values'));
     }
-    if (d.kind !== 'Router' && d.kind !== 'Coordinator') d.headline.forEach(function (hd, i) {
+    var isSmoke = deviceCategory(d) === 'smoke';
+    if (isSmoke) readings.appendChild(smokeBlock(d, st));       // (5.79) a detector: its state, its tests, its siren
+    if (d.kind !== 'Router' && d.kind !== 'Coordinator' && !isSmoke) d.headline.forEach(function (hd, i) {
       var r = el('div', 'reading' + (i > 1 ? ' small' : ''));
       var v = el('div', 'v');
       v.innerHTML = esc(fmt(hd.value)) + (hd.unit ? '<span class="unit">' + esc(hd.unit) + '</span>' : '');
@@ -13406,6 +13658,7 @@ function sensorKind(d, st) {
     }
     if (ix.gwByDev[d.id]) return {key: 'esp:gateway', group: 'ESP32 gateways', label: 'The gateways themselves'};
   }
+  if (deviceCategory(d) === 'smoke') return {key: 'cat:smoke', group: 'Other devices', label: 'Smoke & gas detectors'};   // (5.79)
   var src = String(d.source || 'other');
   return {key: 'src:' + src.replace(/[^A-Za-z0-9_.-]/g, '_'), group: 'Other devices',
           label: SENSOR_SOURCE_WORDS[src] || (src.charAt(0).toUpperCase() + src.slice(1))};
@@ -13419,6 +13672,7 @@ function renderSensorsTab(st) {
   var all = sensorCandidates(st);
   var shown = all.filter(function (d) { return !hidden[sensorKind(d, st).key]; });
   renderDeviceGrid('sensor-cards', 'sensors-empty', shown, 'sensors', st);
+  smokeSection(st, shown);                     // (5.79) the detectors, a section of their own above the cards
   var note = $('sensors-hidden-note');
   if (!note && $('sensor-cards')) {
     note = el('div', 'muted small sensors-hidden-note'); note.id = 'sensors-hidden-note';
@@ -13553,6 +13807,7 @@ var ICON = { plug: '\ud83d\udd0c', light: '\ud83d\udca1', all: '\ud83d\udd0c', z
              // the opposite of shut: the valve wide open, heating flat out
              max: '\ud83d\udd25',
              valve: '\u2668\ufe0f', knob: '\ud83c\udf9b\ufe0f', motion: '\ud83d\udeb6', contact: '\ud83d\udeaa', thermo: '\ud83c\udf21\ufe0f',
+             smoke: '\ud83e\uddef',      // (5.79) a smoke, gas or carbon monoxide detector
              button: '\ud83d\udd18', sensor: '\ud83d\udce6', router: '\ud83d\udce1', coordinator: '\ud83d\udce1', gateway: '\ud83d\udce1',
              // (5.45) the server in front, in a list that can only hold a
              // letter: the shield (its card draws the shield with the lock)
@@ -13582,7 +13837,7 @@ function plugRoleKind(nameOrPlug) {
 // The order every mixed list follows: what a person reaches for first, then
 // the rest by kind. Inside a kind the sort is by name.
 var KIND_ORDER = ['agroup', 'sgroup', 'person', 'plug', 'all', 'light', 'valve', 'zb', 'heat', 'scene', 'seq', 'seqreset',
-                  'bell', 'autoswitch', 'lock', 'relay', 'cover', 'tv', 'thermo', 'motion', 'contact', 'knob', 'button', 'sensor',
+                  'bell', 'autoswitch', 'lock', 'relay', 'cover', 'tv', 'smoke', 'thermo', 'motion', 'contact', 'knob', 'button', 'sensor',
                   'modem', 'ap', 'router', 'coordinator', 'gateway', 'espgw', 'sslproxy'];
 function kindRankOfLabel(label) {
   label = String(label || '');
@@ -13688,8 +13943,9 @@ function deviceCategory(d) {
   }
   if (d.source === 'wifi' || /access point|\bap\b/i.test(d.kind || '')) return 'ap';
   if ((d.kind || '') === 'Router' || (d.kind || '') === 'Coordinator' || d.source === 'gateway') return 'router';
+  if ('smoke' in v || 'gas' in v || 'carbon_monoxide' in v) return 'smoke';      // (5.79) a detector, a kind of its own
   if ('occupancy' in v || 'presence' in v || 'motion' in v) return 'motion';
-  if ('contact' in v || 'window' in v || 'window_open' in v || 'open_window' in v || 'water_leak' in v || 'smoke' in v) return 'contact';
+  if ('contact' in v || 'window' in v || 'window_open' in v || 'open_window' in v || 'water_leak' in v) return 'contact';
   if ('temperature' in v || 'local_temperature' in v || 'humidity' in v || 'tC' in v) return 'thermo';
   return 'sensor';
 }
@@ -23789,6 +24045,7 @@ var ARRANGE_UNDO = [];
 // a type's words on this bar: the sorted groups follow these words A-Z
 var ARRANGE_KIND_WORDS = {
   thermo: 'Temperature & humidity', contact: 'Doors & windows', motion: 'Motion & presence', valve: 'Radiator valves',
+  smoke: 'Smoke & gas detectors',
   lock: 'Locks', relay: 'Switches', cover: 'Blinds', tv: 'TVs', knob: 'Knobs & dimmers', button: 'Buttons',
   wifi: 'Wi-Fi sniffer', wifialert: 'Wi-Fi sniffer', ap: 'Access points', modem: 'Modem',
   router: 'Gateways & routers', coordinator: 'Gateways & routers', gateway: 'Gateways & routers', espgw: 'Gateways & routers',
