@@ -117,6 +117,9 @@ const NAMES = {zbmon: 'Zigbee monitor', rfguard: 'Interference guard', gpower: '
     ok(cardsTxt.some((t) => /Temp-Venek/.test(t) && /a4:c1:38:00:00:00:6a:10 \(ZIGMon\)/.test(t)), W + 'paired by its short address: ZIGMon\'s IEEE, marked so');
     const zt = await p.evaluate(() => { const c = Array.from(document.querySelectorAll('.rs-dev')).find((x) => /PIR-Chodba/.test(x.innerText)); const t = c && c.querySelector('input.toggle'); return t ? [t.disabled, t.checked] : null; });
     ok(zt && zt[0] && zt[1], W + 'on ZIGMon\'s list: known, its switch does not move: ' + JSON.stringify(zt));
+    // (1.6.5) one ZIGMon knows by its short address, its IEEE address not heard yet: its switch is there too
+    const zv = await p.evaluate(() => { const c = Array.from(document.querySelectorAll('.rs-dev')).find((x) => /Temp-Venek/.test(x.innerText)); const t = c && c.querySelector('input.toggle'); return t ? [t.disabled, t.checked, /In ZIGMon/.test(c.innerText)] : null; });
+    ok(zv && zv[0] && zv[1] && zv[2], W + 'known by its short address: In ZIGMon, its switch on and fixed: ' + JSON.stringify(zv));
     for (const [who, want] of [['Hall plug', ['The last 30 minutes', 'Frames', 'Network layer', 'Its links', 'Room to join it', 'Passed on for others']],
                                ['Bedroom sensor', ['Parent', 'Hall plug', 'Power', 'a battery', 'asleep between polls', 'Frame counter']]]) {
       ok(await p.evaluate((n) => { const c = Array.from(document.querySelectorAll('.rs-dev')).find((x) => x.innerText.includes(n)); if (c) c.click(); return !!c; }, who), W + who + ': its card opens');

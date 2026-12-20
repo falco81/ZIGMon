@@ -4662,7 +4662,8 @@
       const lq = Math.round((d.lqi || 0) * 100 / 255);
       const rename = h('button.icon-btn', { title: 'Name it', onclick: (e) => { e.stopPropagation(); zbmonName(ctx, d); } }, icon('edit'));
       // (1.5.4) a device on ZIGMon's Zigbee list is known while it is there: its switch says so and does not move
-      const kn = d.ieee ? h('input.toggle', { type: 'checkbox', checked: !!d.known, disabled: !!d.zigmon,
+      // (1.6.5) also one ZIGMon knows by its short address before its own IEEE address was heard on the air
+      const kn = d.ieee || d.zigmon ? h('input.toggle', { type: 'checkbox', checked: !!d.known || !!d.zigmon, disabled: !!d.zigmon,
         title: d.zigmon ? "On ZIGMon's Zigbee list: known while it is there" : d.known ? 'In the known list' : 'Not in the known list', 'aria-label': 'Known' }) : null;
       if (kn) {
         kn.addEventListener('click', (e) => e.stopPropagation());
