@@ -8856,17 +8856,6 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
       <div id="managed-found" class="muted small" style="margin-top:10px"></div>
     </div>
     <!-- (5.59.4) the ESP32 gateways: paired here, their modules detected, what they carry used -->
-    <div class="card full" data-sec="dev-devices" id="sensorkinds-card">
-      <h2>The Sensors page</h2>
-      <p class="note">Which kinds of card the Sensors page shows. A kind switched off only leaves the page: the device,
-        its history, its rules and its alerts stay as they are, and it is back the moment it is switched on again.</p>
-      <div class="skt-tools">
-        <input type="search" id="sensorkinds-find" placeholder="Find a kind..." autocomplete="off" spellcheck="false">
-        <span class="muted small" id="sensorkinds-said"></span>
-        <button class="btn cmd" id="sensorkinds-all">Show every kind</button>
-      </div>
-      <div id="sensorkinds" class="abk skt"></div>
-    </div>
     <div class="card full esp-card" data-sec="dev-devices" id="esp-card">
       <h2>ESP32 gateways <button class="btn cmd primary esp-h-add" id="esp-add" type="button" hidden>Add gateway</button></h2>
       <p class="note">An ESP32 on the house’s Wi-Fi that carries <b>modules</b> - the first drives <b>Xiaomi Yeelock</b> locks over Bluetooth, several on one gateway. Paired here by comparing its certificate’s fingerprint and typing the 6-digit code it shows; then everything goes over HTTPS pinned to that certificate, each request and each answer signed with a key only ZIGMon and the gateway hold. <b>Detect</b> asks what its modules expose, and each thing becomes a device of the house: on the dashboard, in the history, in rules, scenes, buttons and on a Stream Deck.</p>
@@ -8886,6 +8875,17 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
       <h2>Smart plugs</h2>
       <p class="note">Switching a socket cuts power to whatever is plugged into it. The counters are the plug's own running totals; resetting one starts it from zero, the history recorded here is untouched.</p>
       <div id="plug-control-list"></div>
+    </div>
+    <div class="card full" data-sec="dev-devices" id="sensorkinds-card">
+      <h2>The Sensors page</h2>
+      <p class="note">Which kinds of card the Sensors page shows. A kind switched off only leaves the page: the device,
+        its history, its rules and its alerts stay as they are, and it is back the moment it is switched on again.</p>
+      <div class="skt-tools">
+        <input type="search" id="sensorkinds-find" placeholder="Find a kind..." autocomplete="off" spellcheck="false">
+        <span class="muted small" id="sensorkinds-said"></span>
+        <button class="btn cmd" id="sensorkinds-all">Show every kind</button>
+      </div>
+      <div id="sensorkinds" class="abk skt"></div>
     </div>
     <div class="card full" data-sec="dev-zigbee" data-old="devices" id="gateways-card">
       <h2>Zigbee gateways</h2>
