@@ -165,6 +165,11 @@ export function houseItems(now = Math.floor(Date.now() / 1000)): FakeItem[] {
       state: st({ on: false, value: 23, value_text: "Interference", attrs: { level: "warn", state: "interference", gateway: "Garáž", gateways: 2, devices: 23, unknown: 0,
         noise: -72, baseline: -93, channel: 15, best: 25, gain: 11, per_min: 140 } }),
     },
+    {
+      // (1.6.0, ZIGMon 5.79) the smoke detectors: one in alarm
+      id: "house:smoke", name: "Smoke detectors", room: null, kind: "smoke", icon: "smoke", cap: "view", actions: [], attrs: [], allowed: true, hold: false,
+      state: st({ on: false, value: 1, value_text: "SMOKE: Smoke-Kuchyne", attrs: { alarm: 1, detectors: 3, offline: 0, testing: 0, names: ["Smoke-Kuchyne"] } }),
+    },
   ];
 }
 

@@ -50,7 +50,7 @@ interface Sent extends Omit<Command, "deck"> { deck?: string }
 function stubHub(items: Item[], o: { features?: string[]; sent?: Sent[]; answer?: (c: Sent) => CommandResult; resub?: () => void } = {}): Hub {
   const map = new Map(items.map((i) => [i.id, i]));
   // (and "house-status": Security alerts, Power & cost, Gateway health)
-  const features = o.features ?? ["extended", "timer", "summaries-5.59.4", "house-status"];
+  const features = o.features ?? ["extended", "timer", "summaries-5.59.4", "house-status", "smoke"];
   const power = [400, 900, 1500, 2200, 1800, 1842];
   return {
     currentPhase: "online", pairCode: null, currentMessage: "",
@@ -77,7 +77,7 @@ function view(kind: ActionKind, items: Item[], settings: Record<string, unknown>
 const SETTINGS: Record<NewKind, Record<string, unknown>[]> = {
   power: [{}], security: [{}], heatgroup: [{}], away: [{}], openings: [{}], batteries: [{}], zigbee: [{}],
   timer: [{ item: "Lampa" }], room: [{ item: "room:r2" }], sms: [{ smsMode: "last" }, { smsMode: "compose", smsTo: ["group:Family"] }, { smsMode: "status" }],
-  alerts: [{}], energy: [{}], gateways: [{}], radio: [{}],
+  alerts: [{}], energy: [{}], gateways: [{}], radio: [{}], smoke: [{}],
 };
 const ID_OF = (k: NewKind, s: Record<string, unknown>) => itemFor(k, s)!;
 
@@ -90,6 +90,7 @@ const OFF: Record<string, Record<string, unknown>> = {
   "security:alerts": { value: 0, attrs: { open: 0, severity: "none", level: "ok", wifi: 0, ids: 0 } }, "house:energy": { value: 0, attrs: { power: 0 } },
   "status:gateways": { value: 3, attrs: { ok_n: 3, level: "ok", problems: [], problem_levels: [] } },
   "status:radio": { value: 23, attrs: { level: "ok", state: "quiet", noise: -93, baseline: -93, best: 15, gain: 0 } },
+  "house:smoke": { value: 0, value_text: "all clear", on: true, attrs: { alarm: 0, detectors: 3, offline: 0, testing: 0, names: [] } },
 };
 const ON: Record<string, Record<string, unknown>> = {
   "house:openings": { attrs: { heating_loss: false } },
@@ -209,7 +210,7 @@ describe("1.3 fits, settings and the small sums", () => {
     const want: Record<NewKind, string[]> = {
       power: ["house:power"], security: ["status:security"], heatgroup: ["heat:group:all"], away: ["house:away"], openings: ["house:openings"], batteries: ["house:batteries"],
       zigbee: ["status:zigbee"], timer: ["Lampa", "zb:0xa1:state_l1", "Garage"], room: ["room:r2"], sms: ["status:sms", "sms:last", "sms:compose"],
-      alerts: ["security:alerts"], energy: ["house:energy"], gateways: ["status:gateways"], radio: ["status:radio"],
+      alerts: ["security:alerts"], energy: ["house:energy"], gateways: ["status:gateways"], radio: ["status:radio"], smoke: ["house:smoke"],
     };
     for (const k of NEW_KINDS) assert.deepEqual(items.filter((i) => fits(k, i)).map((i) => i.id).sort(), [...want[k]].sort(), k);
     const control = items.filter((i) => fits("control", i)).map((i) => i.id);
@@ -404,7 +405,7 @@ describe("1.3 keys: Classic and every look, every state", () => {
 // ------------------------------------------------------------------ the strips
 
 describe("1.3 dials: their own strips", () => {
-  const LAYOUT: Record<NewKind, string> = { power: "power", security: "summary", heatgroup: "summary", away: "summary", openings: "summary", batteries: "summary", zigbee: "summary", timer: "timer", room: "room", sms: "summary", alerts: "summary", energy: "summary", gateways: "summary", radio: "summary" };
+  const LAYOUT: Record<NewKind, string> = { power: "power", security: "summary", heatgroup: "summary", away: "summary", openings: "summary", batteries: "summary", zigbee: "summary", timer: "timer", room: "room", sms: "summary", alerts: "summary", energy: "summary", gateways: "summary", radio: "summary", smoke: "summary" };
   it("only the layout's keys, valid pictures, our colours - in Classic and every look, every state", () => {
     for (const k of NEW_KINDS) {
       const keys = new Set(LAYOUTS[LAYOUT[k]]!.items.map((x) => x.key));

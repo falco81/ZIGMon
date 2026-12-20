@@ -295,6 +295,63 @@ public class TopicTests
     }
 
     [Fact]
+    public void Smoke()
+    {
+        // (1.10.0, ZIGMon 5.79) the detectors: alarm first, then offline, then by room; a month without a test is due
+        string json = $$"""
+        {"ok": true, "at": {{T(0)}}, "alarm": 1, "offline": 1, "untested": 2,
+         "detectors": [{"name": "Smoke-Satna", "room": "Šatna", "state": "clear", "detects": ["smoke"], "density": 0, "density_unit": "dB/m",
+                        "battery": 100, "online": true, "tested_at": {{T(60 * 24 * 3)}}, "outages": 10, "ref": "z0123456789ab"},
+                       {"name": "Smoke-Kuchyne", "room": "Kuchyně", "state": "smoke", "detects": ["smoke"], "density": 0.31, "density_unit": "dB/m",
+                        "battery": 64, "online": true, "tested_at": {{T(60 * 24 * 40)}}, "muted": false},
+                       {"name": "Plyn-Kotel", "state": "clear", "detects": ["gas", "nonsense"], "online": false, "last_seen": {{T(300)}}, "battery": 8},
+                       {"name": "Bad", "state": "<script>", "detects": "smoke", "density": "x"}],
+         "recent": [{"at": {{T(2)}}, "name": "Smoke-Kuchyne", "room": "Kuchyně", "kind": "smoke", "on": true},
+                    {"at": {{T(90)}}, "name": "Smoke-Satna", "kind": "smoke", "on": false}, {"at": {{T(5)}}, "name": "no on"}]}
+        """;
+        Assert.True(TopicNames.IsTopic(TopicNames.Smoke) && TopicNames.IsAppOnly(TopicNames.Smoke) && TopicNames.NeedsListed(TopicNames.Smoke));
+        Assert.Equal("Smoke detectors", TopicNames.Title(TopicNames.Smoke));
+        Assert.Equal(TopicNames.Smoke, DeckUri.Parse("zigmon-notifier://toggle/smoke")!.View);
+        var d = (SmokeData)Read("smoke", json).Data;
+        Assert.Equal(4, d.Detectors.Count);
+        Assert.Equal("unknown", d.Detectors[3].State);                  // a state it does not know is not trusted
+        Assert.Empty(d.Detectors[3].Detects);
+        Assert.Null(d.Detectors[3].Density);
+        Assert.Equal(new[] { "gas" }, d.Detectors[2].Detects);
+        Assert.Equal(2, d.Recent.Count);
+        var v = TopicViews.Smoke(d, Now);
+        Assert.Equal("1", v.Stats[0].Value);
+        Assert.Equal(Tones.Crit, v.Stats[0].Tone);
+        Assert.Equal("Smoke-Kuchyne", v.Stats[0].Hint);
+        Assert.Equal("1 offline", v.Stats[1].Hint);
+        Assert.Equal("1 of 4", v.Stats[2].Value);                       // only Šatna was tested this month
+        Assert.Equal("8 %", v.Stats[3].Value);
+        Assert.Equal(Tones.Crit, v.Stats[3].Tone);
+        Assert.Equal(new[] { "Smoke-Kuchyne", "Plyn-Kotel", "Smoke-Satna", "Bad" }, v.Rows.Select(r => r.Name));
+        Assert.Equal("SMOKE", v.Rows[0].StateWord);
+        Assert.Equal(Tones.Crit, v.Rows[0].Tone);
+        Assert.Equal("the detector is sounding · 0.31 dB/m", v.Rows[0].Hint);
+        Assert.Equal(Tones.Warn, v.Rows[0].TestedTone);                 // 40 days
+        Assert.Equal("Offline", v.Rows[1].StateWord);
+        Assert.Equal("gas", v.Rows[1].Sub);
+        Assert.Equal(Tones.Crit, v.Rows[1].BatteryTone);
+        Assert.Equal("Clear", v.Rows[2].StateWord);
+        Assert.Equal("Šatna · smoke", v.Rows[2].Sub);
+        Assert.Equal("10 power outages", v.Rows[2].Hint);
+        Assert.Equal(Tones.Muted, v.Rows[2].TestedTone);
+        Assert.StartsWith("tested ", v.Rows[2].Tested);
+        Assert.Equal("z0123456789ab", v.Rows[2].Ref);
+        Assert.Equal("never tested", v.Rows[3].Tested);
+        Assert.Equal("smoke · Kuchyně", v.Recent[0].Sub);
+        Assert.Equal(Tones.Crit, v.Recent[0].Tone);
+        Assert.Equal("clear again", v.Recent[1].Sub);
+        Assert.Equal("ALARM: Smoke-Kuchyne", v.Summary);
+        var calm = TopicViews.Smoke(new SmokeData(new[] { d.Detectors[2] with { Online = true }, d.Detectors[0] }, Array.Empty<SmokeEvent>(), 0, 0, 0), Now);
+        Assert.Equal("None", calm.Stats[0].Value);
+        Assert.Equal("All 2 clear", calm.Summary);
+    }
+
+    [Fact]
     public void Batteries()
     {
         string json = $$"""

@@ -217,6 +217,7 @@ internal sealed partial class AppController : IDisposable
             }
             if (e.Kind == SensorKinds.Contact) TopicNudged?.Invoke(TopicNames.Openings); // (1.4.7) an open window asks again
             if (e.Kind == SensorKinds.Alert) TopicNudged?.Invoke(TopicNames.Alerts);     // a new standing alert: the Alerts window too
+            if (e.Kind is SensorKinds.Smoke or SensorKinds.Gas or SensorKinds.Co) TopicNudged?.Invoke(TopicNames.Smoke); // (1.10.0)
             var local = DateTime.Now;   // (1.5.0) a source's times are this computer's local time
             var d = AlertFilter.Decide(Settings, e, now, local);
             if (d == AlertDecision.Alert && AlertPlanner.Plan(Settings, e, local) is { } plan)

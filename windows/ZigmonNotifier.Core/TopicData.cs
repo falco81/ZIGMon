@@ -33,6 +33,18 @@ public sealed record OpeningSensor(string Name, string? Room, bool Open, DateTim
 public sealed record OpeningEvent(DateTimeOffset At, string Name, string? Room, bool Open);
 public sealed record OpeningsData(IReadOnlyList<OpeningSensor> Sensors, IReadOnlyList<OpeningEvent> Recent, bool HeatingLoss);
 
+/// <summary>(1.10.0, ZIGMon 5.79) One smoke, gas or carbon monoxide detector: state is clear, smoke, gas, co or unknown;
+/// what it detects (smoke, gas, co); its density now; when its last self-test began. A name and an opaque id - never an address.</summary>
+public sealed record SmokeDetector(string Name, string? Room, string State, bool Testing, IReadOnlyList<string> Detects, double? Density,
+    string DensityUnit, int? Battery, bool Online, DateTimeOffset? LastSeen, DateTimeOffset? TestedAt, int? Outages, bool Muted)
+{
+    public string? Ref { get; init; }
+    public bool Alarm => State is "smoke" or "gas" or "co";
+}
+/// <summary>(1.10.0) An alarm beginning (On) or ending: kind is smoke, gas or co.</summary>
+public sealed record SmokeEvent(DateTimeOffset At, string Name, string? Room, string Kind, bool On);
+public sealed record SmokeData(IReadOnlyList<SmokeDetector> Detectors, IReadOnlyList<SmokeEvent> Recent, int Alarm, int Offline, int Untested);
+
 public sealed record BatteryDevice(string Name, string? Room, int Pct, string Band, DateTimeOffset? LastSeen, bool Online, int? ForecastDays)
 {
     /// <summary>Its maker and model, when ZIGMon knows them (the native windows).</summary>
@@ -158,6 +170,7 @@ public static partial class ProtocolParser
         {
             TopicNames.Security => SecurityOf(root),
             TopicNames.Openings => OpeningsOf(root),
+            TopicNames.Smoke => SmokeOf(root),             // (1.10.0)
             TopicNames.Batteries => BatteriesOf(root),
             TopicNames.Zigbee => ZigbeeOf(root),
             TopicNames.ZigbeeMap => ZigbeeOf(root),     // (1.6.0) the map draws the Zigbee network's answer
@@ -245,6 +258,32 @@ public static partial class ProtocolParser
             if (e.ValueKind == JsonValueKind.Object && Time(e, "at") is { } at && Bool(e, "open") is { } o)
                 recent.Add(new OpeningEvent(at, Str(e, "name", NameMax), Opt(e, "room", RoomMax), o));
         return new OpeningsData(list, recent, Bool(r, "heating_loss") == true);
+    }
+
+    private static SmokeData SmokeOf(JsonElement r)
+    {
+        var list = new List<SmokeDetector>();
+        foreach (var s in Rows(r, "detectors"))
+        {
+            if (s.ValueKind != JsonValueKind.Object) continue;
+            var det = new List<string>();
+            if (s.TryGetProperty("detects", out var dd) && dd.ValueKind == JsonValueKind.Array)
+                foreach (var x in dd.EnumerateArray())
+                    if (x.ValueKind == JsonValueKind.String && x.GetString() is "smoke" or "gas" or "co" && det.Count < 3 && !det.Contains(x.GetString()!))
+                        det.Add(x.GetString()!);
+            list.Add(new SmokeDetector(Str(s, "name", NameMax) is { Length: > 0 } n ? n : "Detector", Opt(s, "room", RoomMax),
+                OneOf(s, "state", "unknown", "clear", "smoke", "gas", "co", "unknown"), Bool(s, "testing") == true, det,
+                TopicNum(s, "density") is { } dn ? Math.Clamp(dn, 0, 100000) : null,
+                OneOf(s, "density_unit", "", "dB/m", "%LEL"), BatteryOf(s), Bool(s, "online") != false, Time(s, "last_seen"),
+                Time(s, "tested_at"), Int(s, "outages") is { } o ? Math.Clamp(o, 0, 1000000) : null, Bool(s, "muted") == true)
+            { Ref = MapId(s, "ref", 'z') });
+        }
+        var recent = new List<SmokeEvent>();
+        foreach (var e in Rows(r, "recent", 60))
+            if (e.ValueKind == JsonValueKind.Object && Time(e, "at") is { } at && Bool(e, "on") is { } on)
+                recent.Add(new SmokeEvent(at, Str(e, "name", NameMax), Opt(e, "room", RoomMax), OneOf(e, "kind", "smoke", "smoke", "gas", "co"), on));
+        return new SmokeData(list, recent, Math.Max(0, Int(r, "alarm") ?? list.Count(x => x.Alarm)),
+            Math.Max(0, Int(r, "offline") ?? list.Count(x => !x.Online)), Math.Max(0, Int(r, "untested") ?? 0));
     }
 
     private static int? BatteryOf(JsonElement o) => Int(o, "battery") is { } b ? Math.Clamp(b, 0, 100) : null;

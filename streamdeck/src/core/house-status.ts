@@ -191,6 +191,25 @@ function houseRaw(c: HouseCtx): Summary {
         x: { state, level, devices, unknown, noise, baseline, channel: ch, best, gain, gateways: intOf(a.gateways), perMin: numOf(a.per_min) },
       };
     }
+    case "smoke": {
+      // (1.6.0) the smoke, gas and CO detectors: all clear in green, an alarm in red with the detector's name
+      const alarm = f === "on" ? 1 : f === "off" ? 0 : numOf(a.alarm) !== null ? intOf(a.alarm) : intOf(st.value);
+      const total = f ? 3 : intOf(a.detectors);
+      const offline = f ? 0 : intOf(a.offline);
+      const testing = f ? 0 : intOf(a.testing);
+      const names = f === "on" ? ["Smoke-Kuchyne"] : f ? [] : listOf(a.names);
+      const level = alarm ? "crit" : offline ? "warn" : "ok";
+      const lit = level !== "ok";
+      const tone: Tone = level === "crit" ? "crit" : level === "warn" ? "warn" : "ok";
+      const word = alarm ? "ALARM" : offline ? (offline === 1 ? "1 offline" : offline + " offline") : testing ? "Testing" : "Clear";
+      const detail = alarm ? (names.length ? names.join(", ") : alarm + " in alarm")
+        : total === 1 ? "1 detector" : total + " detectors";
+      return {
+        ...base, room: null, icon: "detector", accent: c.accent ?? LEVEL_COLOUR[level]!, tone, active: lit && base.online, hold: false, allowed: true,
+        state: word, unit: "", stateColour: lit ? null : P.ok, detail, mode: "", level: total ? (total - alarm - offline) / total : null,
+        x: { alarm, total, offline, testing, names, level },
+      };
+    }
   }
   return base;
 }
@@ -230,6 +249,15 @@ export function houseFacts(kind: HouseKind, it: Item, st: ItemState, s: Summary,
       add("Quietest", x.best !== null && x.best !== x.channel ? "channel " + x.best + ((x.gain as number) > 0 ? ", " + x.gain + " dB quieter" : "") : x.best !== null ? "this one" : null);
       add("Gateways", x.gateways as number);
       add("A press", "shows the quietest channel");
+      break;
+    }
+    case "smoke": {
+      const x = s.x as Record<string, unknown>;
+      add("Detectors", x.total as number);
+      add("In alarm", (x.alarm as number) ? (x.names as string[]).join(", ") || String(x.alarm) : "none");
+      add("Offline", (x.offline as number) || null);
+      add("Testing now", (x.testing as number) || null);
+      add("A press", "asks again");
       break;
     }
     case "gateways":

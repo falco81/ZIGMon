@@ -31,15 +31,17 @@ public static class TopicNames
         // (1.6.0) the ESP32 gateways' health (the Gateway health key's own window), and the Zigbee network as a map
         Gateways = "gateways", ZigbeeMap = "zigbeemap",
         // (1.7.0) what the house's energy costs: used, paid, heading, the prices
-        Energy = "energy";
+        Energy = "energy",
+        // (1.10.0) the smoke, gas and carbon monoxide detectors: alarm first, their tests and batteries
+        Smoke = "smoke";
 
-    public static readonly IReadOnlyList<string> All = new[] { Security, Openings, Batteries, Zigbee, ZigbeeMap, Power, Energy, Heating, Offline, Alerts, Gateways };
+    public static readonly IReadOnlyList<string> All = new[] { Security, Openings, Batteries, Zigbee, ZigbeeMap, Power, Energy, Heating, Offline, Alerts, Gateways, Smoke };
 
     /// <summary>The windows only the app opens (not a 5.63 ZIGMon's): asked only when hello.controls says ZIGMon has them.</summary>
-    public static bool IsAppOnly(string topic) => topic is Offline or Alerts or Gateways or Energy;
+    public static bool IsAppOnly(string topic) => topic is Offline or Alerts or Gateways or Energy or Smoke;
 
     /// <summary>(1.6.0) Asked of ZIGMon only when hello.controls.topics names it (ZIGMon 5.65): the Gateways window.</summary>
-    public static bool NeedsListed(string topic) => topic is Gateways or Energy;
+    public static bool NeedsListed(string topic) => topic is Gateways or Energy or Smoke;
 
     /// <summary>(1.6.0) The topic ZIGMon is asked for a window: the map draws the Zigbee network's own answer.</summary>
     public static string FetchName(string topic) => topic == ZigbeeMap ? Zigbee : topic;
@@ -59,6 +61,7 @@ public static class TopicNames
         Gateways => "Gateways",
         ZigbeeMap => "Zigbee map",
         Energy => "Energy & prices",
+        Smoke => "Smoke detectors",
         _ => "ZIGMon",
     };
 
@@ -77,6 +80,7 @@ public static class TopicNames
     {
         Power => TimeSpan.FromSeconds(5),
         Openings => TimeSpan.FromSeconds(6),
+        Smoke => TimeSpan.FromSeconds(6),
         Security => TimeSpan.FromSeconds(15),
         Heating => TimeSpan.FromSeconds(15),
         Offline => TimeSpan.FromSeconds(15),
@@ -364,6 +368,8 @@ public static class TopicIcons
     public const string Bluetooth = "M 7 7.5 L 17 16.5 L 12 21 V 3 L 17 7.5 L 7 16.5";
     public const string Device = "M 6 3.5 H 18 V 20.5 H 6 Z M 10 17.5 H 14";
     /// <summary>(1.7.0) A coin with a bolt: energy and its price.</summary>
+    /// <summary>(1.10.0) A smoke detector seen from below: its rim, its chamber, its vents.</summary>
+    public const string Smoke = "M 12 3 A 9 9 0 1 1 11.99 3 Z M 12 7.7 A 4.3 4.3 0 1 1 11.99 7.7 Z M 12 11.2 L 12.01 11.2 M 12 3.9 V 5.5 M 12 18.5 V 20.1 M 3.9 12 H 5.5 M 18.5 12 H 20.1";
     public const string Coin = "M 12 3 A 9 9 0 1 1 11.99 3 Z M 13 7 L 9.5 12.5 H 12.5 L 11 17 L 14.5 11.5 H 11.5 Z";
 
     public static string For(string topic) => topic switch

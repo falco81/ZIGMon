@@ -26,3 +26,9 @@ export class GatewaysAction extends ZigmonAction {
 export class RadioAction extends ZigmonAction {
   readonly kind = "radio" as const;
 }
+
+/** (1.6.0) Smoke detectors: every smoke, gas and CO detector - Clear, or ALARM and which one; a press asks again. */
+@action({ UUID: "com.zigmon.streamdeck.smoke" })
+export class SmokeAction extends ZigmonAction {
+  readonly kind = "smoke" as const;
+}

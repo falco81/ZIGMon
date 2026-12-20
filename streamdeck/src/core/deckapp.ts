@@ -20,7 +20,7 @@
  */
 
 /** The topic windows of the app (windows/ZigmonNotifier.Core/Topics.cs TopicNames). */
-export const APP_TOPICS = ["security", "openings", "batteries", "zigbee", "power", "heating", "zigbeemap", "gateways", "energy"] as const;
+export const APP_TOPICS = ["security", "openings", "batteries", "zigbee", "power", "heating", "zigbeemap", "gateways", "energy", "smoke"] as const;
 export type AppTopic = (typeof APP_TOPICS)[number];
 
 export const APP_TOPIC_WORDS: Readonly<Record<AppTopic, string>> = {
@@ -30,6 +30,8 @@ export const APP_TOPIC_WORDS: Readonly<Record<AppTopic, string>> = {
   zigbeemap: "Zigbee map", gateways: "Gateways",
   // (1.4.1, ZIGMon Notifier 1.7.0) what the house's energy costs: used, paid, heading, the prices
   energy: "Energy & prices",
+  // (1.6.0, ZIGMon Notifier 1.10.0) the smoke, gas and CO detectors
+  smoke: "Smoke detectors",
 };
 
 /** The informational keys that may open a topic window instead, and the window each opens unless chosen. */
@@ -38,7 +40,7 @@ export const APP_DEFAULT_TOPIC: Readonly<Record<string, AppTopic>> = {
   heatgroup: "heating", away: "heating", status: "security", room: "heating", sms: "security",
   // the house keys: Security alerts, Power & cost, Gateway health
   // (1.3.9) Gateway health opens the gateways' own window (1.3.8 opened the Zigbee network's)
-  alerts: "security", energy: "power", gateways: "gateways", radio: "gateways",
+  alerts: "security", energy: "power", gateways: "gateways", radio: "gateways", smoke: "smoke",
 };
 /** The keys whose window may be chosen (the others always open their own). */
 export const APP_TOPIC_CHOOSABLE = new Set(["status", "room", "sms", "zigbee", "energy"]);

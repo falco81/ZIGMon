@@ -9,7 +9,9 @@ export const NEW_KINDS = ["power", "security", "heatgroup", "away", "openings", 
   // the house's own health: Security alerts, Power & cost, Gateway health (house-status.ts)
   "alerts", "energy", "gateways",
   // (1.5.0, ZIGMon 5.76) the ESP32 gateways' EFR32 radios: their Zigbee monitor and Interference guard
-  "radio"] as const;
+  "radio",
+  // (1.6.0, ZIGMon 5.79) the smoke, gas and carbon monoxide detectors
+  "smoke"] as const;
 export type NewKind = (typeof NEW_KINDS)[number];
 
 export function isNewKind(k: string): k is NewKind {
@@ -35,10 +37,11 @@ export const FIXED_ITEM: Readonly<Partial<Record<NewKind, string>>> = {
   energy: "house:energy",
   gateways: "status:gateways",
   radio: "status:radio",
+  smoke: "house:smoke",
 };
 
 /** Security alerts, Power & cost and Gateway health: hello says "house-status" on a ZIGMon that has them. */
-export const HOUSE_KINDS = ["alerts", "energy", "gateways", "radio"] as const;
+export const HOUSE_KINDS = ["alerts", "energy", "gateways", "radio", "smoke"] as const;
 export type HouseKind = (typeof HOUSE_KINDS)[number];
 export function isHouseKind(k: string): k is HouseKind {
   return (HOUSE_KINDS as readonly string[]).includes(k);
@@ -58,6 +61,7 @@ export function itemFor(kind: string, settings: { item?: unknown; smsMode?: unkn
 /** What hello's features must say for each: the summaries ask for "extended"; the Timer sends `timer`. */
 export function needs(kind: ExtraKind): string[] {
   if (isTvKind(kind)) return [...TV_NEEDS];
+  if (kind === "smoke") return ["extended", "smoke"];       // (1.6.0) a ZIGMon with the detectors (5.79)
   if (isHouseKind(kind)) return ["extended", "house-status"];
   return kind === "timer" ? ["extended", "timer"] : ["extended"];
 }
@@ -86,6 +90,7 @@ export const NEW_TITLES: Readonly<Record<NewKind, { name: string; line: string; 
   energy: { name: "Power & cost", line: "now · today", icon: "bolt" },
   gateways: { name: "Gateway health", line: "ESP32 gateways", icon: "router" },
   radio: { name: "Zigbee & radio", line: "interference · devices", icon: "radar" },
+  smoke: { name: "Smoke detectors", line: "alarm · clear", icon: "detector" },
 };
 
 /** The dial's span steps on House power (seconds), as the graphs elsewhere have them. */

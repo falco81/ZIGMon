@@ -429,6 +429,11 @@ arrows inside a list, Ctrl+F the search, Esc clears the search and then closes, 
   keep it on (rules leave it alone)" and "Switch off and give it back to the rules". A switch is done exactly as a
   Stream Deck key's press: the rules hear a hand switched it, "off" calls its timer off, the events name this app.
   A socket ZIGMon only measures is never switched; one not on the key's list shows a lock (its tip says why).
+* **Smoke detectors** (1.10.0, ZIGMon 5.79) - every smoke, gas and carbon monoxide detector, an alarm first, then
+  one offline: its state (Clear, SMOKE, GAS, CARBON MONOXIDE, Self-test, Offline), its room and what it detects, its
+  battery, when it last tested itself (a month or more is due a test, in amber), its power outages or the density
+  during an alarm; beside it the alarms since ZIGMon started. It opens again by itself on an alarm. Like Gateways
+  and Energy it needs a ZIGMon that offers it (5.79) and the key's Topic windows.
 * **Batteries** - every battery device, lowest first, in colour bands, how long it will last (ZIGMon's 30-day
   trend), when it was last heard, its room and model; **All / Low** and a search (name, room, model; accents and
   case do not matter).

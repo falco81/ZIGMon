@@ -46,6 +46,18 @@ public sealed record RoomGroup(string Room, int Open, IReadOnlyList<OpeningRow> 
 public sealed record ActivityRow(string Name, string Room, bool Open, string When);
 public sealed record OpeningsView(IReadOnlyList<TopicStat> Stats, IReadOnlyList<RoomGroup> Rooms, IReadOnlyList<ActivityRow> Recent, string Summary);
 
+/// <summary>(1.10.0) One detector's row: its state in a word and a tone, the room and what it detects under its name, its
+/// battery, when it last tested itself.</summary>
+public sealed record SmokeRow(string Name, string Sub, string StateWord, string Tone, string Battery, string BatteryTone, string Tested,
+    string TestedTone, string Hint) : IDeviceRef
+{
+    public string? Ref { get; init; }
+    string? IDeviceRef.DeviceRef => Ref;
+}
+/// <summary>(1.10.0) "Smoke-Kuchyne" "smoke · Kuchyně" "4 min ago", red while it began an alarm, green when it ended.</summary>
+public sealed record SmokeEventRow(string Name, string Sub, string When, string Tone);
+public sealed record SmokeView(IReadOnlyList<TopicStat> Stats, IReadOnlyList<SmokeRow> Rows, IReadOnlyList<SmokeEventRow> Recent, string Summary);
+
 public sealed record BatteryRow(string Name, string Room, int Pct, double Fraction, string Tone, string Forecast, string Seen) : IDeviceRef
 {
     public string? Ref { get; init; }
@@ -231,6 +243,61 @@ public static class TopicViews
             .Select(e => new ActivityRow(e.Name, e.Room ?? "", e.Open, Ago(e.At, now))).ToList();
         string summary = open.Count == 0 ? "Everything is shut" : TopicFormat.Count(open.Count, "open", "open") + " of " + d.Sensors.Count;
         return new OpeningsView(stats, rooms, recent, summary);
+    }
+
+    // ---- (1.10.0) smoke detectors ----------------------------------------------------------------------------
+
+    /// <summary>A month: a detector not tested for longer is worth a test.</summary>
+    public static readonly TimeSpan TestDue = TimeSpan.FromDays(31);
+
+    private static string AlarmWord(string kind) => kind switch { "gas" => "GAS", "co" => "CARBON MONOXIDE", _ => "SMOKE" };
+
+    public static SmokeRow SmokeRowOf(SmokeDetector s, DateTimeOffset now)
+    {
+        string tone = s.Alarm ? Tones.Crit : !s.Online ? Tones.Warn : s.Testing ? Tones.Info : s.State == "unknown" ? Tones.Muted : Tones.Ok;
+        string word = s.Alarm ? AlarmWord(s.State) : !s.Online ? "Offline" : s.Testing ? "Self-test" : s.State == "unknown" ? "Not heard yet" : "Clear";
+        string what = s.Detects.Count == 0 ? "smoke" : string.Join(" & ", s.Detects.Select(d => d == "co" ? "CO" : d));
+        string sub = string.Join(" · ", new[] { s.Room ?? "", what }.Where(x => x.Length > 0));
+        bool due = s.TestedAt is not { } t || now - t > TestDue;
+        string tested = s.TestedAt is { } ta ? "tested " + Ago(ta, now) : "never tested";
+        string hint = s.Alarm ? (s.Muted ? "siren muted for now" : "the detector is sounding")
+            + (s.Density is { } dn ? " · " + dn.ToString(s.DensityUnit == "dB/m" ? "0.##" : "0", Inv) + " " + s.DensityUnit : "")
+            : !s.Online ? (s.LastSeen is { } ls ? "not heard from " + Ago(ls, now) : "not heard from")
+            : s.Outages is { } o ? TopicFormat.Count(o, "power outage", "power outages") : "";
+        return new SmokeRow(s.Name, sub, word, tone, s.Battery is { } b ? b.ToString(Inv) + " %" : "—",
+            s.Battery is { } b2 ? (b2 <= 10 ? Tones.Crit : b2 <= 20 ? Tones.Warn : Tones.Ok) : Tones.Muted,
+            tested, due ? Tones.Warn : Tones.Muted, hint) { Ref = s.Ref };
+    }
+
+    public static SmokeView Smoke(SmokeData d, DateTimeOffset now)
+    {
+        var alarm = d.Detectors.Where(s => s.Alarm).ToList();
+        int off = d.Detectors.Count(s => !s.Online);
+        int due = d.Detectors.Count(s => s.TestedAt is not { } t || now - t > TestDue);
+        var low = d.Detectors.Where(s => s.Battery is { } b && b <= 20).OrderBy(s => s.Battery).ToList();
+        var stats = new List<TopicStat>
+        {
+            new("Alarm", alarm.Count == 0 ? "None" : alarm.Count.ToString(Inv), alarm.Count == 0 ? Tones.Ok : Tones.Crit,
+                alarm.Count == 0 ? "no smoke, gas or CO" : string.Join(", ", alarm.Take(2).Select(s => s.Name)) + (alarm.Count > 2 ? " …" : "")),
+            new("Detectors", d.Detectors.Count.ToString(Inv), off > 0 ? Tones.Warn : Tones.Info, off > 0 ? off + " offline" : "all reporting"),
+            new("Tested this month", (d.Detectors.Count - due).ToString(Inv) + " of " + d.Detectors.Count.ToString(Inv),
+                due > 0 ? Tones.Warn : Tones.Ok, due > 0 ? TopicFormat.Count(due, "is due a test", "are due a test") : "all tested"),
+            new("Lowest battery", low.Count > 0 ? low[0].Battery + " %" : d.Detectors.Where(s => s.Battery is not null).Select(s => s.Battery!.Value)
+                    .DefaultIfEmpty(-1).Min() is var m and >= 0 ? m + " %" : "—",
+                low.Any(s => s.Battery <= 10) ? Tones.Crit : low.Count > 0 ? Tones.Warn : Tones.Ok, low.Count > 0 ? low[0].Name : "all fine"),
+        };
+        var rows = d.Detectors
+            .OrderBy(s => s.Alarm ? 0 : !s.Online ? 1 : s.Testing ? 2 : 3)
+            .ThenBy(s => s.Room ?? "\uffff", StringComparer.CurrentCultureIgnoreCase)
+            .ThenBy(s => s.Name, StringComparer.CurrentCultureIgnoreCase)
+            .Select(s => SmokeRowOf(s, now)).ToList();
+        var recent = d.Recent.OrderByDescending(e => e.At).Take(30)
+            .Select(e => new SmokeEventRow(e.Name, string.Join(" · ", new[] { e.On ? AlarmWord(e.Kind).ToLowerInvariant() : "clear again", e.Room ?? "" }
+                .Where(x => x.Length > 0)), Ago(e.At, now), e.On ? Tones.Crit : Tones.Ok)).ToList();
+        string summary = d.Detectors.Count == 0 ? "No detector yet"
+            : alarm.Count > 0 ? "ALARM: " + string.Join(", ", alarm.Select(s => s.Name))
+            : (d.Detectors.Count == 1 ? "The detector is clear" : "All " + d.Detectors.Count + " clear") + (off > 0 ? " · " + off + " offline" : "");
+        return new SmokeView(stats, rows, recent, summary);
     }
 
     // ---- batteries -------------------------------------------------------------------------------------

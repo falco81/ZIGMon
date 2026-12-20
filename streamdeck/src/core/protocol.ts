@@ -40,6 +40,8 @@ export const KINDS = [
   "alerts", "energy", "gateways",
   // (1.5.0, ZIGMon 5.76) Zigbee & radio: the gateways' EFR32 radios
   "radio",
+  // (1.6.0, ZIGMon 5.79) the smoke, gas and carbon monoxide detectors
+  "smoke",
   // (1.3) an ESP32 gateway's lock
   "lock",
   // (1.3, ZIGMon 5.59.4) a value computed over the house (PROTOCOL-CALC.md)

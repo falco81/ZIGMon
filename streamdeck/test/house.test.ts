@@ -36,7 +36,7 @@ function items(id?: string, patch: Record<string, unknown> = {}, act?: unknown):
 
 function stub(list: Item[], o: { sent?: Sent[]; opened?: string[]; answer?: (c: Sent) => CommandResult; features?: string[] } = {}): Hub {
   const map = new Map(list.map((i) => [i.id, i]));
-  const features = o.features ?? ["extended", "timer", "summaries-5.59.4", "house-status"];
+  const features = o.features ?? ["extended", "timer", "summaries-5.59.4", "house-status", "smoke"];
   return {
     currentPhase: "online", pairCode: null, currentMessage: "",
     item: (id: string) => map.get(id), state: (id: string) => map.get(id)?.state, history: () => [],
@@ -308,6 +308,49 @@ describe("(1.5.0) Zigbee & radio", () => {
     assert.equal(s.x.state, "quiet");
     assert.equal(s.x.noise, null);
     assert.equal(s.x.devices, 0);
+    assert.ok(!JSON.stringify(s).includes("<script>"));
+  });
+});
+
+describe("(1.6.0) Smoke detectors", () => {
+  it("a fixed item, a house kind, needing a ZIGMon that says smoke (5.79)", () => {
+    assert.equal(FIXED_ITEM.smoke, "house:smoke");
+    assert.ok(isHouseKind("smoke"));
+    assert.deepEqual(needs("smoke"), ["extended", "smoke"]);
+    const old = view("smoke", items(), { features: ["extended", "timer", "summaries-5.59.4", "house-status"] });
+    assert.match(texts(old.s.svg), /Needs ZIGMon/);
+  });
+
+  it("an alarm red with the detector's name; one offline orange; all clear green with how many", () => {
+    const red = view("smoke", items()).s.svg;
+    assert.match(texts(red), /ALARM/);
+    assert.match(texts(red), /Smoke-Kuchyne/);
+    assert.ok(red.includes(P.crit), "red");
+    const off = view("smoke", items("house:smoke", { value: 0, attrs: { alarm: 0, offline: 1, names: [] } })).s.svg;
+    assert.match(texts(off), /1 offline/);
+    assert.ok(off.includes(P.orange) && !off.includes(P.crit));
+    const calm = view("smoke", items("house:smoke", { value: 0, attrs: { alarm: 0, offline: 0, names: [] } })).s.svg;
+    assert.match(texts(calm), /Clear/);
+    assert.match(texts(calm), /3 detectors/);
+    assert.ok(calm.includes(P.ok) && !calm.includes(P.crit) && !calm.includes(P.orange));
+    assert.ok(!texts(calm).includes("…"), texts(calm));
+  });
+
+  it("a press asks again and sends nothing", () => {
+    const sent: Sent[] = [];
+    const { v } = view("smoke", items(), { sent });
+    v.keyDown();
+    v.keyUp();
+    assert.equal(sent.length, 0);
+  });
+
+  it("never takes a word or a number it does not know", () => {
+    const it = items("house:smoke", { attrs: { alarm: "x", detectors: -2, names: "<script>" } }).find((i) => i.id === "house:smoke")!;
+    const s = houseSummary({ kind: "smoke", it, st: it.state, label: "S", forced: null, now: NOW, series: [], span: 3600, hold: false, allowed: true, minutes: 30,
+      total: null, cycle: null, member: null, to: [], muteMinutes: 60, flip: null });
+    assert.equal(s.x.alarm, 1);            // the value (1) said it, the bad attr did not
+    assert.equal(s.x.total, 0);
+    assert.deepEqual(s.x.names, []);
     assert.ok(!JSON.stringify(s).includes("<script>"));
   });
 });

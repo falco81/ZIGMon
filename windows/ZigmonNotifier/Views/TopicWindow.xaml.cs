@@ -138,6 +138,7 @@ public partial class TopicWindow : Window, INotifyPropertyChanged
         else if (topic == TopicNames.Alerts) { Width = 1000; Height = 720; }
         else if (topic == TopicNames.Gateways) { Width = 980; Height = 720; }
         else if (topic == TopicNames.Energy) { Width = 1180; Height = 880; MinWidth = 760; }
+        else if (topic == TopicNames.Smoke) { Width = 1000; Height = 640; MinWidth = 640; }
         else if (topic == TopicNames.ZigbeeMap) { Width = 1240; Height = 860; MinWidth = 640; MinHeight = 520; }
         if (topic == TopicNames.ZigbeeMap) SetUpMap();
 
@@ -294,6 +295,16 @@ public partial class TopicWindow : Window, INotifyPropertyChanged
                 if (d.Sensors.Count == 0) ShowEmpty(TopicIcons.Window, "No window or door sensor reports yet", "Contact sensors show here once ZIGMon hears them.");
                 break;
             }
+            case SmokeData d:                    // (1.10.0)
+            {
+                var v = TopicViews.Smoke(d, now);
+                Show(SmokeView, v.Stats, v.Summary);
+                SmokeList.ItemsSource = v.Rows;
+                SmokeRecentList.ItemsSource = v.Recent;
+                NoSmokeRecent.Visibility = v.Recent.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+                if (d.Detectors.Count == 0) ShowEmpty(TopicIcons.Smoke, "No smoke detector yet", "Smoke, gas and carbon monoxide detectors show here once ZIGMon hears them.");
+                break;
+            }
             case BatteriesData d:
             {
                 var v = TopicViews.Batteries(d, now);
@@ -420,7 +431,7 @@ public partial class TopicWindow : Window, INotifyPropertyChanged
     }
 
     private IEnumerable<FrameworkElement> Views => new FrameworkElement[]
-        { SecurityView, OpeningsView, BatteriesView, ZigbeeView, PowerView, HeatingView, OfflineView, AlertsView, GatewaysView, MapView, EnergyView };
+        { SecurityView, OpeningsView, BatteriesView, ZigbeeView, PowerView, HeatingView, OfflineView, AlertsView, GatewaysView, MapView, EnergyView, SmokeView };
 
     private void Show(FrameworkElement view, IReadOnlyList<TopicStat> stats, string summary)
     {
@@ -759,7 +770,7 @@ public partial class TopicWindow : Window, INotifyPropertyChanged
     {
         [TopicNames.Security] = "#events", [TopicNames.Openings] = "#sensors", [TopicNames.Batteries] = "#devices",
         [TopicNames.Zigbee] = "#devices", [TopicNames.Power] = "#plugs", [TopicNames.Heating] = "#heating",
-        [TopicNames.Offline] = "#devices", [TopicNames.Alerts] = "#alerts",
+        [TopicNames.Offline] = "#devices", [TopicNames.Alerts] = "#alerts", [TopicNames.Smoke] = "#sensors",
     };
 
     private void OnOpenZigmon(object sender, RoutedEventArgs e)

@@ -217,6 +217,7 @@ export function renderExtra(s: Summary, o: ClassicOpts = {}): string {
     case "energy":
     case "gateways":
     case "radio":
+    case "smoke":
       return summaryKey(s, o, () => "");
     case "zigbee":
       return summaryKey(s, o, (i, c, m) => {

@@ -32097,7 +32097,9 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                 # (5.59.4) what may be asked for beyond api 1: the summaries ("extended") and a timer
                 'features': ['extended', 'timer', 'summaries-5.59.4', 'calc', 'tv', 'house-status',
                              # (for Stream Deck 1.3.6) rooms' and scenes' lights, room pages, unlock by two presses
-                             'group-dim', 'room-page', 'unlock-twice']
+                             'group-dim', 'room-page', 'unlock-twice',
+                             # (5.79, Stream Deck 1.6.0) the Smoke detectors key (house:smoke)
+                             'smoke']
                 # (5.59.4) the SMS keys, where they exist and this installation is granted them
                 + (['sms'] if self._deck_sms_keys_for(inst) else [])}
 

@@ -47,6 +47,8 @@ export const ICONS: Readonly<Record<string, string>> = {
   shieldAlert: '<path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/><path d="M12 8.5v4"/><path d="M12 15.8h.01"/>',
   wall: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9.3h18M3 14.7h18"/><path d="M9 4v5.3M15 9.3v5.4M9 14.7V20"/>',
   globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3a15 15 0 0 1 0 18a15 15 0 0 1 0-18z"/>',
+  // (1.6.0) a smoke detector seen from below: its rim, its chamber, its vents
+  detector: '<circle cx="12" cy="12" r="8.6"/><circle cx="12" cy="12" r="4"/><path d="M12 12h.01M12 3.4v1.5M12 19.1v1.5M3.4 12h1.5M19.1 12h1.5"/>',
   radar: '<circle cx="12" cy="13" r="1.6"/><path d="M8.6 9.6a4.8 4.8 0 0 0 0 6.8M15.4 9.6a4.8 4.8 0 0 1 0 6.8"/><path d="M5.6 6.6a9 9 0 0 0 0 12.8M18.4 6.6a9 9 0 0 1 0 12.8"/>',
   router: '<rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 16.5h.01M11 16.5h.01"/><path d="M8 7l3 3 5-6"/>',
   heart: '<path d="M12 20s-7.5-4.6-7.5-10A4.3 4.3 0 0 1 12 7.3 4.3 4.3 0 0 1 19.5 10c0 5.4-7.5 10-7.5 10z"/><path d="M7 12.5h2.5l1.2-2 2 4 1.3-2H17"/>',
@@ -145,7 +147,7 @@ const ALIASES: Readonly<Record<string, string>> = {
   reading: "gauge", meter: "gauge", humidity: "drop", water: "drop", leak: "drop",
   calc: "sigma", sum: "sigma", computed: "sigma",
   energy: "bolt", power_meter: "bolt", zb: "bolt",
-  contact: "door", smoke: "flame", gas: "flame", co: "alert", vibration: "pulse",
+  contact: "door", smoke: "detector", gas: "flame", co: "alert", vibration: "pulse",
   button: "hand", status: "heart", health: "heart", alerts: "bell", blocked: "wall",
   proxy: "globe", sslproxy: "shield", gateway: "router", net: "router", selinux: "shieldOk",
   house: "home", room: "door", people: "person", presence: "person", warn: "alert", crit: "alert",

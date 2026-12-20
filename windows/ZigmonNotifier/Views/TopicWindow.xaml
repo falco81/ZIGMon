@@ -385,6 +385,65 @@
             </Border>
         </DataTemplate>
 
+        <!-- ===== (1.10.0) smoke detectors: a detector's row, an alarm's line ===== -->
+        <DataTemplate x:Key="SmokeTemplate" DataType="{x:Type c:SmokeRow}">
+            <Border Style="{StaticResource Row}" ToolTip="{Binding Hint}">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="64" />
+                        <ColumnDefinition Width="150" />
+                    </Grid.ColumnDefinitions>
+                    <Border Width="34" Height="34" CornerRadius="17" BorderThickness="1" VerticalAlignment="Center"
+                            Background="{Binding Tone, Converter={StaticResource Tone}, ConverterParameter=soft}"
+                            BorderBrush="{Binding Tone, Converter={StaticResource Tone}, ConverterParameter=edge}">
+                        <Viewbox Width="19" Height="19">
+                            <Path Style="{StaticResource StrokeIcon}" Data="{Binding Source={x:Static c:TopicIcons.Smoke}, Converter={StaticResource Geo}}"
+                                  Stroke="{Binding Tone, Converter={StaticResource Tone}}" />
+                        </Viewbox>
+                    </Border>
+                    <StackPanel Grid.Column="1" Margin="12,0,12,0" VerticalAlignment="Center">
+                        <TextBlock Text="{Binding Name}" Style="{StaticResource RowName}" ToolTip="{Binding Name}" />
+                        <TextBlock Text="{Binding Sub}" Style="{StaticResource RowSub}" ToolTip="{Binding Sub}" />
+                    </StackPanel>
+                    <Border Grid.Column="2" CornerRadius="9" Padding="10,3" VerticalAlignment="Center" Margin="0,0,12,0" BorderThickness="1"
+                            Background="{Binding Tone, Converter={StaticResource Tone}, ConverterParameter=soft}"
+                            BorderBrush="{Binding Tone, Converter={StaticResource Tone}, ConverterParameter=edge}">
+                        <TextBlock Text="{Binding StateWord}" FontSize="12.5" FontWeight="SemiBold"
+                                   Foreground="{Binding Tone, Converter={StaticResource Tone}, ConverterParameter=value}" />
+                    </Border>
+                    <TextBlock Grid.Column="3" Text="{Binding Battery}" FontSize="13.5" FontWeight="SemiBold" HorizontalAlignment="Right" VerticalAlignment="Center"
+                               Foreground="{Binding BatteryTone, Converter={StaticResource Tone}, ConverterParameter=value}" ToolTip="Its battery" />
+                    <StackPanel Grid.Column="4" VerticalAlignment="Center" HorizontalAlignment="Right">
+                        <TextBlock Text="{Binding Tested}" FontSize="12.5" HorizontalAlignment="Right"
+                                   Foreground="{Binding TestedTone, Converter={StaticResource Tone}, ConverterParameter=sub}" ToolTip="When its last self-test began" />
+                        <TextBlock Text="{Binding Hint}" FontSize="12" Foreground="{StaticResource TextMutedBrush}" HorizontalAlignment="Right" Margin="0,2,0,0"
+                                   TextTrimming="CharacterEllipsis" />
+                    </StackPanel>
+                </Grid>
+            </Border>
+        </DataTemplate>
+        <DataTemplate x:Key="SmokeEventTemplate" DataType="{x:Type c:SmokeEventRow}">
+            <Grid Margin="0,0,0,13">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="22" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <Rectangle Width="2" Fill="{StaticResource LineBrush}" HorizontalAlignment="Left" Margin="7,0,0,-13" />
+                <Ellipse Width="8" Height="8" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="4,5,0,0"
+                         Fill="{Binding Tone, Converter={StaticResource Tone}}" />
+                <StackPanel Grid.Column="1">
+                    <TextBlock Text="{Binding Name}" FontSize="13" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Foreground="{StaticResource TextBrush}" />
+                    <TextBlock FontSize="12" Foreground="{StaticResource TextMutedBrush}" TextTrimming="CharacterEllipsis">
+                        <Run Text="{Binding Sub, Mode=OneWay}" Foreground="{Binding Tone, Converter={StaticResource Tone}, ConverterParameter=sub}" />
+                        <Run Text=" · " /><Run Text="{Binding When, Mode=OneWay}" />
+                    </TextBlock>
+                </StackPanel>
+            </Grid>
+        </DataTemplate>
+
         <!-- ===== zigbee ===== -->
         <!-- (1.6.0) one ESP32 gateway: its state, why, and its facts -->
         <DataTemplate x:Key="GatewayTemplate" DataType="{x:Type c:GatewayCard}">
@@ -1125,6 +1184,37 @@
                         <Grid>
                             <ItemsControl x:Name="ActivityList" Style="{StaticResource Rows}" ItemTemplate="{StaticResource ActivityTemplate}" Margin="16,2,16,0" />
                             <TextBlock x:Name="NoActivity" Text="Nothing opened or closed yet." Style="{StaticResource Meta}" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed" />
+                        </Grid>
+                    </DockPanel>
+                </Border>
+            </Grid>
+
+            <!-- ===== (1.10.0) smoke detectors: every detector, alarm first | the alarms lately ===== -->
+            <Grid x:Name="SmokeView" Visibility="Collapsed">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="1.9*" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <Border Style="{StaticResource TCard}">
+                    <DockPanel>
+                        <Grid DockPanel.Dock="Top" Margin="16,13,16,10">
+                            <TextBlock Text="Every detector" Style="{StaticResource CardHead}" />
+                            <TextBlock Text="alarm first · a test a month" Style="{StaticResource Meta}" HorizontalAlignment="Right" />
+                        </Grid>
+                        <ItemsControl x:Name="SmokeList" Style="{StaticResource Rows}" ItemTemplate="{StaticResource SmokeTemplate}"
+                                      KeyboardNavigation.DirectionalNavigation="Contained" />
+                    </DockPanel>
+                </Border>
+                <Border Grid.Column="1" Style="{StaticResource TCard}" Margin="14,0,0,0">
+                    <DockPanel>
+                        <Grid DockPanel.Dock="Top" Margin="16,13,16,10">
+                            <TextBlock Text="Alarms" Style="{StaticResource CardHead}" />
+                            <TextBlock Text="since ZIGMon started" Style="{StaticResource Meta}" HorizontalAlignment="Right" />
+                        </Grid>
+                        <Grid>
+                            <ItemsControl x:Name="SmokeRecentList" Style="{StaticResource Rows}" ItemTemplate="{StaticResource SmokeEventTemplate}" Margin="16,2,16,0" />
+                            <TextBlock x:Name="NoSmokeRecent" Text="No alarm since ZIGMon started." Style="{StaticResource Meta}" HorizontalAlignment="Center"
+                                       VerticalAlignment="Center" Visibility="Collapsed" />
                         </Grid>
                     </DockPanel>
                 </Border>

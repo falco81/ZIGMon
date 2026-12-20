@@ -21,6 +21,8 @@ export function renderHouse(s: Summary, o: ClassicOpts = {}): string {
       return gatewaysKey(s, o);
     case "radio":
       return radioKey(s, o);
+    case "smoke":
+      return smokeKey(s, o);
     default:
       return summaryKey(s, o, () => "");
   }
@@ -129,5 +131,22 @@ function radioKey(s: Summary, o: ClassicOpts): string {
     const cut = s.detail.indexOf(" · ");
     if (f.text !== s.detail && cut > 0) f = fitSized(T, "detail", s.detail.slice(0, cut), [13, 12, 11], 118, 650);
     return text(14, 113 + (f.size - 13) * 0.4, f.text, { size: f.size, weight: 600, fill: s.active ? c : P.dim, role: "detail" });
+  });
+}
+
+/**
+ * (1.6.0) Smoke detectors: a segment for each detector beside the detector icon (the clear ones green, the rest in the
+ * state's colour); ALARM big in red with the detector's name under it, else Clear and how many.
+ */
+function smokeKey(s: Summary, o: ClassicOpts): string {
+  return summaryKey(s, o, (i, c, m) => {
+    const total = Number(s.x.total) || 0;
+    if (!i.graph || !total || m.w < 16) return "";
+    const fine = total - (Number(s.x.alarm) || 0) - (Number(s.x.offline) || 0);
+    return segments(m.x, 46, m.w, 8, total, Math.max(0, fine), s.offAccent && !s.active ? s.offAccent : P.ok, s.active ? c : P.line);
+  }, s.active ? toneColour(s) : undefined, (i, c) => {
+    if (!i.detail || !s.detail || !s.online) return "";
+    const f = fitSized(o.ts ?? ONE, "detail", s.detail, [13, 12, 11], 118, 650);
+    return text(14, 113 + (f.size - 13) * 0.4, f.text, { size: f.size, weight: s.active ? 650 : 600, fill: s.active ? c : P.dim, role: "detail" });
   });
 }
