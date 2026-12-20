@@ -1957,6 +1957,8 @@ hlídací časovač (watchdog), který po 0,75 s zapíše, kde se rádio zaseklo
 radio 1.1.1 restarted after …“) a stránka EFR32 radio to ukáže jako *Last crash*. Log na stránce System si prohlížeč drží
 déle (až 3000 řádků, jen v prohlížeči; *Save log* ho uloží do souboru) a řádky se už nezkracují na 120 znaků (s PSRAM až 224).
 
+**Firmware brány 1.6.2** (ZIGMon 5.78.2): **zámky Tuya otvírají rychleji**. Příkaz (otevřít, odemknout, zamknout) jde do zámku hned po přihlášení, bez dotazu na stav a 1,5 s čekání na něj, jakmile brána zná datapointy zámku (kontrola a obnovení se ptají dál, stejně jako automatický zámek, který ještě není rozpoznaný). Výsledek „otevřeno“ brána hlásí hned, jak zámek příkaz potvrdí; jeho hlášení po akci (stav, baterie) poslouchá až potom ve stejném spojení a záznam zámku doplní dodatečně. Zámek, který se sám zamyká, se po otevření ukáže jako odemčený a po hlášeních zase jako zamčený. Dřív se tlačítko točilo i 8–12 s, teď zhruba 3–4 s - tolik trvá samotné spojení Bluetooth a přihlášení.
+
 **Firmware brány 1.6.1** (ZIGMon 5.78.1): průzkum okolních sítí v **Zigbee monitoru** poslouchá na každém dalším
 kanálu déle: vždy na jednom, 16 s (*Listen on each*, 2–60 s), mezi tím se vrací na tvůj kanál; celé kolo všech 15
 kanálů trvá podle *A round takes*. Dál jen poslouchá. Nový **export celé konfigurace v čitelném textu**: *System →

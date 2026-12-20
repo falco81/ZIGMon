@@ -1231,6 +1231,7 @@ struct LockCopy {
   uint8_t scanS, connS;
   uint8_t u71;            // (1.5.8) what DP 71 carries, and the lock's cloud check (wiped after the job)
   bool haveCheck, secV2On;
+  bool mapKnown;          // (1.6.2) the datapoints to send are known: no status request needed before a command
   uint8_t check[19];
   char sec[17];
 };
@@ -1323,6 +1324,7 @@ void TuyaLock::runAction(const char* lockId, Act act, const char* job) {
     lc.proto = l->proto;
     lc.preset = l->preset;
     lc.map = mapping(*l);
+    lc.mapKnown = l->preset != P_AUTO || l->decided != 0;
     lc.u71 = l->u71;
     lc.haveCheck = l->haveCheck;
     lc.secV2On = l->secV2On;
@@ -1338,6 +1340,7 @@ void TuyaLock::runAction(const char* lockId, Act act, const char* job) {
   Problem problem = P_NONE;
   int rssi = 0;
   uint8_t decided = 0;
+  bool listenAfter = false;   // (1.6.2) the result is published as soon as the lock confirms; its reports follow
   Talk* t = new Talk;
   memset((void*)t, 0, sizeof *t);
   t->state = -1;
@@ -1465,10 +1468,15 @@ void TuyaLock::runAction(const char* lockId, Act act, const char* job) {
       problem = P_WRONG_KEY;
       break;
     }
-    // 3. its status: the lock reports its datapoints (battery, state, ...)
-    if (t->s.status(&p, &seq)) t->exchange(&p, seq, ANSWER_MS, &ans);
-    t->exchange(nullptr, 0, REPORT_MS, nullptr);
-    if (lc.preset == P_AUTO) {
+    // 3. its status: the lock reports its datapoints (battery, state, ...). (1.6.2) Only for Check and Refresh, or
+    // while an automatic lock's datapoints are not decided yet: a command goes straight after the pairing, as the
+    // Tuya app sends it - the lock reports its state and battery after the action anyway (some 2 s saved)
+    bool askStatus = act == A_CHECK || act == A_REFRESH || !lc.mapKnown;
+    if (askStatus) {
+      if (t->s.status(&p, &seq)) t->exchange(&p, seq, ANSWER_MS, &ans);
+      t->exchange(nullptr, 0, REPORT_MS, nullptr);
+    }
+    if (askStatus && lc.preset == P_AUTO) {
       decided = decideAuto(t->ids, t->nIds);
       lc.map = presetMapping(decided);
       Guard g;
@@ -1540,16 +1548,11 @@ void TuyaLock::runAction(const char* lockId, Act act, const char* job) {
       ok = true;
       msg = "opened and locked again";
     } else {
-      t->exchange(nullptr, 0, 2000, nullptr);
-      // (1.6.1) a lock that locks itself reports its battery only after an action, some 4 s after it: listen for it
-      // (up to BATTERY_WAIT_MS more), then a moment for the readings after it - the highest is kept (note())
-      if (!lc.map.lockDp && lc.map.batteryDp && t->battery < 0) {
-        uint32_t until = (uint32_t)millis() + BATTERY_WAIT_MS;
-        while (t->battery < 0 && (int32_t)(until - (uint32_t)millis()) > 0 && cl->isConnected()) t->exchange(nullptr, 0, 250, nullptr);
-        if (t->battery >= 0) t->exchange(nullptr, 0, 700, nullptr);
-      }
+      // (1.6.2) the lock said yes: the result goes out now (publish below); its reports after the action - the state,
+      // the battery - are listened for afterwards, on the same connection
       ok = true;
       msg = lc.map.lockDp ? "unlocked" : "opened (it locks itself again)";
+      listenAfter = true;
     }
   } while (false);
 
@@ -1557,23 +1560,25 @@ void TuyaLock::runAction(const char* lockId, Act act, const char* job) {
   secureZero(lc.dev, sizeof lc.dev);
   secureZero(lc.check, sizeof lc.check);
   secureZero(lc.sec, sizeof lc.sec);
-  if (cl) {
-    if (cl->isConnected()) cl->disconnect();
-    NimBLEDevice::deleteClient(cl);
-  }
-  int battery = t->battery, state = t->state;
-  t->s.end();
-  secureZero(t, sizeof *t);
-  delete t;
-  char took[24];
-  snprintf(took, sizeof took, " (%.1f s)", ((uint32_t)millis() - t0) / 1000.0);
-  msg += took;
-  LOGI(MOD_ID, "%s %s: %s", lc.name, kActNames[act], msg.c_str());
 
-  {
-    Guard g;
-    Lock* l = byId(lockId);
-    if (l) {
+  // The result into the lock's record and out to whoever waits (the job, ZIGMon) - once. (1.6.2) `late`: only what
+  // the lock reported after a result already published (its state, its battery).
+  auto publish = [&](int battery, int state, bool late) {
+    {
+      Guard g;
+      Lock* l = byId(lockId);
+      if (!l) return;
+      if (late) {
+        if (battery >= 0) {
+          l->battery = battery;
+          l->lastBatteryMs = millis() ? millis() : 1;
+        }
+        if (state >= 0) l->value = state ? V_LOCKED : V_UNLOCKED;
+        else if (!lc.map.lockDp) l->value = V_LOCKED;   // it has locked itself again by now
+        if (heard[0]) copyStr(l->heard, sizeof l->heard, heard);
+        events::emitEntity(entityId(*l).c_str(), "state");
+        return;
+      }
       if (l->pending) l->pending--;
       l->available = reached;
       bool save1 = false;
@@ -1596,6 +1601,7 @@ void TuyaLock::runAction(const char* lockId, Act act, const char* job) {
         l->lastBatteryMs = millis() ? millis() : 1;
       }
       if (state >= 0) l->value = state ? V_LOCKED : V_UNLOCKED;
+      else if (listenAfter && !lc.map.lockDp) l->value = V_UNLOCKED;   // (1.6.2) open now; locked again after (late)
       else if (ok && (act == A_LOCK || act == A_OPEN || (act == A_UNLOCK && !lc.map.lockDp))) l->value = V_LOCKED;
       else if (ok && act == A_UNLOCK) l->value = V_UNLOCKED;
       if (heard[0]) copyStr(l->heard, sizeof l->heard, heard);
@@ -1613,12 +1619,51 @@ void TuyaLock::runAction(const char* lockId, Act act, const char* job) {
       if (save1) save();
       if (describedAgain) events::emitEntity(entityId(*l).c_str(), "described");
     }
+    if (*job) jobs::finish(job, ok, msg.c_str());
+    else {
+      Guard g;
+      Lock* l = byId(lockId);
+      if (l) events::emitEntity(entityId(*l).c_str(), "state");
+    }
+  };
+  auto took = [&]() {
+    char b[24];
+    snprintf(b, sizeof b, " (%.1f s)", ((uint32_t)millis() - t0) / 1000.0);
+    return String(b);
+  };
+
+  bool published = false;
+  if (listenAfter && cl && cl->isConnected()) {
+    // (1.6.2) the lock confirmed: say so now, then listen for what it reports after the action
+    msg += took();
+    LOGI(MOD_ID, "%s %s: %s", lc.name, kActNames[act], msg.c_str());
+    publish(t->battery, t->state, false);
+    published = true;
+    int batteryBefore = t->battery, stateBefore = t->state;
+    t->exchange(nullptr, 0, 2000, nullptr);
+    // (1.6.1) a lock that locks itself reports its battery only after an action, some 4 s after it: listen for it
+    // (up to BATTERY_WAIT_MS more), then a moment for the readings after it - the highest is kept (note())
+    if (!lc.map.lockDp && lc.map.batteryDp && t->battery < 0) {
+      uint32_t until = (uint32_t)millis() + BATTERY_WAIT_MS;
+      while (t->battery < 0 && (int32_t)(until - (uint32_t)millis()) > 0 && cl->isConnected()) t->exchange(nullptr, 0, 250, nullptr);
+      if (t->battery >= 0) t->exchange(nullptr, 0, 700, nullptr);
+    }
+    dpsText(t->heard, t->nHeard, heard, sizeof heard);
+    if (t->battery != batteryBefore || t->state != stateBefore || heard[0] || !lc.map.lockDp) publish(t->battery, t->state, true);
+    if (t->battery >= 0) LOGD(MOD_ID, "%s: battery %d %% after the action%s", lc.name, t->battery, took().c_str());
   }
-  if (*job) jobs::finish(job, ok, msg.c_str());
-  else {
-    Guard g;
-    Lock* l = byId(lockId);
-    if (l) events::emitEntity(entityId(*l).c_str(), "state");
+  if (cl) {
+    if (cl->isConnected()) cl->disconnect();
+    NimBLEDevice::deleteClient(cl);
+  }
+  int battery = t->battery, state = t->state;
+  t->s.end();
+  secureZero(t, sizeof *t);
+  delete t;
+  if (!published) {
+    msg += took();
+    LOGI(MOD_ID, "%s %s: %s", lc.name, kActNames[act], msg.c_str());
+    publish(battery, state, false);
   }
 }
 
