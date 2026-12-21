@@ -15,7 +15,7 @@
 #
 set -euo pipefail
 
-VERSION="5.80.0"
+VERSION="5.81.0"
 SERVICE_USER="zigmon"
 LIB_DIR="/usr/local/lib/zigmon"
 BIN_LINK="/usr/local/bin/zigmon"
@@ -476,7 +476,7 @@ preflight() {
         [[ -f "$SOURCE_DIR/$f" ]] || fail "missing $SOURCE_DIR/$f — run the installer from the project folder"
     done
     if [[ -n "$WITH_WEB" ]]; then
-        for f in web/index.php web/zigmon-api.php web/favicon.svg deploy/nginx-zigmon.conf; do
+        for f in web/index.php web/zigmon-api.php web/favicon.svg web/esptool.js deploy/nginx-zigmon.conf; do
             [[ -f "$SOURCE_DIR/$f" ]] || fail "missing $SOURCE_DIR/$f"
         done
     fi
@@ -939,6 +939,7 @@ install_web() {
     put_whole 644 "$SOURCE_DIR/web/index.php" "$WEB_DIR/index.php"
     put_whole 644 "$SOURCE_DIR/web/zigmon-api.php" "$WEB_DIR/zigmon-api.php"
     run install -m 644 "$SOURCE_DIR/web/favicon.svg" "$WEB_DIR/favicon.svg"
+    run install -m 644 "$SOURCE_DIR/web/esptool.js" "$WEB_DIR/esptool.js"   # 5.81: Flash a new ESP (Web Serial)
     good "$WEB_DIR"
 
     # php-fpm serves it over a socket nginx can reach; the default pool runs as
@@ -1865,6 +1866,7 @@ do_upgrade() {
         put_whole 644 "$SOURCE_DIR/web/index.php" "$WEB_DIR/index.php"
         put_whole 644 "$SOURCE_DIR/web/zigmon-api.php" "$WEB_DIR/zigmon-api.php"
         run install -m 644 "$SOURCE_DIR/web/favicon.svg" "$WEB_DIR/favicon.svg"
+        run install -m 644 "$SOURCE_DIR/web/esptool.js" "$WEB_DIR/esptool.js"   # 5.81: Flash a new ESP
         good "$WEB_DIR"
         # 2.23: backup uploads travel in pieces of a few MB; the old 16k cap would block them
         if [[ -f "$NGINX_CONF" ]] && grep -Eq 'client_max_body_size +[0-9]+[kK]?;' "$NGINX_CONF"; then

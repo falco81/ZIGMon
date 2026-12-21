@@ -183,8 +183,18 @@ SRC_ZIP = W / 'ZigmonGateway-src.zip'
 esp32_fw_dist.make_src_zip(esp32_fw_dist.SKETCH, SRC_ZIP)
 
 
+def factory_of(img, chip):
+    """(5.81) a factory image as tools/esp32_fw_dist.py makes it: the bootloader (at 0x2000 on the C5, 0xFF
+    before it), the partition table at 0x8000, the app at 0x10000."""
+    head = bytearray(b'\xff' * 0x10000)
+    boot = 0x2000 if chip == 'esp32c5' else 0
+    head[boot:boot + 4] = b'\xe9\x03\x02\x4f'
+    head[0x8000:0x8002] = b'\xaa\x50'
+    return bytes(head) + img
+
+
 def release(version, chips=('esp32s3', 'esp32c3'), key=REL, tamper=None, size=60000, marker_version=None,
-            src=True, sig=True):
+            src=True, sig=True, factory=False):
     """esp32/dist/ of a release on the fake GitHub; tamper: 'manifest' (changed after it was signed),
     'bin' (another image than described), 'zip' (another source package than described)."""
     for k in [k for k in FILES if k.startswith(DIST)]:
@@ -196,6 +206,11 @@ def release(version, chips=('esp32s3', 'esp32c3'), key=REL, tamper=None, size=60
         m['builds'].append({'file': name, 'size': len(img), 'sha256': hashlib.sha256(img).hexdigest(), 'chip': chip,
                             'build': 1764400000, 'fqbn': 'esp32:esp32:%s' % chip, 'board': {}})
         FILES[DIST + name] = img if tamper != 'bin' else img[:-1] + b'\x01'
+        if factory:
+            fac = factory_of(img, chip) if factory != 'wrong_chip' else factory_of(mockesp.fw_image(version, chip='esp32c5'), chip)
+            fname = 'ZigmonGateway-%s-%s-factory.bin' % (version, chip)
+            m['builds'][-1]['factory'] = {'file': fname, 'size': len(fac), 'sha256': hashlib.sha256(fac).hexdigest(), 'offset': 0}
+            FILES[DIST + fname] = fac if tamper != 'factory' else fac[:-1] + b'\x02'
     zdata = SRC_ZIP.read_bytes()
     if src:
         m['source'] = {'file': 'ZigmonGateway-%s.zip' % version, 'size': len(zdata),
@@ -309,7 +324,7 @@ try:
     print('permissions')
     release('1.0.4')
     for who, words in ((SO, 'operator'), (SV, 'viewer'), ('', 'nobody')):
-        for act in ('fw_github', 'fw_source'):
+        for act in ('fw_github', 'fw_source', 'fw_flash_builds', 'fw_factory'):
             code, out = esp({'action': act}, who)
             check(code == 403, '%s by %s: %s %r' % (act, words, code, out))
     check(not any(p.startswith(DIST) for p in ASKED), 'GitHub asked on a refused request: %r' % ASKED)
@@ -425,6 +440,50 @@ try:
     release('1.0.6', key=OTHER)
     code, out = esp({'action': 'fw_source'})
     check(code == 400 and 'not signed' in out.get('error', ''), 'the source of an unsigned release: %s %r' % (code, out))
+
+    print('Flash a new ESP over USB (5.81): the factory images')
+    m = release('1.0.6', chips=('esp32s3', 'esp32c5'), factory=True)
+    code, out = esp({'action': 'fw_flash_builds'})
+    check(code == 200 and out.get('version') == '1.0.6' and sorted((b['chip'], b['board']) for b in out.get('builds', []))
+          == [('esp32c5', 'generic'), ('esp32s3', 'generic')] and all(b.get('board_name') for b in out['builds']),
+          'the builds to flash: %s %r' % (code, out))
+    since = len(events())
+    code, out = esp({'action': 'fw_factory', 'chip': 'esp32c5', 'board': 'generic'})
+    data = base64.b64decode(out.get('data') or '')
+    want = FILES[DIST + 'ZigmonGateway-1.0.6-esp32c5-factory.bin']
+    check(code == 200 and data == want and out.get('sha256') == hashlib.sha256(want).hexdigest()
+          and out.get('version') == '1.0.6' and out.get('chip') == 'esp32c5', 'the C5 factory image: %s %r'
+          % (code, {k: v for k, v in out.items() if k != 'data'}))
+    check(any('fetched from GitHub by owner to flash an ESP over USB' in e for e in events()[since:]), 'the fetch in the events')
+    for body, words in (({'chip': 'esp32c3', 'board': 'generic'}, 'has no build for esp32c3'),
+                        ({'chip': 'esp32s3', 'board': 'slzb-06mg26u'}, 'has no build for esp32s3, board slzb-06mg26u'),
+                        ({'chip': 'esp9000', 'board': 'generic'}, 'which chip and board'),
+                        ({'chip': 'esp32s3', 'board': '../x'}, 'which chip and board')):
+        code, out = esp(dict(body, action='fw_factory'))
+        check(code == 400 and words in out.get('error', ''), 'fw_factory %r: %s %r' % (body, code, out))
+    release('1.0.6', chips=('esp32s3',), factory=True, tamper='factory')
+    code, out = esp({'action': 'fw_factory', 'chip': 'esp32s3', 'board': 'generic'})
+    check(code == 400 and 'is not the file firmware.json describes' in out.get('error', '') and 'data' not in out,
+          'a changed factory image: %s %r' % (code, out))
+    release('1.0.6', chips=('esp32s3',), factory='wrong_chip')
+    code, out = esp({'action': 'fw_factory', 'chip': 'esp32s3', 'board': 'generic'})
+    check(code == 400 and 'built for another chip' in out.get('error', ''), 'a C5 app in the S3 factory image: %s %r' % (code, out))
+    release('1.0.6', chips=('esp32s3',))
+    code, out = esp({'action': 'fw_factory', 'chip': 'esp32s3', 'board': 'generic'})
+    check(code == 400 and 'carries no factory image' in out.get('error', ''), 'a release without factory images: %s %r' % (code, out))
+    code, out = esp({'action': 'fw_flash_builds'})
+    check(code == 200 and out.get('builds') == [], 'nothing to flash in a release without factory images: %r' % out)
+    release('1.0.6', chips=('esp32s3',), factory=True, key=OTHER)
+    code, out = esp({'action': 'fw_factory', 'chip': 'esp32s3', 'board': 'generic'})
+    check(code == 400 and 'not signed' in out.get('error', ''), 'the factory image of an unsigned release: %s %r' % (code, out))
+    for img, chip, words in ((factory_of(mockesp.fw_image('1', chip='esp32s3'), 'esp32s3'), 'esp32s3', None),
+                             (factory_of(mockesp.fw_image('1', chip='esp32c5'), 'esp32c5'), 'esp32c5', None),
+                             (factory_of(mockesp.fw_image('1', chip='esp32c5'), 'esp32s3'), 'esp32c5', 'no bootloader'),
+                             (mockesp.fw_image('1', chip='esp32s3'), 'esp32s3', 'too short'),
+                             (factory_of(mockesp.fw_image('1', chip='esp32s3'), 'esp32s3').replace(b'\xaa\x50', b'\x00\x00', 1),
+                              'esp32s3', 'no partition table')):
+        why = zigmon.esp_factory_problem(img, chip)
+        check((why is None) if words is None else (words in (why or '')), 'esp_factory_problem %s: %r' % (chip, why))
 
     print('the daily look')
     release('1.0.7')

@@ -17,7 +17,7 @@ esp32/dist/ holds only the latest build:
 
   ZigmonGateway-<ver>-<chip>.bin   the OTA app image (Arduino IDE's "Export Compiled Binary")
   ZigmonGateway-<ver>-<chip>-<board>.bin          the same for a board profile (the SLZB-06Mg26U)
-  ZigmonGateway-<ver>-<chip>-<board>-factory.bin  ... its first flash over USB at 0x0: the bootloader,
+  ZigmonGateway-<ver>-<chip>[-<board>]-factory.bin  ... (every build, 1.7.1) its first flash over USB at 0x0: the bootloader,
                                    the partition table, boot_app0 and the app (esp32/README.md 16)
   ZigmonGateway-<ver>.zip          the source package for Arduino IDE: (1.7.0) README.txt and a folder per board
                                    (VARIANTS), each with ARDUINO-IDE.txt and the sketch folder ZigmonGateway/ (exactly
@@ -435,6 +435,58 @@ def variant_sources(sketch, define):
     return out
 
 
+BUILD_SH = Path(__file__).resolve().parent / 'build-firmware.sh'
+_LIB_WHY = {'NimBLE-Arduino': 'Bluetooth LE (locks, sensors, tags, the BLE proxy)',
+            'ArduinoJson': 'JSON (the web UI, ZIGMon, settings)',
+            'IRremoteESP8266': 'infrared (air conditioners, remotes)',
+            'rc-switch': '433 MHz remotes and sockets',
+            'SmartRC-CC1101-Driver-Lib': 'the CC1101 433 MHz radio',
+            'RF24': 'the nRF24L01+ of the Light remotes module'}
+
+
+def build_pins(path=None):
+    """(5.81) What tools/build-firmware.sh builds with: {core, core_version, core_index, libs: [(name, version)]} - read
+    from its own lines, so the source package's install guide can never name other versions than the release has."""
+    text = Path(path or BUILD_SH).read_text()
+    get = lambda k: re.search(r'^%s="([^"]+)"' % k, text, re.M).group(1)
+    libs = re.search(r'^LIBS=\((.*?)^\)', text, re.M | re.S).group(1)
+    return {'core': get('CORE'), 'core_version': get('CORE_VERSION'), 'core_index': get('CORE_INDEX'),
+            'libs': [tuple(x.split('@', 1)) for x in re.findall(r'"([^"@]+@[^"]+)"', libs)]}
+
+
+def install_text():
+    """(5.81) The install guide of the source package: Arduino IDE, the board package, every library at the version
+    the release was built with, and the same with arduino-cli."""
+    p = build_pins()
+    w = max(len(n) for n, _v in p['libs']) + 2
+    lines = ['WHAT TO INSTALL (once)', '',
+             '1. Arduino IDE 2.3 or newer (https://www.arduino.cc/en/software).', '',
+             '2. The board package - "esp32 by Espressif Systems", version %s exactly:' % p['core_version'],
+             '   File > Preferences > Additional boards manager URLs, add:',
+             '     %s' % p['core_index'],
+             '   Tools > Board > Boards Manager, search "esp32", pick "esp32 by Espressif Systems", version %s, Install.'
+             % p['core_version'],
+             '   (Not "Arduino ESP32 Boards" by Arduino - that is another package.)', '',
+             '3. The libraries - Tools > Manage Libraries (Sketch > Include Library > Manage Libraries), each by its name,',
+             '   at exactly this version (the version list beside Install):']
+    for n, v in p['libs']:
+        lines.append('     %s%s %s' % (n.ljust(w), v.ljust(8), _LIB_WHY.get(n, '')))
+    lines += ['   Nothing else is needed: Wi-Fi, Ethernet (W5500), HTTPS, mbedTLS, Preferences and the USB come with the',
+              '   board package. If the IDE offers to install dependencies of a library, "Install all" is fine.', '',
+              '4. Open the folder of your board below, its ZigmonGateway/ZigmonGateway.ino, and set Tools as its',
+              '   ARDUINO-IDE.txt says - the Partition Scheme "Custom" takes the sketch\'s partitions.csv (16 MB flash).', '',
+              'The same with arduino-cli:',
+              '  arduino-cli config add board_manager.additional_urls %s' % p['core_index'],
+              '  arduino-cli core update-index',
+              '  arduino-cli core install %s@%s' % (p['core'], p['core_version'])]
+    lines.append('  arduino-cli lib install ' + ' '.join('"%s@%s"' % (n, v) for n, v in p['libs']))
+    lines += ['',
+              'The first flash of a new ESP is easiest from ZIGMon itself: Settings > Devices > Flash a new ESP (Chrome or',
+              'Edge, over USB). Later updates go over the air: Sketch > Export Compiled Binary, then drop',
+              'ZigmonGateway.ino.bin on the Firmware card in ZIGMon.', '']
+    return lines
+
+
 def ide_text(folder, chip, board, define, ide, version=None):
     lines = ['ZIGMon ESP32 Gateway%s for %s' % (' ' + version if version else '', _TITLES.get(folder, folder)), '',
              'Arduino IDE: File > Open > %s/%s/%s.ino, then Tools:' % (folder, NAME, NAME)]
@@ -446,7 +498,9 @@ def ide_text(folder, chip, board, define, ide, version=None):
         lines.append('gw_config.h already sets #define GW_BOARD %s (board id "%s").' % (define, board))
     else:
         lines.append('gw_config.h sets no board: the generic profile of the %s.' % chip.upper().replace('ESP32', 'ESP32-'))
-    lines += ['Libraries and the core: esp32/README.md (the ESP32 core 3.3.x by Espressif).',
+    p = build_pins()
+    lines += ['Board package: esp32 by Espressif Systems %s; libraries: %s' % (p['core_version'], ', '.join('%s %s' % x for x in p['libs'])),
+              '(README.txt beside this folder: how to install them.)',
               'Then Sketch > Export Compiled Binary: ZigmonGateway.ino.bin is the image ZIGMon installs over the air.', '']
     return '\n'.join(lines).encode()
 
@@ -457,6 +511,7 @@ def readme_text():
         lines.append('  %-30s %s' % (folder + '/', _TITLES.get(folder, folder)))
     lines += ['', 'Each folder holds the sketch folder ZigmonGateway/ (open ZigmonGateway.ino in it) with gw_config.h set for',
               'that board, and ARDUINO-IDE.txt with the settings of the Tools menu. The sketches differ only in that line.', '']
+    lines += install_text()
     return '\n'.join(lines).encode()
 
 
@@ -769,6 +824,9 @@ def check(dist=DIST, sketch=SKETCH):
             bad.append('the build for %s/%s has no folder in the source package (VARIANTS)' % key)
         elif e.get('ide') and e.get('ide') != var[key]:
             bad.append('the build for %s/%s names other Arduino IDE settings than its folder in the source package' % key)
+        # (1.7.1) every build has its factory image: ZIGMon's Flash over USB writes it from the browser
+        if not isinstance(e.get('factory'), dict):
+            bad.append('the build for %s/%s has no factory image (Flash over USB needs one)' % key)
     src = m.get('source') or {}
     factories = [dict(e['factory'], _app=e) for e in entries + others if isinstance(e.get('factory'), dict)]
     for e in entries + others + [src] + factories:

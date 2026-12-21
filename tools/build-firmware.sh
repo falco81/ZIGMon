@@ -174,15 +174,13 @@ for b in "${BUILDS[@]}"; do
         || { echo "the build did not take esp32/ZigmonGateway/partitions.csv"; exit 1; }
     python3 -I "$HERE/tools/esp32_fw_dist.py" app-size "$WORK/out-$tag/ZigmonGateway.ino.bin" || exit 1
     cp "$WORK/out-$tag/ZigmonGateway.ino.bin" "$NEW/ZigmonGateway-$V-$tag.bin"
-    factory=""
-    if [[ "$prof" != generic ]]; then
-        # its first flash over USB: bootloader + partition table + boot_app0 (the first 64 KB of the
-        # core's merged image) and the app at 0x10000 - not padded to 16 MB
-        merged="$WORK/build-$tag/ZigmonGateway.ino.merged.bin"
-        [[ -f "$merged" ]] || { echo "no merged image ($merged)"; exit 1; }
-        factory="$NEW/ZigmonGateway-$V-$tag-factory.bin"
-        python3 -I "$HERE/tools/esp32_fw_dist.py" factory "$merged" "$NEW/ZigmonGateway-$V-$tag.bin" "$factory"
-    fi
+    # its first flash over USB (every build, 1.7.1: ZIGMon's Flash over USB writes it from the browser):
+    # bootloader + partition table + boot_app0 (the first 64 KB of the core's merged image) and the app at
+    # 0x10000 - not padded to 16 MB
+    merged="$WORK/build-$tag/ZigmonGateway.ino.merged.bin"
+    [[ -f "$merged" ]] || { echo "no merged image ($merged)"; exit 1; }
+    factory="$NEW/ZigmonGateway-$V-$tag-factory.bin"
+    python3 -I "$HERE/tools/esp32_fw_dist.py" factory "$merged" "$NEW/ZigmonGateway-$V-$tag.bin" "$factory"
     specs+=("$chip|$prof|$NEW/ZigmonGateway-$V-$tag.bin|$factory|$fqbn|$ide")
 done
 python3 -I "$HERE/tools/esp32_fw_dist.py" src-zip "$SKETCH" "$NEW/ZigmonGateway-$V.zip"

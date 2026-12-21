@@ -6928,6 +6928,7 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   @keyframes esp-wave{0%,100%{opacity:.35}50%{opacity:1}}
   .esp-empty-t{display:flex;flex-direction:column;gap:10px;align-items:flex-start;min-width:0}
   .esp-empty-t b{font-size:16px}
+  .esp-empty-acts{display:flex;gap:8px;flex-wrap:wrap}
   .esp-steps{margin:0;padding-left:20px;font-size:13px;color:var(--tx-dim);display:flex;flex-direction:column;gap:4px;line-height:1.5}
   .esp-steps li::marker{color:var(--info);font-weight:700}
   /* (5.62.1) the gateways: a bar (counts that filter, a search, board, radio, tiles or a list), the grid of equal
@@ -7310,6 +7311,109 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .esp-done{display:flex;align-items:center;gap:16px;padding:16px 18px;border-radius:14px;background:var(--ok-bg);border:1px solid rgba(63,185,80,.4)}
   .esp-done-ic{width:58px;height:58px;border-radius:50%;background:var(--ok);color:#0d1117}
   .esp-done-t{display:flex;flex-direction:column;gap:3px} .esp-done-t b{font-size:17px} .esp-done-t span{color:var(--tx-dim)}
+  /* (5.81) Flash a new ESP: from the browser over USB */
+  .fl-wrap{display:flex;flex-direction:column;gap:16px;min-width:0}
+  #zmodal-x:disabled{opacity:.3;cursor:not-allowed;background:none;color:var(--tx-mut)}
+  .fl-stepper li{padding:6px 9px}
+  .fl-main{display:flex;flex-direction:column;gap:14px;min-width:0;min-height:260px}
+  .fl-hero{display:flex;align-items:center;gap:18px;padding:18px 20px;border-radius:16px;border:1px solid var(--line);
+    background:radial-gradient(120% 160% at 0% 0%,rgba(88,166,255,.13),transparent 55%),radial-gradient(120% 160% at 100% 100%,rgba(63,185,80,.09),transparent 60%),var(--panel2)}
+  .fl-hero-art{display:flex;align-items:center;gap:6px;color:var(--info);flex:0 0 auto}
+  .fl-hero-t{display:flex;flex-direction:column;gap:5px;min-width:0} .fl-hero-t b{font-size:17px} .fl-hero-t span{color:var(--tx-dim);font-size:13.5px;line-height:1.5}
+  .fl-art-usb{color:var(--tx-dim)} .fl-art-chip{color:var(--ok)}
+  .fl-art-line{width:46px;height:2px;border-radius:2px;background:repeating-linear-gradient(90deg,var(--info) 0 6px,transparent 6px 11px);
+    background-size:22px 2px;animation:fl-flow 1s linear infinite}
+  @keyframes fl-flow{to{background-position:22px 0}}
+  .fl-spin{display:inline-flex;animation:fl-pulse 1.4s ease-in-out infinite}
+  @keyframes fl-pulse{0%,100%{opacity:.45;transform:scale(.94)}50%{opacity:1;transform:scale(1)}}
+  .fl-tips{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+  .fl-tip{display:flex;gap:10px;align-items:flex-start;padding:12px 13px;border-radius:12px;background:var(--panel);border:1px solid var(--line)}
+  .fl-tip > .esp-ic{color:var(--info);margin-top:1px}
+  .fl-tip div{display:flex;flex-direction:column;gap:3px} .fl-tip b{font-size:13px} .fl-tip span{font-size:12.5px;color:var(--tx-dim);line-height:1.45}
+  .fl-unsup{display:flex;gap:12px;align-items:flex-start;padding:14px 16px;border-radius:12px;background:var(--crit-bg);color:var(--crit);
+    border:1px solid rgba(248,81,73,.35);line-height:1.5} .fl-unsup span{color:var(--tx)}
+  .fl-chip{display:flex;gap:16px;align-items:flex-start;padding:16px 18px;border-radius:16px;background:var(--panel2);border:1px solid var(--line)}
+  .fl-chip-art{width:64px;height:64px;border-radius:16px;display:flex;align-items:center;justify-content:center;flex:0 0 auto;
+    background:linear-gradient(135deg,rgba(88,166,255,.22),rgba(63,185,80,.16));color:var(--info)}
+  .fl-chip-t{display:flex;flex-direction:column;gap:6px;min-width:0} .fl-chip-t > b{font-size:20px;letter-spacing:.01em}
+  .fl-chip-d{color:var(--tx-dim);font-size:13px}
+  .fl-facts{display:flex;flex-wrap:wrap;gap:8px}
+  .fl-fact{display:inline-flex;align-items:baseline;gap:7px;padding:4px 10px;border-radius:999px;background:var(--bg);border:1px solid var(--line);font-size:12.5px}
+  .fl-fact i{font-style:normal;color:var(--tx-mut);font-size:11px;text-transform:uppercase;letter-spacing:.05em}
+  .fl-fact b{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-weight:600}
+  .fl-fact.bad{border-color:rgba(248,81,73,.5)} .fl-fact.bad b{color:var(--crit)}
+  .fl-feats{display:flex;flex-wrap:wrap;gap:6px}
+  .fl-h{margin:4px 0 0;font-size:14px;color:var(--tx-dim);font-weight:600;text-transform:uppercase;letter-spacing:.06em}
+  .fl-boards,.fl-choices{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+  .fl-board,.fl-choice{display:flex;flex-direction:column;gap:7px;text-align:left;padding:14px 15px;border-radius:14px;cursor:pointer;
+    background:var(--panel);border:1.5px solid var(--line);color:var(--tx);font:inherit;transition:border-color .15s,background .15s,transform .15s}
+  .fl-board:hover,.fl-choice:hover{border-color:rgba(88,166,255,.55);transform:translateY(-1px)}
+  .fl-board.on,.fl-choice.on{border-color:var(--info);background:var(--info-bg);box-shadow:0 0 0 3px rgba(88,166,255,.15)}
+  .fl-board-h,.fl-choice-h{display:flex;align-items:center;gap:9px} .fl-board-h .esp-ic,.fl-choice-h .esp-ic{color:var(--info)}
+  .fl-board-h b,.fl-choice-h b{font-size:14.5px}
+  .fl-board-d,.fl-choice-d{font-size:12.5px;color:var(--tx-dim);line-height:1.45}
+  .fl-board-v{font-size:11.5px;color:var(--tx-mut);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+  .fl-guess{margin-left:auto;font-size:10.5px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;padding:2px 8px;border-radius:999px;
+    background:var(--ok-bg);color:var(--ok)}
+  .fl-sum{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1px;border-radius:12px;overflow:hidden;background:var(--line);border:1px solid var(--line)}
+  .fl-sum-r{display:flex;flex-direction:column;gap:3px;padding:10px 13px;background:var(--panel);min-width:0}
+  .fl-sum-r span{font-size:11px;color:var(--tx-mut);text-transform:uppercase;letter-spacing:.05em} .fl-sum-r b{font-size:13.5px;overflow-wrap:anywhere}
+  .fl-opt{display:flex;gap:12px;align-items:flex-start;padding:12px 14px;border-radius:12px;background:var(--panel2);border:1px solid var(--line);cursor:pointer}
+  .fl-opt > span{display:flex;flex-direction:column;gap:3px} .fl-opt > span span{font-size:12.5px;color:var(--tx-dim)}
+  .fl-prog{display:flex;align-items:center;gap:22px;padding:18px 20px;border-radius:16px;background:var(--panel2);border:1px solid var(--line)}
+  .fl-ring{position:relative;width:112px;height:112px;flex:0 0 auto}
+  .fl-ring svg{width:100%;height:100%;transform:rotate(-90deg)}
+  .fl-ring circle{fill:none;stroke-width:9}
+  .fl-ring-bg{stroke:var(--line)} .fl-ring-fg{stroke:var(--info);stroke-linecap:round;transition:stroke-dashoffset .3s ease}
+  .fl-ring-n{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:21px;font-weight:700;font-variant-numeric:tabular-nums}
+  .fl-prog-t{display:flex;flex-direction:column;gap:6px;min-width:0}
+  .fl-prog-h{display:flex;align-items:center;gap:8px;font-size:16px} .fl-prog-h svg{color:var(--info)}
+  .fl-prog-d{font-size:13px;color:var(--tx-dim);line-height:1.5}
+  .fl-prog-s{font-size:12.5px;color:var(--tx);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-variant-numeric:tabular-nums}
+  .fl-phases{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+  .fl-ph{display:flex;align-items:center;gap:9px;padding:9px 11px;border-radius:10px;background:var(--panel);border:1px solid var(--line);color:var(--tx-mut);font-size:12.5px}
+  .fl-ph-i{width:24px;height:24px;border-radius:50%;display:flex;align-items:center;justify-content:center;flex:0 0 auto;background:var(--bg);border:1px solid var(--line)}
+  .fl-ph.now{color:var(--tx);border-color:var(--info)} .fl-ph.now .fl-ph-i{color:var(--info);border-color:var(--info);animation:fl-pulse 1.2s ease-in-out infinite}
+  .fl-ph.done{color:var(--ok)} .fl-ph.done .fl-ph-i{background:var(--ok);border-color:var(--ok);color:#0d1117}
+  .fl-term{border:1px solid var(--line);border-radius:12px;background:var(--bg);overflow:hidden}
+  .fl-term summary{display:flex;align-items:center;gap:8px;padding:8px 12px;cursor:pointer;font-size:12.5px;color:var(--tx-dim);list-style:none}
+  .fl-term summary::-webkit-details-marker{display:none}
+  .fl-term[open] summary{border-bottom:1px solid var(--line)}
+  .fl-term-pre{margin:0;padding:10px 12px;max-height:200px;overflow:auto;font-size:11.5px;line-height:1.45;color:#9fe6a0;white-space:pre-wrap;overflow-wrap:anywhere}
+  .fl-said{margin:0}
+  .fl-sig{align-items:center}
+  .fl-gw{display:flex;align-items:center;gap:13px;padding:13px 15px;border-radius:14px;background:var(--ok-bg);border:1px solid rgba(63,185,80,.35)}
+  .fl-gw-ic{width:44px;height:44px;border-radius:12px;background:var(--ok);color:#0d1117}
+  .fl-gw div{display:flex;flex-direction:column;gap:2px;min-width:0} .fl-gw b{font-size:15px}
+  .fl-sec{display:flex;flex-direction:column;gap:10px;padding:14px 15px;border-radius:14px;background:var(--panel2);border:1px solid var(--line)}
+  .fl-sec-h{display:flex;align-items:center;gap:9px} .fl-sec-h .esp-ic{color:var(--info)} .fl-sec-h b{font-size:14.5px}
+  .fl-state{margin-left:auto;font-size:12px;padding:2px 10px;border-radius:999px;background:var(--panel);color:var(--tx-dim);border:1px solid var(--line)}
+  .fl-state.ok{background:var(--ok-bg);color:var(--ok);border-color:rgba(63,185,80,.4)}
+  .fl-nets{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;max-height:220px;overflow:auto}
+  .fl-net{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 11px;border-radius:10px;background:var(--panel);
+    border:1.5px solid var(--line);color:var(--tx);font:inherit;cursor:pointer;text-align:left;min-width:0}
+  .fl-net:hover{border-color:rgba(88,166,255,.5)} .fl-net.on{border-color:var(--info);background:var(--info-bg)}
+  .fl-net-n{font-weight:600;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+  .fl-net-m{display:flex;align-items:center;gap:8px;font-size:11.5px;color:var(--tx-mut);flex:0 0 auto}
+  .fl-net-form{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto;gap:8px;align-items:center}
+  .fl-net-acts{display:flex;gap:8px}
+  .fl-sec .says{margin:0;font-size:12px;color:var(--tx-mut)}
+  .fl-code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:34px;font-weight:700;letter-spacing:.14em;text-align:center;
+    padding:10px;border-radius:14px;background:var(--bg);border:1px solid var(--line)}
+  .fl-pairbox{display:flex;flex-direction:column;gap:10px}
+  @media (max-width:720px){
+    .fl-tips,.fl-boards,.fl-choices,.fl-sum,.fl-nets{grid-template-columns:minmax(0,1fr)}
+    .fl-phases{grid-template-columns:repeat(2,minmax(0,1fr))}
+    .fl-net-form{grid-template-columns:minmax(0,1fr)}
+    .fl-prog{flex-direction:column;align-items:center;text-align:center}
+    .fl-prog-h{justify-content:center}
+    .fl-hero{flex-direction:column;align-items:flex-start}
+    .fl-stepper .esp-sw{display:none}
+    .fl-stepper li{justify-content:center;padding:6px 4px}
+    .fl-chip{padding:14px}
+    .fl-chip-art{width:48px;height:48px;border-radius:12px}
+    .fl-chip-t > b{font-size:18px}
+  }
   .esp-confirm{display:flex;gap:14px;align-items:center}
   .esp-confirm-ic{width:56px;height:56px;border-radius:14px;flex:0 0 auto}
   .esp-confirm-ic.warn{background:var(--warn-bg);color:var(--warn)} .esp-confirm-ic.ok{background:var(--ok-bg);color:var(--ok)}
@@ -8928,7 +9032,7 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
     </div>
     <!-- (5.59.4) the ESP32 gateways: paired here, their modules detected, what they carry used -->
     <div class="card full esp-card" data-sec="dev-devices" id="esp-card">
-      <h2>ESP32 gateways <button class="btn cmd primary esp-h-add" id="esp-add" type="button" hidden>Add gateway</button></h2>
+      <h2>ESP32 gateways <button class="btn cmd primary esp-h-add" id="esp-add" type="button" hidden>Add gateway</button><button class="btn cmd esp-h-add" id="esp-flash" type="button" hidden>Flash a new ESP</button></h2>
       <p class="note">An ESP32 on the house’s Wi-Fi that carries <b>modules</b> - the first drives <b>Xiaomi Yeelock</b> locks over Bluetooth, several on one gateway. Paired here by comparing its certificate’s fingerprint and typing the 6-digit code it shows; then everything goes over HTTPS pinned to that certificate, each request and each answer signed with a key only ZIGMon and the gateway hold. <b>Detect</b> asks what its modules expose, and each thing becomes a device of the house: on the dashboard, in the history, in rules, scenes, buttons and on a Stream Deck.</p>
       <div id="esp-host"></div>
       <div id="esp-fw-host"></div>
@@ -36188,7 +36292,7 @@ function zmodalEl() {
     + '<div class="head"><h3 id="zmodal-title"></h3><button class="xbtn" id="zmodal-x" type="button" aria-label="Close">×</button></div>'
     + '<div class="body" id="zmodal-body"></div><div class="foot" id="zmodal-foot"></div></div></div>';
   document.body.appendChild(w.firstChild);
-  $('zmodal-x').onclick = closeZModal;
+  $('zmodal-x').onclick = function () { if (!ZM.hold) closeZModal(); };
   // (5.43.3) Escape closes the box on top only. A box asked for over the popup -
   // the PIN, a name to type (renaming a passkey), a longer explanation - is
   // closed by its own Escape before this one hears it, so whether one was open
@@ -36198,13 +36302,14 @@ function zmodalEl() {
     if (e.key === 'Escape') ZM.over = Array.prototype.some.call(document.querySelectorAll('.backdrop'), function (b) { return !b.hidden; });
   }, true);
   document.addEventListener('keydown', function (e) {
-    if (e.key === 'Escape' && !ZM.over && $('zmodal') && !$('zmodal').hidden) closeZModal();
+    if (e.key === 'Escape' && !ZM.over && !ZM.hold && $('zmodal') && !$('zmodal').hidden) closeZModal();   // (5.81) ZM.hold: an ESP being flashed
   });
   return $('zmodal');
 }
 function zmodal(title, build, buttons, size) {
   var m = zmodalEl();
   ZM.gen += 1;
+  ZM.hold = false;
   ZM.onClose = null;
   $('zmodal-title').textContent = title;
   $('zmodal-box').className = 'box ot' + (size ? ' ' + size : '');
@@ -48122,6 +48227,7 @@ function loadEsp(quiet) {
   rootTimer('dev-devices', function () { loadEsp(true); }, 6000);
   if (!isUnlocked()) {
     $('esp-add').hidden = true;
+    if ($('esp-flash')) $('esp-flash').hidden = true;
     rootLocked(host, 'An administrator’s to see: a paired gateway can open the locks it carries.', loadEsp);
     return;
   }
@@ -48172,6 +48278,7 @@ function drawEsp() {
   if (!host || !ESP.d) return;
   var gws = ESP.d.gateways || [];
   $('esp-add').hidden = !gws.length;
+  if ($('esp-flash')) $('esp-flash').hidden = false;
   drawEspFw();                         // (5.59.6) the Firmware section under the gateways
   drawEspTags();                       // (5.62) the BLE tags' rooms
   drawEspBleKnown();                   // (esp32 PROTOCOL.md 11.11) our devices heard over Bluetooth
@@ -48204,7 +48311,11 @@ function drawEsp() {
     t.appendChild(steps);
     var add = espBtn('Add gateway', 'chip', 'primary');
     add.onclick = function () { espWizard({step: 1}); };
-    t.appendChild(add);
+    var flb = espBtn('Flash a new ESP', 'usb');
+    flb.onclick = function () { flashNewEsp(); };
+    var row2 = el('div', 'esp-empty-acts');
+    row2.appendChild(add); row2.appendChild(flb);
+    t.appendChild(row2);
     empty.appendChild(t);
     host.appendChild(empty);
     return;
@@ -49855,6 +49966,12 @@ function espFwGithubRow(g) {
       });
     });
   };
+  // (5.81) Flash a new ESP: from this browser over USB, the factory image from the same signed release
+  var fl = espBtn('Flash a new ESP', 'usb', 'espfw-flash');
+  fl.title = 'A new ESP32-S3 or ESP32-C5 over USB from this browser (Chrome or Edge): its chip found, a backup if you want one, '
+    + 'the gateway firmware written and checked, then its Wi-Fi, admin password and pairing with ZIGMon';
+  fl.onclick = function () { flashNewEsp(); };
+  acts.appendChild(fl);
   acts.appendChild(src);
   acts.appendChild(get);
   row.appendChild(acts);
@@ -51476,6 +51593,885 @@ function espGo(title, text, fn) {
   fn('').then(function (m) { if (m) toast(m, true); }, function (e) { if (!(e && e.stopped)) zoops(e); });
 }
 
+/* ---- (5.81) Flash a new ESP: from this browser over USB (Web Serial), with Espressif's esptool-js ----------------
+   Connect: the browser's own port chooser, then the ESP's ROM bootloader: its chip, revision, features, MAC and flash.
+   Board: the builds ZIGMon's signed firmware.json offers for that chip (a guess said, never taken for the person).
+   Backup: asked - the whole flash read into a file on this computer, or not (a new ESP has nothing to keep).
+   Flash: the factory image - fetched by ZIGMon from GitHub, checked against the signed SHA-256 there and here again -
+   written at 0x0 (erased first, by default), verified (MD5 of what the ESP holds), the ESP restarted.
+   Set up: its serial console - Wi-Fi from a scan, the admin password - typed into the ESP from here: neither ever
+   goes to ZIGMon. ZIGMon: `pair` on the console gives the code, the address and the certificate's fingerprint read
+   over USB; the fingerprint ZIGMon sees over the network must be the same before it pairs.
+   Nothing of the ESP - no backup, no password - goes to ZIGMon; ZIGMon only hands over the firmware. */
+var FL = null;
+var FL_STEPS = ['Connect', 'Board', 'Backup', 'Flash', 'Set up', 'ZIGMon'];
+var FL_ESPTOOL = 'esptool.js?v=0.7.1';
+var FL_VIDS = {0x303a: 'the ESP’s own USB', 0x1a86: 'WCH CH340 / CH343', 0x10c4: 'Silicon Labs CP210x', 0x0403: 'FTDI',
+               0x067b: 'Prolific PL2303'};
+var FL_CHIPS = {'ESP32-S3': 'esp32s3', 'ESP32-C5': 'esp32c5'};
+var FL_BOARDS = {
+  'esp32s3/generic': ['ESP32-S3 N16R8 board', 'A DevKitC-1 or one of its many clones: 16 MB flash, 8 MB octal PSRAM. Wi-Fi, Bluetooth, an RGB LED.'],
+  'esp32s3/slzb-06mg26u': ['SMLIGHT SLZB-06Mg26U', 'Ethernet and the EFR32MG26 radio. This replaces SMLIGHT’s SLZB-OS - back it up first if you may want it back.'],
+  'esp32c5/generic': ['ESP32-C5 N16R8 board', 'Wi-Fi 6 on 2.4 and 5 GHz, Bluetooth 5: 16 MB flash, 8 MB PSRAM.'],
+  'esp32c5/ws-c5-wifi6-kit': ['Waveshare ESP32-C5-WIFI6-KIT', 'Its RGB LED (GPIO 27), BOOT button (GPIO 28) and battery sensor (GPIO 6) known.']
+};
+ESP_SVG.usb = '<path d="M12 3v13"/><path d="M9 5.5L12 2.5l3 3"/><circle cx="12" cy="18.5" r="2.5"/><path d="M12 12l-4.5-2.5V7"/><rect x="6" y="5.5" width="3" height="2" rx=".5"/><path d="M12 10l4.5-2.2V6"/><circle cx="16.5" cy="5.2" r="1.2"/>';
+ESP_SVG.flash = '<path d="M13 2.5L5 13.5h6l-1 8 8-11h-6z"/>';
+ESP_SVG.disk = '<rect x="4" y="3.5" width="16" height="17" rx="2"/><path d="M8 3.5v5h8v-5"/><rect x="8" y="13" width="8" height="5" rx="1"/>';
+ESP_SVG.console = '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9l3 3-3 3"/><path d="M12.5 15H17"/>';
+
+function flSupported() {
+  if (!window.isSecureContext) return 'This page is not opened over HTTPS: the browser keeps USB serial ports to secure pages.';
+  if (!('serial' in navigator)) return 'This browser cannot talk to USB serial ports. Open ZIGMon in Chrome or Edge on a computer - '
+    + 'Firefox, Safari and phones do not have Web Serial.';
+  return '';
+}
+function flHex(u8) { return Array.prototype.map.call(u8, function (b) { return ('0' + b.toString(16)).slice(-2); }).join(''); }
+/* MD5 of a Uint8Array, as hex: esptool-js asks for it to verify what the ESP holds after writing (its stub answers the
+   MD5 of the flash region). RFC 1321; checked against known digests in test/review581_flash_usb.py. */
+function flMd5(u8) {
+  var K = new Array(64), S = [7, 12, 17, 22, 5, 9, 14, 20, 4, 11, 16, 23, 6, 10, 15, 21];
+  for (var i = 0; i < 64; i++) K[i] = Math.floor(Math.abs(Math.sin(i + 1)) * 4294967296) >>> 0;
+  var n = u8.length, words = ((n + 8) >>> 6) + 1, M = new Uint32Array(words * 16);
+  for (i = 0; i < n; i++) M[i >> 2] |= u8[i] << ((i % 4) * 8);
+  M[n >> 2] |= 0x80 << ((n % 4) * 8);
+  M[words * 16 - 2] = (n * 8) >>> 0;
+  M[words * 16 - 1] = Math.floor(n / 536870912) >>> 0;
+  var a0 = 0x67452301, b0 = 0xefcdab89, c0 = 0x98badcfe, d0 = 0x10325476;
+  for (var w = 0; w < words; w++) {
+    var A = a0, B = b0, C = c0, D = d0;
+    for (i = 0; i < 64; i++) {
+      var F, g;
+      if (i < 16) { F = (B & C) | (~B & D); g = i; }
+      else if (i < 32) { F = (D & B) | (~D & C); g = (5 * i + 1) % 16; }
+      else if (i < 48) { F = B ^ C ^ D; g = (3 * i + 5) % 16; }
+      else { F = C ^ (B | ~D); g = (7 * i) % 16; }
+      F = (F + A + K[i] + M[w * 16 + g]) >>> 0;
+      A = D; D = C; C = B;
+      var s = S[(i >> 4) * 4 + (i % 4)];
+      B = (B + ((F << s) | (F >>> (32 - s)))) >>> 0;
+    }
+    a0 = (a0 + A) >>> 0; b0 = (b0 + B) >>> 0; c0 = (c0 + C) >>> 0; d0 = (d0 + D) >>> 0;
+  }
+  return [a0, b0, c0, d0].map(function (x) {
+    return flHex(new Uint8Array([x & 255, (x >>> 8) & 255, (x >>> 16) & 255, x >>> 24]));
+  }).join('');
+}
+/* The console's answers read: `wifi scan` lines, `status`, `pair`. */
+function flParseScan(text) {
+  var out = [], seen = {};
+  String(text || '').split(/\r?\n/).forEach(function (l) {
+    var m = /^\s*(-?\d+) dBm\s+ch\s+(\d+)\s+(WPA|open)\s+(.*?)\s*$/.exec(l);
+    if (!m || !m[4] || seen[m[4]]) return;
+    seen[m[4]] = 1;
+    out.push({rssi: +m[1], ch: +m[2], secure: m[3] === 'WPA', ssid: m[4]});
+  });
+  return out.sort(function (x, y) { return y.rssi - x.rssi; });
+}
+function flParseStatus(text) {
+  var t = String(text || ''), r = {};
+  var m = /ZIGMon Gateway (\S+)\s+\((\S+), board (\S+), id ([0-9a-f]+)/.exec(t);
+  if (m) { r.fw = m[1]; r.chip = m[2]; r.board = m[3]; r.id = m[4]; }
+  m = /ethernet\s+IP (\d+\.\d+\.\d+\.\d+)/.exec(t); if (m) r.eth = m[1];
+  m = /wifi\s+"([^"]*)"\s+IP (\d+\.\d+\.\d+\.\d+)/.exec(t); if (m) { r.ssid = m[1]; r.wifi = m[2]; }
+  if (/wifi\s+not configured/.test(t)) r.noWifi = true;
+  m = /wifi\s+"([^"]*)"\s+not connected/.exec(t); if (m) { r.ssid = m[1]; r.wifiDown = true; }
+  m = /web UI\s+https:\/\/([^/\s]+)\/\s+\(password (set|NOT SET)/.exec(t); if (m) { r.host = m[1]; r.password = m[2] === 'set'; }
+  r.ip = r.eth || r.wifi || '';
+  return r;
+}
+function flParsePair(text) {
+  var t = String(text || ''), r = {};
+  var m = /Pairing code:\s+(\d{6})/.exec(t); if (m) r.code = m[1];
+  m = /Fingerprint:\s+([0-9A-Fa-f: ]{64,})/.exec(t); if (m) r.fp = m[1].replace(/[^0-9A-Fa-f]/g, '').toLowerCase();
+  m = /Address:\s+(\S+)\s+or\s+(\S+)/.exec(t); if (m) { r.ip = m[1]; r.host = m[2]; }
+  return r.code && r.fp && r.fp.length === 64 ? r : null;
+}
+function flQuote(s) { return '"' + String(s).replace(/\\/g, '\\\\').replace(/"/g, '\\"') + '"'; }
+
+function flStepper(at) {
+  var s = el('ol', 'esp-stepper fl-stepper');
+  FL_STEPS.forEach(function (w, i) {
+    var li = el('li', i + 1 < at ? 'done' : i + 1 === at ? 'now' : '');
+    var dot = el('span', 'esp-sdot');
+    if (i + 1 < at) dot.innerHTML = espSvg('check', 13); else dot.textContent = String(i + 1);
+    li.appendChild(dot);
+    li.appendChild(el('span', 'esp-sw', w));
+    s.appendChild(li);
+  });
+  return s;
+}
+/* The terminal under every step: what esptool-js and then the gateway's console say - folded, unfolded on a fault. */
+function flTermEl() {
+  var d = el('details', 'fl-term');
+  var sm = el('summary', '');
+  sm.innerHTML = espSvg('console', 14) + '<span>Console</span>';
+  d.appendChild(sm);
+  var pre = el('pre', 'fl-term-pre');
+  d.appendChild(pre);
+  d._pre = pre;
+  return d;
+}
+function flLog(line) {
+  if (!FL) return;
+  var s = String(line);
+  (FL.secrets || []).forEach(function (x) { if (x) s = s.split(x).join('••••••••'); });
+  FL.lines.push(s);
+  if (FL.lines.length > 400) FL.lines.splice(0, FL.lines.length - 400);
+  var pre = document.querySelector('#zmodal .fl-term-pre');
+  if (pre) { pre.textContent = FL.lines.join('\n'); pre.scrollTop = pre.scrollHeight; }
+}
+function flShow(step, build, buttons) {
+  if (!FL) return;
+  FL.step = step;
+  var box = document.querySelector('#zmodal .fl-wrap');
+  if (!box || $('zmodal').hidden || FL.gen !== ZM.gen) {
+    zmodal('Flash a new ESP', function (body) { body.classList.add('esp-wiz', 'fl-body'); body.appendChild(el('div', 'fl-wrap')); }, [], 'medium');
+    FL.gen = ZM.gen;
+    ZM.onClose = flClosed;
+    box = document.querySelector('#zmodal .fl-wrap');
+  }
+  $('zmodal-title').textContent = 'Flash a new ESP · ' + step + ' of ' + FL_STEPS.length;
+  box.innerHTML = '';
+  box.appendChild(flStepper(step));
+  var main = el('div', 'fl-main');
+  box.appendChild(main);
+  build(main);
+  var t = flTermEl();
+  if (FL.termOpen) t.open = true;
+  t.ontoggle = function () { FL.termOpen = t.open; };
+  box.appendChild(t);
+  t._pre.textContent = FL.lines.join('\n');
+  setTimeout(function () { t._pre.scrollTop = t._pre.scrollHeight; }, 0);
+  var foot = $('zmodal-foot');
+  foot.innerHTML = '';
+  (buttons || []).forEach(function (b) {
+    if (b.spacer) { foot.appendChild(el('span', 'left')); return; }
+    var bt = el('button', 'btn cmd' + (b.cls ? ' ' + b.cls : ''));
+    bt.type = 'button';
+    setButtonIcon(bt, b.icon || 'check', b.words);
+    if (b.disabled) bt.disabled = true;
+    if (b.id) bt.id = b.id;
+    bt.onclick = function () { if (b.close) { closeZModal(); return; } b.go(bt); };
+    foot.appendChild(bt);
+  });
+}
+function flBusy(on) {
+  if (!FL) return;
+  FL.busy = !!on;
+  ZM.hold = !!on;          // Escape and the X do not close it while the ESP is being written or read
+  var x = $('zmodal-x'); if (x) x.disabled = !!on;
+}
+function flSaid(main, e, cls) {
+  var p = main.querySelector(':scope > .fl-said') || main.appendChild(el('p', 'note fl-said'));
+  p.className = 'note fl-said ' + (cls || 'bad');
+  p.textContent = String((e && e.message) || e);
+  if (cls !== 'ok' && cls !== 'info') { var t = document.querySelector('#zmodal .fl-term'); if (t) t.open = true; }
+}
+function flHero(icon, title, words, more) {
+  var h = el('div', 'fl-hero');
+  var art = el('span', 'fl-hero-art');
+  art.innerHTML = more || espSvg(icon, 34);
+  h.appendChild(art);
+  var t = el('div', 'fl-hero-t');
+  t.appendChild(el('b', '', title));
+  if (words) t.appendChild(el('span', '', words));
+  h.appendChild(t);
+  return h;
+}
+
+/* ---- the start, and the end ---- */
+function flashNewEsp() {
+  if (FL && FL.busy) return;
+  FL = {step: 1, lines: [], secrets: [], gen: -1, termOpen: false, builds: null, buildsErr: '', erase: true, backup: false};
+  // what there is to flash: asked of ZIGMon (it reads the signed firmware.json) while the person plugs the ESP in
+  FL.buildsAsk = post('esp-admin', {action: 'fw_flash_builds'}).then(function (r) { if (FL) FL.builds = r; return r; },
+    function (e) { if (FL) FL.buildsErr = String((e && e.message) || e); return null; });
+  flConnectStep();
+}
+function flClosed() {
+  var f = FL;
+  ZM.hold = false;
+  var x = $('zmodal-x'); if (x) x.disabled = false;
+  FL = null;
+  if (f) flRelease(f);
+}
+function flRelease(f) {
+  try { if (f.reader) f.reader.cancel().catch(function () {}); } catch (e) { /* gone */ }
+  var p = Promise.resolve(), t = f.transport, port = f.port;
+  f.transport = null;
+  if (t) p = p.then(function () { return t.disconnect(); }).catch(function () {});
+  if (port && port.readable) p = p.then(function () { return port.close(); }).catch(function () {});
+  return p;
+}
+function flLoad() {
+  if (!FL.mod) FL.mod = import('./' + FL_ESPTOOL);
+  return FL.mod;
+}
+
+/* ---- 1. Connect ---- */
+function flConnectStep(err) {
+  var why = flSupported();
+  flShow(1, function (main) {
+    main.appendChild(flHero('usb', 'Connect the ESP to this computer',
+      'Over USB, with a cable that carries data. ZIGMon writes its gateway firmware into it from this browser - nothing to install.',
+      '<span class="fl-art-usb">' + espSvg('usb', 30) + '</span><span class="fl-art-line"></span><span class="fl-art-chip">' + espSvg('chip', 36) + '</span>'));
+    if (why) {
+      var n = el('div', 'fl-unsup');
+      n.innerHTML = espSvg('shieldalert', 22);
+      n.appendChild(el('span', '', why));
+      main.appendChild(n);
+      return;
+    }
+    var tips = el('div', 'fl-tips');
+    [['usb', 'Two USB ports on the board?', 'Either works. The one marked UART or COM also shows the gateway’s console afterwards, for setting it up.'],
+     ['button', 'Not found, or it does not answer?', 'Hold BOOT, press and let go of RESET (or plug it in), then let go of BOOT - it waits in its bootloader.'],
+     ['shield', 'Stays on this computer', 'A backup, the Wi-Fi password and the admin password go to the ESP only. ZIGMon hands over the signed firmware.']
+    ].forEach(function (x) {
+      var t = el('div', 'fl-tip');
+      t.appendChild(espIcon(x[0], 18));
+      var tt = el('div', '');
+      tt.appendChild(el('b', '', x[1]));
+      tt.appendChild(el('span', '', x[2]));
+      t.appendChild(tt);
+      tips.appendChild(t);
+    });
+    main.appendChild(tips);
+    if (err) flSaid(main, err);
+  }, why ? [{words: 'Close', icon: 'close', close: true}] : [
+    {words: 'Cancel', icon: 'close', close: true},
+    {spacer: true},
+    {words: 'My adapter is not listed', icon: 'search', go: function (b) { flPick(b, true); }},
+    {words: 'Choose the USB port…', icon: 'next', cls: 'primary', go: function (b) { flPick(b, false); }}]);
+}
+function flPick(b, all) {
+  var filters = Object.keys(FL_VIDS).map(function (v) { return {usbVendorId: +v}; });
+  navigator.serial.requestPort(all ? {} : {filters: filters}).then(function (port) {
+    FL.port = port;
+    flTalk(b);
+  }, function (e) {
+    if (e && e.name === 'NotFoundError') return;              // the chooser closed with nothing chosen
+    flConnectStep(e);
+  });
+}
+function flTalk(b) {
+  var info = {};
+  try { info = FL.port.getInfo() || {}; } catch (e) { /* older browsers */ }
+  FL.vid = info.usbVendorId;
+  FL.pid = info.usbProductId;
+  flBusy(true);
+  flShow(1, function (main) {
+    main.appendChild(flHero('chip', 'Talking to its bootloader…', 'Restarting it into the bootloader and asking what it is. A few seconds.',
+      '<span class="fl-spin">' + espSvg('chip', 34) + '</span>'));
+  }, [{words: 'Cancel', icon: 'close', disabled: true, go: function () {}}]);
+  var mine = FL;
+  flLoad().then(function (m) {
+    mine.esptool = m;
+    mine.transport = new m.Transport(mine.port, true);
+    mine.loader = new m.ESPLoader({transport: mine.transport, baudrate: 921600, romBaudrate: 115200,
+      terminal: {clean: function () {}, writeLine: function (s) { flLog(s); }, write: function (s) { flLog(s); }}});
+    return mine.loader.main();
+  }).then(function () {
+    var L = mine.loader, c = L.chip;
+    mine.chipName = c.CHIP_NAME;
+    return Promise.all([c.getChipDescription(L).catch(function () { return c.CHIP_NAME; }),
+                        c.getChipFeatures(L).catch(function () { return []; }),
+                        c.readMac(L).catch(function () { return ''; }),
+                        L.detectFlashSize().catch(function () { return undefined; })]);
+  }).then(function (r) {
+    if (FL !== mine) return;
+    mine.desc = r[0]; mine.features = r[1] || []; mine.mac = r[2] || ''; mine.flashSize = r[3] || '';
+    mine.chip = FL_CHIPS[mine.chipName] || '';
+    flBusy(false);
+    flBoardStep();
+  }).catch(function (e) {
+    if (FL !== mine) return;
+    flBusy(false);
+    flRelease(mine).then(function () {
+      flConnectStep(new Error('It did not answer as an ESP in its bootloader (' + String((e && e.message) || e).slice(0, 160)
+        + '). Hold BOOT, press RESET, let go of BOOT, and choose the port again.'));
+    });
+  });
+}
+
+/* ---- 2. Board ---- */
+function flBoardStep() {
+  var mine = FL;
+  var bytesOf = function (s) { var m = /^(\d+)(KB|MB)$/.exec(s || ''); return m ? +m[1] * (m[2] === 'MB' ? 1048576 : 1024) : 0; };
+  var draw = function () {
+    if (FL !== mine) return;
+    var r = mine.builds, builds = ((r && r.builds) || []).filter(function (x) { return x.chip === mine.chip; });
+    var small = mine.flashSize && bytesOf(mine.flashSize) && bytesOf(mine.flashSize) < 16 * 1048576;
+    if (!mine.board || !builds.some(function (x) { return x.board === mine.board; })) {
+      var guess = mine.chip === 'esp32c5' && mine.vid === 0x1a86 ? 'ws-c5-wifi6-kit' : 'generic';
+      mine.guess = builds.some(function (x) { return x.board === guess; }) ? guess : '';
+      mine.board = mine.guess || (builds[0] && builds[0].board) || '';
+    }
+    var can = !!(mine.chip && builds.length && !small);
+    flShow(2, function (main) {
+      var card = el('div', 'fl-chip');
+      var art = el('span', 'fl-chip-art');
+      art.innerHTML = espSvg('chip', 40);
+      card.appendChild(art);
+      var t = el('div', 'fl-chip-t');
+      t.appendChild(el('b', '', mine.chipName || 'An ESP'));
+      t.appendChild(el('span', 'fl-chip-d', mine.desc || ''));
+      var facts = el('div', 'fl-facts');
+      var fact = function (k, v, cls) { if (!v) return; var f = el('span', 'fl-fact' + (cls ? ' ' + cls : '')); f.appendChild(el('i', '', k)); f.appendChild(el('b', '', v)); facts.appendChild(f); };
+      fact('Flash', mine.flashSize || 'not read', small ? 'bad' : '');
+      fact('MAC', mine.mac ? mine.mac.toUpperCase() : '');
+      fact('USB', FL_VIDS[mine.vid] || (mine.vid ? 'VID ' + mine.vid.toString(16) : ''));
+      t.appendChild(facts);
+      if (mine.features.length) {
+        var fe = el('div', 'fl-feats');
+        mine.features.forEach(function (x) { fe.appendChild(el('span', 'esp-tag', x)); });
+        t.appendChild(fe);
+      }
+      card.appendChild(t);
+      main.appendChild(card);
+      if (!mine.chip) {
+        var n = el('div', 'fl-unsup');
+        n.innerHTML = espSvg('shieldalert', 22);
+        n.appendChild(el('span', '', 'ZIGMon’s gateway firmware is built for the ESP32-S3 and the ESP32-C5. This is '
+          + (mine.chipName || 'another chip') + ': there is nothing to flash into it.'));
+        main.appendChild(n);
+        return;
+      }
+      if (small) {
+        var s = el('div', 'fl-unsup');
+        s.innerHTML = espSvg('shieldalert', 22);
+        s.appendChild(el('span', '', 'Its flash is ' + mine.flashSize + '. The gateway firmware needs 16 MB: two app slots of 6 MB each, '
+          + 'so that it can update itself and fall back.'));
+        main.appendChild(s);
+        return;
+      }
+      main.appendChild(el('h3', 'fl-h', 'Which board is it?'));
+      if (!r) {
+        var wait = el('p', 'note', mine.buildsErr ? 'ZIGMon could not read what there is to flash: ' + mine.buildsErr
+          : 'Asking ZIGMon what there is to flash…');
+        if (mine.buildsErr) wait.className = 'note bad';
+        main.appendChild(wait);
+        return;
+      }
+      if (!builds.length) {
+        main.appendChild(el('p', 'note bad', 'Firmware ' + r.version + ' on GitHub has no image to flash for ' + mine.chipName
+          + ' (every build carries one from 1.7.1).'));
+        return;
+      }
+      var grid = el('div', 'fl-boards');
+      builds.forEach(function (bd) {
+        var words = FL_BOARDS[bd.chip + '/' + bd.board] || [bd.board_name, ''];
+        var c = el('button', 'fl-board' + (bd.board === mine.board ? ' on' : ''));
+        c.type = 'button';
+        c.dataset.board = bd.board;
+        c.setAttribute('aria-pressed', bd.board === mine.board ? 'true' : 'false');
+        var head = el('span', 'fl-board-h');
+        head.appendChild(espIcon(bd.board === 'generic' ? 'chip' : bd.board.indexOf('slzb') === 0 ? 'radio' : 'pins', 20));
+        head.appendChild(el('b', '', words[0]));
+        if (bd.board === mine.guess) head.appendChild(el('span', 'fl-guess', 'likely'));
+        c.appendChild(head);
+        c.appendChild(el('span', 'fl-board-d', words[1]));
+        c.appendChild(el('span', 'fl-board-v', 'Firmware ' + r.version + ' · ' + sizeText(bd.size)));
+        c.onclick = function () { mine.board = bd.board; draw(); };
+        grid.appendChild(c);
+      });
+      main.appendChild(grid);
+      var sig = el('div', 'esp-safe fl-sig');
+      sig.innerHTML = espSvg('shield', 16);
+      sig.appendChild(el('span', '', 'From GitHub, signed by ' + r.signed_by + ' - checked by ZIGMon against the signed SHA-256, and again here.'));
+      main.appendChild(sig);
+    }, [{words: 'Cancel', icon: 'close', close: true},
+        {spacer: true},
+        {words: 'Another port', icon: 'prev', go: function () { flRelease(mine).then(function () { mine.board = ''; flConnectStep(); }); }},
+        {words: 'Next', icon: 'next', cls: 'primary', disabled: !can, go: function () { flBackupStep(); }}]);
+  };
+  draw();
+  if (!mine.builds && !mine.buildsErr) mine.buildsAsk.then(function () { if (FL === mine && FL.step === 2) draw(); });
+}
+
+/* ---- 3. Backup ---- */
+function flBackupStep() {
+  var mine = FL;
+  if (mine.board === 'slzb-06mg26u' && mine.backupAsked !== true) { mine.backup = true; }
+  mine.backupAsked = true;
+  var draw = function () {
+    flShow(3, function (main) {
+      main.appendChild(el('h3', 'fl-h', 'Keep what is on it now?'));
+      var mb = Math.round((/^(\d+)MB$/.exec(mine.flashSize || '') || [0, 16])[1]);
+      var mins = Math.max(1, Math.round(mb * 1048576 / (mine.vid === 0x303a ? 400000 : 75000) / 60));
+      var choice = function (on, icon, title, words, tag) {
+        var c = el('button', 'fl-choice' + (mine.backup === on ? ' on' : ''));
+        c.type = 'button';
+        c.dataset.backup = on ? '1' : '0';
+        c.setAttribute('aria-pressed', mine.backup === on ? 'true' : 'false');
+        var h = el('span', 'fl-choice-h');
+        h.appendChild(espIcon(icon, 22));
+        h.appendChild(el('b', '', title));
+        if (tag) h.appendChild(el('span', 'fl-guess', tag));
+        c.appendChild(h);
+        c.appendChild(el('span', 'fl-choice-d', words));
+        c.onclick = function () { mine.backup = on; draw(); };
+        return c;
+      };
+      var row = el('div', 'fl-choices');
+      row.appendChild(choice(false, 'flash', 'No - it is new', 'Nothing on it to keep: straight to flashing.', mine.board !== 'slzb-06mg26u' ? 'usual' : ''));
+      row.appendChild(choice(true, 'disk', 'Back it up first', 'All ' + mb + ' MB read into a file on this computer, about ' + mins
+        + ' min. Put back with esptool: write_flash 0x0 <file>.', mine.board === 'slzb-06mg26u' ? 'for SLZB-OS' : ''));
+      main.appendChild(row);
+    }, [{words: 'Back', icon: 'prev', go: function () { flBoardStep(); }},
+        {spacer: true},
+        {words: 'Cancel', icon: 'close', close: true},
+        {words: mine.backup ? 'Back it up' : 'Next', icon: mine.backup ? 'download' : 'next', cls: 'primary',
+         go: function (b) { if (mine.backup) flBackupRun(); else flFlashStep(); }}]);
+  };
+  draw();
+}
+function flBackupRun() {
+  var mine = FL;
+  var mb = (/^(\d+)MB$/.exec(mine.flashSize || '') || [0, 16])[1];
+  var total = +mb * 1048576, t0 = Date.now();
+  flBusy(true);
+  flShow(3, function (main) {
+    main.appendChild(flProgress('disk', 'Reading the whole flash…', 'Keep it plugged in.'));
+  }, [{words: 'Reading…', icon: 'download', cls: 'primary', disabled: true, go: function () {}}]);
+  mine.loader.readFlash(0, total, function (pkt, got, all) {
+    if (FL !== mine) return;
+    var s = (Date.now() - t0) / 1000, rate = got / Math.max(s, 0.5);
+    flProgressSet(got / (all || total), sizeText(got) + ' of ' + sizeText(all || total) + ' · ' + sizeText(rate) + '/s · '
+      + flEta(((all || total) - got) / Math.max(rate, 1)));
+  }).then(function (data) {
+    if (FL !== mine) return null;
+    return crypto.subtle.digest('SHA-256', data).then(function (h) { return [data, flHex(new Uint8Array(h))]; });
+  }).then(function (got) {
+    if (!got || FL !== mine) return;
+    var day = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+    var name = (mine.chip || 'esp') + '-' + (mine.mac || '').replace(/:/g, '') + '-flash-backup-' + day + '.bin';
+    var url = URL.createObjectURL(new Blob([got[0]], {type: 'application/octet-stream'}));
+    var a = el('a'); a.href = url; a.download = name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(function () { URL.revokeObjectURL(url); }, 60000);
+    mine.backupFile = {name: name, size: got[0].length, sha256: got[1]};
+    flLog('backup: ' + name + ', ' + got[0].length + ' bytes, SHA-256 ' + got[1]);
+    flBusy(false);
+    flFlashStep();
+  }).catch(function (e) {
+    if (FL !== mine) return;
+    flBusy(false);
+    flShow(3, function (main) { flSaid(main, 'The backup failed: ' + ((e && e.message) || e) + '. Nothing was written to the ESP.'); },
+      [{words: 'Cancel', icon: 'close', close: true}, {spacer: true},
+       {words: 'Try again', icon: 'refresh', go: function () { flBackupRun(); }},
+       {words: 'Go on without', icon: 'next', cls: 'primary', go: function () { mine.backup = false; flFlashStep(); }}]);
+  });
+}
+function flEta(s) { s = Math.max(0, Math.round(s)); return s >= 60 ? Math.floor(s / 60) + ' min ' + (s % 60) + ' s left' : s + ' s left'; }
+function flProgress(icon, title, words) {
+  var w = el('div', 'fl-prog');
+  var ring = el('div', 'fl-ring');
+  ring.innerHTML = '<svg viewBox="0 0 120 120"><circle class="fl-ring-bg" cx="60" cy="60" r="52"/><circle class="fl-ring-fg" cx="60" cy="60" r="52" '
+    + 'stroke-dasharray="326.7" stroke-dashoffset="326.7"/></svg><span class="fl-ring-n">0 %</span>';
+  w.appendChild(ring);
+  var t = el('div', 'fl-prog-t');
+  var h = el('b', 'fl-prog-h'); h.innerHTML = espSvg(icon, 18) + '<span></span>'; h.querySelector('span').textContent = title;
+  t.appendChild(h);
+  t.appendChild(el('span', 'fl-prog-d', words || ''));
+  t.appendChild(el('span', 'fl-prog-s', ''));
+  w.appendChild(t);
+  return w;
+}
+function flProgressSet(frac, words, title) {
+  var f = Math.max(0, Math.min(1, frac || 0));
+  var fg = document.querySelector('#zmodal .fl-ring-fg'), n = document.querySelector('#zmodal .fl-ring-n');
+  if (fg) fg.setAttribute('stroke-dashoffset', String(326.7 * (1 - f)));
+  if (n) n.textContent = Math.floor(f * 100) + ' %';
+  var s = document.querySelector('#zmodal .fl-prog-s'); if (s && words !== undefined) s.textContent = words;
+  var h = document.querySelector('#zmodal .fl-prog-h span'); if (h && title) h.textContent = title;
+}
+
+/* ---- 4. Flash ---- */
+var FL_PHASES = [['get', 'Firmware from ZIGMon', 'download'], ['check', 'Its SHA-256 checked', 'shield'], ['erase', 'Flash erased', 'refresh'],
+                 ['write', 'Written', 'flash'], ['verify', 'Verified', 'check'], ['restart', 'Restarted', 'refresh']];
+function flFlashStep() {
+  var mine = FL, r = mine.builds || {};
+  var bd = ((r.builds || []).filter(function (x) { return x.chip === mine.chip && x.board === mine.board; }))[0] || {};
+  var words = FL_BOARDS[mine.chip + '/' + mine.board] || [bd.board_name || mine.board, ''];
+  flShow(4, function (main) {
+    main.appendChild(flHero('flash', 'Ready to flash', 'Firmware ' + r.version + ' for the ' + words[0] + ' - written at 0x0 with its '
+      + 'bootloader and partition table, then checked.'));
+    var sum = el('div', 'fl-sum');
+    var row = function (k, v, mono) { var d = el('div', 'fl-sum-r'); d.appendChild(el('span', '', k)); d.appendChild(el('b', mono ? 'esp-mono' : '', v)); sum.appendChild(d); };
+    row('ESP', (mine.chipName || '') + (mine.mac ? ' · ' + mine.mac.toUpperCase() : ''));
+    row('Board', words[0]);
+    row('Firmware', r.version + ' · ' + sizeText(bd.size || 0));
+    row('SHA-256', String(bd.sha256 || '').slice(0, 16) + '…', true);
+    if (mine.backupFile) row('Backup', mine.backupFile.name + ' (' + sizeText(mine.backupFile.size) + ')', true);
+    main.appendChild(sum);
+    var er = el('label', 'fl-opt');
+    var sw = zSwitch(mine.erase);
+    sw.input.onchange = function () { mine.erase = sw.input.checked; };
+    er.appendChild(sw);
+    var et = el('span', '');
+    et.appendChild(el('b', '', 'Erase the whole flash first'));
+    et.appendChild(el('span', '', 'Recommended: nothing old stays behind - no earlier Wi-Fi, no keys, no other firmware’s settings.'));
+    er.appendChild(et);
+    main.appendChild(er);
+  }, [{words: 'Back', icon: 'prev', go: function () { flBackupStep(); }},
+      {spacer: true},
+      {words: 'Cancel', icon: 'close', close: true},
+      {words: 'Flash it', icon: 'bolt', cls: 'primary', id: 'fl-go', go: function () { flFlashRun(); }}]);
+}
+function flFlashRun() {
+  var mine = FL, r = mine.builds || {};
+  var bd = ((r.builds || []).filter(function (x) { return x.chip === mine.chip && x.board === mine.board; }))[0] || {};
+  var phase = function (k, state) {
+    var li = document.querySelector('#zmodal .fl-ph[data-k="' + k + '"]');
+    if (li) { li.className = 'fl-ph ' + state; if (state === 'done') li.querySelector('.fl-ph-i').innerHTML = espSvg('check', 14); }
+  };
+  flBusy(true);
+  flShow(4, function (main) {
+    var w = flProgress('flash', 'Getting the firmware…', 'Keep it plugged in: an interrupted write leaves it waiting for the next try, nothing worse.');
+    main.appendChild(w);
+    var ul = el('ol', 'fl-phases');
+    FL_PHASES.forEach(function (p) {
+      if (p[0] === 'erase' && !mine.erase) return;
+      var li = el('li', 'fl-ph');
+      li.dataset.k = p[0];
+      var i = el('span', 'fl-ph-i'); i.innerHTML = espSvg(p[2], 14);
+      li.appendChild(i);
+      li.appendChild(el('span', '', p[1]));
+      ul.appendChild(li);
+    });
+    main.appendChild(ul);
+  }, [{words: 'Flashing…', icon: 'bolt', cls: 'primary', disabled: true, go: function () {}}]);
+  phase('get', 'now');
+  post('esp-admin', {action: 'fw_factory', chip: mine.chip, board: mine.board}).then(function (f) {
+    if (FL !== mine) throw {stopped: true};
+    var bin = atob(f.data || ''), u8 = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+    phase('get', 'done'); phase('check', 'now');
+    flLog('firmware ' + f.version + ': ' + f.file + ', ' + u8.length + ' bytes');
+    return crypto.subtle.digest('SHA-256', u8).then(function (h) {
+      var got = flHex(new Uint8Array(h));
+      if (got !== f.sha256 || (bd.sha256 && got !== bd.sha256)) throw new Error('the firmware that arrived is not the one firmware.json describes (SHA-256 ' + got.slice(0, 16) + '…) - nothing written');
+      phase('check', 'done');
+      mine.fw = f;
+      return u8;
+    });
+  }).then(function (u8) {
+    if (FL !== mine) throw {stopped: true};
+    var t0 = Date.now();
+    phase(mine.erase ? 'erase' : 'write', 'now');
+    flProgressSet(0, mine.erase ? 'erasing - up to a minute' : '', mine.erase ? 'Erasing the flash…' : 'Writing…');
+    var written = false;
+    return mine.loader.writeFlash({fileArray: [{data: u8, address: 0}], flashMode: 'keep', flashFreq: 'keep', flashSize: 'keep',
+      eraseAll: mine.erase, compress: true,
+      reportProgress: function (i, done, total) {
+        if (!written) { written = true; if (mine.erase) phase('erase', 'done'); phase('write', 'now'); t0 = Date.now(); }
+        var s = (Date.now() - t0) / 1000, frac = done / Math.max(total, 1);
+        flProgressSet(frac, Math.floor(frac * 100) + ' %' + (frac > 0.02 ? ' · ' + flEta(s / frac - s) : ''), 'Writing…');
+      },
+      calculateMD5Hash: function (img) { return flMd5(img); }});
+  }).then(function () {
+    if (FL !== mine) throw {stopped: true};
+    phase('write', 'done'); phase('verify', 'done');      // writeFlash compared the MD5 the ESP answered with ours
+    flProgressSet(1, 'written and verified', 'Restarting…');
+    phase('restart', 'now');
+    return mine.loader.after('hard_reset').catch(function () {});
+  }).then(function () {
+    if (FL !== mine) return;
+    phase('restart', 'done');
+    flLog('flashed: firmware ' + mine.fw.version + ' for ' + mine.chip + '/' + mine.board);
+    return flRelease(mine).then(function () {
+      flBusy(false);
+      mine.flashed = true;
+      flSetupStep();
+    });
+  }).catch(function (e) {
+    if (e && e.stopped) return;
+    if (FL !== mine) return;
+    flBusy(false);
+    flShow(4, function (main) {
+      main.appendChild(flHero('shieldalert', 'The flash did not finish', ''));
+      flSaid(main, String((e && e.message) || e) + '. The ESP is safe to try again: its ROM bootloader is never written.');
+    }, [{words: 'Close', icon: 'close', close: true}, {spacer: true},
+        {words: 'Try again', icon: 'refresh', cls: 'primary', go: function () { flFlashStep(); }}]);
+  });
+}
+
+/* ---- 5. Set up: the gateway's console ---- */
+function flSetupStep() {
+  var mine = FL;
+  mine.con = '';
+  flShow(5, function (main) {
+    main.appendChild(flHero('console', 'Starting it…', 'Listening to its console for the first start: a key and a certificate of its own, a few seconds.',
+      '<span class="fl-spin">' + espSvg('console', 30) + '</span>'));
+  }, [{words: 'Skip', icon: 'next', go: function () { flDoneStep(); }}]);
+  flOpenConsole().then(function () {
+    return flWaitFor(/zgw> |ZIGMon Gateway CLI/, 25000);
+  }).then(function () {
+    return flCmd('status', /web UI\s+https/, 8000);
+  }).then(function (t) {
+    if (FL !== mine) return;
+    mine.status = flParseStatus(t);
+    flSetupDraw();
+  }).catch(function (e) {
+    if (FL !== mine) return;
+    flShow(5, function (main) {
+      main.appendChild(flHero('console', 'Its console is not on this port', ''));
+      var p = el('p', 'note');
+      p.textContent = (e && e.port ? 'The ESP restarted and the browser lost its USB port. ' : '')
+        + 'The firmware is in. On boards with two USB ports the gateway’s console is on the one marked UART or COM: plug that one in and '
+        + 'choose it, or set the gateway up later (esp32/NAVOD.md, chapter 4).';
+      main.appendChild(p);
+    }, [{words: 'Done for now', icon: 'check', go: function () { flDoneStep(); }},
+        {spacer: true},
+        {words: 'Choose its port…', icon: 'usb', cls: 'primary', go: function () {
+          navigator.serial.requestPort({filters: Object.keys(FL_VIDS).map(function (v) { return {usbVendorId: +v}; })}).then(function (p) {
+            mine.port = p; flSetupStep();
+          }, function () {});
+        }}]);
+  });
+}
+function flOpenConsole() {
+  var mine = FL;
+  var open = function (port) {
+    return port.open({baudRate: 115200}).then(function () {
+      mine.port = port;
+      mine.reader = port.readable.getReader();
+      var dec = new TextDecoder();
+      var pump = function () {
+        mine.reader.read().then(function (r) {
+          if (r.done || FL !== mine) return;
+          var s = dec.decode(r.value, {stream: true});
+          mine.con += s;
+          if (mine.con.length > 200000) mine.con = mine.con.slice(-100000);
+          s.replace(/\r/g, '').split('\n').forEach(function (l, i, all) {
+            mine.part = (mine.part || '') + l;
+            if (i < all.length - 1) { flLog(mine.part.replace(/\x1b\[[0-9;]*[A-Za-z]/g, '')); mine.part = ''; }
+          });
+          (mine.waiters || []).slice().forEach(function (w) { w.check(); });
+          pump();
+        }, function () {});
+      };
+      pump();
+    });
+  };
+  return new Promise(function (res) { setTimeout(res, 1200); }).then(function () { return open(mine.port); }).catch(function () {
+    // the ESP's own USB comes back as a new port after the restart: one the browser was allowed before, if it is there
+    return navigator.serial.getPorts().then(function (ports) {
+      var p = ports.filter(function (x) { return x !== mine.port; })[0];
+      if (!p) { var e = new Error('the port is gone'); e.port = true; throw e; }
+      return open(p);
+    });
+  });
+}
+function flWaitFor(re, ms, from) {
+  var mine = FL;
+  var start = from === undefined ? 0 : from;
+  return new Promise(function (res, rej) {
+    var w = {check: function () {
+      var t = mine.con.slice(start);
+      if (re.test(t)) { done(); res(t); }
+    }};
+    var timer = setTimeout(function () { done(); rej(new Error('no answer from its console')); }, ms);
+    var done = function () { clearTimeout(timer); mine.waiters = (mine.waiters || []).filter(function (x) { return x !== w; }); };
+    mine.waiters = (mine.waiters || []).concat([w]);
+    w.check();
+  });
+}
+function flSend(text) {
+  var mine = FL;
+  var w = mine.port.writable.getWriter();
+  return w.write(new TextEncoder().encode(text)).then(function () { w.releaseLock(); }, function (e) { w.releaseLock(); throw e; });
+}
+function flCmd(line, until, ms) {
+  var from = FL.con.length;
+  return flSend(line + '\n').then(function () { return flWaitFor(until, ms || 10000, from); });
+}
+function flSetupDraw(said) {
+  var mine = FL, st = mine.status || {};
+  flShow(5, function (main) {
+    var head = el('div', 'fl-gw');
+    head.appendChild(espIcon('chip', 26, 'fl-gw-ic'));
+    var ht = el('div', '');
+    ht.appendChild(el('b', '', 'ZIGMon Gateway ' + (st.fw || '') + ' is running'));
+    ht.appendChild(el('span', 'esp-mono', (st.host || '') + (st.id ? ' · id ' + st.id : '')));
+    head.appendChild(ht);
+    main.appendChild(head);
+    // the network
+    var net = el('section', 'fl-sec');
+    var nh = el('div', 'fl-sec-h');
+    nh.appendChild(espIcon('wifi', 18));
+    nh.appendChild(el('b', '', 'Network'));
+    var nstate = el('span', 'fl-state');
+    if (st.ip) { nstate.textContent = (st.eth ? 'Ethernet ' + st.eth : 'Wi-Fi “' + st.ssid + '” ' + st.wifi); nstate.classList.add('ok'); }
+    else nstate.textContent = st.wifiDown ? 'Wi-Fi “' + st.ssid + '” not connected yet' : 'not connected';
+    nh.appendChild(nstate);
+    net.appendChild(nh);
+    if (!st.eth) {
+      var list = el('div', 'fl-nets');
+      (mine.nets || []).slice(0, 12).forEach(function (n) {
+        var b = el('button', 'fl-net' + (mine.ssid === n.ssid ? ' on' : ''));
+        b.type = 'button';
+        b.appendChild(el('span', 'fl-net-n', n.ssid));
+        var meta = el('span', 'fl-net-m');
+        meta.appendChild(espRssi(n.rssi));
+        meta.appendChild(el('span', '', 'ch ' + n.ch + (n.ch > 14 ? ' · 5 GHz' : '') + (n.secure ? '' : ' · open')));
+        b.appendChild(meta);
+        b.onclick = function () { mine.ssid = n.ssid; mine.secure = n.secure; flSetupDraw(); };
+        list.appendChild(b);
+      });
+      if (mine.nets && !mine.nets.length) list.appendChild(el('p', 'note', 'No network heard. Is it near enough?'));
+      net.appendChild(list);
+      var row = el('div', 'fl-net-form');
+      var ss = zText(mine.ssid || '', 'Network name (SSID)');
+      ss.oninput = function () { mine.ssid = ss.value; };
+      var pw = zSecret('Its password');
+      pw.id = 'fl-wifi-pass';
+      row.appendChild(ss); row.appendChild(pw);
+      var scan = espBtn(mine.nets ? 'Scan again' : 'Scan', 'search');
+      scan.onclick = function () {
+        zbusy(scan, true);
+        flCmd('wifi scan', /no networks found|dBm[^\n]*\n[\s\S]*zgw> $/, 20000).then(function (t) {
+          mine.nets = flParseScan(t); flSetupDraw();
+        }, function (e) { zbusy(scan, false); flSaid(main, e); });
+      };
+      var join = espBtn('Connect', 'wifi', 'primary');
+      join.id = 'fl-wifi-join';
+      join.onclick = function () {
+        var ssid = (ss.value || '').trim(), pass = pw.value || '';
+        if (!ssid) { flSaid(main, 'Which network? Pick one or type its name.'); return; }
+        if (pass && (pass.length < 8 || pass.length > 63)) { flSaid(main, 'A Wi-Fi (WPA) password has 8 to 63 characters.'); return; }
+        mine.secrets = mine.secrets.concat([pass, flQuote(pass)]);
+        zbusy(join, true);
+        flCmd('wifi set ' + flQuote(ssid) + (pass ? ' ' + flQuote(pass) : ''), /saved, connecting|trying it|SSID:|password has|refused/, 8000).then(function (t) {
+          pw.value = ''; pass = '';
+          if (/SSID:|password has|refused/.test(t)) throw new Error(t.split('\n').filter(function (l) { return /SSID:|password has|refused/.test(l); })[0]);
+          return flWaitFor(/connected to "[^"]*", IP|IP \d+\.\d+\.\d+\.\d+, router/, 40000, FL.con.length - 2000);
+        }).then(function () {
+          return flCmd('status', /web UI\s+https/, 8000);
+        }).then(function (t) { mine.status = flParseStatus(t); flSetupDraw(); }, function (e) {
+          flCmd('status', /web UI\s+https/, 8000).then(function (t) { mine.status = flParseStatus(t); flSetupDraw(e); }, function () { flSetupDraw(e); });
+        });
+      };
+      var acts = el('div', 'fl-net-acts');
+      acts.appendChild(scan); acts.appendChild(join);
+      row.appendChild(acts);
+      net.appendChild(row);
+    }
+    main.appendChild(net);
+    // the admin password
+    var sec = el('section', 'fl-sec');
+    var sh = el('div', 'fl-sec-h');
+    sh.appendChild(espIcon('lock', 18));
+    sh.appendChild(el('b', '', 'Admin password of its web page'));
+    var sst = el('span', 'fl-state' + (st.password ? ' ok' : ''), st.password ? 'set' : 'not set');
+    sh.appendChild(sst);
+    sec.appendChild(sh);
+    if (!st.password) {
+      var pf = el('div', 'fl-net-form');
+      var p1 = zSecret('8 to 64 characters'), p2 = zSecret('Once more');
+      p1.id = 'fl-pw1'; p2.id = 'fl-pw2';
+      pf.appendChild(p1); pf.appendChild(p2);
+      var set = espBtn('Set it', 'key', 'primary');
+      set.id = 'fl-pw-set';
+      set.onclick = function () {
+        var a = p1.value, b = p2.value;
+        if (a.length < 8 || a.length > 64) { flSaid(main, 'The admin password has 8 to 64 characters.'); return; }
+        if (a !== b) { flSaid(main, 'The two differ.'); return; }
+        mine.secrets = mine.secrets.concat([a]);
+        zbusy(set, true);
+        flCmd('password', /New admin password: /, 6000).then(function () {
+          return flCmd(a, /Repeat it: |Cancelled/, 6000);
+        }).then(function () {
+          return flCmd(b, /admin password set|differ|\n.*error/i, 20000);
+        }).then(function (t) {
+          p1.value = p2.value = ''; a = b = '';
+          if (!/admin password set/.test(t)) throw new Error('the gateway did not take it');
+          return flCmd('status', /web UI\s+https/, 8000);
+        }).then(function (t) { mine.status = flParseStatus(t); flSetupDraw(); }, function (e) { flSetupDraw(e); });
+      };
+      var pa = el('div', 'fl-net-acts'); pa.appendChild(set); pf.appendChild(pa);
+      sec.appendChild(pf);
+      sec.appendChild(el('p', 'says', 'Typed into the gateway over USB - ZIGMon never sees it. It opens the gateway’s own web page.'));
+    }
+    main.appendChild(sec);
+    if (said) flSaid(main, said);
+  }, [{words: 'Done for now', icon: 'check', go: function () { flDoneStep(); }},
+      {spacer: true},
+      {words: 'Add it to ZIGMon', icon: 'next', cls: 'primary', id: 'fl-to-zigmon', disabled: !st.ip,
+       go: function () { flPairStep(); }}]);
+  if (!mine.nets && !st.eth && !mine.scanned) {
+    mine.scanned = true;
+    flCmd('wifi scan', /no networks found|dBm[^\n]*\n[\s\S]*zgw> $/, 20000).then(function (t) { if (FL === mine && FL.step === 5) { mine.nets = flParseScan(t); flSetupDraw(); } }, function () {});
+  }
+}
+
+/* ---- 6. ZIGMon: paired with the fingerprint read over USB ---- */
+function flPairStep() {
+  var mine = FL;
+  var name = zText(mine.name || '', 'Hall, Garage, Bedroom…');
+  name.maxLength = 40;
+  flShow(6, function (main) {
+    main.appendChild(flHero('shield', 'Add it to ZIGMon', 'The gateway makes a pairing code; its certificate’s fingerprint comes over USB, '
+      + 'so ZIGMon pairs only with this very ESP.'));
+    main.appendChild(zField('Its name here (optional)', name, 'Else the name the gateway gives itself.'));
+    var box = el('div', 'fl-pairbox');
+    box.appendChild(el('p', 'note', 'Asking the gateway for a pairing code…'));
+    main.appendChild(box);
+  }, [{words: 'Back', icon: 'prev', go: function () { flSetupDraw(); }}, {spacer: true},
+      {words: 'Pair', icon: 'key', cls: 'primary', id: 'fl-pair', disabled: true, go: function () {}}]);
+  flCmd('pair', /Address:[^\n]*\n/, 8000).then(function (t) {
+    var p = flParsePair(t);
+    if (!p) throw new Error('the gateway gave no pairing code');
+    mine.pair = p;
+    var box = document.querySelector('#zmodal .fl-pairbox');
+    if (!box) return;
+    box.innerHTML = '';
+    var code = el('div', 'fl-code', p.code.slice(0, 3) + ' ' + p.code.slice(3));
+    box.appendChild(code);
+    var fp = el('div', 'esp-fp');
+    (p.fp.match(/.{4}/g) || []).forEach(function (g4, i) {
+      var c = el('span', 'esp-fp-g'); c.appendChild(el('i', '', String(i + 1))); c.appendChild(el('b', '', g4.toUpperCase())); fp.appendChild(c);
+    });
+    box.appendChild(fp);
+    box.appendChild(el('span', 'esp-mono', 'at ' + (mine.status && mine.status.ip || p.ip) + ' · read over USB'));
+    var go = $('fl-pair');
+    go.disabled = false;
+    go.onclick = function () {
+      var addr = (mine.status && mine.status.ip) || p.ip;
+      zbusy(go, true);
+      espAsk({action: 'probe', address: addr}, null).then(function (r) {
+        var seen = String(r.fingerprint || '').replace(/[^0-9a-f]/gi, '').toLowerCase();
+        if (seen !== p.fp) throw new Error('ZIGMon sees another certificate at ' + addr + ' than the gateway showed over USB: something stands '
+          + 'between them, or the address is another device. Not paired.');
+        return espAsk({action: 'pair', address: r.address || addr, code: p.code, fingerprint: p.fp, confirmed: true, name: name.value.trim()}, null);
+      }).then(function (r) {
+        var g = mine;
+        closeZModal();                                    // the port let go; ZIGMon's own wizard: Detect, then Done
+        espWizard({step: 1});
+        espWizard({step: 4, id: r.id, name: r.name, fw: r.fw});
+        return g;
+      }, function (e) { zbusy(go, false); flSaid(document.querySelector('#zmodal .fl-main'), e); });
+    };
+  }).catch(function (e) {
+    var m = document.querySelector('#zmodal .fl-main');
+    if (m) flSaid(m, e);
+  });
+}
+function flDoneStep() {
+  var mine = FL;
+  flShow(6, function (main) {
+    var done = el('div', 'esp-done');
+    done.appendChild(espIcon('check', 34, 'esp-done-ic'));
+    var t = el('div', 'esp-done-t');
+    t.appendChild(el('b', '', mine.flashed ? 'Firmware ' + ((mine.fw && mine.fw.version) || '') + ' is on the ESP' : 'Nothing written'));
+    t.appendChild(el('span', '', mine.flashed ? 'Set it up later on its serial console (wifi set, password, pair), then Add gateway here.' : ''));
+    done.appendChild(t);
+    main.appendChild(done);
+    if (mine.backupFile) main.appendChild(el('p', 'note', 'Its backup: ' + mine.backupFile.name + ' in your downloads (SHA-256 '
+      + mine.backupFile.sha256.slice(0, 16) + '…).'));
+  }, [{words: 'Close', icon: 'check', cls: 'primary', close: true}]);
+}
 /* ---- the wizard: address, fingerprint, code, detect, done ------------------------------ */
 var ESP_STEPS = ['Address', 'Fingerprint', 'Code', 'Detect', 'Done'];
 function espStepper(at) {
@@ -51739,6 +52735,7 @@ function espDetect(g, inWizard) {
   run(null);
 }
 if ($('esp-add')) { setButtonIcon($('esp-add'), 'add', 'Add gateway'); $('esp-add').onclick = function () { espWizard({step: 1}); }; }
+if ($('esp-flash')) { $('esp-flash').innerHTML = espSvg('usb', 16) + '<span>Flash a new ESP</span>'; $('esp-flash').onclick = function () { flashNewEsp(); }; }
 function rootPaneShown(sec) {
   if (sec === 'sec-firewall') {
     $('fw-save').onclick = fwSave;

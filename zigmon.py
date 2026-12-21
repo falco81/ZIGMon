@@ -31,7 +31,7 @@ command line for testing:
 """
 
 # Bumped by hand with every change to this file.
-__version__ = '5.80.0'
+__version__ = '5.81.0'
 # (5.44) the level of the system parts this version needs install.sh to have
 # put in - the same number as SYSTEM_LEVEL in install.sh, which writes it to
 # /etc/zigmon-system.json. Raised by a release whose system parts must be put
@@ -12143,6 +12143,28 @@ ESP_GH_HOSTS = frozenset(('github.com', 'raw.githubusercontent.com', 'objects.gi
                           'codeload.github.com', 'api.github.com'))
 ESP_GH_FILE_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$')
 ESP_GH_EVERY_S = 86400
+ESP_FACTORY_HEAD = 0x10000       # (5.81) a factory image: the bootloader, the partition table, boot_app0, then the app
+
+
+def esp_factory_problem(data, chip):
+    """(5.81) None when data looks like a gateway factory image for chip (written at 0x0): the bootloader where
+    the chip's ROM looks for it (0x0; the C5's at 0x2000, 0xFF before it), the partition table at 0x8000, the app
+    image at 0x10000 - else why, in words."""
+    data = bytes(data or b'')
+    if len(data) <= ESP_FACTORY_HEAD + 0x100:
+        return 'too short for a factory image'
+    boot = 0x2000 if chip == 'esp32c5' else 0x0
+    if data[boot] != 0xE9 or (boot and data[:boot].strip(b'\xff')):
+        return 'no bootloader at 0x%x' % boot
+    if data[0x8000:0x8002] != b'\xaa\x50':
+        return 'no partition table at 0x8000'
+    if data[ESP_FACTORY_HEAD] != 0xE9:
+        return 'no app image at 0x10000'
+    want = next((k for k, v in ESP_FW_CHIP_IDS.items() if v == chip), None)
+    got = int.from_bytes(data[ESP_FACTORY_HEAD + 12:ESP_FACTORY_HEAD + 14], 'little')
+    if want is not None and got != want:
+        return 'its app is built for another chip (id %d, not %d)' % (got, want)
+    return None
 
 
 def esp_gh_base(url=None):
@@ -12240,8 +12262,17 @@ def esp_gh_manifest(data):
             raise ValueError('firmware.json lists two builds for %s%s' % (
                 b['chip'], '' if board == ESP_FW_BOARD else ', board %s' % board))
         seen.add((b['chip'], board))
+        fac = b.get('factory') if isinstance(b.get('factory'), dict) else None
+        if fac is not None:
+            # (5.81) its factory image for the first flash over USB (Flash a new ESP): written at 0x0
+            if not (isinstance(fac.get('file'), str) and ESP_GH_FILE_RE.match(fac['file'])
+                    and isnum(fac.get('size'), ESP_FW_MOST + ESP_FACTORY_HEAD) and sha(fac.get('sha256'))
+                    and fac.get('offset', 0) == 0):
+                raise ValueError('firmware.json: the factory image for %s is not well formed' % b['chip'])
+            fac = {'file': fac['file'], 'size': fac['size'], 'sha256': fac['sha256'].lower()}
         builds.append({'chip': b['chip'], 'board': board, 'file': b['file'], 'size': b['size'],
-                       'sha256': b['sha256'].lower(), 'build': b.get('build') if isinstance(b.get('build'), int) else None})
+                       'sha256': b['sha256'].lower(), 'build': b.get('build') if isinstance(b.get('build'), int) else None,
+                       'factory': fac})
     src = m.get('source') if isinstance(m.get('source'), dict) else None
     if src is not None:
         if not (isinstance(src.get('file'), str) and ESP_GH_FILE_RE.match(src['file']) and src['file'].endswith('.zip')
@@ -15624,6 +15655,10 @@ class EspGateways(object):
             return self.esp_fw_github(by)                # (5.60) Get latest from GitHub
         if act == 'fw_source':
             return self.esp_fw_source(by)                # (5.60) Download source for Arduino IDE
+        if act == 'fw_flash_builds':
+            return self.esp_fw_flash_builds(by)          # (5.81) Flash a new ESP: what there is to flash
+        if act == 'fw_factory':
+            return self.esp_fw_factory(body.get('chip'), body.get('board'), by)   # (5.81) ... its factory image
         if act == 'fw_update':
             return self.esp_fw_start(ids() or [gwid], str(body.get('fw') or ''), by or 'the dashboard',
                                      downgrade=body.get('downgrade') is True)
@@ -16191,6 +16226,49 @@ class EspGateways(object):
         return {'ok': True, 'file': 'ZigmonGateway.zip', 'version': man['version'], 'size': len(data),
                 'sha256': src['sha256'], 'signed_by': key, 'data': base64.b64encode(data).decode('ascii'),
                 'core': man['core'], 'libs': man['libs']}
+
+    def esp_fw_flash_builds(self, by=''):
+        """(5.81) Flash a new ESP: what the signed firmware.json offers for a first flash over USB - each build with
+        its factory image: chip, board, its name, version, size."""
+        base, man, key = self._esp_gh_manifest()
+        out = [{'chip': b['chip'], 'board': b['board'], 'board_name': ESP_FW_BOARD_NAMES.get(b['board'], b['board']),
+                'size': b['factory']['size'], 'sha256': b['factory']['sha256']}
+               for b in man['builds'] if b.get('factory')]
+        return {'ok': True, 'version': man['version'], 'signed_by': key, 'builds': out}
+
+    def esp_fw_factory(self, chip, board, by=''):
+        """(5.81) Flash a new ESP: the factory image of one build, fetched from the release repository and checked
+        against the signed firmware.json (its size, its SHA-256) and as an image (bootloader, partition table, app for
+        that chip) - for the browser, which writes it at 0x0 over Web Serial. Nothing of the ESP comes here."""
+        chip = str(chip or '')
+        board = esp_board(board)
+        if chip not in ESP_FW_CHIPS or not board:
+            raise ValueError('which chip and board: %s' % ', '.join(sorted(ESP_FW_CHIPS)))
+        base, man, key = self._esp_gh_manifest()
+        b = next((x for x in man['builds'] if x['chip'] == chip and x['board'] == board), None)
+        if b is None:
+            raise ValueError('firmware %s has no build for %s, board %s' % (man['version'], chip, board))
+        fac = b.get('factory')
+        if not fac:
+            raise ValueError('firmware %s carries no factory image for %s, board %s (from 1.7.1 every build has one)'
+                             % (man['version'], chip, board))
+        try:
+            data = esp_gh_get(base + fac['file'], ESP_FW_MOST + ESP_FACTORY_HEAD)
+        except Exception as e:                           # noqa: BLE001
+            code = getattr(e, 'code', None)
+            raise ValueError('%s: %s' % (fac['file'], ('HTTP %d' % code) if isinstance(code, int)
+                                         else _webproxy_error(getattr(e, 'reason', None) or e)))
+        if len(data) != fac['size'] or hashlib.sha256(data).hexdigest() != fac['sha256']:
+            raise ValueError('%s is not the file firmware.json describes (its size or SHA-256 differs) - refused' % fac['file'])
+        why = esp_factory_problem(data, chip)
+        if why:
+            raise ValueError('%s: %s - refused' % (fac['file'], why))
+        self.store.add_event('device', 'ESP32 gateway firmware %s for %s (%s) fetched from GitHub by %s to flash an ESP '
+                             'over USB' % (man['version'], chip, ESP_FW_BOARD_NAMES.get(board, board),
+                                           esp_words(by, 60) or 'somebody'), 'info')
+        return {'ok': True, 'file': fac['file'], 'version': man['version'], 'chip': chip, 'board': board,
+                'board_name': ESP_FW_BOARD_NAMES.get(board, board), 'size': len(data), 'sha256': fac['sha256'],
+                'signed_by': key, 'data': base64.b64encode(data).decode('ascii')}
 
     def _esp_fw_github_daily(self, now=None):
         """The daily look, when switched on (off by default): once a day, from the automatic

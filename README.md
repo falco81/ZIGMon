@@ -2387,7 +2387,13 @@ H&T Gen3 and a Plug M Gen3 over `shellies/`:
 * a polled sensor, GET and POST webhook pushes, and a push carrying nothing usable
 * the installer's dry run
 
-Current version: **5.80.0**
+Current version: **5.81.0**
+
+5.81.0 — Flash a new ESP from the browser over USB; gateway firmware 1.7.1 (a factory image for every build); the Arduino IDE source package says what to install.
+
+- **Flash a new ESP** (Settings → Devices, beside *Add gateway* and on the Firmware card): plug a new ESP32-S3 or ESP32-C5 into the computer and ZIGMon writes its gateway firmware into it from Chrome or Edge (Web Serial, Espressif's esptool-js 0.7.1 served by ZIGMon itself as `web/esptool.js`). In six steps: **Connect** (the browser's port chooser; the ESP's ROM bootloader answers), **Board** (its chip, revision, features, MAC, flash size and USB chip read; the boards of that chip offered, the likely one marked - the Waveshare kit over its CH343; an ESP32-C3 or a flash under 16 MB refused with why), **Backup** (asked: none for a new ESP, or the whole flash read into a file on this computer - suggested for an SLZB with SLZB-OS), **Flash** (the factory image ZIGMon fetches from GitHub and checks against the signed firmware.json - and the page checks its SHA-256 again - written at 0x0, the flash erased first by default, verified by the MD5 the ESP answers, restarted; Escape and the X wait while it writes), **Set up** (the gateway's console over the same cable: its Wi-Fi picked from a scan with signal and band, its admin password typed twice - both go into the ESP only, never to ZIGMon, and never show in the console on the page) and **ZIGMon** (`pair` gives the code and the certificate's fingerprint over USB; ZIGMon pairs only when the fingerprint it sees over the network is the same, then Detect goes on as in *Add gateway*). New actions `fw_flash_builds` and `fw_factory` on `/api/esp` (an administrator's, always locked); every factory image fetched is an event.
+- **Gateway firmware 1.7.1**: every build has a factory image (bootloader, partition table, app, written at 0x0) - the generic ESP32-S3 and ESP32-C5 ones too; `tools/build-firmware.sh --check` refuses a build without one.
+- **Download source for Arduino IDE**: README.txt now says what to install - Arduino IDE 2.3+, the board package *esp32 by Espressif Systems* at the exact version the release is built with (and its Boards Manager URL), every library at its exact version with what it is for, the same with arduino-cli - read from `tools/build-firmware.sh`, so it can never name other versions; each board's ARDUINO-IDE.txt names them too.
 
 5.80.0 — ESP32 gateways on the ESP32-C5 (Wi-Fi 6, 2.4 and 5 GHz) and the Waveshare ESP32-C5-WIFI6-KIT; gateway firmware 1.7.0; the Arduino IDE source package has a project per board.
 
