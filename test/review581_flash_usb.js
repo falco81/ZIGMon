@@ -17,30 +17,58 @@ const FAKE_SERIAL = (cfg0) => {
   const S = window.__fl = {writes: [], sent: '', reads: [], requested: 0, opens: 0, C};
   const enc = new TextEncoder(), dec = new TextDecoder();
   let push = null;
-  const say = (t) => { if (push) push(enc.encode(t)); };
+  const say = (t) => { try { if (push) push(enc.encode(t)); } catch (e) { /* the port closed meanwhile: a late line is lost, as on a real one */ } };
+  const ipNow = () => S.wifi ? (S.static ? S.static[0] : '192.168.1.77') : '';
+  S.name = 'zigmon-gw-81aa1'; S.host = 'zigmon-gw-81aa1';
+  const statusJson = () => JSON.stringify({fw: S.fwNow || cfg0.fw, chip: 'esp32c5', board: 'ws-c5-wifi6-kit', id: 'c0ffee581aa1', name: S.name,
+    hostname: S.host, uptime: 9, ip: ipNow(), password: !!S.passwordSet, paired: !!S.paired, pending: false, fingerprint: cfg0.fp,
+    wifi: {ssid: S.wifi || '', connected: !!S.wifi, off: false, rssi: -52, dhcp: !S.static, ip: S.static ? S.static[0] : '0.0.0.0',
+           mask: S.static ? S.static[1] : '0.0.0.0', gw: S.static ? S.static[2] : '0.0.0.0', dns_manual: false, dns1: '0.0.0.0'},
+    eth: {used: false, up: false, link: false, address: '', priority: 'wifi', dhcp: true, ip: '0.0.0.0', mask: '0.0.0.0', gw: '0.0.0.0',
+          dns_manual: false, dns1: '0.0.0.0'}});
   const answer = (line) => {
     const l = line.replace(/\r/g, '');
+    S.lines = (S.lines || []).concat([l]);
     if (S.pwStage === 1) { S.pwStage = 2; S.pw1 = l; say('\r\nRepeat it: '); return; }
     if (S.pwStage === 2) { S.pwStage = 0; say('\r\n' + (l === S.pw1 ? 'deriving the key (PBKDF2, 10000 rounds)...\r\nadmin password set; all web sessions logged out\r\n' : 'they differ; nothing changed\r\n') + 'zgw> ');
       if (l === S.pw1) S.passwordSet = true; return; }
     say(l + '\r\n');                                            // the line editor's echo, as typed
-    if (l === 'status') {
-      say('ZIGMon Gateway ' + cfg0.fw + '  (esp32c5, board ws-c5-wifi6-kit, id c0ffee581aa1, PSRAM)\r\n  uptime    0 d 00:00:09\r\n'
-        + (S.wifi ? '  wifi      "' + S.wifi + '"  IP 192.168.1.77  RSSI -52 dBm  DHCP\r\n' : '  wifi      not configured (wifi set <ssid> <password>)\r\n')
-        + '  web UI    https://zigmon-gw-81aa1.local/  (password ' + (S.passwordSet ? 'set' : 'NOT SET: run `password`') + ')\r\n  ZIGMon    not paired (pair)\r\nzgw> ');
+    if (l === 'status json' && C.json !== false) {
+      say('STATUS-JSON ' + statusJson() + '\r\nzgw> ');
+    } else if (l === 'status' || l === 'status json') {
+      say('ZIGMon Gateway ' + (S.fwNow || cfg0.fw) + '  (esp32c5, board ws-c5-wifi6-kit, id c0ffee581aa1, PSRAM)\r\n  uptime    0 d 00:00:09\r\n'
+        + (S.wifi ? '  wifi      "' + S.wifi + '"  IP ' + ipNow() + '  RSSI -52 dBm  DHCP\r\n' : '  wifi      not configured (wifi set <ssid> <password>)\r\n')
+        + '  web UI    https://' + S.host + '.local/  (password ' + (S.passwordSet ? 'set' : 'NOT SET: run `password`') + ')\r\n  ZIGMon    '
+        + (S.paired ? 'paired with "ZIGMon on test"' : 'not paired (pair)') + '\r\n  modules   x 1.0.0\r\nzgw> ');
     } else if (l === 'wifi scan') {
       setTimeout(() => say('scanning...\r\n   -48 dBm  ch  6  WPA   Home Net\r\n   -71 dBm  ch 36  WPA   Home Net 5G\r\n   -83 dBm  ch 11  open  Cafe\r\nzgw> '), 300);
     } else if (/^wifi set /.test(l)) {
       S.wifi = (/^wifi set "([^"]*)"/.exec(l) || [])[1];
       say('Wi-Fi "' + S.wifi + '" (password set); trying it: back to the previous settings in 60 s unless connected\r\nzgw> ');
       setTimeout(() => say('\r   2.1 I wifi: connected to "' + S.wifi + '", IP 192.168.1.77, RSSI -52 dBm, channel 6\r\nzgw> '), 700);
-    } else if (l === 'password') {
+    } else if (/^wifi static /.test(l)) {
+      const a = l.split(' ').slice(2);
+      if (a.length < 3) { say('usage: wifi scan | set <ssid> [password] | forget | static <ip> <mask> <gw> [dns] | dhcp\r\nzgw> '); return; }
+      S.static = a;
+      say('static IP; trying it: back to the previous settings in 60 s unless connected\r\nzgw> ');
+    } else if (l === 'wifi dhcp') { S.static = null; say('DHCP; saved, connecting\r\nzgw> '); }
+    else if (/^name /.test(l)) {
+      if (C.json === false) { say('unknown command: name (help lists them)\r\nzgw> '); return; }
+      S.name = (/^name "([^"]*)"/.exec(l) || [])[1]; say('name "' + S.name + '"\r\nzgw> ');
+    } else if (/^hostname /.test(l)) {
+      const h = l.split(' ')[1];
+      if (S.name === S.host) S.name = h;
+      S.host = h; say('hostname ' + h + ' (https://' + h + '.local/)\r\nzgw> ');
+    } else if (l === 'fingerprint') { say('SHA-256 ' + cfg0.fp + '\r\n        ' + cfg0.fpPretty + '\r\nzgw> '); }
+    else if (l === 'password') {
       S.pwStage = 1;
       say("Set the web UI's admin password (8-64 characters). Ctrl-C cancels.\r\nNew admin password: ");
     } else if (l === 'pair') {
+      S.paired = true;
       say('\r\n  Pairing code:  482913   (valid 10 minutes, single use)\r\n  Fingerprint:   ' + cfg0.fpPretty + '\r\n'
-        + '  Address:       192.168.1.77  or  zigmon-gw-81aa1.local\r\n  In ZIGMon: Settings > Devices > ESP32 gateways > Add.\r\n\r\nzgw> ');
-    } else say('zgw> ');
+        + '  Address:       ' + ipNow() + '  or  ' + S.host + '.local\r\n  In ZIGMon: Settings > Devices > ESP32 gateways > Add.\r\n\r\nzgw> ');
+    } else if (l === 'log') { say('   1.0 I boot: a made-up log line\r\nzgw> '); }
+    else say(l ? 'unknown command: ' + l.split(' ')[0] + ' (help lists them)\r\nzgw> ' : 'zgw> ');
   };
   let line = '';
   const port = {
@@ -49,14 +77,17 @@ const FAKE_SERIAL = (cfg0) => {
     open: async (o) => {
       S.opens++;
       if (!C.consoleOk) throw new Error('NetworkError: the device has been lost');
+      if (C.failOpens > 0) { C.failOpens--; throw new Error('InvalidStateError: the port is busy'); }
       port.readable = new ReadableStream({start(ctrl) { push = (u8) => ctrl.enqueue(u8); }});
       port.writable = new WritableStream({write(chunk) {
         const t = dec.decode(chunk);
         S.sent += t;
         for (const ch of t) { if (ch === '\n' || ch === '\r') { if (line || ch === '\n') answer(line); line = ''; } else line += ch; }
       }});
-      setTimeout(() => say('\r\nESP-ROM:esp32c5-eco2-20250121\r\n   0.4 I boot: ZIGMon Gateway ' + cfg0.fw + '\r\n\r\nZIGMon Gateway CLI - type `help`.\r\nzgw> '), 250);
+      // its banner long gone by the time the port opens: only Enter brings the prompt
+      if (C.banner) setTimeout(() => say('\r\nESP-ROM:esp32c5-eco2-20250121\r\n   0.4 I boot: ZIGMon Gateway ' + cfg0.fw + '\r\n\r\nZIGMon Gateway CLI - type `help`.\r\nzgw> '), 250);
     },
+    setSignals: async (o) => { S.signals = (S.signals || []).concat([o]); },
     close: async () => { port.readable = port.writable = null; }
   };
   S.port = port;
@@ -82,12 +113,13 @@ export class ESPLoader {
   }
   async writeFlash(o) {
     S.writeOpts = {n: o.fileArray.length, address: o.fileArray[0].address, length: o.fileArray[0].data.length, eraseAll: o.eraseAll,
+      all: o.fileArray.map((f) => [f.address, f.data.length, f.data[0], f.data[f.data.length - 1]]),
       flashMode: o.flashMode, flashFreq: o.flashFreq, flashSize: o.flashSize, compress: o.compress,
       md5: o.calculateMD5Hash ? o.calculateMD5Hash(o.fileArray[0].data) : null};
     const steps = 8;
     for (let i = 0; i <= steps; i++) { await new Promise((r) => setTimeout(r, C.writeMs / steps)); o.reportProgress && o.reportProgress(0, i * 1000, steps * 1000); }
   }
-  async after(mode) { S.after = mode; }
+  async after(mode) { S.after = mode; if (S.writeOpts && S.writeOpts.n === 3) S.fwNow = null; }
 }`;
 
 (async () => {
@@ -102,6 +134,7 @@ export class ESPLoader {
     const W = vw[2] + ': ';
     const shot = async (name) => { try { await p.screenshot({path: cfg.shots + '/' + vw[2] + '-' + name + '.png'}); } catch (e) { out.said.push('shot ' + name + ': ' + e); } };
     const asked = [];                               // every body the page sent ZIGMon's esp-admin
+
     let probeFp = cfg.fp;
     await p.route('**/esptool.js*', (r) => r.fulfill({status: 200, contentType: 'application/javascript', body: FAKE_ESPTOOL}));
     await p.route('**/?api=esp-admin', async (r) => {
@@ -119,7 +152,7 @@ export class ESPLoader {
       return r.continue();
     });
     try {
-      await p.addInitScript(FAKE_SERIAL, {fw: cfg.fw, fpPretty: cfg.fpPretty});
+      await p.addInitScript(FAKE_SERIAL, {fw: cfg.fw, fp: cfg.fp, fpPretty: cfg.fpPretty});
       await p.goto(cfg.base + '/');
       await p.evaluate(async () => fetch('?api=login', {method: 'POST', credentials: 'same-origin',
         headers: {'Content-Type': 'application/json'}, body: JSON.stringify({name: 'owner', password: 'owner pass 12'})}));
@@ -181,6 +214,7 @@ export class ESPLoader {
       const s4 = await p.evaluate(() => ({sum: document.querySelector('#zmodal .fl-sum').textContent, erase: document.querySelector('#zmodal .fl-opt input').checked}));
       ok(/Waveshare ESP32-C5-WIFI6-KIT/.test(s4.sum) && /flash-backup/.test(s4.sum) && s4.erase, W + 'ready to flash: ' + JSON.stringify(s4));
       await shot('4-ready');
+      await p.evaluate(() => { window.__fl.C.failOpens = 2; });   // the port still busy right after the restart
       await p.click('#fl-go');
       await p.waitForSelector('#zmodal .fl-ph.now');
       await p.waitForFunction(() => /Writing/.test((document.querySelector('#zmodal .fl-prog-h') || {}).textContent || ''), null, {timeout: 10000});
@@ -197,51 +231,134 @@ export class ESPLoader {
       ok(await p.evaluate(() => Array.from(document.querySelectorAll('#zmodal .fl-ph')).length === 0 || true), W + 'phases');
       // ---- 5. Set up ----
       await p.waitForSelector('#zmodal .fl-gw');
-      await p.waitForSelector('#zmodal .fl-net');
+      await p.waitForFunction(() => document.querySelectorAll('#zmodal .fl-net:not(.fl-net-hid)').length === 3, null, {timeout: 15000});
       const s5 = await p.evaluate(() => ({gw: document.querySelector('#zmodal .fl-gw').textContent,
         nets: Array.from(document.querySelectorAll('#zmodal .fl-net .fl-net-n')).map((x) => x.textContent),
         five: document.querySelector('#zmodal .fl-nets').textContent.indexOf('5 GHz') >= 0,
-        toZ: document.getElementById('fl-to-zigmon').disabled}));
-      ok(/ZIGMon Gateway 1\.7\.1 is running/.test(s5.gw) && JSON.stringify(s5.nets) === JSON.stringify(['Home Net', 'Home Net 5G', 'Cafe']) && s5.five && s5.toZ,
-        W + 'the console read, the networks scanned: ' + JSON.stringify(s5));
+        name: document.getElementById('fl-name').value, host: document.getElementById('fl-host').value,
+        pair: document.getElementById('fl-pair-auto').checked, opens: window.__fl.opens, sig: window.__fl.signals,
+        title: document.getElementById('zmodal-title').textContent}));
+      ok(/ZIGMon Gateway 1\.7\.1 is running/.test(s5.gw) && JSON.stringify(s5.nets) === JSON.stringify(['Home Net', 'Home Net 5G', 'Cafe', 'Hidden network…']) && s5.five,
+        W + 'the console read (no banner: Enter brought its prompt), the networks scanned: ' + JSON.stringify(s5));
+      ok(s5.name === 'zigmon-gw-81aa1' && s5.host === 'zigmon-gw-81aa1' && s5.pair === true && /5 of 6/.test(s5.title), W + 'the form filled from status json: ' + JSON.stringify(s5));
+      ok(s5.opens >= 3 && s5.sig && s5.sig.some((x) => x.dataTerminalReady === false && x.requestToSend === false),
+        W + 'the busy port opened again, its lines let go: ' + JSON.stringify(s5));
       await shot('5-setup');
+      // a hidden network typed, then the scanned one picked
+      await p.click('#zmodal .fl-net-hid');
+      await p.waitForSelector('#fl-ssid');
+      await p.fill('#fl-ssid', 'Secret Net');
+      await shot('5-hidden');
       await p.click('#zmodal .fl-net >> nth=0');
+      ok(await p.evaluate(() => !document.getElementById('fl-ssid') && /Home Net/.test(document.querySelector('#zmodal .fl-chosen').textContent)), W + 'the scanned network picked');
+      await p.fill('#fl-name', 'Hall gateway');
+      await p.fill('#fl-host', 'hall-gw');
       await p.fill('#fl-wifi-pass', cfg.wifiPass);
-      await p.click('#fl-wifi-join');
-      await p.waitForFunction(() => /192\.168\.1\.77/.test((document.querySelector('#zmodal .fl-sec .fl-state.ok') || {}).textContent || ''), null, {timeout: 15000});
+      await p.click('#zmodal .fl-addr-h .seg button >> nth=1');
+      await p.waitForSelector('#fl-ip-ip');
+      ok(await p.evaluate(() => document.getElementById('fl-ip-mask').value === '255.255.255.0'), W + 'the mask offered');
+      await p.fill('#fl-ip-ip', '192.168.1.50');
+      await p.fill('#fl-ip-gw', '192.168.1.1');
       await p.fill('#fl-pw1', cfg.adminPass);
+      await p.fill('#fl-pw2', cfg.adminPass + 'x');
+      await shot('5-filled');
+      await p.click('#fl-apply');
+      await p.waitForSelector('#zmodal .fl-said');
+      ok(/differ/.test(await p.textContent('#zmodal .fl-said')) && !(await p.evaluate(() => /password\n/.test(window.__fl.sent))), W + 'two different passwords taken');
+      ok(await p.evaluate(() => document.getElementById('fl-name').value === 'Hall gateway' && document.getElementById('fl-ip-ip').value === '192.168.1.50'),
+        W + 'the form kept after a refusal');
       await p.fill('#fl-pw2', cfg.adminPass);
-      await p.click('#fl-pw-set');
-      await p.waitForFunction(() => Array.from(document.querySelectorAll('#zmodal .fl-state.ok')).some((x) => x.textContent === 'set'), null, {timeout: 15000});
-      const sent = await p.evaluate(() => window.__fl.sent);
-      ok(sent.indexOf('wifi set "Home Net" "' + cfg.wifiPass + '"\n') >= 0, W + 'wifi set sent: ' + JSON.stringify(sent.slice(0, 300)));
-      ok(sent.indexOf('password\n' + cfg.adminPass + '\n' + cfg.adminPass + '\n') >= 0, W + 'the password typed twice');
-      const term = await p.evaluate(() => document.querySelector('#zmodal .fl-term-pre').textContent);
-      ok(term.indexOf(cfg.wifiPass) < 0 && term.indexOf(cfg.adminPass) < 0 && /admin password set/.test(term), W + 'a password in the console shown');
-      ok(!(await p.evaluate(() => document.getElementById('fl-to-zigmon').disabled)), W + 'Add it to ZIGMon not offered with an address');
-      await shot('5-set-up');
-      // ---- 6. ZIGMon ----
-      await p.click('#fl-to-zigmon');
-      await p.waitForSelector('#zmodal .fl-code');
-      const s6 = await p.evaluate(() => ({code: document.querySelector('#zmodal .fl-code').textContent, fp: document.querySelector('#zmodal .esp-fp').textContent}));
-      ok(s6.code === '482 913' && s6.fp.replace(/\d{1,2}(?=[0-9A-F]{4})/g, '').length > 0, W + 'the code and fingerprint over USB: ' + JSON.stringify(s6));
-      await shot('6-zigmon');
       if (desk) {
         probeFp = 'f'.repeat(64);                         // somebody else's certificate at that address: not paired
-        await p.click('#fl-pair');
-        await p.waitForSelector('#zmodal .fl-said');
-        ok(/another certificate/.test(await p.textContent('#zmodal .fl-said')) && !asked.some((x) => /"action":"pair"/.test(x)),
+        await p.click('#fl-apply');
+        await p.waitForSelector('#zmodal .fl-ck.bad');
+        await shot('5-failed');
+        ok(/another certificate/.test(await p.textContent('#zmodal .fl-ck.bad')) && !asked.some((x) => /"action":"pair"/.test(x)),
           W + 'paired with another certificate');
+        const done = await p.evaluate(() => Array.from(document.querySelectorAll('#zmodal .fl-ck.done b')).map((x) => x.textContent));
+        ok(done.length === 6, W + 'the steps before it done: ' + JSON.stringify(done));
         probeFp = cfg.fp;
+        await p.click('#zmodal-foot .btn');
+        await p.waitForSelector('#fl-apply');
+        ok(await p.evaluate(() => document.getElementById('fl-name').value === 'Hall gateway' && document.getElementById('fl-pair-auto').checked),
+          W + 'back to the settings: ' + await p.evaluate(() => document.getElementById('fl-name').value));
       }
-      await p.click('#fl-pair');
-      await p.waitForFunction(() => /Add an ESP32 gateway/.test(document.getElementById('zmodal-title').textContent), null, {timeout: 15000});
+      await p.evaluate(() => { window.__termAll = ''; window.__termT = setInterval(() => { const e = document.querySelector('#zmodal .fl-term-pre');
+        if (e) window.__termAll = (window.__termAll + '\n' + e.textContent).slice(-400000); }, 40); });
+      await p.click('#fl-apply');
+      await p.waitForFunction(() => document.querySelector('#zmodal .fl-checks') || /Add an ESP32 gateway/.test(document.getElementById('zmodal-title').textContent));
+      await shot('5-applying');
+      await p.waitForFunction(() => /Add an ESP32 gateway/.test(document.getElementById('zmodal-title').textContent), null, {timeout: 30000});
+      const lines = await p.evaluate(() => window.__fl.lines.filter((l) => l && !/^status/.test(l) && l !== 'wifi scan'));
+      const want = ['hostname hall-gw', 'name "Hall gateway"', 'password', '<pw>', '<pw>', 'wifi set "Home Net" "<wifi>"',
+                    'wifi static 192.168.1.50 255.255.255.0 192.168.1.1', 'pair'];
+      const got = lines.map((l) => l.split(cfg.adminPass).join('<pw>').split(cfg.wifiPass).join('<wifi>'));
+      // desktop: the first pairing refused (another certificate), applied again: nothing but the pairing typed again
+      ok(JSON.stringify(got) === JSON.stringify(desk ? want.concat(['pair']) : want),
+        W + 'typed into the console, in order: ' + JSON.stringify(got));
       const pairBody = JSON.parse(asked.filter((x) => /"action":"pair"/.test(x)).pop() || '{}');
-      ok(pairBody.code === '482913' && pairBody.fingerprint === cfg.fp && pairBody.confirmed === true && pairBody.address === '192.168.1.77',
-        W + 'pair asked: ' + JSON.stringify(pairBody));
+      ok(pairBody.code === '482913' && pairBody.fingerprint === cfg.fp && pairBody.confirmed === true && pairBody.address === '192.168.1.50'
+        && pairBody.name === 'Hall gateway', W + 'pair asked: ' + JSON.stringify(pairBody));
       ok(asked.every((x) => x.indexOf(cfg.wifiPass) < 0 && x.indexOf(cfg.adminPass) < 0), W + 'a password went to ZIGMon');
       ok(await p.evaluate(() => window.__fl.port.readable === null), W + 'the port not let go after pairing');
+      const term = await p.evaluate(() => { clearInterval(window.__termT); return window.__termAll; });
+      ok(term.indexOf(cfg.wifiPass) < 0 && term.indexOf(cfg.adminPass) < 0, W + 'a password in the console shown');
       await p.keyboard.press('Escape');
+
+      // ---- Set up over USB: a gateway that runs already ----
+      await p.evaluate(() => { const f = window.__fl; f.fwNow = '1.7.0'; f.paired = false; f.lines = []; f.sent = ''; f.writeOpts = null; });
+      await p.click('#esp-usb');
+      await p.waitForSelector('#zmodal .fl-tip');
+      ok(/Set up over USB · 1 of 4/.test(await p.textContent('#zmodal-title')) && await p.evaluate(() => document.querySelectorAll('#zmodal .fl-stepper li').length === 4),
+        W + 'Set up over USB: four steps');
+      await shot('u1-connect');
+      await p.click('#zmodal-foot .btn.primary');
+      await p.waitForSelector('#zmodal .fl-issues');
+      const u2 = await p.evaluate(() => ({issues: Array.from(document.querySelectorAll('#zmodal .fl-issue b')).map((x) => x.textContent),
+        facts: document.querySelector('#zmodal .fl-sum').textContent, up: !!document.getElementById('fl-usb-update'),
+        title: document.getElementById('zmodal-title').textContent}));
+      ok(u2.issues.indexOf('Firmware 1.7.1 is out') >= 0 && u2.issues.indexOf('Not in ZIGMon yet') >= 0 && u2.up && /2 of 4/.test(u2.title)
+        && /1\.7\.0/.test(u2.facts) && /192\.168\.1\.50/.test(u2.facts) && /static/.test(u2.facts), W + 'the check: ' + JSON.stringify(u2));
+      await shot('u2-check');
+      await p.click('#zmodal .fl-dbg .btn >> nth=4');
+      await p.waitForFunction(() => /a made-up log line/.test(document.querySelector('#zmodal .fl-term-pre').textContent), null, {timeout: 8000});
+      await p.fill('#fl-cmd', 'password');
+      await p.click('#zmodal .fl-cmdline .btn');
+      ok(/Set up/.test(await p.textContent('#zmodal .fl-said')) && !(await p.evaluate(() => window.__fl.lines.indexOf('password') >= 0)), W + 'password typed in the free line');
+      await p.fill('#fl-cmd', 'mem');
+      await p.press('#fl-cmd', 'Enter');
+      await p.waitForFunction(() => window.__fl.lines.indexOf('mem') >= 0, null, {timeout: 5000});
+      // update over USB, settings kept
+      await p.click('#fl-usb-update');
+      await p.waitForSelector('#zmodal .fl-phases');
+      await shot('u2-updating');
+      await p.waitForFunction(() => /1\.7\.1/.test((document.querySelector('#zmodal .fl-gw') || {}).textContent || ''), null, {timeout: 30000});
+      const uw = await p.evaluate(() => window.__fl.writeOpts);
+      ok(uw && uw.n === 3 && uw.eraseAll === false && JSON.stringify(uw.all.map((x) => x[0])) === JSON.stringify([0, 0xE000, 0x10000])
+        && uw.all[0][1] === 0x9000 && uw.all[1][1] === 0x2000 && uw.all[1][2] === 255 && uw.all[2][1] === cfg.factorySize - 0x10000 && uw.all[2][2] === 0xe9,
+        W + 'the update kept the settings (NVS at 0x9000 not written): ' + JSON.stringify(uw));
+      ok(await p.evaluate(() => !document.getElementById('fl-usb-update')), W + 'still offered after the update');
+      // set up: only the name, no pairing
+      await p.click('#fl-usb-setup');
+      await p.waitForSelector('#fl-name');
+      ok(await p.evaluate(() => document.getElementById('fl-name').value === 'Hall gateway' && document.getElementById('fl-ip-ip').value === '192.168.1.50'
+        && !document.getElementById('fl-pw1')), W + 'the form from the gateway: ' + await p.evaluate(() => document.getElementById('fl-name').value));
+      await p.fill('#fl-name', 'Hall');
+      await p.evaluate(() => { const i = document.getElementById('fl-pair-auto'); i.checked = false; i.dispatchEvent(new Event('change')); });
+      await p.click('#fl-apply');
+      await p.waitForSelector('#zmodal .esp-done');
+      ok(/Hall is set up/.test(await p.textContent('#zmodal .esp-done')), W + 'done');
+      const ul = await p.evaluate(() => window.__fl.lines.filter((l) => l && !/^status/.test(l)));
+      ok(ul.indexOf('name "Hall"') >= 0 && ul.indexOf('pair') < 0 && !ul.some((l) => /^wifi (set|static)/.test(l)), W + 'only what changed: ' + JSON.stringify(ul));
+      await shot('u3-done');
+      await p.evaluate(() => closeZModal());
+      // an older gateway (no status json, no name command)
+      await p.evaluate(() => { window.__fl.C.json = false; });
+      await p.evaluate(() => flUsbSetup());
+      await p.click('#zmodal-foot .btn.primary');
+      await p.waitForSelector('#zmodal .fl-issues');
+      ok(/1\.7\.1/.test(await p.textContent('#zmodal .fl-gw')), W + 'an older gateway read from its status');
+      await p.evaluate(() => { window.__fl.C.json = true; closeZModal(); });
 
       // ---- what is refused ----
       const again = async (c, until) => {

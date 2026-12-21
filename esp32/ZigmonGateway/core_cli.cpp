@@ -105,7 +105,8 @@ struct Cmd {
 
 static const Cmd kCmds[] = {
     {"help", "help [cmd]", "every command, one line each"},
-    {"status", "status", "firmware, uptime, Wi-Fi, time, pairing, modules"},
+    {"status", "status [json]", "firmware, uptime, Wi-Fi, time, pairing, modules (json: one line, for ZIGMon's USB set-up)"},
+    {"name", "name [\"<name>\"]", "the name shown in ZIGMon (1-40 characters)"},
     {"wifi", "wifi scan | set <ssid> [password] | forget | static <ip> <mask> <gw> [dns] | dhcp | mode [off|client|sniffer]",
      "Wi-Fi: quote an SSID with spaces, e.g. wifi set \"My Home\" secret"},
     {"hostname", "hostname <name>", "mDNS name (<name>.local); default zigmon-gw-xxxxxx"},
@@ -210,6 +211,70 @@ static void cmdStatus() {
   for (size_t i = 0; i < registry::count(); i++)
     O().printf(" %s %s%s", registry::at(i)->id(), registry::at(i)->version(), registry::at(i)->enabled() ? "" : " (off)");
   O().println();
+}
+
+// (1.7.3) The same, as one line of JSON for ZIGMon's USB set-up (`status json`): never a password or a key.
+static void ip4(JsonObject o, const char* k, const uint8_t* a) {
+  char b[16];
+  snprintf(b, sizeof b, "%u.%u.%u.%u", a[0], a[1], a[2], a[3]);
+  o[k] = b;
+}
+static void cmdStatusJson() {
+  NetConfig& n = config::net();
+  JsonDocument d(jsonAlloc());
+  d["fw"] = GW_FW_VERSION;
+  d["chip"] = chipModel();
+  d["board"] = board::key();
+  d["id"] = gatewayId();
+  d["name"] = n.name;
+  d["hostname"] = n.hostname;
+  d["uptime"] = (uint32_t)(millis() / 1000);
+  d["ip"] = net::ip();
+  d["password"] = auth::passwordSet();
+  d["paired"] = config::paired();
+  if (config::paired()) d["zigmon"] = config::zigmonName();
+  d["pending"] = net::pending();
+  d["fingerprint"] = cert::fingerprint();
+  JsonObject w = d["wifi"].to<JsonObject>();
+  w["ssid"] = n.ssid;
+  w["connected"] = net::wifiConnected();
+  w["off"] = net::wifiOff();
+  if (net::wifiConnected()) w["rssi"] = net::rssi();
+  w["dhcp"] = n.dhcp;
+  ip4(w, "ip", n.ip);
+  ip4(w, "mask", n.mask);
+  ip4(w, "gw", n.gw);
+  w["dns_manual"] = n.dnsManual;
+  ip4(w, "dns1", n.dns);
+  JsonObject e = d["eth"].to<JsonObject>();
+  e["used"] = eth::started() || eth::usesEth(n.eth.priority);
+  e["up"] = eth::up();
+  e["link"] = eth::linkUp();
+  e["address"] = eth::ip();
+  e["priority"] = eth::priorityName(n.eth.priority);
+  e["dhcp"] = n.eth.dhcp;
+  ip4(e, "ip", n.eth.ip);
+  ip4(e, "mask", n.eth.mask);
+  ip4(e, "gw", n.eth.gw);
+  e["dns_manual"] = n.eth.dnsManual;
+  ip4(e, "dns1", n.eth.dns1);
+  O().print("STATUS-JSON ");
+  serializeJson(d, O());
+  O().println();
+}
+
+// (1.7.3) The name shown in ZIGMon, as on System > Names.
+static void cmdName(int argc, char** argv) {
+  NetConfig& n = config::net();
+  if (argc == 1) { O().printf("name \"%s\"\n", n.name); return; }
+  if (argc != 2 || !argv[1][0] || !isCleanText(argv[1], 40)) {
+    O().println("name: 1 to 40 printable characters, in quotes when it has spaces");
+    return;
+  }
+  copyStr(n.name, sizeof n.name, argv[1]);
+  config::saveNet();
+  LOGI("sys", "name set to \"%s\" on the serial console", n.name);
+  O().printf("name \"%s\"\n", n.name);
 }
 
 static void safe(const NetConfig& next, const char* what) {
@@ -555,7 +620,9 @@ static void run(char* line) {
   if (argc == 0) return;
   const char* c = argv[0];
   if (strcmp(c, "help") == 0 || strcmp(c, "?") == 0) { Guard g; cmdHelp(argc, argv); }
+  else if (strcmp(c, "status") == 0 && argc == 2 && strcmp(argv[1], "json") == 0) { Guard g; cmdStatusJson(); }
   else if (strcmp(c, "status") == 0) { Guard g; cmdStatus(); }
+  else if (strcmp(c, "name") == 0) { Guard g; cmdName(argc, argv); }
   else if (strcmp(c, "wifi") == 0) cmdWifi(argc, argv);
   else if (strcmp(c, "hostname") == 0) { Guard g; cmdHostname(argc, argv); }
   else if (strcmp(c, "net") == 0) cmdNet(argc, argv);

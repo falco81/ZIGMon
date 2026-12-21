@@ -181,7 +181,7 @@ else:
                 check(False, 'page: ' + b_)
             for s_ in res.get('said') or []:
                 print('  ' + s_)
-            check(res.get('checked', 0) >= 70, 'the page checked too little: %r' % res.get('checked'))
+            check(res.get('checked', 0) >= 90, 'the page checked too little: %r' % res.get('checked'))
             print('  %d page checks; screenshots in %s' % (res.get('checked', 0), shots))
     finally:
         php.terminate()
