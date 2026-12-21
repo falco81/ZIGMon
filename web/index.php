@@ -49728,7 +49728,7 @@ function espFwItemRow(it) {
   if (it.state === 'rebooting' || it.state === 'finishing') fill.className = 'pulse';
   bar.appendChild(fill);
   if (['queued', 'cancelled', 'skipped'].indexOf(it.state) < 0) row.appendChild(bar);
-  var say = it.error || ({sending: sizeText(it.sent || 0) + ' sent, each piece signed', finishing: 'the gateway checks the SHA-256 of the whole image',
+  var say = it.error || ({sending: sizeText(it.sent || 0) + ' sent, each piece signed' + (it.note ? ' · ' + it.note : ''), finishing: 'the gateway checks the SHA-256 of the whole image',
     rebooting: 'it restarts into the new firmware; waiting for its signed hello', done: 'running ' + it.to + ' - and it said so, signed',
     installing: 'the gateway writes it over the radio\'s bootloader and checks that it answers',
     waiting: 'one gateway at a time, with a pause between them', queued: 'waits its turn', starting: 'asking it to begin'}[it.state] || '');

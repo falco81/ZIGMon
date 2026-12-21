@@ -266,6 +266,7 @@ class FakeGateway(object):
         self.fw_job = None                # {'size', 'sha256', 'version', 'buf', 'downgrade'}
         self.fw_state = 'idle'
         self.fw_fail = None
+        self.fw_drop = {}         # (5.82.0) offset -> 'before' (dropped unread) or 'after' (kept, then dropped): once each
         self.fw_rollback = False
         self.fw_reboot_s = 0.4
         self.fw_request = None
@@ -1100,6 +1101,13 @@ class FakeGateway(object):
                     return self.answer(h, 413, {'ok': False, 'error': 'too much'}, nonce)
                 if self.fw_fail == 'chunk' and off > 0:
                     return self.answer(h, 500, {'ok': False, 'error': 'flash write failed'}, nonce)
+                how = self.fw_drop.pop(off, None)
+                if how == 'after':
+                    job['buf'] += raw
+                    self.chunks.append((off, len(raw)))
+                if how:
+                    h.close_connection = True        # no answer at all: the connection just ends
+                    return None
                 job['buf'] += raw
                 self.chunks.append((off, len(raw)))
                 return self.answer(h, 200, {'ok': True, 'received': len(job['buf'])}, nonce)

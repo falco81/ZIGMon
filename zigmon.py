@@ -15851,6 +15851,8 @@ class EspGateways(object):
 
     # -- (5.59.6) the firmware repository (PROTOCOL.md 10.1) --
     ESP_FW_PAUSE_S = 15             # between two gateways of one update
+    ESP_FW_NET_PAUSE_S = 2.0        # (5.82.0) the first pause before that; it doubles
+    ESP_FW_NET_RETRIES = 6          # (5.82.0) a firmware piece sent again after a dropped connection, at most
     ESP_FW_RATE_BPS = 1048576 / 60.0  # the contract's most: 1 MB a minute (0: as fast as it takes them)
     ESP_FW_REBOOT_S = 200           # its reboot and the rollback window (120 s), awaited this long
     ESP_RFW_INSTALL_S = 300         # (5.62) a radio install: XMODEM (~30 s), its check, perhaps the one before again
@@ -16761,7 +16763,7 @@ class EspGateways(object):
             chunk = max(512, min(65536, chunk))
             it['state'] = 'sending'
             rt['fw_busy']['state'] = 'sending'
-            off, t0, again = 0, time.time(), 0
+            off, t0, again, lost = 0, time.time(), 0, 0
             while off < len(data):
                 if it.get('cancel') or self._stop.is_set():
                     self._esp_fw_abort(row)
@@ -16776,11 +16778,20 @@ class EspGateways(object):
                         again += 1
                         off = want
                         continue
+                    # (5.82.0) a dropped connection (the gateway's web page holds its few HTTPS sessions, Wi-Fi
+                    # blinked): the same piece again after a pause - the gateway answers 409 with where it is
+                    # when it had it already
+                    if e.kind in ('net', 'tls') and lost < self.ESP_FW_NET_RETRIES:
+                        lost += 1
+                        it['note'] = 'connection lost at %d - trying again (%d of %d)' % (off, lost, self.ESP_FW_NET_RETRIES)
+                        self._stop.wait(min(30.0, self.ESP_FW_NET_PAUSE_S * (2 ** (lost - 1))))
+                        continue
                     self._esp_fw_abort(row)
                     return self._esp_fw_end(batch, it, 'failed', 'a chunk at %d was refused: %s - it runs %s as before'
                                             % (off, e.words, cur or 'what it ran'))
                 off += len(piece)
                 it['sent'] = off
+                it.pop('note', None)
                 it['progress'] = int(off * 100 / len(data))
                 if self.ESP_FW_RATE_BPS and self.ESP_FW_RATE_BPS > 0:
                     ahead = t0 + off / float(self.ESP_FW_RATE_BPS) - time.time()
@@ -16908,7 +16919,7 @@ class EspGateways(object):
     def _esp_fw_batch_view(self, b, dismissed=None):
         items = []
         for it in b['items']:
-            one = {k: it.get(k) for k in ('gw', 'name', 'state', 'progress', 'from', 'to', 'error', 'started', 'ended', 'sent')}
+            one = {k: it.get(k) for k in ('gw', 'name', 'state', 'progress', 'from', 'to', 'error', 'started', 'ended', 'sent', 'note')}
             if it.get('until'):
                 one['wait_s'] = max(0, int(round(it['until'] - time.time())))
             items.append(one)
@@ -17905,7 +17916,7 @@ class EspGateways(object):
         chunk = max(512, min(16384, int(chunk))) if isinstance(chunk, int) and not isinstance(chunk, bool) else 16384
         it['state'] = 'sending'
         rt['fw_busy']['state'] = 'sending'
-        off, t0, again = 0, time.time(), 0
+        off, t0, again, lost = 0, time.time(), 0, 0
         while off < len(data):
             if it.get('cancel') or self._stop.is_set():
                 self._esp_call_quiet(row, '/radio-firmware/abort')
@@ -17918,6 +17929,11 @@ class EspGateways(object):
                 if e.status == 409 and isinstance(want, int) and not isinstance(want, bool) and 0 <= want <= len(data) and again < 3:
                     again += 1
                     off = want
+                    continue
+                if e.kind in ('net', 'tls') and lost < self.ESP_FW_NET_RETRIES:   # (5.82.0) as for the gateway's firmware
+                    lost += 1
+                    it['note'] = 'connection lost at %d - trying again (%d of %d)' % (off, lost, self.ESP_FW_NET_RETRIES)
+                    self._stop.wait(min(30.0, self.ESP_FW_NET_PAUSE_S * (2 ** (lost - 1))))
                     continue
                 self._esp_call_quiet(row, '/radio-firmware/abort')
                 return self._esp_fw_end(batch, it, 'failed', 'a chunk at %d was refused: %s - its radio runs %s as before'

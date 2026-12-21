@@ -315,6 +315,29 @@ try:
     check(g['fw'].get('last', {}).get('state') == 'done' and g['fw'].get('other', {}).get('version') == '1.0.3',
           'its last update and the other partition: %r' % g['fw'])
 
+    print('(5.82.0) a dropped connection: the same piece again, not a failed update')
+    d.ESP_FW_NET_RETRIES, d.ESP_FW_NET_PAUSE_S = 3, 0.2
+    hall.chunks = []
+    hall.fw_drop = {16384: 'before', 49152: 'after'}
+    code, out = esp({'action': 'fw_update', 'ids': [HALL_ID], 'fw': fw_id('1.0.5')}, SJ)
+    b = batch_done(out['batch']['id'])
+    it = (b or {}).get('items', [{}])[0]
+    size5 = len(IMG[('1.0.5', 'esp32s3')])
+    check(it.get('state') == 'done' and it.get('to') == '1.0.5', 'two dropped connections, still done: %r' % it)
+    check([o for o, _n in hall.chunks] == list(range(0, size5, 16384)) and len(hall.fw_drop) == 0,
+          'each piece written once, in order: %r' % hall.chunks)
+    hall.fw_drop = {16384: 'before', 32768: 'before', 49152: 'before', 65536: 'before'}
+    code, out = esp({'action': 'fw_update', 'ids': [HALL_ID], 'fw': fw_id('1.0.4'), 'downgrade': True}, SJ)
+    b = batch_done(out['batch']['id'])
+    it = (b or {}).get('items', [{}])[0]
+    check(it.get('state') == 'failed' and 'was refused' in (it.get('error') or '') and hall.fw == '1.0.5',
+          'more drops than retries: failed, the old firmware kept: %r' % it)
+    hall.fw_drop = {}
+    d.ESP_FW_NET_RETRIES = 6
+    code, out = esp({'action': 'fw_update', 'ids': [HALL_ID], 'fw': fw_id('1.0.4'), 'downgrade': True}, SJ)
+    b = batch_done(out['batch']['id'])
+    check(((b or {}).get('items', [{}])[0]).get('state') == 'done' and hall.fw == '1.0.4', 'back on 1.0.4 for the rest: %r' % b)
+
     print('a downgrade, another chip')
     n = len(hall.requests)
     code, out = esp({'action': 'fw_update', 'ids': [HALL_ID], 'fw': fw_id('1.0.3')})
