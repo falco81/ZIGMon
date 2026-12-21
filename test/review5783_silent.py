@@ -36,7 +36,7 @@ check('eth::linkUp() && !silent::dark(silent::K_LINK)' in lp and 'silent::tick()
 check('void ledsApply()' in b and 'g_linkLit = -1' in b, 'ledsApply re-writes the RJ45 and link LEDs')
 
 m = rd('mod_led.cpp')
-check('holding || (silent::brief() && (testOn_ || test2On_ || ident_.active(now)))' in m and 'silent::dark(silent::K_STATUS) && !asked' in m, 'led module: quiet unless kept, identify/test (if kept) or the countdown')
+check('holding || identOn || (silent::brief() && (testOn_ || test2On_))' in m and 'silent::dark(silent::K_STATUS) && !asked' in m, 'led module: quiet unless kept; identify always shows (1.7.3), LED tests if kept, the countdown')
 q = m[m.index('const bool quiet'):]
 check(re.search(r'if \(quiet\) \{\s*c = led::BLACK;\s*lit2 = false;', q) is not None, 'led module: RGB and second LED dark when quiet')
 check(q.index('const bool quiet') < q.index('out_.write(pin, c.r, c.g, c.b)'), 'decided before the LEDs are written')
