@@ -106,6 +106,20 @@ export class ESPLoader {
   async main() { this.o.terminal.writeLine('Chip is ' + C.chip + ' (revision v1.0)'); return C.chip; }
   async detectFlashSize() { return C.flash; }
   async readFlash(addr, size, cb) {
+    S.reads = (S.reads || []).concat([[addr, size]]);
+    if (C.disk) {                                    // (5.82.1) a flash with a gateway on it: bootloader, table, otadata, an app with its marker
+      const out = new Uint8Array(size).fill(0xff), d = C.disk;
+      const put = (at, bytes) => { for (let i = 0; i < bytes.length; i++) { const k = at + i - addr; if (k >= 0 && k < size) out[k] = bytes[i]; } };
+      if (d.boot) put(0x2000, d.boot);
+      put(0x8000, d.table);
+      if (d.ota) put(0xe000, d.ota);
+      put(d.appAt, [0xe9, 6, 2, 0x4f]);
+      put(d.appAt + 0x1c, [0, 0, 0x20, 0]);           // the first segment: 2 MB
+      put(d.appAt + 0x80000, Array.from(d.mark).map((c) => c.charCodeAt(0)));
+      if (size > 0x100000) S.read = {addr, size};
+      return out;
+    }
+    if (size < 0x10000) { const o = new Uint8Array(size); o[0] = 0xe9; return o; }
     S.read = {addr, size};
     const out = new Uint8Array(size); out[0] = 0xe9;
     for (let i = 1; i <= 4; i++) { await new Promise((r) => setTimeout(r, 120)); cb && cb(null, size * i / 4, size); }
@@ -115,6 +129,7 @@ export class ESPLoader {
     S.writeOpts = {n: o.fileArray.length, address: o.fileArray[0].address, length: o.fileArray[0].data.length, eraseAll: o.eraseAll,
       all: o.fileArray.map((f) => [f.address, f.data.length, f.data[0], f.data[f.data.length - 1]]),
       flashMode: o.flashMode, flashFreq: o.flashFreq, flashSize: o.flashSize, compress: o.compress,
+      heads: o.fileArray.map((f) => Array.from(f.data.slice(0, 32))),
       md5: o.calculateMD5Hash ? o.calculateMD5Hash(o.fileArray[0].data) : null};
     const steps = 8;
     for (let i = 0; i <= steps; i++) { await new Promise((r) => setTimeout(r, C.writeMs / steps)); o.reportProgress && o.reportProgress(0, i * 1000, steps * 1000); }
@@ -388,6 +403,47 @@ export class ESPLoader {
       await again({chip: 'ESP32-C3', flash: '16MB'}, '#zmodal .fl-unsup');
       ok(/ESP32-S3 and the ESP32-C5/.test(await p.textContent('#zmodal .fl-unsup')), W + 'an ESP32-C3 offered firmware');
       if (desk) {
+        // ---- (5.82.1) a working gateway on it: found, offered an update into the slot it does not run, settings kept
+        const crc = (u8) => { let c = 0; for (const b of u8) { c ^= b; for (let k = 0; k < 8; k++) c = (c >>> 1) ^ (0xEDB88320 & -(c & 1)); } return (~c) >>> 0; };
+        const le = (n) => [n & 255, (n >>> 8) & 255, (n >>> 16) & 255, n >>> 24];
+        const otaOf = (seq) => { const e = new Array(32).fill(0xff); le(seq).forEach((b, i) => { e[i] = b; }); le(crc(le(seq))).forEach((b, i) => { e[28 + i] = b; }); return e; };
+        const disk = {boot: [0xe9, 3, 2, 0x4f], table: cfg.table, ota: otaOf(2), appAt: 0x610000, mark: 'ZGWFW1|1.7.0|esp32c5|1|123|ws-c5-wifi6-kit|'};
+        await again({chip: 'ESP32-C5', flash: undefined, vid: 0x1a86, disk}, '#zmodal .fl-onit');
+        const b2 = await p.evaluate(() => ({on: document.querySelector('#zmodal .fl-onit').textContent,
+          facts: document.querySelector('#zmodal .fl-facts').textContent, board: document.querySelector('#zmodal .fl-board.on').dataset.board}));
+        ok(/ZIGMon Gateway 1\.7\.0 is on it/.test(b2.on) && /app1/.test(b2.on) && /1\.7\.1 can replace it/.test(b2.on)
+          && /16MB · from its bootloader/.test(b2.facts) && b2.board === 'ws-c5-wifi6-kit', W + 'what is on it read (no flash size from the chip): ' + JSON.stringify(b2));
+        await p.click('#zmodal-foot .btn.primary');
+        await p.waitForSelector('#zmodal .fl-choice[data-backup="update"]');
+        const c3 = await p.evaluate(() => Array.from(document.querySelectorAll('#zmodal .fl-choice')).map((x) => x.dataset.backup + (x.classList.contains('on') ? '*' : '')));
+        ok(JSON.stringify(c3) === JSON.stringify(['update*', '0', '1']), W + 'Update, Start over, Back it up - Update picked: ' + JSON.stringify(c3));
+        await shot('3-update');
+        await p.click('#zmodal-foot .btn.primary');
+        await p.waitForSelector('#fl-go');
+        const s4u = await p.evaluate(() => ({go: document.getElementById('fl-go').textContent, erase: !!document.querySelector('#zmodal .fl-opt'),
+          sum: document.querySelector('#zmodal .fl-sum').textContent}));
+        ok(/Update it/.test(s4u.go) && !s4u.erase && /kept/.test(s4u.sum) && /app1, kept there/.test(s4u.sum), W + 'ready to update, no erase offered: ' + JSON.stringify(s4u));
+        await p.evaluate(() => { window.__fl.writeOpts = null; });
+        await p.click('#fl-go');
+        await p.waitForFunction(() => window.__fl.after === 'hard_reset' && window.__fl.writeOpts, null, {timeout: 20000});
+        const wu = await p.evaluate(() => window.__fl.writeOpts);
+        const appLen = cfg.factorySize - 0x10000;
+        ok(wu.eraseAll === false && wu.n === 2 && wu.all[0][0] === 0x10000 && wu.all[0][1] === appLen && wu.all[0][2] === 0xe9
+          && wu.all[1][0] === 0xf000 && wu.all[1][1] === 0x1000 && JSON.stringify(wu.heads[1]) === JSON.stringify(otaOf(3)),
+          W + 'the app into app0 (not running), otadata sequence 3 in the other sector, nothing erased: ' + JSON.stringify({all: wu.all, ota: wu.heads[1]}));
+        // a partition table that changed: the bootloader, table and app0 instead - still no erase
+        const t2 = cfg.table.slice(); t2[40] ^= 1;
+        await again({disk: Object.assign({}, disk, {table: t2}), consoleOk: true}, '#zmodal .fl-onit');
+        await p.click('#zmodal-foot .btn.primary');
+        await p.waitForSelector('#zmodal .fl-choice[data-backup="update"]');
+        await p.click('#zmodal-foot .btn.primary');
+        await p.waitForSelector('#fl-go');
+        await p.evaluate(() => { window.__fl.writeOpts = null; window.__fl.after = null; });
+        await p.click('#fl-go');
+        await p.waitForFunction(() => window.__fl.after === 'hard_reset' && window.__fl.writeOpts, null, {timeout: 20000});
+        const wk = await p.evaluate(() => window.__fl.writeOpts);
+        ok(wk.eraseAll === false && wk.n === 3 && wk.all.map((x) => x[0]).join() === [0, 0xe000, 0x10000].join(), W + 'another table: bootloader, table, app0, settings kept: ' + JSON.stringify(wk.all));
+        await p.evaluate(() => { delete window.__fl.C.disk; window.__fl.C.flash = '16MB'; });
         cfg.tamper = true;
         await again({chip: 'ESP32-S3', flash: '16MB', vid: 0x303a}, '#zmodal .fl-board');
         ok(await p.evaluate(() => document.querySelector('#zmodal .fl-board.on').dataset.board === 'generic'), W + 'an S3: the generic board by default');

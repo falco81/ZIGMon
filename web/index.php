@@ -7426,6 +7426,9 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .fl-grid2 .set-item,.fl-grid4 .set-item{margin:0;min-width:0}
   .fl-grid2 input,.fl-grid4 input{width:100%;box-sizing:border-box}
   .fl-state.bad{background:var(--warn-bg,rgba(210,153,34,.15));color:var(--warn,#d29922);border-color:rgba(210,153,34,.45)}
+  .fl-onit{display:flex;align-items:flex-start;gap:10px;padding:10px 12px;border-radius:12px;border:1px solid rgba(63,185,80,.35);background:var(--ok-bg);font-size:13px}
+  .fl-onit > svg{color:var(--ok);flex:0 0 auto;margin-top:1px} .fl-onit span span{color:var(--tx-dim)}
+  .fl-choices.three{grid-template-columns:repeat(3,minmax(0,1fr))}
   .fl-net-hid{border-style:dashed} .fl-net-hid .fl-net-n{font-weight:500;color:var(--tx-dim)} .fl-net-hid.on .fl-net-n{color:var(--tx)}
   .fl-now{font-size:10.5px;font-weight:700;text-transform:uppercase;letter-spacing:.05em;padding:1px 7px;border-radius:999px;background:var(--ok-bg);color:var(--ok)}
   .fl-scanning{display:flex;align-items:center;gap:9px;font-size:12.5px;color:var(--tx-dim)} .fl-scanning svg{color:var(--info)}
@@ -7451,7 +7454,7 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .fl-dbg{display:flex;flex-wrap:wrap;gap:7px}
   .fl-cmdline{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px}
   @media (max-width:720px){
-    .fl-tips,.fl-boards,.fl-choices,.fl-sum,.fl-nets{grid-template-columns:minmax(0,1fr)}
+    .fl-tips,.fl-boards,.fl-choices,.fl-choices.three,.fl-sum,.fl-nets{grid-template-columns:minmax(0,1fr)}
     .fl-phases{grid-template-columns:repeat(2,minmax(0,1fr))}
     .fl-net-form{grid-template-columns:minmax(0,1fr)}
     .fl-grid2{grid-template-columns:minmax(0,1fr)} .fl-grid4{grid-template-columns:repeat(2,minmax(0,1fr))}
@@ -51993,6 +51996,9 @@ function flTalk(b) {
     if (FL !== mine) return;
     mine.desc = r[0]; mine.features = r[1] || []; mine.mac = r[2] || ''; mine.flashSize = r[3] || '';
     mine.chip = FL_CHIPS[mine.chipName] || '';
+    return flProbe(mine);
+  }).then(function () {
+    if (FL !== mine) return;
     flBusy(false);
     flBoardStep();
   }).catch(function (e) {
@@ -52005,6 +52011,102 @@ function flTalk(b) {
   });
 }
 
+/* (5.82.1) What is on the ESP already: its flash size from the bootloader's header when the chip did not say,
+   the partition table, which app slot otadata boots, and ZIGMon's firmware marker in that slot (ZGWFW1|version|
+   chip|protocol|build|board|) - so a working gateway is updated over USB, into the slot it is not running,
+   like an update over the network, and keeps its settings. Only reads; any failure leaves FL.onIt empty. */
+var FL_SIZE_CODE = ['1MB', '2MB', '4MB', '8MB', '16MB', '32MB', '64MB', '128MB'];
+var FL_MARK = /ZGWFW1\|([0-9][0-9A-Za-z.+-]{0,23})\|(esp32[a-z0-9]*)\|(\d{1,3})\|(\d{1,12})\|(?:([a-z0-9-]{1,40})\|)?/;
+function flCrc32(u8, init) {          // zlib's crc32(data, init) - what otatool.py and the bootloader use for otadata
+  var c = (~(init >>> 0)) >>> 0;
+  for (var i = 0; i < u8.length; i++) {
+    c ^= u8[i];
+    for (var k = 0; k < 8; k++) c = (c >>> 1) ^ (0xEDB88320 & -(c & 1));
+  }
+  return (~c) >>> 0;
+}
+function flParts(t) {
+  var out = [], dv = new DataView(t.buffer, t.byteOffset, t.byteLength);
+  for (var i = 0; i + 32 <= t.length; i += 32) {
+    if (t[i] !== 0xAA || t[i + 1] !== 0x50) break;
+    var lab = '';
+    for (var k = 12; k < 28 && t[i + k]; k++) lab += String.fromCharCode(t[i + k]);
+    out.push({type: t[i + 2], sub: t[i + 3], off: dv.getUint32(i + 4, true), size: dv.getUint32(i + 8, true), label: lab});
+  }
+  return out;
+}
+function flOtaRead(od) {              // the two otadata entries: the valid one with the highest sequence boots
+  var best = null, dv = new DataView(od.buffer, od.byteOffset, od.byteLength);
+  [0, 0x1000].forEach(function (at, idx) {
+    if (at + 32 > od.length) return;
+    var seq = dv.getUint32(at, true), crc = dv.getUint32(at + 28, true);
+    if (seq === 0xFFFFFFFF || seq === 0) return;
+    if (flCrc32(od.slice(at, at + 4), 0xFFFFFFFF) !== crc) return;
+    if (!best || seq > best.seq) best = {seq: seq, idx: idx};
+  });
+  return best;
+}
+function flOtaSector(seq) {           // one 4 KB otadata sector choosing slot (seq - 1) % 2; its state left undefined: no rollback
+  var sec = new Uint8Array(0x1000); sec.fill(0xFF);
+  var dv = new DataView(sec.buffer);
+  dv.setUint32(0, seq >>> 0, true);
+  dv.setUint32(28, flCrc32(sec.slice(0, 4), 0xFFFFFFFF), true);
+  return sec;
+}
+function flFindMark(u8) {
+  var t = '';
+  for (var i = 0; i < u8.length; i++) t += String.fromCharCode(u8[i]);
+  var m = FL_MARK.exec(t);
+  return m ? {fw: m[1], chip: m[2], proto: +m[3], build: +m[4], board: m[5] || 'generic'} : null;
+}
+function flProbe(mine) {
+  var L = mine.loader, rd = function (at, n) { return L.readFlash(at, n); };
+  var bootAt = mine.chip === 'esp32c5' ? 0x2000 : 0;
+  mine.onIt = null;
+  if (!mine.chip) return Promise.resolve();
+  return rd(bootAt, 16).then(function (h) {
+    if (!mine.flashSize && h[0] === 0xE9) {
+      var sz = FL_SIZE_CODE[h[3] >> 4];
+      if (sz) { mine.flashSize = sz; mine.flashFrom = 'its bootloader'; }
+    }
+    return rd(0x8000, 0xC00);
+  }).then(function (t) {
+    var parts = flParts(t);
+    var apps = parts.filter(function (p) { return p.type === 0 && (p.sub === 0x10 || p.sub === 0x11); });
+    var od = parts.filter(function (p) { return p.type === 1 && p.sub === 0; })[0];
+    if (apps.length !== 2 || !od) return null;
+    return rd(od.off, 0x2000).then(function (o) {
+      var best = flOtaRead(o), slot = best ? (best.seq - 1) % 2 : 0, app = apps[slot];
+      return rd(app.off, 32).then(function (hd) {
+        if (hd[0] !== 0xE9) return null;
+        // the marker sits in the first (flash-mapped, read-only) segment, after the app description: look there,
+        // around where it lands in the builds (0x70000-0xA0000 first), never more than 1.5 MB
+        var segLen = new DataView(hd.buffer, hd.byteOffset).getUint32(0x1C, true);
+        var end = Math.min(0x18 + 8 + segLen, 0x600000), chunk = 0x10000, order = [], tried = 0;
+        for (var a = 0x70000; a < Math.min(end, 0xA0000); a += chunk) order.push(a);
+        for (var b = 0x20; b < end; b += chunk) if (b < 0x70000 || b >= 0xA0000) order.push(b);
+        var next = function () {
+          var at = order.shift();
+          if (at === undefined || tried >= 0x180000) return null;
+          var n = Math.min(chunk + 96, end - at);
+          tried += n;
+          return rd(app.off + at, n).then(function (u) { return flFindMark(u) || next(); });
+        };
+        return next();
+      }).then(function (mk) {
+        if (!mk) return null;
+        return {fw: mk.fw, chip: mk.chip, board: mk.board, build: mk.build, slot: slot, apps: apps, otadata: od, seq: best ? best.seq : 0,
+                otaIdx: best ? best.idx : -1, table: t};
+      });
+    });
+  }).then(function (on) {
+    if (on && on.chip === mine.chip) {
+      mine.onIt = on;
+      flLog('on it: ZIGMon Gateway ' + on.fw + ' (' + on.chip + '/' + on.board + '), running from ' + on.apps[on.slot].label);
+    }
+  }).catch(function (e) { flLog('could not read what is on it: ' + ((e && e.message) || e)); });
+}
+
 /* ---- 2. Board ---- */
 function flBoardStep() {
   var mine = FL;
@@ -52014,7 +52116,7 @@ function flBoardStep() {
     var r = mine.builds, builds = ((r && r.builds) || []).filter(function (x) { return x.chip === mine.chip; });
     var small = mine.flashSize && bytesOf(mine.flashSize) && bytesOf(mine.flashSize) < 16 * 1048576;
     if (!mine.board || !builds.some(function (x) { return x.board === mine.board; })) {
-      var guess = mine.chip === 'esp32c5' && mine.vid === 0x1a86 ? 'ws-c5-wifi6-kit' : 'generic';
+      var guess = mine.onIt ? mine.onIt.board : mine.chip === 'esp32c5' && mine.vid === 0x1a86 ? 'ws-c5-wifi6-kit' : 'generic';
       mine.guess = builds.some(function (x) { return x.board === guess; }) ? guess : '';
       mine.board = mine.guess || (builds[0] && builds[0].board) || '';
     }
@@ -52029,7 +52131,7 @@ function flBoardStep() {
       t.appendChild(el('span', 'fl-chip-d', mine.desc || ''));
       var facts = el('div', 'fl-facts');
       var fact = function (k, v, cls) { if (!v) return; var f = el('span', 'fl-fact' + (cls ? ' ' + cls : '')); f.appendChild(el('i', '', k)); f.appendChild(el('b', '', v)); facts.appendChild(f); };
-      fact('Flash', mine.flashSize || 'not read', small ? 'bad' : '');
+      fact('Flash', mine.flashSize ? mine.flashSize + (mine.flashFrom ? ' · from ' + mine.flashFrom : '') : 'not read', small ? 'bad' : '');
       fact('MAC', mine.mac ? mine.mac.toUpperCase() : '');
       fact('USB', FL_VIDS[mine.vid] || (mine.vid ? 'VID ' + mine.vid.toString(16) : ''));
       t.appendChild(facts);
@@ -52040,6 +52142,18 @@ function flBoardStep() {
       }
       card.appendChild(t);
       main.appendChild(card);
+      if (mine.onIt) {
+        var on = el('div', 'fl-onit');
+        on.appendChild(espIcon('check', 18));
+        var ot = el('span', '');
+        ot.appendChild(el('b', '', 'ZIGMon Gateway ' + mine.onIt.fw + ' is on it'));
+        var newer = r && r.version && flNewer(r.version, mine.onIt.fw);
+        ot.appendChild(el('span', '', ' · ' + (mine.onIt.board === 'generic' ? 'generic build' : mine.onIt.board) + ', running from '
+          + mine.onIt.apps[mine.onIt.slot].label + (r && r.version ? (newer ? ' · ' + r.version + ' can replace it and keep its settings'
+          : ' · the newest already') : '')));
+        on.appendChild(ot);
+        main.appendChild(on);
+      }
       if (!mine.chip) {
         var n = el('div', 'fl-unsup');
         n.innerHTML = espSvg('shieldalert', 22);
@@ -52103,28 +52217,40 @@ function flBoardStep() {
 /* ---- 3. Backup ---- */
 function flBackupStep() {
   var mine = FL;
-  if (mine.board === 'slzb-06mg26u' && mine.backupAsked !== true) { mine.backup = true; }
+  var onIt = mine.onIt && mine.onIt.chip === mine.chip;
+  if (mine.backupAsked !== true) {
+    if (onIt) { mine.update = true; mine.backup = false; }      // (5.82.1) a working gateway: update it, keep its settings
+    else if (mine.board === 'slzb-06mg26u') mine.backup = true;
+  }
+  if (!onIt) mine.update = false;
   mine.backupAsked = true;
   var draw = function () {
     flShow(3, function (main) {
       main.appendChild(el('h3', 'fl-h', 'Keep what is on it now?'));
       var mb = Math.round((/^(\d+)MB$/.exec(mine.flashSize || '') || [0, 16])[1]);
       var mins = Math.max(1, Math.round(mb * 1048576 / (mine.vid === 0x303a ? 400000 : 75000) / 60));
-      var choice = function (on, icon, title, words, tag) {
-        var c = el('button', 'fl-choice' + (mine.backup === on ? ' on' : ''));
+      var choice = function (on, icon, title, words, tag, upd) {
+        var picked = upd ? !!mine.update : !mine.update && mine.backup === on;
+        var c = el('button', 'fl-choice' + (picked ? ' on' : ''));
         c.type = 'button';
-        c.dataset.backup = on ? '1' : '0';
-        c.setAttribute('aria-pressed', mine.backup === on ? 'true' : 'false');
+        c.dataset.backup = upd ? 'update' : on ? '1' : '0';
+        c.setAttribute('aria-pressed', picked ? 'true' : 'false');
         var h = el('span', 'fl-choice-h');
         h.appendChild(espIcon(icon, 22));
         h.appendChild(el('b', '', title));
         if (tag) h.appendChild(el('span', 'fl-guess', tag));
         c.appendChild(h);
         c.appendChild(el('span', 'fl-choice-d', words));
-        c.onclick = function () { mine.backup = on; draw(); };
+        c.onclick = function () { mine.update = !!upd; mine.backup = upd ? false : on; draw(); };
         return c;
       };
-      var row = el('div', 'fl-choices');
+      var row = el('div', 'fl-choices' + (onIt ? ' three' : ''));
+      if (onIt) {
+        row.appendChild(choice(false, 'refresh', 'Update it - keep its settings', 'ZIGMon Gateway ' + mine.onIt.fw + ' runs on it: the new firmware goes '
+          + 'into the slot it is not running (' + mine.onIt.apps[1 - mine.onIt.slot].label + '), then it starts from there. Wi-Fi, the pairing '
+          + 'and every setting stay. About ' + Math.max(1, Math.round(3.6 * 1048576 / (mine.vid === 0x303a ? 400000 : 75000) / 60)) + ' min.', 'usual', true));
+        row.appendChild(choice(false, 'flash', 'Start over', 'Everything on it is erased, and it is set up again from the start.', ''));
+      } else
       row.appendChild(choice(false, 'flash', 'No - it is new', 'Nothing on it to keep: straight to flashing.', mine.board !== 'slzb-06mg26u' ? 'usual' : ''));
       row.appendChild(choice(true, 'disk', 'Back it up first', 'All ' + mb + ' MB read into a file on this computer, about ' + mins
         + ' min. Put back with esptool: write_flash 0x0 <file>.', mine.board === 'slzb-06mg26u' ? 'for SLZB-OS' : ''));
@@ -52133,7 +52259,7 @@ function flBackupStep() {
         {spacer: true},
         {words: 'Cancel', icon: 'close', close: true},
         {words: mine.backup ? 'Back it up' : 'Next', icon: mine.backup ? 'download' : 'next', cls: 'primary',
-         go: function (b) { if (mine.backup) flBackupRun(); else flFlashStep(); }}]);
+         go: function (b) { if (mine.backup && !mine.update) flBackupRun(); else flFlashStep(); }}]);
   };
   draw();
 }
@@ -52205,7 +52331,11 @@ function flFlashStep() {
   var mine = FL, r = mine.builds || {};
   var bd = ((r.builds || []).filter(function (x) { return x.chip === mine.chip && x.board === mine.board; }))[0] || {};
   var words = FL_BOARDS[mine.chip + '/' + mine.board] || [bd.board_name || mine.board, ''];
+  var up = !!(mine.update && mine.onIt);
   flShow(4, function (main) {
+    if (up) main.appendChild(flHero('refresh', 'Ready to update', 'Firmware ' + r.version + ' for the ' + words[0] + ' - written into '
+      + mine.onIt.apps[1 - mine.onIt.slot].label + ', the slot it is not running, then it starts from there. Its settings stay.'));
+    else
     main.appendChild(flHero('flash', 'Ready to flash', 'Firmware ' + r.version + ' for the ' + words[0] + ' - written at 0x0 with its '
       + 'bootloader and partition table, then checked.'));
     var sum = el('div', 'fl-sum');
@@ -52215,7 +52345,12 @@ function flFlashStep() {
     row('Firmware', r.version + ' · ' + sizeText(bd.size || 0));
     row('SHA-256', String(bd.sha256 || '').slice(0, 16) + '…', true);
     if (mine.backupFile) row('Backup', mine.backupFile.name + ' (' + sizeText(mine.backupFile.size) + ')', true);
+    if (up) {
+      row('Now on it', mine.onIt.fw + ' · in ' + mine.onIt.apps[mine.onIt.slot].label + ', kept there');
+      row('Settings', 'kept - Wi-Fi, admin password, pairing, modules');
+    }
     main.appendChild(sum);
+    if (up) return;
     var er = el('label', 'fl-opt');
     var sw = zSwitch(mine.erase);
     sw.input.onchange = function () { mine.erase = sw.input.checked; };
@@ -52228,10 +52363,10 @@ function flFlashStep() {
   }, [{words: 'Back', icon: 'prev', go: function () { flBackupStep(); }},
       {spacer: true},
       {words: 'Cancel', icon: 'close', close: true},
-      {words: 'Flash it', icon: 'bolt', cls: 'primary', id: 'fl-go', go: function () { flFlashRun(); }}]);
+      {words: up ? 'Update it' : 'Flash it', icon: up ? 'refresh' : 'bolt', cls: 'primary', id: 'fl-go', go: function () { flFlashRun(); }}]);
 }
 function flFlashRun() {
-  var mine = FL, r = mine.builds || {};
+  var mine = FL, r = mine.builds || {}, up = !!(mine.update && mine.onIt);
   var bd = ((r.builds || []).filter(function (x) { return x.chip === mine.chip && x.board === mine.board; }))[0] || {};
   var phase = function (k, state) {
     var li = document.querySelector('#zmodal .fl-ph[data-k="' + k + '"]');
@@ -52243,7 +52378,7 @@ function flFlashRun() {
     main.appendChild(w);
     var ul = el('ol', 'fl-phases');
     FL_PHASES.forEach(function (p) {
-      if (p[0] === 'erase' && !mine.erase) return;
+      if (p[0] === 'erase' && (!mine.erase || up)) return;
       var li = el('li', 'fl-ph');
       li.dataset.k = p[0];
       var i = el('span', 'fl-ph-i'); i.innerHTML = espSvg(p[2], 14);
@@ -52269,6 +52404,7 @@ function flFlashRun() {
     });
   }).then(function (u8) {
     if (FL !== mine) throw {stopped: true};
+    if (up) return flSlotWrite(mine, u8, phase);
     var t0 = Date.now();
     phase(mine.erase ? 'erase' : 'write', 'now');
     flProgressSet(0, mine.erase ? 'erasing - up to a minute' : '', mine.erase ? 'Erasing the flash…' : 'Writing…');
@@ -52290,7 +52426,7 @@ function flFlashRun() {
   }).then(function () {
     if (FL !== mine) return;
     phase('restart', 'done');
-    flLog('flashed: firmware ' + mine.fw.version + ' for ' + mine.chip + '/' + mine.board);
+    flLog((up ? 'updated: ' : 'flashed: ') + 'firmware ' + mine.fw.version + ' for ' + mine.chip + '/' + mine.board);
     return flRelease(mine).then(function () {
       flBusy(false);
       mine.flashed = true;
@@ -53037,6 +53173,39 @@ function flAsk(cmd, btn) {
 /* An update over USB that keeps every setting: the bootloader and the partition table, the app into its first slot,
    the slot choice (otadata) cleared so it starts that one - the settings (NVS, 0x9000-0xE000) and the data partition
    never written. */
+/* (5.82.1) Update over USB the way an update over the network does it: the app into the slot not running, then
+   otadata pointed at it - the running firmware stays in its slot, settings (nvs) untouched. When the image's
+   partition table is not the one on the ESP, the bootloader, the table and app0 are written instead (FL_KEEP),
+   which keeps the settings too. */
+function flSlotWrite(mine, u8, phase) {
+  var on = mine.onIt, t0 = Date.now(), files, how;
+  if (u8.length <= 0x10000 || u8[0x10000] !== 0xE9) return Promise.reject(new Error('the image has no program where it should - nothing written'));
+  var app = u8.slice(0x10000), same = true, mt = u8.slice(0x8000, 0x8000 + on.table.length);
+  for (var i = 0; i < on.table.length && same; i++) if (mt[i] !== on.table[i]) same = false;
+  if (same) {
+    var to = 1 - on.slot, part = on.apps[to];
+    if (app.length > part.size) return Promise.reject(new Error('the firmware (' + sizeText(app.length) + ') is larger than ' + part.label + ' - nothing written'));
+    var seq = on.seq ? on.seq + 1 : to + 1;
+    if ((seq - 1) % 2 !== to) seq++;
+    var secAt = on.otadata.off + (on.otaIdx === 0 ? 0x1000 : 0);      // never over the entry that boots it now
+    files = [{data: app, address: part.off}, {data: flOtaSector(seq), address: secAt}];
+    how = 'into ' + part.label + ' at 0x' + part.off.toString(16) + ', otadata sequence ' + seq + ' at 0x' + secAt.toString(16);
+  } else {
+    var ota = new Uint8Array(FL_KEEP.otadata[1]); ota.fill(0xFF);
+    files = [{data: u8.slice(FL_KEEP.boot[0], FL_KEEP.boot[1]), address: FL_KEEP.boot[0]}, {data: ota, address: FL_KEEP.otadata[0]},
+             {data: app, address: FL_KEEP.app}];
+    how = 'its partition table changes: bootloader, table and app0 written, otadata cleared (settings kept)';
+  }
+  flLog('update: ' + how);
+  phase('write', 'now');
+  flProgressSet(0, '', 'Writing…');
+  return mine.loader.writeFlash({fileArray: files, flashMode: 'keep', flashFreq: 'keep', flashSize: 'keep', eraseAll: false, compress: true,
+    reportProgress: function (i, done, total) {
+      var s = (Date.now() - t0) / 1000, frac = (i + done / Math.max(total, 1)) / files.length;
+      flProgressSet(frac, Math.floor(frac * 100) + ' %' + (frac > 0.02 ? ' · ' + flEta(s / frac - s) : ''), 'Writing…');
+    },
+    calculateMD5Hash: function (img) { return flMd5(img); }});
+}
 var FL_KEEP = {boot: [0, 0x9000], otadata: [0xE000, 0x2000], app: 0x10000};
 function flUsbUpdate(bd, r) {
   var mine = FL, st = mine.status || {};

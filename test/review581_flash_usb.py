@@ -23,6 +23,7 @@ Ports 21810 (the API), 21816 (php -S). Every name, key and password is made up.
 """
 import base64
 import hashlib
+import struct
 import json
 import os
 import re
@@ -139,7 +140,12 @@ else:
     app = mockesp.fw_image('1.7.1', chip='esp32c5', size=50000)
     head = bytearray(b'\xff' * 0x10000)
     head[0x2000:0x2004] = b'\xe9\x03\x02\x4f'
-    head[0x8000:0x8002] = b'\xaa\x50'
+    # (5.82.1) the real partition table of the builds, so an update into the other slot finds the same one on the ESP
+    table = bytearray(b'\xff' * 0xC00)
+    for i, (t, st, off, sz, lab) in enumerate([(1, 2, 0x9000, 0x5000, b'nvs'), (1, 0, 0xE000, 0x2000, b'otadata'), (0, 0x10, 0x10000, 0x600000, b'app0'),
+                                                (0, 0x11, 0x610000, 0x600000, b'app1'), (1, 0x81, 0xC10000, 0x3E0000, b'ffat'), (1, 3, 0xFF0000, 0x10000, b'coredump')]):
+        table[i * 32:i * 32 + 32] = b'\xaa\x50' + bytes([t, st]) + struct.pack('<II', off, sz) + lab.ljust(16, b'\0') + b'\0' * 4
+    head[0x8000:0x8C00] = table
     factory = bytes(head) + app
     check(zigmon.esp_factory_problem(factory, 'esp32c5') is None, 'the fake factory image')
     fp = hashlib.sha256(b'a made-up certificate').hexdigest()
@@ -150,6 +156,7 @@ else:
                       {'chip': 'esp32c5', 'board': 'ws-c5-wifi6-kit', 'board_name': 'Waveshare ESP32-C5-WIFI6-KIT', 'size': len(factory), 'sha256': hashlib.sha256(factory).hexdigest()}],
            'factoryB64': base64.b64encode(factory).decode(), 'factorySize': len(factory), 'factorySha': hashlib.sha256(factory).hexdigest(),
            'factoryMd5': hashlib.md5(factory).hexdigest(), 'wifiPass': 'made-up wifi pw 77', 'adminPass': 'made-up admin pw 99',
+           'table': list(table),
            'md5In': [[], list(b'abc'), list(range(256)) * 3, list(b'x' * 55), list(b'y' * 56), list(b'z' * 64)]}
     cfg['md5Out'] = [hashlib.md5(bytes(x)).hexdigest() for x in cfg['md5In']]
     node_path = subprocess.run(['npm', 'root', '-g'], capture_output=True, text=True).stdout.strip()

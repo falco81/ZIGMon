@@ -2389,7 +2389,10 @@ H&T Gen3 and a Plug M Gen3 over `shellies/`:
 
 Current version: **5.82.1**
 
-5.82.1 — Wi-Fi lists that line up, a hostname that types itself right, one tick for a whole module in Detect.
+5.82.1 — Update a working gateway over USB, keeping its settings; Wi-Fi lists that line up, a hostname that types itself right, one tick for a whole module in Detect.
+
+- **Flash a new ESP finds what is on it**: after the chip, it reads the partition table, which app slot otadata boots and ZIGMon's firmware marker in that slot - "ZIGMon Gateway 1.7.2 is on it, running from app0", and its board picked by itself. Only reads; on a new ESP nothing changes. A flash size the chip did not report (seen on an ESP32-C5) is read from its bootloader's header.
+- **Update it - keep its settings** (the usual choice when a gateway runs on it, beside *Start over* and *Back it up first*): the new firmware is written into the slot the gateway is not running, otadata is pointed at it (a new sequence, in the sector that does not hold the current one, with the bootloader's CRC), and it restarts - as an update over the network does, at USB speed. Wi-Fi, the admin password, the pairing and every setting stay, and the firmware it ran stays in its slot. When the new image's partition table is not the one on the ESP, the bootloader, the table and app0 are written instead and otadata cleared - settings kept all the same. Nothing is erased either way.
 
 - **The Wi-Fi networks in the USB set-up line up**: signal, band and channel in fixed columns on every row; each network says **2.4 GHz** or **5 GHz** in a small badge (5 GHz in blue), an open network says *open* by its name.
 - **Hostname (mDNS)** turns into a valid one as it is typed or pasted: lower case, a space, `_` or `.` becomes `-`, anything else outside a-z, 0-9 and `-` dropped; the `.local` line under it follows. A name the gateway had in capitals is shown in lower case, and a `-` left at the end never stops *Apply*.
