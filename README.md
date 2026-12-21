@@ -2387,7 +2387,9 @@ H&T Gen3 and a Plug M Gen3 over `shellies/`:
 * a polled sensor, GET and POST webhook pushes, and a push carrying nothing usable
 * the installer's dry run
 
-Current version: **5.82.1**
+Current version: **5.82.2**
+
+5.82.2 — A device Zigbee2MQTT deleted long ago no longer comes back on the Devices page as "never reported" after a restart: an availability message the broker kept for it, arriving while the bridge's device list was being taken in, now waits for the list like a report does, and is refused when the list does not have that device.
 
 5.82.1 — Update a working gateway over USB, keeping its settings; gateway firmware 1.7.4 (more internal RAM on the ESP32-C5); Wi-Fi lists that line up, a hostname that types itself right, one tick for a whole module in Detect.
 

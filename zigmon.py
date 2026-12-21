@@ -31,7 +31,7 @@ command line for testing:
 """
 
 # Bumped by hand with every change to this file.
-__version__ = '5.82.1'
+__version__ = '5.82.2'
 # (5.44) the level of the system parts this version needs install.sh to have
 # put in - the same number as SYSTEM_LEVEL in install.sh, which writes it to
 # /etc/zigmon-system.json. Raised by a release whose system parts must be put
@@ -24784,6 +24784,13 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
         if sub == 'availability':
             state = payload.get('state') if isinstance(payload, dict) else payload
             if isinstance(state, str):
+                if device_id is None and self._devices_in_hand():
+                    # (5.82.2) an availability under a name nobody has listed yet, while the bridge's list is being
+                    # taken in: it waits for the list like a report does. Adopted at once, it made a "name:"
+                    # record after the list had dropped the ghosts - a device Zigbee2MQTT deleted long ago back on
+                    # the Devices page as "never reported" after a restart.
+                    self.__dict__.setdefault('_parked_reports', collections.deque(maxlen=200)).append((rest, raw))
+                    return
                 target = device_id or self.adopt_unknown(name, 'availability')
                 if target:
                     self.set_availability(target, state.lower(), name)
