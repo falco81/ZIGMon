@@ -89,7 +89,8 @@ check(re.search(r'^nvs,\s*data,\s*nvs,\s*0x9000,', pt, re.M) and re.search(r'^ot
 page = (HERE / 'web' / 'index.php').read_text()
 check("var FL_KEEP = {boot: [0, 0x9000], otadata: [0xE000, 0x2000], app: 0x10000};" in page and 'eraseAll: false' in page,
       'the page: Update over USB writes around NVS')
-check('#define GW_FW_VERSION        "1.7.3"' in rd('gw_config.h'), 'the firmware version')
+_fwv = re.search(r'#define GW_FW_VERSION\s+"(\d+)\.(\d+)\.(\d+)"', rd('gw_config.h'))
+check(_fwv is not None and tuple(map(int, _fwv.groups())) >= (1, 7, 3), 'the firmware version (1.7.3 or later)')
 
 print('review582 USB set-up and Identify in the firmware: %s' % ('all good' if not bad else '%d failed' % len(bad)))
 sys.exit(1 if bad else 0)
