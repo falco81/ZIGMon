@@ -8,6 +8,7 @@
 #include <type_traits>
 
 class String;
+class Print;
 
 namespace ArduinoJson {
 
@@ -211,6 +212,7 @@ DeserializationError deserializeJson(JsonDocument& doc, char* input, size_t len,
 
 size_t serializeJson(JsonVariantConst source, String& out);
 size_t serializeJson(JsonVariantConst source, char* out, size_t size);
+size_t serializeJson(JsonVariantConst source, Print& out);   // as ArduinoJson 7 (the CLI's status json)
 template <class P> size_t serializeJsonPretty(JsonVariantConst source, P& out);
 size_t measureJson(JsonVariantConst source);
 

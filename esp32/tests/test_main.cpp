@@ -1056,7 +1056,7 @@ static void testLed() {
   printf("status LED: identify\n");
   Identify id;
   CHECK(!id.active(0) && !id.ended(0));
-  CHECK(identifySecondsOk(1) && identifySecondsOk(120) && !identifySecondsOk(0) && !identifySecondsOk(121));
+  CHECK(identifySecondsOk(1) && identifySecondsOk(240) && !identifySecondsOk(0) && !identifySecondsOk(241));
   const uint32_t t0 = 0xFFFFF000u;                           // across the millis() wrap
   id.start(t0, 10);
   CHECK(id.active(t0) && id.remainingS(t0) == 10);
@@ -1068,10 +1068,10 @@ static void testLed() {
   CHECK(!id.active(t0 + 10000) && id.colour(t0 + 10000).dark());
   CHECK(id.ended(t0 + 10000));                               // told once ...
   CHECK(!id.ended(t0 + 10020));                              // ... not twice
-  id.start(100, 0);                                          // clamped to 1..120
+  id.start(100, 0);                                          // clamped to 1..240 (1.7.3)
   CHECK(id.active(100 + 999) && !id.active(100 + 1000));
   id.start(100, 500);
-  CHECK(id.remainingS(100) == 120);
+  CHECK(id.remainingS(100) == 240);
   // identify wins over every mode, then the mode comes back
   View v;
   StatusIn in;
