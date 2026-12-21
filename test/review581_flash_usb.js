@@ -243,6 +243,15 @@ export class ESPLoader {
       ok(s5.name === 'zigmon-gw-81aa1' && s5.host === 'zigmon-gw-81aa1' && s5.pair === true && /5 of 6/.test(s5.title), W + 'the form filled from status json: ' + JSON.stringify(s5));
       ok(s5.opens >= 3 && s5.sig && s5.sig.some((x) => x.dataTerminalReady === false && x.requestToSend === false),
         W + 'the busy port opened again, its lines let go: ' + JSON.stringify(s5));
+      // (5.82.1) the rows line up: band badge on every row, the signal/band/channel columns at the same x
+      const cols = await p.evaluate(() => Array.from(document.querySelectorAll('#zmodal .fl-net:not(.fl-net-hid)')).map((b) => {
+        const r = (sel) => { const e = b.querySelector(sel); return e ? Math.round(e.getBoundingClientRect().right) : null; };
+        const bd = b.querySelector('.fl-net-band');
+        return {col: Math.round(b.getBoundingClientRect().left), band: bd ? bd.textContent : null, rssi: r('.esp-rssi'), bandR: r('.fl-net-band') === null ? null : Math.round(bd.getBoundingClientRect().left + bd.getBoundingClientRect().width / 2), ch: r('.fl-net-ch')};
+      }));
+      const same = (k) => cols.every((c) => { const f = cols.find((x) => x.col === c.col); return c[k] !== null && Math.abs(c[k] - f[k]) <= 1; });
+      ok(cols.length === 3 && cols.map((c) => c.band).join() === '2.4 GHz,5 GHz,2.4 GHz' && same('rssi') && same('bandR') && same('ch'),
+        W + 'the network rows line up, each with its band: ' + JSON.stringify(cols));
       await shot('5-setup');
       // a hidden network typed, then the scanned one picked
       await p.click('#zmodal .fl-net-hid');
@@ -252,6 +261,11 @@ export class ESPLoader {
       await p.click('#zmodal .fl-net >> nth=0');
       ok(await p.evaluate(() => !document.getElementById('fl-ssid') && /Home Net/.test(document.querySelector('#zmodal .fl-chosen').textContent)), W + 'the scanned network picked');
       await p.fill('#fl-name', 'Hall gateway');
+      await p.fill('#fl-host', '');
+      await p.type('#fl-host', 'Hall GW_');
+      const hv = await p.evaluate(() => [document.getElementById('fl-host').value,
+        document.getElementById('fl-host').parentNode.querySelector('.says').textContent]);
+      ok(hv[0] === 'hall-gw-' && /^hall-gw-\.local/.test(hv[1]), W + 'the hostname turns lower case as typed: ' + JSON.stringify(hv));
       await p.fill('#fl-host', 'hall-gw');
       await p.fill('#fl-wifi-pass', cfg.wifiPass);
       await p.click('#zmodal .fl-addr-h .seg button >> nth=1');

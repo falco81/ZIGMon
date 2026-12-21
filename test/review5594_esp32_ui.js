@@ -271,6 +271,43 @@ const ok = (cond, what) => { out.checked++; if (!cond) out.bad.push(what); retur
     ok(cfg.key && html.indexOf(cfg.key) < 0, W + 'the device key on the page');
     ok(errors.length === 0, W + 'page errors: ' + errors.join(' | '));
     out.said.push(W + 'checked');
+    // ---- (5.82.1) Detect: one tick for a whole module, all / none / some (a dash)
+    {
+      const r = await p.evaluate(async () => {
+        const real = window.espAsk;
+        window.espAsk = () => Promise.resolve({modules: [
+          {id: 'tuyalock', name: 'Tuya locks', version: '1.1.0', entities: [
+            {id: 'tuya_a', name: 'A', type: 'lock', actions: ['open']}, {id: 'tuya_b', name: 'B', type: 'lock', actions: ['open']}]},
+          {id: 'led', name: 'Status LED', version: '1.0.0', entities: [{id: 'led_x', name: 'X', type: 'switch', actions: ['on', 'off']}]},
+          {id: 'proxy', name: 'Bluetooth proxy', version: '1.0.0', entities: []}],
+          use: {led_x: false}});
+        espDetect({id: 'gw-test', name: 'GW'}, false);
+        const wt = (f) => new Promise((res) => { const t0 = Date.now(); (function q() { if (f() || Date.now() - t0 > 5000) res(); else setTimeout(q, 50); })(); });
+        await wt(() => document.querySelectorAll('#zmodal .esp-mod-all').length === 2);
+        const mods = () => Array.from(document.querySelectorAll('#zmodal .esp-mod-pick')).map((m) => {
+          const a = m.querySelector('.esp-mod-all');
+          return {all: a ? (a.indeterminate ? 'some' : a.checked ? 'all' : 'none') : null,
+            ents: Array.from(m.querySelectorAll('.esp-ent input')).map((x) => x.checked),
+            cnt: (m.querySelector('.esp-mod-cnt') || {}).textContent || ''};
+        });
+        const st = [mods()];
+        const tuya = document.querySelectorAll('#zmodal .esp-mod-all')[0];
+        tuya.click(); st.push(mods());                                   // all -> none
+        document.querySelector('#zmodal .esp-mod-pick .esp-ent input').click(); st.push(mods());   // one back: some
+        tuya.click(); st.push(mods());                                   // some -> all
+        document.querySelectorAll('#zmodal .esp-mod-all')[1].click(); st.push(mods());   // the LED module on
+        window.espAsk = real;
+        closeZModal();
+        return st;
+      });
+      const j = JSON.stringify(r);
+      ok(r[0][0].all === 'all' && r[0][0].cnt === '2 of 2' && r[0][1].all === 'none' && r[0][1].cnt === '0 of 1' && r[0][2].all === null,
+        W + 'Detect: each module with things has its own tick and count: ' + j);
+      ok(r[1][0].all === 'none' && r[1][0].ents.join() === 'false,false'
+        && r[2][0].all === 'some' && r[2][0].cnt === '1 of 2'
+        && r[3][0].all === 'all' && r[3][0].ents.join() === 'true,true'
+        && r[4][1].all === 'all' && r[4][1].ents.join() === 'true', W + 'Detect: the module tick sets all, the dash shows some: ' + j);
+    }
     await ctx.close();
   }
   await b.close();

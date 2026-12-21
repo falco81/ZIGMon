@@ -7264,6 +7264,10 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .esp-mod-sub{font-size:12px;color:var(--tx-mut)}
   .esp-ent{display:flex;align-items:center;gap:10px;padding:8px 12px;border-top:1px solid var(--line);min-width:0}
   .esp-mod-h + .esp-ent{border-top:0}
+  .esp-mod-h-pick{padding-left:12px}
+  .esp-mod-h .esp-mod-all{width:auto;margin:0 2px 0 0;flex:0 0 auto;accent-color:var(--ok);transform:scale(1.15);cursor:pointer}
+  .esp-mod-cnt{margin-left:auto;font-size:11.5px;font-weight:600;color:var(--ok);font-variant-numeric:tabular-nums;white-space:nowrap}
+  .esp-mod-cnt.none{color:var(--tx-mut)}
   .esp-ent > .esp-ic{color:var(--info)}
   .esp-ent.unused{opacity:.5}
   .esp-ent-n{display:flex;flex-direction:column;min-width:0;flex:1 1 auto}
@@ -7399,11 +7403,18 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .fl-state{margin-left:auto;font-size:12px;padding:2px 10px;border-radius:999px;background:var(--panel);color:var(--tx-dim);border:1px solid var(--line)}
   .fl-state.ok{background:var(--ok-bg);color:var(--ok);border-color:rgba(63,185,80,.4)}
   .fl-nets{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;max-height:220px;overflow:auto}
-  .fl-net{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 11px;border-radius:10px;background:var(--panel);
+  .fl-net{display:flex;align-items:center;justify-content:flex-start;gap:10px;padding:8px 11px;border-radius:10px;background:var(--panel);
     border:1.5px solid var(--line);color:var(--tx);font:inherit;cursor:pointer;text-align:left;min-width:0}
   .fl-net:hover{border-color:rgba(88,166,255,.5)} .fl-net.on{border-color:var(--info);background:var(--info-bg)}
   .fl-net-n{font-weight:600;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
-  .fl-net-m{display:flex;align-items:center;gap:8px;font-size:11.5px;color:var(--tx-mut);flex:0 0 auto}
+  .fl-net-m{display:grid;grid-template-columns:86px 50px 44px;align-items:center;gap:6px;font-size:11.5px;color:var(--tx-mut);flex:0 0 auto;
+    font-variant-numeric:tabular-nums;margin-left:auto}
+  .fl-net-m .esp-rssi{justify-content:flex-end}
+  .fl-net-band{justify-self:center;font-size:10.5px;font-weight:600;padding:1px 6px;border-radius:999px;white-space:nowrap;border:1px solid var(--bd)}
+  .fl-net-band.g5{color:var(--info);border-color:rgba(88,166,255,.35);background:var(--info-bg)}
+  .fl-net-band.g24{color:var(--tx-dim)}
+  .fl-net-ch{text-align:right;white-space:nowrap}
+  .fl-net-open{font-size:10.5px;color:var(--warn);flex:0 0 auto}
   .fl-net-form{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto;gap:8px;align-items:center}
   .fl-net-acts{display:flex;gap:8px}
   .fl-sec .says{margin:0;font-size:12px;color:var(--tx-mut)}
@@ -52481,7 +52492,7 @@ function flFormInit() {
   var known = flKnown(st);
   var stat = a && a.dhcp === false;
   var ip = stat ? a.ip : (st.ip || '');
-  mine.form = {name: st.name || (known && known.name) || '', host: st.hostname || '', ssid: (st.wifi && st.wifi.ssid) || '',
+  mine.form = {name: st.name || (known && known.name) || '', host: flHostClean(st.hostname || ''), ssid: (st.wifi && st.wifi.ssid) || '',
     secure: true, hidden: false, wpass: '', onEth: onEth, ipMode: stat ? 'static' : 'dhcp',
     ip: ip, mask: stat ? a.mask : '255.255.255.0', gw: stat ? a.gw : (flIp(ip) ? ip.split('.').slice(0, 3).join('.') + '.1' : ''),
     dns: stat && a.dns_manual ? a.dns1 : '', pw1: '', pw2: '', pwChange: !st.password,
@@ -52493,6 +52504,12 @@ function flSecH(icon, title, state, ok) {
   h.appendChild(el('b', '', title));
   if (state) h.appendChild(el('span', 'fl-state' + (ok === true ? ' ok' : ok === false ? ' bad' : ''), state));
   return h;
+}
+function flHostClean(v, typing) {
+  // lower case; spaces, _ and . to -; anything else outside a-z 0-9 - dropped; while typing a - may end it
+  v = String(v || '').toLowerCase().replace(/[\s_.]+/g, '-').replace(/[^a-z0-9-]/g, '').replace(/-{2,}/g, '-').replace(/^-+/, '');
+  if (!typing) v = v.replace(/-+$/, '');
+  return v.slice(0, 32);
 }
 function flInput(val, ph, set, cls) {
   var i = zText(val, ph, cls);
@@ -52520,6 +52537,15 @@ function flSetupDraw(said) {
     nIn.maxLength = 40; nIn.id = 'fl-name';
     var hIn = flInput(f.host, 'zigmon-gw-hall', function (v) { f.host = v; });
     hIn.maxLength = 32; hIn.id = 'fl-host';
+    hIn.autocapitalize = 'none'; hIn.spellcheck = false;
+    // (5.82.1) typed or pasted, it turns into a valid hostname as you go: lower case, spaces and _ to -
+    hIn.oninput = function () {
+      var at = hIn.selectionStart, v = flHostClean(hIn.value, true);
+      if (v !== hIn.value) { var cut = hIn.value.length - v.length; hIn.value = v; try { hIn.setSelectionRange(Math.max(0, at - cut), Math.max(0, at - cut)); } catch (e) {} }
+      f.host = v;
+      var h = hIn.parentNode && hIn.parentNode.querySelector('.says');
+      if (h) h.textContent = (v || 'its-name') + '.local · a-z, 0-9 and -';
+    };
     g2.appendChild(zField('Name shown in ZIGMon', nIn, st.json === false ? 'Set from firmware 1.7.3 - on its web page before.' : ''));
     g2.appendChild(zField('Hostname (mDNS)', hIn, (f.host || 'its-name') + '.local · a-z, 0-9 and -'));
     nm.appendChild(g2);
@@ -52538,8 +52564,13 @@ function flSetupDraw(said) {
       b.appendChild(el('span', 'fl-net-n', n.ssid));
       var meta = el('span', 'fl-net-m');
       meta.appendChild(espRssi(n.rssi));
-      meta.appendChild(el('span', '', 'ch ' + n.ch + (n.ch > 14 ? ' · 5 GHz' : '') + (n.secure ? '' : ' · open')));
-      if (st.wifi && st.wifi.connected && st.wifi.ssid === n.ssid) meta.appendChild(el('span', 'fl-now', 'now'));
+      // (5.82.1) fixed columns, so every row lines up: signal, band, channel
+      var five = n.ch > 14;
+      meta.appendChild(el('span', 'fl-net-band ' + (five ? 'g5' : 'g24'), five ? '5 GHz' : '2.4 GHz'));
+      meta.appendChild(el('span', 'fl-net-ch', 'ch ' + n.ch));
+      var tag = st.wifi && st.wifi.connected && st.wifi.ssid === n.ssid ? el('span', 'fl-now', 'now')
+        : !n.secure ? el('span', 'fl-net-open', 'open') : null;
+      if (tag) b.appendChild(tag);
       b.appendChild(meta);
       b.onclick = function () { f.ssid = n.ssid; f.secure = n.secure; f.hidden = false; flSetupDraw(); };
       nets.appendChild(b);
@@ -52659,6 +52690,7 @@ function flApply() {
   var mine = FL, st = mine.status || {}, f = mine.form, known = flKnown(st);
   var bad = function (w) { flSetupDraw(w); };
   if (f.name && (f.name.length > 40)) return bad('The name has at most 40 characters.');
+  f.host = flHostClean(f.host);   // (5.82.1) a trailing - typed last, or an old upper-case name, never stops Apply
   if (f.host && !/^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/.test(f.host)) return bad('The hostname: a-z, 0-9 and - (not at either end), up to 32 characters.');
   var ssid = (f.ssid || '').trim();
   var wifiChange = !!ssid && (ssid !== ((st.wifi && st.wifi.ssid) || '') || !!f.wpass);
@@ -53292,17 +53324,42 @@ function espDetect(g, inWizard) {
     mods.forEach(function (m) {
       var mod = el('div', 'esp-mod esp-mod-pick');
       var mh = el('div', 'esp-mod-h');
+      // (5.82.1) one tick for the whole module: all, none, or a dash when only some are ticked
+      var ents = m.entities || [], boxes = [], all = null, cnt = null;
+      var sync = function () {
+        if (!all) return;
+        var on = boxes.filter(function (x) { return x.checked; }).length;
+        all.checked = on === boxes.length; all.indeterminate = on > 0 && on < boxes.length;
+        cnt.textContent = on + ' of ' + boxes.length;
+        cnt.classList.toggle('none', !on);
+      };
+      if (ents.length) {
+        all = el('input', 'esp-mod-all');
+        all.type = 'checkbox';
+        all.setAttribute('aria-label', 'Use everything in ' + m.name);
+        all.title = 'Tick or untick everything in ' + m.name;
+        all.onchange = function () {
+          var v = all.checked;
+          boxes.forEach(function (x) { x.checked = v; ticks[x._eid] = v; });
+          sync();
+        };
+        mh.appendChild(all);
+        mh.classList.add('esp-mod-h-pick');
+      }
       mh.appendChild(el('b', '', m.name));
       if (m.version) mh.appendChild(el('span', 'esp-tag', 'v' + m.version));
       mh.appendChild(el('span', 'esp-mod-sub', ESP_MOD[m.id] || ''));
+      if (ents.length) { cnt = el('span', 'esp-mod-cnt'); mh.appendChild(cnt); }
       mod.appendChild(mh);
-      (m.entities || []).forEach(function (e) {
+      ents.forEach(function (e) {
         var lab = el('label', 'esp-ent esp-pick');
         var cb = el('input');
         cb.type = 'checkbox';
         cb.checked = ticks[e.id] !== undefined ? ticks[e.id] : (r.use || {})[e.id] !== false;
         ticks[e.id] = cb.checked;
-        cb.onchange = function () { ticks[e.id] = cb.checked; };
+        cb._eid = e.id;
+        boxes.push(cb);
+        cb.onchange = function () { ticks[e.id] = cb.checked; sync(); };
         lab.appendChild(cb);
         var tp = ESP_TYPE[e.type] || ESP_TYPE.unknown;
         lab.appendChild(espIcon(tp[1], 18));
@@ -53319,6 +53376,7 @@ function espDetect(g, inWizard) {
         if ((e.attrs || []).length) lab.appendChild(el('span', 'esp-tag', e.attrs.map(function (a) { return a.label; }).join(', ')));
         mod.appendChild(lab);
       });
+      sync();
       holder.appendChild(mod);
     });
   };

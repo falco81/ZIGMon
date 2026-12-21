@@ -2387,7 +2387,13 @@ H&T Gen3 and a Plug M Gen3 over `shellies/`:
 * a polled sensor, GET and POST webhook pushes, and a push carrying nothing usable
 * the installer's dry run
 
-Current version: **5.82.0**
+Current version: **5.82.1**
+
+5.82.1 — Wi-Fi lists that line up, a hostname that types itself right, one tick for a whole module in Detect.
+
+- **The Wi-Fi networks in the USB set-up line up**: signal, band and channel in fixed columns on every row; each network says **2.4 GHz** or **5 GHz** in a small badge (5 GHz in blue), an open network says *open* by its name.
+- **Hostname (mDNS)** turns into a valid one as it is typed or pasted: lower case, a space, `_` or `.` becomes `-`, anything else outside a-z, 0-9 and `-` dropped; the `.local` line under it follows. A name the gateway had in capitals is shown in lower case, and a `-` left at the end never stops *Apply*.
+- **Detect: one tick for a whole module** (Add an ESP32 gateway and Detect again alike): beside each module's name, with "2 of 4" ticked; it ticks or unticks everything in the module, and shows a dash when only some are ticked.
 
 5.82.0 — Set up an ESP over USB, in full; Identify as a toggle; firmware updates that survive a dropped connection; gateway firmware 1.7.3.
 
