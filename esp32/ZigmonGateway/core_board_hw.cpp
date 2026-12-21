@@ -98,10 +98,26 @@ void writeLink(bool lit) {
   g_linkLit = lit ? 1 : 0;
 }
 
+// (1.7.0) The board's own plain LEDs (its status and link LED) are never left as inputs: on the
+// SLZB-06Mg26U they sit on GPIO 45/46, strapping pins with a pull-down at reset, and are active
+// low, so an input there lights the LED. Not driven by anyone: an output, dark.
+bool boardLedPin(int8_t pin) {
+  const Profile& p = current();
+  return pin >= 0 && (pin == p.statusLed || pin == p.linkLed);
+}
+void holdDark(int8_t pin) {
+  const Profile& p = current();
+  if (pin < 0) return;
+  const bool low = pin == p.statusLed ? p.statusLedLow : p.linkLedLow;
+  digitalWrite((uint8_t)pin, low ? HIGH : LOW);
+  pinMode((uint8_t)pin, OUTPUT);
+  digitalWrite((uint8_t)pin, low ? HIGH : LOW);
+}
+
 void setLinkPin(int8_t pin, bool low) {
   if (g_linkOut >= 0 && g_linkOut != pin) {
     digitalWrite((uint8_t)g_linkOut, g_run.linkLedLow ? HIGH : LOW);
-    pinMode((uint8_t)g_linkOut, INPUT);
+    if (!boardLedPin(g_linkOut)) pinMode((uint8_t)g_linkOut, INPUT);
   }
   g_linkOut = pin;
   g_run.linkLed = pin;
@@ -142,10 +158,8 @@ void earlyInit() {
   applyRadio(g_run.radio);
   const Profile& p = current();
   // The board's plain LEDs dark until their owners light them (the status LED: the led module).
-  if (p.statusLed >= 0) {
-    pinMode((uint8_t)p.statusLed, OUTPUT);
-    digitalWrite((uint8_t)p.statusLed, p.statusLedLow ? HIGH : LOW);
-  }
+  holdDark(p.statusLed);
+  holdDark(p.linkLed);   // (1.7.0) also when the link LED is set to none (or moved): dark, not an input
   setLinkPin(g_run.linkLed, g_run.linkLedLow);
   applyRj45(g_run.rj45Leds);
 }

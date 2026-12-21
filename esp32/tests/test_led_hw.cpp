@@ -37,3 +37,4 @@ void FN(ledOutForget)() { g_out.forget(); }
 void FN(led2Write)(int pin, bool low, bool lit) { g_out2.write(pin, low, lit); }
 void FN(led2Level)(int pin, bool high) { g_out2.level(pin, high); }
 void FN(led2Release)() { g_out2.release(); }
+void FN(led2Hold)(int pin) { g_out2.hold(pin); }

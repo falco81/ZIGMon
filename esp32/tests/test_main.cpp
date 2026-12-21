@@ -1007,6 +1007,7 @@ void digitalWrite(uint8_t pin, uint8_t val) { g_pins.push_back({'w', pin, val});
 void led2WriteNew(int pin, bool low, bool lit);
 void led2LevelNew(int pin, bool high);
 void led2ReleaseNew();
+void led2HoldNew(int pin);
 
 static void testLed() {
   using namespace gw::led;
@@ -1282,6 +1283,20 @@ static void testLed() {
   n0 = g_pins.size();
   led2ReleaseNew();
   CHECK(g_pins.size() == n0);
+  // (1.7.0) the board's own LED (the SLZB's GPIO 46: a strapping pin with a pull-down, active low)
+  // is never let go as an input - that would light it - only driven dark
+  led2HoldNew(46);
+  led2WriteNew(46, true, true);
+  n0 = g_pins.size();
+  led2ReleaseNew();
+  CHECK(g_pins.size() == n0 + 1 && g_pins.back().pin == 46 && g_pins.back().what == 'w' && g_pins.back().val == 1);
+  led2WriteNew(46, true, false);
+  n0 = g_pins.size();
+  led2WriteNew(7, true, false);                              // moved to another pin: 46 stays an output, dark
+  for (size_t i = n0; i < g_pins.size(); i++) CHECK(!(g_pins[i].pin == 46 && g_pins[i].what == 'm'));
+  led2ReleaseNew();                                          // 7 is no board LED: an input again
+  CHECK(g_pins.back().pin == 7 && g_pins.back().what == 'm' && g_pins.back().val == INPUT_);
+  led2HoldNew(-1);
 }
 
 // ---- (1.0.3) firmware updates and remote configuration (PROTOCOL.md 10) -------------------------

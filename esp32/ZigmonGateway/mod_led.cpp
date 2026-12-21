@@ -215,6 +215,7 @@ class Led : public Module {
   bool enabledByDefault() const override { return true; }
   bool cliOwnsOnOff() const override { return true; }   // "led off" is the mode: "led disable" switches it
   bool start() override {
+    out2_.hold(board::current().statusLed);   // (1.7.0) the board's status LED stays driven dark when let go
     out_.write(set_.pin, 0, 0, 0);
     out2_.write(set2_.pin, set2_.activeLow, false);
     signal::setIdentify(&Led::identifyThunk, &Led::availableThunk);

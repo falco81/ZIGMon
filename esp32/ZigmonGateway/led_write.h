@@ -134,14 +134,19 @@ class Out2 {
   void release() {
     if (pin_ >= 0) {
       digitalWrite((uint8_t)pin_, low_ ? HIGH : LOW);
-      pinMode((uint8_t)pin_, INPUT);
+      // (1.7.0) the board's own LED is never let go: on the SLZB-06Mg26U its GPIO 45/46 are strapping
+      // pins with a pull-down at reset, and its LEDs are active low, so an input there lights the LED
+      if (pin_ != hold_) pinMode((uint8_t)pin_, INPUT);
     }
     pin_ = -1;
     known_ = false;
   }
+  // (1.7.0) The board's own LED on this pin: release() keeps it an output, dark.
+  void hold(int pin) { hold_ = pin; }
   int pin() const { return pin_; }
 
  private:
+  int hold_ = -1;
   int pin_ = -1;
   bool low_ = false, lit_ = false, known_ = false;
 };
