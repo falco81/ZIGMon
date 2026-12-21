@@ -2387,7 +2387,9 @@ H&T Gen3 and a Plug M Gen3 over `shellies/`:
 * a polled sensor, GET and POST webhook pushes, and a push carrying nothing usable
 * the installer's dry run
 
-Current version: **5.82.3**
+Current version: **5.82.4**
+
+5.82.4 — An ESP32 gateway switched off in ZIGMon stays in Settings → Device backups among the devices, marked switched off like any device that is off, with its backups; it no longer moves to the backups of devices that are not configured now. Nothing is asked of it while it is off: no look, no scheduled backup, no backup or restore by hand, and it is not counted as unreachable.
 
 5.82.3 — What an ESP32 gateway carries that came after you chose what to use (Detect → Use these) is no longer recorded at once: a module switched on later (its LEDs, to set silent mode) or a lock added on its page waits, tagged new in Detect again, until it is ticked; the gateway's card says how many wait ("N new – choose in Detect"). What is already used stays used, and a gateway nobody chose for keeps using everything.
 

@@ -42976,7 +42976,13 @@ function sbkRow(x, busy, step, queue, kind, looking) {
       st.appendChild(el('span', 'sbk-queue', 'waits its turn (' + (queue.indexOf(step) + 1) + ' of ' + queue.length + ')'));
     }
   }
-  if (x.reachable === false) {
+  if (x.off) {
+    /* (5.82.4) a gateway switched off in ZIGMon: like any device that is off, not an error */
+    var o = el('span', 'sbk-state off');
+    o.appendChild(el('span', 'dot')); o.appendChild(el('span', '', 'switched off'));
+    o.title = 'Switched off in ZIGMon - switch it on to back it up or restore it';
+    st.appendChild(o);
+  } else if (x.reachable === false) {
     var u = el('span', 'sbk-state crit');
     u.appendChild(el('span', 'dot')); u.appendChild(el('span', '', 'not reachable'));
     u.title = x.said || '';
@@ -42994,7 +43000,8 @@ function sbkRow(x, busy, step, queue, kind, looking) {
   bk.title = x.kind === 'esp32' ? 'The gateway hands its configuration over; nothing restarts' : 'Restarts the device: its backup is made as it starts';
   bk.onclick = function () { sbkBackupAsk([x], false); };
   var rs = cmdButton('Restore…', 'undo', 'small');
-  rs.disabled = busy || !x.count;
+  rs.disabled = busy || !x.count || !!x.off;
+  if (x.off) { bk.title = rs.title = 'Switched off in ZIGMon - switch it on first'; }
   rs.onclick = function () { sbkRestoreList(x); };
   var dl = iconButton('download', 'Download the newest backup (it holds the Wi-Fi password)');
   dl.disabled = !x.count;

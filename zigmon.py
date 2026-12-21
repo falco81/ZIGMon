@@ -31,7 +31,7 @@ command line for testing:
 """
 
 # Bumped by hand with every change to this file.
-__version__ = '5.82.3'
+__version__ = '5.82.4'
 # (5.44) the level of the system parts this version needs install.sh to have
 # put in - the same number as SYSTEM_LEVEL in install.sh, which writes it to
 # /etc/zigmon-system.json. Raised by a release whose system parts must be put
@@ -83543,11 +83543,12 @@ def sbk_view(d):
         counts['differ'] += 1 if status == 'differs' else 0
         counts['never'] += 1 if status == 'never' else 0
         counts['unsupported'] += 1 if status == 'unsupported' else 0
-        counts['unreachable'] += 1 if st and st.get('reachable') is False else 0
+        counts['unreachable'] += 1 if st and st.get('reachable') is False and not b.get('off') else 0
         if b.get('kind') == 'esp32' and status != 'unknown' and st.get('fresh') and newest:
             status = 'empty'          # (5.62) it came back empty: its backup is for restoring
         devices.append({
             'kind': b.get('kind') or 'shelly', 'gwid': b.get('gwid'), 'auto_restore': bool(b.get('auto_restore')),
+            'off': bool(b.get('off')),
             'secrets_set': b.get('kind') == 'esp32' and bool(newest),
             'box': b['box'], 'host': b['host'], 'names': b['names'], 'roles': b['roles'], 'label': b['label'],
             'dev': b['dev'], 'model': st.get('model') or (b['info'] or {}).get('model') or '',
@@ -83618,7 +83619,7 @@ def sbk_post(d, b, by):
         if b.get('all'):
             view = sbk_view(d)
             words = [x['box'] for x in view['devices'] if x['status'] in ('differs', 'never')
-                     and x.get('reachable') is not False]
+                     and x.get('reachable') is not False and not x.get('off')]
             if not words:
                 raise ValueError('no device differs from its last backup')
             boxes = [sbk_find_box(d, w) for w in words]
@@ -83745,13 +83746,20 @@ def espbk_rows_on(d):
 
 
 def espbk_boxes(d):
+    # (5.82.4) a gateway switched off in ZIGMon is still one of the house's devices: listed like a
+    # socket that is off - 'switched off', nothing asked of it - never among the backups of devices
+    # that are not configured now
+    try:
+        rows = d.esp_rows()
+    except Exception:                                   # noqa: BLE001 - a daemon without gateways
+        rows = []
     out = []
-    for r in espbk_rows_on(d):
+    for r in rows:
         name = r.get('name') or r['id']
         out.append({'kind': 'esp32', 'box': 'esp:' + r['id'], 'gwid': r['id'], 'host': r.get('address') or '',
                     'password': '', 'names': [name], 'roles': ['gateway'], 'info': {}, 'monitor_only': False,
                     'sockets': [], 'label': name, 'dev': 'esp:' + r['id'], 'event_dev': d.esp_device_id(r['id']),
-                    'auto_restore': bool(r.get('auto_restore'))})
+                    'auto_restore': bool(r.get('auto_restore')), 'off': r.get('enabled', True) is False})
     return out
 
 
@@ -83764,6 +83772,8 @@ def _espbk_row(d, box):
     row = d.esp_row(box['gwid'])
     if row is None:
         raise ValueError('%s is not paired any more' % box['label'])
+    if row.get('enabled', True) is False:
+        raise ValueError('%s is switched off in ZIGMon - switch it on first' % box['label'])   # (5.82.4)
     return row
 
 
@@ -83772,6 +83782,12 @@ def espbk_check(d, box, quiet=False):
     empty. Offers the restore of a gateway that came back empty (or does it, when it is allowed to)."""
     was = dict(sbk_states(d).get(box['box']) or {})
     now = int(time.time())
+    if box.get('off'):
+        # (5.82.4) switched off in ZIGMon: not asked, not backed up, not restored by itself
+        st = dict(was, checked=now, id=box['dev'], app='esp32', reachable=False, said='switched off in ZIGMon')
+        st.pop('fresh', None)
+        sbk_state_put(d, box['box'], st)
+        return st
     row = d.esp_row(box['gwid']) or {}
     hello = dict(row.get('hello') or {})
     hello.update(d._esp_rt_of(box['gwid']).get('hello') or {})

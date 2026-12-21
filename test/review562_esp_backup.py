@@ -395,6 +395,31 @@ else:
                   'restored from the restored installation: %r' % res)
         zigmon.CONFIG['db_file'] = str(DB)
 
+    # (5.82.4) a gateway switched off in ZIGMon stays among the devices - 'switched off', like a socket
+    # that is off - never among the backups of devices that are not configured now; nothing is asked of it
+    print('switched off')
+    until(job_done, 20)
+    n_new = len(stored('esp:' + NEW_ID))
+    code, out = esp({'action': 'disable', 'id': NEW_ID})
+    check(code == 200 and (d.esp_row(NEW_ID) or {}).get('enabled') is False, 'disable: %s %r' % (code, out))
+    sbk({'action': 'check'})
+    until(job_done, 20)
+    v = sbk()[1]
+    off = next((x for x in v.get('devices') or [] if x.get('box') == 'esp:' + NEW_ID), None)
+    check(off is not None and off.get('off') is True and off.get('count') == n_new,
+          'the switched-off gateway not among the devices: %r' % (off,))
+    check(not any(o.get('dev') == 'esp:' + NEW_ID for o in v.get('orphans') or []),
+          'the switched-off gateway among the devices not configured now: %r' % v.get('orphans'))
+    check(not (v.get('counts') or {}).get('unreachable'), 'a switched-off gateway counted unreachable: %r' % v.get('counts'))
+    code, out = sbk({'action': 'backup', 'box': 'esp:' + NEW_ID})
+    until(job_done, 20)
+    check(len(stored('esp:' + NEW_ID)) == n_new, 'a switched-off gateway backed up')
+    esp({'action': 'enable', 'id': NEW_ID})
+    sbk({'action': 'check'})
+    until(job_done, 20)
+    back = row_of(NEW_ID) or {}
+    check(not back.get('off'), 'still off after it was switched on: %r' % back)
+
     print('the page')
     web = W / 'web'
     shutil.copytree(str(HERE / 'web'), str(web))
