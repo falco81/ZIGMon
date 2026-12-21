@@ -129,7 +129,7 @@ static const Cmd kCmds[] = {
     {"time", "time [unix]", "show the clock (UTC and local), or set it (Unix seconds, UTC)"},
     {"modules", "modules", "each module, on or off, its version and its entities (<module> on|off switches one)"},
     {"log", "log [error|warn|info|debug]", "show or set the log level; prints the recent log"},
-    {"identify", "identify [s]", "blink the status LED white/cyan for s seconds (1-120, default 10)"},
+    {"identify", "identify [s] | identify off", "blink its LEDs fast for s seconds (1-240, default 10), silent mode or not"},
     {"fw", "fw | fw rollback | fw boot-other | fw mark-valid | fw github [on|off|url <u>|check|install [downgrade]]",
      "firmware: the running and the other partition, an update in progress; boot the other one; "
      "confirm a new firmware on trial (else it goes back after 120 s); updates from GitHub (off by default)"},
@@ -657,12 +657,14 @@ static void run(char* line) {
   else if (strcmp(c, "log") == 0) cmdLog(argc, argv);
   else if (strcmp(c, "identify") == 0) {
     uint32_t s = 10;
-    if (argc > 2 || (argc == 2 && (!parseU32(argv[1], &s) || s < 1 || s > 120))) {
-      O().println("usage: identify [seconds 1-120]");
+    const bool off = argc == 2 && (strcmp(argv[1], "off") == 0 || strcmp(argv[1], "0") == 0);   // (1.7.3)
+    if (!off && (argc > 2 || (argc == 2 && (!parseU32(argv[1], &s) || s < 1 || s > signal::IDENTIFY_MAX_S)))) {
+      O().println("usage: identify [seconds 1-240] | identify off");
     } else {
       Guard g;
       String err;
-      if (signal::identify(s, "CLI", err)) O().printf("blinking for %lu s\n", (unsigned long)s);
+      if (off) { signal::identify(0, "CLI", err); O().println("identify stopped"); }
+      else if (signal::identify(s, "CLI", err)) O().printf("blinking for %lu s (identify off stops it)\n", (unsigned long)s);
       else O().println(err);
     }
   } else if (strcmp(c, "fw") == 0) {

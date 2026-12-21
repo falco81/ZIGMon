@@ -2410,7 +2410,7 @@ class H(BaseHTTPRequestHandler):
             return self.send(200, {'ok': True, 'coredump': {'present': False, 'supported': True}})
         if p == '/overview':
             es = eth_status()
-            return self.send(200, {'ok': True, 'gateway': {'name': 'Hall gateway', 'id': 'a1b2c3d4e5f6', 'fw': FW['running']['version'], 'model': 'esp32s3', 'uptime': 93784, 'heap': 187392, 'psram': True,
+            return self.send(200, {'ok': True, 'identify': True, 'identify_left': max(0, int(IDENT['until'] - NOW())), 'gateway': {'name': 'Hall gateway', 'id': 'a1b2c3d4e5f6', 'fw': FW['running']['version'], 'model': 'esp32s3', 'uptime': 93784, 'heap': 187392, 'psram': True,
                                                            'board': BOARD['id'], 'board_name': BOARD['name']},
                                    'wifi': {'configured': WIFI_SET, 'ssid': 'Home Wi-Fi' if WIFI_SET else '', 'connected': wifi_up(), 'ip': '192.168.1.50' if wifi_up() else '',
                                             'rssi': -58 if wifi_up() else 0, 'hostname': 'zigmon-gw-d4e5f6', 'dhcp': True, 'off': ETH['priority'] == 'eth_only', 'mode': 'off' if WS.off else 'sniffer' if WS.on else 'client'},
@@ -2461,6 +2461,7 @@ class H(BaseHTTPRequestHandler):
             SILENT['active'] = SILENT['mode'] == 'always'
             return self.send(200, dict({'ok': True, 'rj45_on': BOARD.get('settings', {}).get('rj45_leds', True)}, **SILENT))
         if p == '/system/identify' and body is not None:
+            IDENT['posts'] = IDENT.get('posts', []) + [body.get('seconds')]
             IDENT['until'] = NOW() + int(body.get('seconds', 10))
             return self.send(200, {'ok': True, 'seconds': int(body.get('seconds', 10))})
         if p == '/m/ir' or p.startswith('/m/ir/'):
@@ -2623,7 +2624,7 @@ class H(BaseHTTPRequestHandler):
                                    'psram': MEM['psram_total'], 'board': BOARD,
                                    'heap': 187392, 'heap_min': 151000, 'uptime': 93784, 'hostname': 'zigmon-gw-d4e5f6', 'name': 'Hall gateway', 'id': 'a1b2c3d4e5f6',
                                    'fingerprint': fp.replace(':', '').lower(), 'fingerprint_pretty': fp, 'time_set': True, 'now': NOW(), 'log_level': 'info',
-                                   'sdk': 'v5.3.2', 'log': LOG, 'identify': True, 'silent': SILENT['active'], 'silent_set': SILENT, 'mem': MEM, 'storage': storage(),
+                                   'sdk': 'v5.3.2', 'log': LOG, 'identify': True, 'identify_left': max(0, int(IDENT['until'] - NOW())), 'silent': SILENT['active'], 'silent_set': SILENT, 'mem': MEM, 'storage': storage(),
                                    'console': {'state': 'ready', 'serial_prompt': False},   # (PROTOCOL.md 11.12)
                                    'coredump': ({'present': True, 'supported': True, 'size': COREDUMP['size'], 'task': 'loopTask', 'pc': '0x42019a7c',
                                                  'cause': 28, 'cause_name': 'LoadProhibited', 'vaddr': '0x00000014',

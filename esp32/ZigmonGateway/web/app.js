@@ -751,11 +751,43 @@
     view.style.animation = '';
   }
 
+  // (1.7.3) Identify as a toggle: on, its LEDs blink fast (silent mode or not) until pressed again - or 4 min
+  const IDENT_MAX_S = 240;
+  const identLocal = { until: 0, at: 0 };   // a press here wins over a page drawn from an answer fetched before it
+  function identToggle(left) {
+    let until = Date.now() - identLocal.at < 6000 ? identLocal.until : left > 0 ? Date.now() + left * 1000 : 0, timer = null;
+    const label = h('span', ''), b = h('button.ident', { type: 'button' }, icon('bulb'), label);
+    const draw = () => {
+      const s = until ? Math.max(0, Math.round((until - Date.now()) / 1000)) : 0;
+      if (until && !s) until = 0;
+      b.classList.toggle('on', !!until);
+      b.setAttribute('aria-pressed', until ? 'true' : 'false');
+      b.title = until ? 'Its LEDs blink - press to stop' : 'Blink its LEDs fast until pressed again (4 min at most), to find this board';
+      label.textContent = until ? 'Identifying ' + Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0') : 'Identify';
+      if (!until && timer) { clearInterval(timer); timer = null; }
+    };
+    const tick = () => { if (!document.body.contains(b)) { clearInterval(timer); timer = null; return; } draw(); };
+    b.onclick = () => withBusy(b, async () => {
+      const on = !until;
+      await api('/system/identify', { seconds: on ? IDENT_MAX_S : 0 });
+      until = on ? Date.now() + IDENT_MAX_S * 1000 : 0;
+      identLocal.until = until; identLocal.at = Date.now();
+      for (const o of document.querySelectorAll('button.ident')) if (o !== b && o._identSet) o._identSet(until);
+      if (until && !timer) timer = setInterval(tick, 1000);
+      draw();
+      toast(on ? 'Its LEDs blink until you press it again' : 'Identify stopped', 'ok');
+    });
+    b._identSet = (u) => { until = u; if (until && !timer) timer = setInterval(tick, 1000); draw(); };
+    if (until) timer = setInterval(tick, 1000);
+    draw();
+    return b;
+  }
+
   // ---- Overview -------------------------------------------------------------------------------------------
   async function overviewPage(page, token) {
     const o = await api('/overview');
     const online = o.net ? o.net.connected : o.wifi.connected;
-    setTitle('Overview', badge(online ? 'Online' : 'Offline', online ? 'ok' : 'crit'));
+    setTitle('Overview', o.identify ? identToggle(o.identify_left || 0) : null, badge(online ? 'Online' : 'Offline', online ? 'ok' : 'crit'));
     const g = o.gateway, w = o.wifi, z = o.zigmon, e = o.eth || {};
     const showEth = e.available && (e.board || e.enabled);
     const cards = h('div.grid.g4');
@@ -1646,9 +1678,7 @@
       withBusy(reboot, async () => { await api('/system/reboot', {}); toast('Rebooting...', 'ok'); setTimeout(boot, 12000); });
     } }, icon('power'), 'Reboot');
     const reset = h('button.danger', { onclick: () => factoryReset() }, icon('trash'), 'Factory reset');
-    const ident = s.identify ? h('button', { title: 'Blinks the status LED white/cyan for 10 s, to find this board', onclick: () => {
-      withBusy(ident, async () => { await api('/system/identify', { seconds: 10 }); toast('Blinking the LED for 10 s', 'ok'); });
-    } }, icon('bolt'), 'Identify') : null;
+    const ident = s.identify ? identToggle(s.identify_left || 0) : null;   // (1.7.3) on until pressed again
 
     add(page, [h('div.grid.g3',
       h('div.card', h('h2', icon('chip'), 'Gateway', h('span.right', badge('v' + s.fw, 'plain'))), kv([['Model', s.model.toUpperCase() + ' rev ' + s.revision + ', ' + s.cores + ' core' + (s.cores > 1 ? 's' : '')],
@@ -1686,7 +1716,7 @@
     const keeps = [['keep_status', 'Status LEDs', 'The status LED and the second LED (on the SLZB: LED1), as set below.', true, 'status LEDs'],
       ['keep_link', 'Link LED', 'The LED that shows the Ethernet link (on the SLZB: LED2).', leds.link, 'link LED'],
       ['keep_rj45', 'Ethernet jack LEDs', 'The RJ45 jack\'s link and activity LEDs.', leds.rj45, 'Ethernet jack LEDs'],
-      ['keep_brief', 'Identify and LED tests', 'They show for their few seconds when you start them. The button\'s countdown always shows.', true, '']]
+      ['keep_brief', 'LED tests', 'They show for their few seconds when you start them. Identify and the button\'s countdown always show.', true, '']]
       .filter((k) => k[3]).map(([k, l, help, , say]) => ({ k, box: h('input', { type: 'checkbox', checked: !!s[k] }), l, help, say }));
     const keepBox = h('div.sl-keep', h('div.sub-h', 'Stays lit while silent'), keeps.map((k) => switchFld(k.box, k.l, k.help)));
     const draw = () => {

@@ -177,6 +177,8 @@ static void clashJson(Module* m, JsonObject o) {
 
 void overview(Ctx& c) {
   JsonDocument d(jsonAlloc());
+  d["identify"] = signal::identifyAvailable();      // (1.7.3) the Identify toggle at its top
+  d["identify_left"] = signal::identifyLeftS();
   JsonObject g = d["gateway"].to<JsonObject>();
   g["name"] = config::net().name;
   g["id"] = gatewayId();
@@ -392,6 +394,7 @@ void systemGet(Ctx& c) {
   d["silent"] = silent::on();   // (1.6.3) silent mode: every LED dark
   silentOut(d["silent_set"].to<JsonObject>());   // (1.6.4) its settings, and which LEDs this board has
   d["identify"] = signal::identifyAvailable();
+  d["identify_left"] = signal::identifyLeftS();   // (1.7.3) its overview's button shows it running
   d["sdk"] = ESP.getSdkVersion();
   board::infoJson(d["board"].to<JsonObject>());   // (Ethernet) the board profile, its pins and settings
   JsonObject m = d["mem"].to<JsonObject>();
@@ -544,12 +547,12 @@ void systemSilent(Ctx& c, bool post) {
   ok(*c.r, d);
 }
 
-// POST /api/system/identify {"seconds": 1-120}: blink the status LED (default 10 s).
+// POST /api/system/identify {"seconds": 1-240}: blink its LEDs (default 10 s); (1.7.3) 0 stops it.
 void systemIdentify(Ctx& c) {
   uint32_t s = 10;
   JsonVariantConst v = c.in["seconds"];
   if (!v.isNull()) {
-    if (!v.is<int>() || v.as<int>() < 1 || v.as<int>() > 120) { https::error(*c.r, 400, "seconds: 1 to 120"); return; }
+    if (!v.is<int>() || v.as<int>() < 0 || v.as<int>() > (int)signal::IDENTIFY_MAX_S) { https::error(*c.r, 400, "seconds: 0 (stop) to 240"); return; }
     s = (uint32_t)v.as<int>();
   }
   String err;

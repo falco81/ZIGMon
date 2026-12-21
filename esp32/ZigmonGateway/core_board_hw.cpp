@@ -10,11 +10,13 @@
 #include "core_log.h"
 #include "core_memdiag.h"
 #include "core_pins.h"
+#include "core_signal.h"
 #include "core_silent.h"
 #include "core_sys.h"
 #include "core_util.h"
 #include "gw_config.h"
 #include "led_logic.h"
+#include "led_write.h"
 
 namespace gw {
 namespace board {
@@ -172,9 +174,50 @@ void earlyInit() {
   applyRj45(g_run.rj45Leds);
 }
 
+// ---- (1.7.3) identify with the board's own LEDs, when the led module does not run ----------------------
+// They blink fast together - the RGB LED white, the plain LEDs (on the SLZB-06Mg26U its blue and its second
+// side LED) - in silent mode too, until stopped or run out (signal::IDENTIFY_MAX_S at most).
+static bool g_idOn = false;
+static uint32_t g_idStart = 0, g_idDur = 0;
+static int8_t g_idPh = -1;
+static int idRgb() { const Profile& p = current(); return p.rgbLed == -2 ? led::defaultPin() : p.rgbLed; }
+static bool idAvail() { const Profile& p = current(); return p.statusLed >= 0 || g_linkOut >= 0 || idRgb() >= 0; }
+static void idShow(bool lit) {
+  const Profile& p = current();
+  ledLevel(p.statusLed, (g_pol & 1) != 0, lit);
+  if (g_linkOut >= 0) ledLevel(g_linkOut, g_run.linkLedLow, lit);
+  const int rp = idRgb();
+  if (rp >= 0) led::hwWrite(rp, lit ? 160 : 0, lit ? 160 : 0, lit ? 160 : 0);
+}
+static void idEnd() {
+  g_idOn = false;
+  g_idPh = -1;
+  idShow(false);       // dark: nothing else drives them while the led module is off
+  g_linkLit = -1;      // the link LED back to what it shows
+  ledsApply();
+}
+static bool idRun(uint32_t seconds, String& err) {
+  if (seconds == 0) { if (g_idOn) idEnd(); return true; }
+  if (!idAvail()) { err = "this board has no LED of its own: set a pin on the Status LED page"; return false; }
+  g_idOn = true;
+  g_idStart = millis();
+  g_idDur = seconds * 1000u;
+  g_idPh = -1;
+  return true;
+}
+static void idTick() {
+  const uint32_t gone = millis() - g_idStart;
+  if (gone >= g_idDur) { idEnd(); return; }
+  const int8_t ph = (int8_t)((gone / 125) & 1);
+  if (ph == g_idPh) return;
+  g_idPh = ph;
+  idShow(ph == 0);
+}
+
 void begin() {
   load();
   claim();
+  signal::setIdentifyFallback(&idRun, &idAvail);
   const Profile& p = current();
   if (p.radioRst >= 0)
     LOGI("board", "%s: the radio chip is %s (GPIO %d)", p.name, g_run.radio == RADIO_RESET ? "held in reset" : "released",
@@ -198,6 +241,7 @@ int8_t linkPin() { return g_linkOut; }
 
 void loop() {
   silent::tick();   // (1.6.4) a silent time window starting or ending
+  if (g_idOn) { idTick(); return; }   // (1.7.3) identify: the board's LEDs are its own while it blinks
   if (g_linkOut < 0) return;
   const int8_t o = g_linkOverride;
   // (1.6.3) silent mode: the link LED dark unless the led module asks for it (identify, a test)

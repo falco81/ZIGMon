@@ -27,12 +27,31 @@ const stateText = (p) => inCard(p, "return card.querySelector('.sl-state').textC
     p.on('console', (m) => { if (m.type() === 'error') errors.push(m.text().slice(0, 300)); });
     p.on('request', (r) => { if (r.method() === 'POST' && /\/api\/system\/(silent|board)$/.test(r.url())) posts.push([r.url().split('/').pop(), r.postData()]); });
     const W = cfg.mode + ' ' + vw[2] + ': ';
-    await p.goto(cfg.base + '/');
+    await p.goto(cfg.base + '/', {waitUntil: 'domcontentloaded'});
     await p.evaluate((base) => fetch(base + '/api/system/silent', {method: 'POST', headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({mode: 'window', from: '22:00', to: '07:00', keep_status: false, keep_link: false, keep_rj45: true, keep_brief: true})}), cfg.base);
     posts.length = 0;
+    // (1.7.3) Identify on the overview: a toggle - on until pressed again, 4 min at most
+    const idPosts = [];
+    p.on('request', (r) => { if (r.method() === 'POST' && /\/api\/system\/identify$/.test(r.url())) idPosts.push(JSON.parse(r.postData() || '{}').seconds); });
+    await p.evaluate(() => { location.hash = '#/'; });
+    await p.waitForSelector('#topRight button.ident', {timeout: 15000});
+    ok(/^Identify$/.test((await p.textContent('#topRight button.ident')).trim()), W + 'Identify at the top of the overview');
+    await p.waitForFunction(() => { const x = document.querySelector('#topRight button.ident'); if (x) x.click(); return !!x; }, null, {timeout: 15000});   // the overview redraws itself now and then
+    await p.waitForFunction(() => document.querySelector('#topRight button.ident.on'), null, {timeout: 8000});
+    const idOn = (await p.textContent('#topRight button.ident')).trim();
+    ok(/^Identifying [34]:\d\d$/.test(idOn) && JSON.stringify(idPosts) === '[240]', W + 'pressed: blinks for 4 min at most: ' + idOn + ' ' + JSON.stringify(idPosts));
+    await p.screenshot({path: cfg.shots + '/' + cfg.mode + '-' + vw[2] + '-identify.png'});
+    // drawn again (a page fetched anew): still running, from the gateway's identify_left
+    await p.evaluate(() => { location.hash = '#/wifi'; });
+    await p.waitForFunction(() => !document.querySelector('#topRight button.ident'), null, {timeout: 15000});
+    await p.evaluate(() => { location.hash = '#/'; });
+    await p.waitForSelector('#topRight button.ident.on', {timeout: 15000});
+    await p.waitForFunction(() => { const x = document.querySelector('#topRight button.ident'); if (x) x.click(); return !!x; }, null, {timeout: 15000});   // the overview redraws itself now and then
+    await p.waitForFunction(() => document.querySelector('#topRight button.ident:not(.on)'), null, {timeout: 20000});
+    ok(JSON.stringify(idPosts) === '[240,0]', W + 'pressed again: stopped (seconds 0): ' + JSON.stringify(idPosts));
     // the System page: no LED settings left there
-    await p.goto(cfg.base + '/#/system');
+    await p.goto(cfg.base + '/#/system', {waitUntil: 'domcontentloaded'});
     await p.waitForFunction(() => /Admin password/.test(document.body.textContent), null, {timeout: 15000});
     await wait(300);
     const sys = await p.evaluate(() => ({silent: !!document.querySelector('.sl-card'), rj45: Array.from(document.querySelectorAll('.board-card label.switch')).some((l) => /RJ45/.test(l.textContent))}));
@@ -40,7 +59,7 @@ const stateText = (p) => inCard(p, "return card.querySelector('.sl-state').textC
     // the menu says LEDs
     const nav = await p.evaluate(() => Array.from(document.querySelectorAll('.nav a')).map((a) => a.textContent.trim()));
     if (vw[2] === 'desktop') ok(nav.includes('LEDs') && !nav.includes('Status LED'), W + 'the menu names the page LEDs: ' + JSON.stringify(nav.filter((x) => /LED/.test(x))));
-    await p.goto(cfg.base + '/#/m/led');
+    await p.goto(cfg.base + '/#/m/led', {waitUntil: 'domcontentloaded'});
     await p.waitForFunction(() => document.querySelector('.sl-card'), null, {timeout: 15000});
     await wait(400);
     ok((await p.evaluate(() => document.querySelector('#title').textContent)) === 'LEDs', W + 'the page title is LEDs');
@@ -50,8 +69,8 @@ const stateText = (p) => inCard(p, "return card.querySelector('.sl-state').textC
     ok(JSON.stringify(segs) === JSON.stringify(['Off', 'Always', 'Scheduled*']), W + 'the three modes, the saved one chosen: ' + JSON.stringify(segs));
     ok(await inCard(p, "return !card.querySelector('.sl-times').hidden && card.querySelectorAll('.sl-times input[type=time]').length === 2;"), W + 'the two times shown with "Scheduled"');
     const keeps = await inCard(p, "return Array.from(card.querySelectorAll('.sl-keep label.switch')).map((l) => l.querySelector('span').textContent + '=' + l.querySelector('input').checked);");
-    const want = SLZB ? ['Status LEDs=false', 'Link LED=false', 'Ethernet jack LEDs=true', 'Identify and LED tests=true']
-      : ['Status LEDs=false', 'Identify and LED tests=true'];
+    const want = SLZB ? ['Status LEDs=false', 'Link LED=false', 'Ethernet jack LEDs=true', 'LED tests=true']
+      : ['Status LEDs=false', 'LED tests=true'];
     ok(JSON.stringify(keeps) === JSON.stringify(want), W + 'what stays lit - only the LEDs this board has: ' + JSON.stringify(keeps));
     const st1 = await stateText(p);
     ok(SLZB ? /Lit now; silent from 22:00 to 07:00: dark except the Ethernet jack LEDs/.test(st1) : /Lit now; silent from 22:00 to 07:00: every LED dark/.test(st1), W + 'the line says when and what: ' + st1);

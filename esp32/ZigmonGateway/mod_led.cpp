@@ -286,7 +286,15 @@ class Led : public Module {
       // (1.6.3) silent mode: dark, except what is asked for on purpose and only for a while
       // (1.6.4) unless the status LEDs are kept; identify and the tests only when "keep_brief"; the
       // button's countdown (a factory reset) always shows
-      const bool asked = holding || (silent::brief() && (testOn_ || test2On_ || ident_.active(now)));
+      // (1.7.3) identify always: it is asked for on purpose, to find the board - and it blinks fast, on and off,
+      // the RGB LED in its identify colours and the plain LEDs with it
+      const bool identOn = ident_.active(now) && !holding;
+      if (identOn) {
+        const bool ph = ((now / 125) & 1) != 0;
+        c = ph ? ident_.colour(now) : led::BLACK;
+        lit2 = ph;
+      }
+      const bool asked = holding || identOn || (silent::brief() && (testOn_ || test2On_));
       const bool quiet = silent::dark(silent::K_STATUS) && !asked;
       if (quiet) {
         c = led::BLACK;
@@ -297,6 +305,7 @@ class Led : public Module {
       if (haveLink()) {
         int8_t o = -1;
         if (holding) o = holdLit(now) ? 1 : 0;
+        else if (identOn) o = ((now / 125) & 1) ? 1 : 0;
         else if (quietLink) o = -1;   // core_board_hw keeps it dark in silent mode
         else if (set3_.linkMode != LM_LINK) {
           static const uint8_t kAs2[N_LINK_MODES] = {led::M2_OFF, led::M2_OFF, led::M2_ON, led::M2_STATUS, led::M2_IDENTIFY};
@@ -719,6 +728,10 @@ class Led : public Module {
 
   // ---- identify ------------------------------------------------------------------------------
   bool identifyNow(uint32_t seconds, String& err) {
+    if (seconds == 0) {   // (1.7.3) stopped
+      if (ident_.active((uint32_t)millis())) ident_.stop();
+      return true;
+    }
     if (!canIdentify()) {
       err = "no LED pin set (led pin 48, or 38)";
       return false;

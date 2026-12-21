@@ -9,6 +9,10 @@ namespace signal {
 
 static IdentifyFn g_run = nullptr;
 static AvailableFn g_avail = nullptr;
+static IdentifyFn g_fb = nullptr;          // (1.7.3) the board's own LEDs
+static AvailableFn g_fbAvail = nullptr;
+static volatile bool g_idOn = false;
+static volatile uint32_t g_idStart = 0, g_idDur = 0;
 static volatile uint32_t g_zigmonS = 0, g_failMs = 0;
 static volatile bool g_zigmonSeen = false, g_failSeen = false, g_https = false;
 
@@ -17,16 +21,45 @@ void setIdentify(IdentifyFn run, AvailableFn available) {
   g_avail = available;
 }
 
-bool identifyAvailable() { return g_run && (!g_avail || g_avail()); }
+void setIdentifyFallback(IdentifyFn run, AvailableFn available) {
+  g_fb = run;
+  g_fbAvail = available;
+}
+
+static bool modAvail() { return g_run && (!g_avail || g_avail()); }
+static bool fbAvail() { return g_fb && (!g_fbAvail || g_fbAvail()); }
+bool identifyAvailable() { return modAvail() || fbAvail(); }
 
 bool identify(uint32_t seconds, const char* by, String& err) {
-  if (!g_run) {
+  const char* who = by && *by ? by : "?";
+  if (seconds == 0) {   // (1.7.3) stop: whichever runs it
+    String e;
+    if (g_run) g_run(0, e);
+    if (g_fb) g_fb(0, e);
+    if (g_idOn) LOGI("identify", "stopped (%s)", who);
+    g_idOn = false;
+    return true;
+  }
+  if (seconds > IDENTIFY_MAX_S) seconds = IDENTIFY_MAX_S;
+  IdentifyFn fn = modAvail() ? g_run : fbAvail() ? g_fb : nullptr;
+  if (!fn) {
     err = "this gateway has nothing to identify itself with";
     return false;
   }
-  if (!g_run(seconds, err)) return false;
-  LOGI("identify", "blinking for %lu s (%s)", (unsigned long)seconds, by && *by ? by : "?");
+  if (fn == g_run && g_fb) { String e; g_fb(0, e); }   // one of them at a time
+  if (!fn(seconds, err)) return false;
+  g_idOn = true;
+  g_idStart = millis();
+  g_idDur = seconds * 1000u;
+  LOGI("identify", "blinking for %lu s (%s)", (unsigned long)seconds, who);
   return true;
+}
+
+uint32_t identifyLeftS() {
+  if (!g_idOn) return 0;
+  const uint32_t gone = millis() - g_idStart;
+  if (gone >= g_idDur) { g_idOn = false; return 0; }
+  return (g_idDur - gone + 999) / 1000;
 }
 
 static ToggleFn g_toggle = nullptr;

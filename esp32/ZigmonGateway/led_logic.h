@@ -53,7 +53,7 @@ Rgb colourRgb(int c, uint8_t level);
 // ---- identify -----------------------------------------------------------------------------------
 // POST /zigmon/v1/identify, the CLI `identify [s]`, the web UI button: a bright white/cyan
 // blink for N seconds, then the LED goes back to what it showed.
-static const uint32_t ID_MIN_S = 1, ID_MAX_S = 120, ID_DEFAULT_S = 10;
+static const uint32_t ID_MIN_S = 1, ID_MAX_S = 240, ID_DEFAULT_S = 10;   // (1.7.3) 240: ZIGMon's toggle, 4 min at most
 static const uint32_t ID_HALF_MS = 250;   // white 250 ms, cyan 250 ms, ...
 inline bool identifySecondsOk(long s) { return s >= (long)ID_MIN_S && s <= (long)ID_MAX_S; }
 

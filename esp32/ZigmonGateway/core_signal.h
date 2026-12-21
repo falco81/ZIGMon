@@ -11,13 +11,18 @@ namespace gw {
 namespace signal {
 
 // ---- identify: POST /zigmon/v1/identify, the CLI `identify [s]`, the web UI ------------------
-// seconds is 1-120 (checked by the caller). Return false with err if it cannot (no LED pin).
+// seconds is 1-240 (checked by the caller); (1.7.3) 0 stops it. Return false with err if it cannot (no LED pin).
+// The led module's handler when it runs and has a LED; else the board's own LEDs (core_board_hw, the
+// fallback). Identify shows in silent mode too: it is asked for on purpose.
+static const uint32_t IDENTIFY_MAX_S = 240;   // (1.7.3) a toggle in ZIGMon: on until pressed again, or 4 min
 typedef bool (*IdentifyFn)(uint32_t seconds, String& err);
 typedef bool (*AvailableFn)();
 void setIdentify(IdentifyFn run, AvailableFn available);
+void setIdentifyFallback(IdentifyFn run, AvailableFn available);   // (1.7.3)
 bool identifyAvailable();   // hello's "identify"
 // Logs who asked. False with err when nobody can identify or the handler refused.
 bool identify(uint32_t seconds, const char* by, String& err);
+uint32_t identifyLeftS();   // (1.7.3) 0 when it does not run
 
 // ---- facts for the status LED -------------------------------------------------------------------
 void zigmonContact();          // a signed ZIGMon request was accepted

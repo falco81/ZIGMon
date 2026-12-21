@@ -92,6 +92,7 @@ static void hello(https::Response& r) {
   JsonArray mods = d["modules"].to<JsonArray>();  // additive: ids only
   for (size_t i = 0; i < registry::count(); i++) mods.add(registry::at(i)->id());
   if (signal::identifyAvailable()) d["identify"] = true;  // additive: POST /identify works
+  if (uint32_t il = signal::identifyLeftS()) d["identify_left"] = il;   // (1.7.3) additive: it blinks, this long yet
   d["fw_update"] = true;            // (1.0.3) PROTOCOL.md 10.2: GET /firmware and the rest
   d["config"] = true;               // (1.0.3) 10.3: /config, /system, /password, /log, /nettest
   d["fw_build"] = ota::buildUnix();
@@ -176,13 +177,13 @@ static void stored(httpd_req_t* req, https::Response& r) {
   serializeJson(d, r.body);
 }
 
-// POST /zigmon/v1/identify {"seconds": 1-120} (default 10): blink the LED (PROTOCOL.md 9).
+// POST /zigmon/v1/identify {"seconds": 1-240} (default 10): blink the LED (PROTOCOL.md 9); (1.7.3) 0 stops it.
 static void identify(JsonObjectConst body, https::Response& r) {
   uint32_t s = 10;
   JsonVariantConst v = body.isNull() ? JsonVariantConst() : body["seconds"];
   if (!v.isNull()) {
-    if (!v.is<int>() || v.as<int>() < 1 || v.as<int>() > 120) {
-      https::error(r, 400, "seconds: 1 to 120");
+    if (!v.is<int>() || v.as<int>() < 0 || v.as<int>() > (int)signal::IDENTIFY_MAX_S) {
+      https::error(r, 400, "seconds: 0 (stop) to 240");
       return;
     }
     s = (uint32_t)v.as<int>();

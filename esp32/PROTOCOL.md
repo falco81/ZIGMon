@@ -106,7 +106,7 @@ contact, an IR blaster, a sensor) needs no change in ZIGMon to be shown and cont
 | `<module> ...` | the module's own commands, e.g. `yeelock list`, `yeelock add <name> <SN> <signkeyhex>`, `yeelock del <id>`, `yeelock scan`, `yeelock do <id> open\|unlock\|lock\|battery` |
 | `led info\|off\|status\|manual`, `led pin <n>`, `led bright <n>`, `led color <name>`, `led test [colour]` | the Status LED (section 9.2, firmware 1.0.1) |
 | `led red info\|on\|off\|status\|identify\|test\|find`, `led red pin <n> [low]` | the second (plain GPIO) LED and its pin finder (section 9.3, firmware 1.0.2) |
-| `identify [s]` | blink the LED for s seconds (section 9.1, firmware 1.0.1) |
+| `identify [s]`, `identify off` | blink the LED for s seconds, 1-240 (section 9.1, firmware 1.0.1; 1.7.3: up to 240, `off` stops it) |
 | `log [error\|warn\|info\|debug]` | |
 | `fw`, `fw rollback`, `fw mark-valid` | the firmware: running and other partition, update state; boot the other one; confirm a pending-verify image (section 10, firmware 1.0.3) |
 | `reboot` | |
@@ -157,7 +157,7 @@ The Yeelock page:
 | `GET /zigmon/v1/events?after=<seq>&wait=<s ≤ 25>` | long poll: `{"v":1,"boot":"<8 hex per boot>","seq":n,"events":[{"seq","entity","state":STATE,"what":"…"}]}`. A changed `boot` means re-describe. |
 | `POST /zigmon/v1/command` | `{"entity","action","args":{}}` → `202 {"ok":true,"job":"<id>"}`, then the result as an event; or `4xx {"ok":false,"error":"…"}` (busy 409, unknown 404, bad 400) |
 | `POST /zigmon/v1/unpair` | `{"ok":true}` |
-| `POST /zigmon/v1/identify` | `{"seconds": 1-120}` → `{"ok":true,"seconds":n}`: blink the LED (section 9.1, firmware 1.0.1; `hello` says `"identify": true`) |
+| `POST /zigmon/v1/identify` | `{"seconds": 0-240}` → `{"ok":true,"seconds":n}`: blink the LED (section 9.1, firmware 1.0.1; `hello` says `"identify": true`; 1.7.3: 0 stops it, `hello` has `identify_left` while it runs) |
 | `POST\|GET /zigmon/v1/known` | what ZIGMon already has by another route, and what the gateway heard of it (11.11) |
 
 ENTITY:
@@ -306,7 +306,7 @@ Additive fields the firmware sends (older ZIGMon ignores them):
 
 ### 9.1 Identify
 
-`POST /zigmon/v1/identify` (signed, like every request) with `{"seconds": n}`, n 1-120; an empty
+`POST /zigmon/v1/identify` (signed, like every request) with `{"seconds": n}`, n 1-240 (firmware 1.7.3: 0 stops it, and identify shows in silent mode too, with the board's own LEDs when the led module does not run); an empty
 body or no `seconds` means 10.
 
 - The gateway blinks its LED bright white/cyan (250 ms each, full brightness whatever the
