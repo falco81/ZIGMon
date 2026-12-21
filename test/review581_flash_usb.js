@@ -381,6 +381,23 @@ export class ESPLoader {
       ok(ul.indexOf('name "Hall"') >= 0 && ul.indexOf('pair') < 0 && !ul.some((l) => /^wifi (set|static)/.test(l)), W + 'only what changed: ' + JSON.stringify(ul));
       await shot('u3-done');
       await p.evaluate(() => closeZModal());
+      // (5.82.1) a name that was its hostname: the new hostname renames it on the gateway, the name typed is set after it
+      await p.evaluate(() => { window.__fl.name = window.__fl.host; window.__fl.lines = []; });
+      await p.evaluate(() => flUsbSetup());
+      await p.click('#zmodal-foot .btn.primary');
+      await p.waitForSelector('#fl-usb-setup');
+      await p.click('#fl-usb-setup');
+      await p.waitForSelector('#fl-name');
+      await p.fill('#fl-host', '');
+      await p.type('#fl-host', 'Hall-GW2');
+      const keep = await p.evaluate(() => document.getElementById('fl-name').value);   // left as it is
+      await p.evaluate(() => { const i = document.getElementById('fl-pair-auto'); if (i) { i.checked = false; i.dispatchEvent(new Event('change')); } });
+      await p.click('#fl-apply');
+      await p.waitForSelector('#zmodal .esp-done');
+      const un = await p.evaluate(() => ({lines: window.__fl.lines.filter((l) => /^(hostname|name) /.test(l)), name: window.__fl.name, host: window.__fl.host}));
+      ok(keep === 'hall-gw' && JSON.stringify(un.lines) === JSON.stringify(['hostname hall-gw2', 'name "hall-gw"']) && un.name === 'hall-gw' && un.host === 'hall-gw2',
+        W + 'the hostname in lower case, the name as typed: ' + JSON.stringify(un));
+      await p.evaluate(() => closeZModal());
       // an older gateway (no status json, no name command)
       await p.evaluate(() => { window.__fl.C.json = false; });
       await p.evaluate(() => flUsbSetup());

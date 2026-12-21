@@ -52682,7 +52682,7 @@ function flSetupDraw(said) {
       var h = hIn.parentNode && hIn.parentNode.querySelector('.says');
       if (h) h.textContent = (v || 'its-name') + '.local · a-z, 0-9 and -';
     };
-    g2.appendChild(zField('Name shown in ZIGMon', nIn, st.json === false ? 'Set from firmware 1.7.3 - on its web page before.' : ''));
+    g2.appendChild(zField('Name shown in ZIGMon', nIn, st.json === false ? 'Firmware ' + (st.fw || 'before 1.7.3') + ' takes no name over USB: ZIGMon shows this one, the gateway its hostname - from 1.7.3 it takes it as typed.' : 'As typed, capitals and spaces too.'));
     g2.appendChild(zField('Hostname (mDNS)', hIn, (f.host || 'its-name') + '.local · a-z, 0-9 and -'));
     nm.appendChild(g2);
     main.appendChild(nm);
@@ -52847,7 +52847,9 @@ function flApply() {
   if (f.host && f.host !== st.hostname) tasks.push(['host', 'Hostname ' + f.host + '.local', function () {
     return flRun('hostname ' + f.host).then(function (t) { if (!/^hostname \S+ \(https/m.test(t)) throw new Error(flLastLine(t)); });
   }]);
-  if (f.name && f.name !== (st.name || '') && st.json) tasks.push(['name', 'Name “' + f.name + '”', function () {
+  // (5.82.1) a new hostname renames a gateway whose name was its hostname: the name is set again after it, as typed
+  var hostTask = !!(f.host && f.host !== st.hostname);
+  if (f.name && (f.name !== (st.name || '') || hostTask) && st.json) tasks.push(['name', 'Name “' + f.name + '”', function () {
     return flRun('name ' + flQuote(f.name)).then(function (t) { if (!/^name "/m.test(t)) throw new Error(flLastLine(t)); });
   }]);
   if (f.pwChange && f.pw1) tasks.push(['pw', 'Admin password', function () {
