@@ -524,7 +524,14 @@ try:
                     'actions': ['open', 'unlock', 'lock'], 'attrs': [], 'confirm': ['open', 'unlock']},
                    {'available': True, 'value': 'locked', 'busy': False, 'attrs': {}, 'last': None}))
     GAR = 'esp:%s:yeelock.garage' % GWID
+    # (5.82.3) this gateway has a choice (climate.box was ticked above), so what it brings later waits
+    # for a tick in Detect again: nothing of it is recorded, the gateway row counts it as new
+    check(until(lambda: (admin_gw(S) or {}).get('new_n') == 1, 8), 'the new entity after a restart waits: %r' % admin_gw(S))
+    check(not d.store.device(GAR), 'a new entity recorded before it was ticked')
+    code, out = say('/api/esp', {'action': 'use', 'id': GWID, 'use': {'yeelock.garage': True}}, S)
+    check(code == 200, 'ticking the new entity: %s %r' % (code, out))
     check(until(lambda: d.store.device(GAR), 8), 'the new entity after a restart: %r' % events()[-3:])
+    check((admin_gw(S) or {}).get('new_n') == 0, 'still counted as new after the tick: %r' % admin_gw(S))
     check((row() or {}).get('boot') not in (None, '', before_boot), 'the boot kept')
     check(any('Hall restarted' in e for e in events()), 'the restart event')
     check(until(lambda: ((d.live.get(GAR) or {}).get('payload') or {}).get('state') == 'locked', 5), 'its state')
