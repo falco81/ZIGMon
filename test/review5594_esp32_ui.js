@@ -273,14 +273,14 @@ const ok = (cond, what) => { out.checked++; if (!cond) out.bad.push(what); retur
     out.said.push(W + 'checked');
     // ---- (5.82.1) Detect: one tick for a whole module, all / none / some (a dash)
     {
-      const r = await p.evaluate(async () => {
+      let r = await p.evaluate(async () => {
         const real = window.espAsk;
         window.espAsk = () => Promise.resolve({modules: [
           {id: 'tuyalock', name: 'Tuya locks', version: '1.1.0', entities: [
             {id: 'tuya_a', name: 'A', type: 'lock', actions: ['open']}, {id: 'tuya_b', name: 'B', type: 'lock', actions: ['open']}]},
           {id: 'led', name: 'Status LED', version: '1.0.0', entities: [{id: 'led_x', name: 'X', type: 'switch', actions: ['on', 'off']}]},
           {id: 'proxy', name: 'Bluetooth proxy', version: '1.0.0', entities: []}],
-          use: {led_x: false}});
+          use: {led_x: false}, pending: ['led_x']});
         espDetect({id: 'gw-test', name: 'GW'}, false);
         const wt = (f) => new Promise((res) => { const t0 = Date.now(); (function q() { if (f() || Date.now() - t0 > 5000) res(); else setTimeout(q, 50); })(); });
         await wt(() => document.querySelectorAll('#zmodal .esp-mod-all').length === 2);
@@ -291,6 +291,9 @@ const ok = (cond, what) => { out.checked++; if (!cond) out.bad.push(what); retur
             cnt: (m.querySelector('.esp-mod-cnt') || {}).textContent || ''};
         });
         const st = [mods()];
+        // (5.82.3) what came after the choice: tagged new, unticked
+        const news = Array.from(document.querySelectorAll('#zmodal .esp-ent .esp-tag.new')).map((x) => x.closest('.esp-ent').querySelector('b').textContent);
+        const badge = espGwBadges({enabled: true, online: true, key_set: true, new_n: 2, modules: []}).map((b) => b[1]);
         const tuya = document.querySelectorAll('#zmodal .esp-mod-all')[0];
         tuya.click(); st.push(mods());                                   // all -> none
         document.querySelector('#zmodal .esp-mod-pick .esp-ent input').click(); st.push(mods());   // one back: some
@@ -298,8 +301,12 @@ const ok = (cond, what) => { out.checked++; if (!cond) out.bad.push(what); retur
         document.querySelectorAll('#zmodal .esp-mod-all')[1].click(); st.push(mods());   // the LED module on
         window.espAsk = real;
         closeZModal();
-        return st;
+        st.news = news; st.badge = badge;
+        return {st: st, news: news, badge: badge};
       });
+      ok(r.news.join() === 'X', W + 'Detect: a thing new since the choice is tagged new: ' + JSON.stringify(r.news));
+      ok(r.badge.join() === '2 new \u2013 choose in Detect', W + 'the card says how many wait for Detect: ' + JSON.stringify(r.badge));
+      r = r.st;
       const j = JSON.stringify(r);
       ok(r[0][0].all === 'all' && r[0][0].cnt === '2 of 2' && r[0][1].all === 'none' && r[0][1].cnt === '0 of 1' && r[0][2].all === null,
         W + 'Detect: each module with things has its own tick and count: ' + j);

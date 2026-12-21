@@ -7267,6 +7267,7 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .esp-mod-h-pick{padding-left:12px}
   .esp-mod-h .esp-mod-all{width:auto;margin:0 2px 0 0;flex:0 0 auto;accent-color:var(--ok);transform:scale(1.15);cursor:pointer}
   .esp-mod-cnt{margin-left:auto;font-size:11.5px;font-weight:600;color:var(--ok);font-variant-numeric:tabular-nums;white-space:nowrap}
+  .esp-tag.new{background:color-mix(in srgb,var(--info,#3b82f6) 18%,transparent);color:var(--info,#3b82f6);border-color:color-mix(in srgb,var(--info,#3b82f6) 40%,transparent);font-weight:600}
   .esp-mod-cnt.none{color:var(--tx-mut)}
   .esp-ent > .esp-ic{color:var(--info)}
   .esp-ent.unused{opacity:.5}
@@ -48459,6 +48460,9 @@ function espGwBadges(g) {
   // (5.63) it asked for an image on its own page while install requests from gateways are not allowed: Send now / Ignore
   if (g.req_pending) out.push(['warn', 'Asks for an image', 'It asks for ' + g.req_pending.words + ' - Send now or Ignore', g.req_pending.kind === 'fw' ? 'firmware' : 'radio']);
   if ((g.modules || []).some(function (m) { return m.restarting; })) out.push(['busy', 'Restarting', 'Restarting to switch a module', 'modules']);
+  // (5.82.3) things it carries that came after what to use was chosen: not recorded until ticked in Detect again
+  if (g.new_n) out.push(['info', g.new_n + ' new \u2013 choose in Detect', g.new_n + ' thing' + (g.new_n === 1 ? '' : 's')
+    + ' it carries came after you chose what to use: nothing of ' + (g.new_n === 1 ? 'it' : 'them') + ' is recorded until ticked in Detect again', 'modules']);
   return out;
 }
 function espGwNeeds(g) { return espGwBadges(g).some(function (b) { return b[0] === 'crit' || b[0] === 'warn'; }); }
@@ -53539,6 +53543,11 @@ function espDetect(g, inWizard) {
         var what = tp[0] + (e.actions && e.actions.length ? ' · ' + e.actions.join(', ') : ' · read only');
         en.appendChild(el('span', '', what));
         lab.appendChild(en);
+        if ((r.pending || []).indexOf(e.id) >= 0) {
+          var nw = el('span', 'esp-tag new', 'new');     // (5.82.3) came after the choice: off until ticked
+          nw.title = 'It came after you chose what to use: nothing of it is recorded until you tick it and Use these';
+          lab.appendChild(nw);
+        }
         if ((e.confirm || []).length) {
           var c = el('span', 'esp-tag warn', 'confirm: ' + e.confirm.join(', '));
           c.title = 'The gateway asks for these to be confirmed: a dialog on the dashboard, a long press on a Stream Deck';

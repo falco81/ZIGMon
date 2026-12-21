@@ -31,7 +31,7 @@ command line for testing:
 """
 
 # Bumped by hand with every change to this file.
-__version__ = '5.82.2'
+__version__ = '5.82.3'
 # (5.44) the level of the system parts this version needs install.sh to have
 # put in - the same number as SYSTEM_LEVEL in install.sh, which writes it to
 # /etc/zigmon-system.json. Raised by a release whose system parts must be put
@@ -12795,6 +12795,7 @@ class EspGateways(object):
                                 'restarting': (rt.get('module_reboot') or {}).get('module') == m.get('id')
                                 and time.time() < (rt.get('module_reboot') or {}).get('until', 0),
                                 'entities': [dict(e, used=(r.get('use') or {}).get(e['id'], True),
+                                                  pending=e['id'] in (r.get('pending_new') or {}),
                                                   device=self.esp_device_id(r['id'], e['id']),
                                                   shown=self._esp_name_of(r, e),
                                                   state=states.get(e['id']))
@@ -12812,6 +12813,8 @@ class EspGateways(object):
                         'announce': r.get('announce') is True, 'announced': rt.get('announced'),
                         'enabled': r.get('enabled', True) is not False, 'described_at': (r.get('described') or {}).get('at'),
                         'modules': modules, 'entities': len(self.esp_entities(r)), 'used': len(self.esp_used(r)),
+                        # (5.82.3) things it carries that came after what to use was chosen: waiting for Detect again
+                        'new_n': len([e for e in self.esp_entities(r) if e['id'] in (r.get('pending_new') or {})]),
                         'hello': {k: hello.get(k) for k in ('fw', 'model', 'mac_tail', 'rssi', 'uptime', 'time_set', 'name',
                                                              'identify', 'board', 'net') if k in hello},
                         # (5.61) the board it is (hello's "board"; none said: generic)
@@ -13590,11 +13593,28 @@ class EspGateways(object):
             row['gone'] = gone_kept
             row['described'] = {'at': int(time.time()), 'modules': modules}
             use = dict(row.get('use') or {})
+            chosen = bool(use)          # (5.82.3) somebody chose what to use (Detect -> Use these)
             for eid in list(use):
                 # (5.60) what was chosen for a thing of a module switched off is kept for when it is on again
                 if eid not in seen and (before.get(eid) or gone_kept.get(eid) or {}).get('module') not in off_mods:
                     use.pop(eid, None)
+            # (5.82.3) a thing it carries that was not there when what to use was chosen (a module switched on
+            # later - its LEDs to set silent mode -, a lock added on its page): not used until it is ticked in
+            # Detect again. Used at once, it was recorded, then "gone" with its readings once the module was off.
+            # A gateway nobody chose for keeps using everything, as before.
+            pend = {k: v for k, v in (row.get('pending_new') or {}).items() if k in seen and use.get(k) is False}
+            if chosen:
+                for m in modules:
+                    for e in m['entities']:
+                        if e['id'] in use:
+                            continue
+                        if e['id'] in used_before:
+                            use[e['id']] = True     # already a device of the house (used without a tick): it stays one
+                        else:
+                            use[e['id']] = False
+                            pend[e['id']] = int(time.time())
             row['use'] = use
+            row['pending_new'] = pend
             self._esp_put(rows)
         self._esp_learn_words([row])
         self._esp_sync_devices(row)
@@ -13631,6 +13651,7 @@ class EspGateways(object):
             log('ESP32 gateway %s: its state after describing: %s' % (row.get('name'), e.words), 'debug')
         self.bump()
         return {'ok': True, 'id': gwid, 'modules': modules, 'use': row['use'],
+                'pending': sorted(row.get('pending_new') or {}),        # (5.82.3) new since the choice: not used yet
                 'entities': len(seen), 'new': [e['id'] for e in new], 'gone': [e['id'] for e in gone]}
 
     def esp_use(self, gwid, use, by=''):
@@ -13646,10 +13667,13 @@ class EspGateways(object):
                 raise ValueError('no such gateway')
             known = {e['id'] for e in self.esp_entities(row)}
             kept = dict(row.get('use') or {})
+            pend = dict(row.get('pending_new') or {})
             for eid, on in use.items():
                 if eid in known and isinstance(on, bool):
                     kept[eid] = on
+                    pend.pop(eid, None)         # (5.82.3) chosen: not new any more
             row['use'] = kept
+            row['pending_new'] = pend
             self._esp_put(rows)
         self._esp_sync_devices(row)
         self._esp_fold_moved()      # (5.77.5) a thing moved here from another gateway: one device, its history

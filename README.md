@@ -2387,7 +2387,9 @@ H&T Gen3 and a Plug M Gen3 over `shellies/`:
 * a polled sensor, GET and POST webhook pushes, and a push carrying nothing usable
 * the installer's dry run
 
-Current version: **5.82.2**
+Current version: **5.82.3**
+
+5.82.3 — What an ESP32 gateway carries that came after you chose what to use (Detect → Use these) is no longer recorded at once: a module switched on later (its LEDs, to set silent mode) or a lock added on its page waits, tagged new in Detect again, until it is ticked; the gateway's card says how many wait ("N new – choose in Detect"). What is already used stays used, and a gateway nobody chose for keeps using everything.
 
 5.82.2 — A device Zigbee2MQTT deleted long ago no longer comes back on the Devices page as "never reported" after a restart: an availability message the broker kept for it, arriving while the bridge's device list was being taken in, now waits for the list like a report does, and is refused when the list does not have that device.
 
