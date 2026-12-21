@@ -8,6 +8,12 @@
 #if !defined(STUB_NO_PSRAM_STACKS)
 #define CONFIG_SPIRAM_ALLOW_STACK_EXTERNAL_MEMORY 1
 #endif
+#elif defined(CONFIG_IDF_TARGET_ESP32C5)
+#define CONFIG_IDF_TARGET "esp32c5"
+// (1.7.4) Arduino's C5 build: single core, PSRAM, stacks allowed in it
+#define CONFIG_FREERTOS_UNICORE 1
+#define CONFIG_SPIRAM 1
+#define CONFIG_SPIRAM_ALLOW_STACK_EXTERNAL_MEMORY 1
 #elif defined(CONFIG_IDF_TARGET_ESP32C3)
 #define CONFIG_IDF_TARGET "esp32c3"
 #define CONFIG_FREERTOS_UNICORE 1

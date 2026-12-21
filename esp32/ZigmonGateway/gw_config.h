@@ -6,11 +6,16 @@
 
 #include <stdint.h>
 #include <stddef.h>
+#if defined(__has_include)
+#  if __has_include(<sdkconfig.h>)
+#    include <sdkconfig.h>        // CONFIG_IDF_TARGET_*: the ESP32-C5's own memory settings below
+#  endif
+#endif
 #if defined(ESP_PLATFORM)
 #  include "esp_idf_version.h"   // ESP_IDF_VERSION_MAJOR/MINOR
 #endif
 
-#define GW_FW_VERSION        "1.7.3"
+#define GW_FW_VERSION        "1.7.4"
 #define GW_PROTOCOL_VERSION  1
 
 // ---- The board (core_board.h) -----------------------------------------------------------
@@ -68,7 +73,13 @@
 #define GW_HTTP_REDIRECT_PORT    80
 // (1.0.2) 10 KB is ESP-IDF's own default for the HTTPS server (the TLS handshake runs on it);
 // `mem` shows how much of it was never used. Was 12 KB.
-#define GW_HTTPD_STACK           10240
+#if defined(CONFIG_IDF_TARGET_ESP32C5)
+// (1.7.4) the C5 has ~206 KB of internal RAM and its Wi-Fi buffers cannot go to PSRAM: 8 KB there
+// (a C5 never used 5.7 KB of the 10 KB with TLS in PSRAM). Every other chip keeps 10 KB.
+#  define GW_HTTPD_STACK         8192
+#else
+#  define GW_HTTPD_STACK         10240
+#endif
 // Each TLS session costs ~35-40 KB of heap (internal RAM unless mbedTLS uses PSRAM, see
 // core_memdiag.h). The web UI is one gzipped page (CSS and JS inlined), so a browser needs one
 // connection; LRU purge closes the idle one when a fourth client comes. Was 4.
@@ -127,6 +138,13 @@
 #define GW_MALLOC_PSRAM_ABOVE    256      // (1.3.0, RAM) malloc() above this many bytes: PSRAM first (from the end of setup())
 #define GW_LOOP_STACK            10240    // (1.3.0) the Arduino loop task's stack (the core's 8 KB had 1 KB left)
 #define GW_POLL_STACK            4096     // (1.3.0) the long-poll waiter (6 KB had 5 KB never used)
+// (1.7.4) On the ESP32-C5 only: the long-poll waiter's and the Bluetooth proxy's stacks in PSRAM
+// (neither writes to flash; the C5 is single-core, so no other core runs while the flash cache is off).
+#if defined(CONFIG_IDF_TARGET_ESP32C5) && defined(CONFIG_SPIRAM_ALLOW_STACK_EXTERNAL_MEMORY)
+#  define GW_C5_PSRAM_STACKS     1
+#else
+#  define GW_C5_PSRAM_STACKS     0
+#endif
 
 // ---- Firmware updates (1.0.3, PROTOCOL.md 10) -------------------------------------------
 #define GW_OTA_CHUNK             16384    // POST /firmware/chunk: at most this many bytes, raw

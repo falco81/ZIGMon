@@ -2389,8 +2389,9 @@ H&T Gen3 and a Plug M Gen3 over `shellies/`:
 
 Current version: **5.82.1**
 
-5.82.1 — Update a working gateway over USB, keeping its settings; Wi-Fi lists that line up, a hostname that types itself right, one tick for a whole module in Detect.
+5.82.1 — Update a working gateway over USB, keeping its settings; gateway firmware 1.7.4 (more internal RAM on the ESP32-C5); Wi-Fi lists that line up, a hostname that types itself right, one tick for a whole module in Detect.
 
+- **Gateway firmware 1.7.4 - more internal RAM on the ESP32-C5, and nowhere else**: the long-poll waiter's and the Bluetooth proxy's task stacks in PSRAM, the HTTPS server's stack 8 KB instead of 10 - about 12 KB more free with the proxy on. Three HTTPS sessions, the proxy's connections and every function stay as on the other chips; `gw_bproxy` shows in `mem`. The S3, SLZB and other builds are unchanged.
 - **Flash a new ESP finds what is on it**: after the chip, it reads the partition table, which app slot otadata boots and ZIGMon's firmware marker in that slot - "ZIGMon Gateway 1.7.2 is on it, running from app0", and its board picked by itself. Only reads; on a new ESP nothing changes. A flash size the chip did not report (seen on an ESP32-C5) is read from its bootloader's header.
 - **Update it - keep its settings** (the usual choice when a gateway runs on it, beside *Start over* and *Back it up first*): the new firmware is written into the slot the gateway is not running, otadata is pointed at it (a new sequence, in the sector that does not hold the current one, with the bootloader's CRC), and it restarts - as an update over the network does, at USB speed. Wi-Fi, the admin password, the pairing and every setting stay, and the firmware it ran stays in its slot. When the new image's partition table is not the one on the ESP, the bootloader, the table and app0 are written instead and otadata cleared - settings kept all the same. Nothing is erased either way.
 

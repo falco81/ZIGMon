@@ -2437,3 +2437,14 @@ shows in silent mode too. The led module blinks its LEDs fast on and off while i
 without a LED of its own) the board's LEDs do it themselves: the RGB LED white, the status and link LEDs together.
 `identify_left` (seconds) is in hello while it runs, and in the web UI's overview and system answers.
 
+## 23. More internal RAM on the ESP32-C5 (1.7.4, ZIGMon 5.82.1)
+
+The C5 has ~206 KB of internal RAM, and Espressif's Arduino build for it keeps the Wi-Fi and lwIP buffers there (the S3's
+build moves them to PSRAM; `mem` shows Wi-Fi ~36 KB and NimBLE ~34 KB). On the C5 only (`GW_C5_PSRAM_STACKS`):
+the long-poll waiter `gw_poll` (a task that never ends) has its stack in PSRAM, as the network worker does; the Bluetooth
+proxy's `gw_bproxy` too, made with `xTaskCreateWithCaps` - when the proxy stops, the task parks and is deleted with
+`vTaskDeleteWithCaps` from `start()` or the module's `loop()`, never by itself; and the HTTPS server's stack is 8 KB
+(10 KB on every other chip; a C5 never used 5.7 KB of the 10 with TLS in PSRAM). The C5 is single-core, so no other core
+runs while the flash cache is off, and neither task writes to flash. About 12 KB more internal RAM free with the proxy
+on. The number of HTTPS sessions (3), the proxy's connections and every function are the same on all chips.
+`gw_bproxy` is in `mem`'s stack list. The host syntax check has an ESP32-C5 pass.

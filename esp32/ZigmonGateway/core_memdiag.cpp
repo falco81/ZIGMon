@@ -225,7 +225,7 @@ void registerTask(const char* name, void* handle) {
 
 // Tasks of the core and of ESP-IDF, found by name (INCLUDE_xTaskGetHandle is on in ESP-IDF).
 // (1.3.0) also the modules' own (when running) and ESP-IDF's network tasks
-static const char* const kSystemTasks[] = {"loopTask", "httpd", "nimble_host", "efr32", "gw_wsniff", "gw_hid",
+static const char* const kSystemTasks[] = {"loopTask", "httpd", "nimble_host", "efr32", "gw_wsniff", "gw_hid", "gw_bproxy",
                                            "gw_github", "tiT", "w5500_tsk", "sys_evt"};
 static const size_t MAX_LINES = 20;
 

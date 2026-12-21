@@ -15,6 +15,11 @@ TaskHandle_t xTaskGetHandle(const char* name);
 TaskHandle_t xTaskGetCurrentTaskHandle(void);
 UBaseType_t uxTaskGetStackHighWaterMark(TaskHandle_t task);
 void vTaskDelete(TaskHandle_t);
+void vTaskSuspend(TaskHandle_t);
+// ESP-IDF's idf_additions.h (via FreeRTOS.h): a task whose stack and TCB come from the given heap caps
+BaseType_t xTaskCreateWithCaps(TaskFunction_t fn, const char* name, uint32_t stackDepth, void* param,
+                               UBaseType_t prio, TaskHandle_t* created, uint32_t caps);
+void vTaskDeleteWithCaps(TaskHandle_t task);
 BaseType_t xTaskNotifyGive(TaskHandle_t);
 uint32_t ulTaskNotifyTake(BaseType_t clearOnExit, TickType_t wait);
 void vTaskDelay(TickType_t);

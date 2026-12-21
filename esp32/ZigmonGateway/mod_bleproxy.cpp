@@ -23,11 +23,13 @@
 #include "core_blescan.h"
 #include "core_config.h"
 #include "core_events.h"
+#include "core_mem.h"
 #include "core_log.h"
 #include "core_net.h"
 #include "core_nimble.h"
 #include "core_sys.h"
 #include "core_util.h"
+#include "esp_heap_caps.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
@@ -396,12 +398,32 @@ class Proxy : public Module, public bleproxy::Backend, public blescan::Listener 
     if (!g_adv) g_adv = xQueueCreate(48, sizeof(bleadv::Advert));
     if (!g_ev || !g_adv) return false;
     run_ = true;
+#if GW_C5_PSRAM_STACKS
+    // (1.7.4, C5) its stack in PSRAM. The task does not delete itself: it parks when it ends and is
+    // deleted from here or from loop() - the way ESP-IDF wants a task made with xTaskCreateWithCaps gone.
+    reap(true);
+    for (int i = 0; ended_ && i < 100; i++) vTaskDelay(pdMS_TO_TICKS(10));   // loop() is deleting it just now
+    if (!task_ && !ended_) {
+      TaskHandle_t h = nullptr;
+      if (havePsram() && xTaskCreateWithCaps(taskMain, "gw_bproxy", 6144, this, 3, &h, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) == pdPASS) {
+        capsTask_ = h;
+        if (!ended_) task_ = h;
+      } else if (xTaskCreate(taskMain, "gw_bproxy", 6144, this, 3, &task_) == pdPASS) {
+      } else {
+        task_ = nullptr;
+        run_ = false;
+        LOGE(MOD, "no memory for its task");
+        return false;
+      }
+    }
+#else
     if (!task_ && xTaskCreate(taskMain, "gw_bproxy", 6144, this, 3, &task_) != pdPASS) {
       task_ = nullptr;
       run_ = false;
       LOGE(MOD, "no memory for its task");
       return false;
     }
+#endif
     net::restartMdns();
     return true;
   }
@@ -581,9 +603,33 @@ class Proxy : public Module, public bleproxy::Backend, public blescan::Listener 
   }
 
   static void taskMain(void* arg) {
-    static_cast<Proxy*>(arg)->runTask();
+    Proxy* me = static_cast<Proxy*>(arg);
+#if GW_C5_PSRAM_STACKS
+    me->runTask();
+    if (me->capsTask_ == xTaskGetCurrentTaskHandle()) {   // read after the run: start() set it by then                       // parked: reap() deletes it with its PSRAM stack
+      me->ended_ = true;
+      for (;;) vTaskSuspend(nullptr);
+    }
+#else
+    me->runTask();
+#endif
     vTaskDelete(nullptr);
   }
+#if GW_C5_PSRAM_STACKS
+  void loop() override { if (ended_) reap(false); }   // switched off: its parked task and PSRAM stack go
+  // Deletes the ended task made with xTaskCreateWithCaps. `wait`: a start() right after a stop() waits
+  // (up to a second) for the task to finish closing its sockets. Single-core: it is not running now.
+  // start() (with the gateway lock) and loop() (without it) may both get here: the one that takes the
+  // handle deletes the task, the other finds none.
+  void reap(bool wait) {
+    for (int i = 0; wait && capsTask_ && !ended_ && !task_ && i < 100; i++) vTaskDelay(pdMS_TO_TICKS(10));
+    if (!ended_) return;
+    TaskHandle_t h = __atomic_exchange_n(&capsTask_, (TaskHandle_t) nullptr, __ATOMIC_ACQ_REL);
+    if (!h) return;
+    vTaskDeleteWithCaps(h);
+    ended_ = false;
+  }
+#endif
 
   int listenOn(uint16_t port) {
     int s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
@@ -741,6 +787,10 @@ class Proxy : public Module, public bleproxy::Backend, public blescan::Listener 
 
   Settings set_ = {};
   TaskHandle_t task_ = nullptr;
+#if GW_C5_PSRAM_STACKS
+  TaskHandle_t capsTask_ = nullptr;      // (1.7.4, C5) the task made with its stack in PSRAM, until reap()
+  volatile bool ended_ = false;          // its runTask() returned: it is parked
+#endif
   volatile bool run_ = false, reopen_ = false, subscribed_ = false;
   char client_[16] = {0};
   char listenErr_[48] = {0};

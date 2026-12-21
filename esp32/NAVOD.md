@@ -2217,3 +2217,5 @@ Samsungem** (který z Back / Escape, Home a Menu bere, zda tlačítko napájení
 pohotovosti připojí znovu), s Android TV, Fire TV, Apple TV, Windows a macOS; časování kláves (stisk 40 ms) a
 rychlost psaní; parametry spojení, které který hostitel povolí; BLE skenování a příkaz pro Yeelock při připojeném
 hostiteli; vysílání ovladače světel během inzerování.
+
+**Firmware brány 1.7.4** (ZIGMon 5.82.1): **víc volné vnitřní RAM na ESP32-C5.** Jen na C5, na ostatních čipech se nic nemění. Zásobník čekací úlohy událostí (`gw_poll`) a úlohy Bluetooth proxy (`gw_bproxy`) jsou v PSRAM a zásobník HTTPS serveru má 8 KB místo 10 KB. Dohromady to uvolní asi 12 KB vnitřní RAM, se zapnutou proxy. Počet HTTPS spojení (3), spojení proxy i všechny funkce zůstávají stejné. Úloha proxy je nově vidět ve výpisu `mem`.

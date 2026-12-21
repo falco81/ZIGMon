@@ -1,6 +1,7 @@
 // ZIGMon ESP32 Gateway - events: seq ring + long-poll waiters.
 #include "core_events.h"
 
+#include "esp_heap_caps.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
@@ -40,6 +41,16 @@ void begin() {
   size_t cap = havePsram() ? GW_EVENTS_RING * (GW_SMALL_PSRAM ? 2 : 4) : GW_EVENTS_RING;
   if (!g_ring.begin(cap)) LOGE("events", "no memory for the event ring");
 #if GW_HTTPD_ASYNC
+#  if GW_C5_PSRAM_STACKS
+  // (1.7.4, C5) its stack in PSRAM, for good (the task never ends): as the network worker's
+  if (havePsram()) {
+    StackType_t* stack = (StackType_t*)heap_caps_malloc(GW_POLL_STACK, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    StaticTask_t* tcb = (StaticTask_t*)heap_caps_calloc(1, sizeof(StaticTask_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (stack && tcb) g_task = xTaskCreateStatic(waiterTask, "gw_poll", GW_POLL_STACK, nullptr, 4, stack, tcb);
+    if (!g_task) { heap_caps_free(stack); heap_caps_free(tcb); }
+  }
+  if (!g_task)
+#  endif
   xTaskCreate(waiterTask, "gw_poll", GW_POLL_STACK, nullptr, 4, &g_task);
   mem::registerTask("gw_poll", g_task);
 #endif

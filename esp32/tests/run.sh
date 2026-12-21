@@ -389,7 +389,7 @@ check() {  # check <label> <extra defines...>
   echo "  $label: checked $(ls "$sketch"/*.cpp | wc -l) .cpp files + the .ino"
 }
 base="-DESP_PLATFORM -DARDUINO=10819 -DARDUINO_ARCH_ESP32"
-for target in ${TARGETS:-ESP32S3 ESP32 ESP32C3}; do
+for target in ${TARGETS:-ESP32S3 ESP32 ESP32C3 ESP32C5}; do
   check "$target" $base -DCONFIG_IDF_TARGET_${target}=1
 done
 # The optional builds: no async long poll (IDF < 5.1), no cloud import.
