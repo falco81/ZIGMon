@@ -49,7 +49,8 @@ const N = cfg.names, I = cfg.ids;
                   modsWords: (t.querySelector('.esp-gwt-off') || {}).textContent || '',
                   badges: Array.from(t.querySelectorAll('.esp-gwt-f .esp-gwb')).map((x) => x.className.replace('esp-gwb ', '') + ':' + x.textContent),
                   // nothing of the details: no device, no switch, no firmware or radio block, no button
-                  heavy: t.querySelectorAll('.esp-ent, .sw, input, button, .esp-mod-sec, .espfw-row, .esp-rmode, .esp-led, .esp-fact, .esp-mtile').length};
+                  heavy: t.querySelectorAll('.esp-ent, .sw, input, button:not(.esp-identify), .esp-mod-sec, .espfw-row, .esp-rmode, .esp-led, .esp-fact, .esp-mtile').length,
+                  ident: !!t.querySelector('.esp-gwt-f .esp-identify')};
         };
         const hs = tiles.map((t) => Math.round(t.getBoundingClientRect().height));
         const bar = document.querySelector('#esp-host .esp-gwbar');
@@ -66,6 +67,7 @@ const N = cfg.names, I = cfg.ids;
         const t = ov[k];
         ok(t.text.indexOf(N[k]) >= 0 && /127\.0\.0\.1:2167/.test(t.sub), W + k + ': the name, the address: ' + t.text.slice(0, 120));
         ok(t.heavy === 0, W + k + ': the tile carries details (' + t.heavy + ' devices, switches, blocks or buttons)');
+        ok(k === 'gone' || t.ident, W + k + ': (5.82.0) no Identify next to its web page');
         ok(/^\d+ of \d+$/.test(t.use), W + k + ': in use: ' + t.use);
       }
       ok(ov.slzb.status === 'Online' && /SMLIGHT|SLZB/.test(ov.slzb.sub) && /Ethernet/.test(ov.slzb.link) && /ZIGMon radio/.test(ov.slzb.radio) && /runs/.test(ov.slzb.radio),

@@ -136,7 +136,7 @@ const ok = (cond, what) => { out.checked++; if (!cond) out.bad.push(what); retur
       await p.click('#overview-custom .esp-gwtile .esp-led .esp-identify');
       await wait(1200);
       const t2 = await p.evaluate(() => document.body.textContent);
-      ok(/blinks its LED for 10 s/.test(t2), W + 'Identify not said');
+      ok(/blinks its LEDs for 120 s/.test(t2) && await p.evaluate(() => !!document.querySelector('#overview-custom .esp-gwtile .esp-led .esp-identify.on')), W + 'Identify not said, or not shown on');
     }
     // an unknown type in a card: a number and a choice by their type
     const kinds = await p.evaluate(() => {

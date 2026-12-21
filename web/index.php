@@ -7010,6 +7010,13 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .esp-gwt-web,.esp-sh-web{display:inline-flex;align-items:center;gap:5px;flex:0 0 auto;font-size:12px;font-weight:600;color:var(--tx-dim);
     text-decoration:none;padding:4px 9px;border-radius:999px;border:1px solid var(--line);background:transparent;transition:color .15s,border-color .15s,background .15s;margin-right:8px}
   .esp-gwt-web:hover,.esp-gwt-web:focus-visible,.esp-sh-web:hover,.esp-sh-web:focus-visible{color:var(--info);border-color:var(--info);background:rgba(88,166,255,.08);outline:none}
+  .esp-id-pill{font:inherit;font-size:12px;font-weight:600;cursor:pointer;font-variant-numeric:tabular-nums}
+  .esp-id-pill:disabled{opacity:.45;cursor:not-allowed}
+  .esp-gwt-f .esp-identify{padding:4px 7px} .esp-gwt-f .esp-identify:not(.on) .esp-id-w{display:none}
+  .esp-identify.on{color:#cfe5ff;border-color:var(--info);background:rgba(88,166,255,.16);box-shadow:0 0 0 3px rgba(88,166,255,.16)}
+  .esp-identify.on svg{color:#ffd866;animation:espIdBlink .25s steps(2,end) infinite}
+  @keyframes espIdBlink{0%{opacity:1}100%{opacity:.2}}
+  @media (prefers-reduced-motion:reduce){.esp-identify.on svg{animation:none}}
   .esp-sh-web{margin:0 0 0 4px}
   .esp-gwl-web{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;border-radius:8px;color:var(--tx-dim);flex:0 0 auto;transition:color .15s,background .15s}
   .esp-gwl-web:hover,.esp-gwl-web:focus-visible{color:var(--info);background:rgba(88,166,255,.1);outline:none}
@@ -7194,6 +7201,8 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
     .esp-sh-h .esp-gw-art{width:38px;height:38px;border-radius:11px}
     .esp-sh-t h3{font-size:17px}
     .esp-sh-h .esp-status{font-size:11.5px;padding:3px 9px}
+    .esp-sh-h .esp-sh-web{padding:6px 8px;margin:0} .esp-sh-h .esp-sh-web:not(.on) > span{display:none}
+    .esp-sh-h .esp-identify.on .esp-id-w{font-size:11.5px}
     .esp-sh-t .esp-mono{font-size:11.5px}
     .esp-gw-acts.esp-sh-acts{padding:0 12px 10px;gap:6px}
     .esp-gw-acts.esp-sh-acts .btn.cmd{padding:5px 9px;font-size:12.5px;white-space:nowrap;min-height:32px}
@@ -46166,23 +46175,62 @@ ESP_SVG.target = '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/>
 ESP_SVG.moon = '<path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/>';
 var ESP_MODE_IC = {off: 'power', cool: 'snow', heat: 'flame', dry: 'drop', fan: 'fan', auto: 'auto', fan_only: 'fan', heat_cool: 'auto'};
 ESP_SVG.bulb = '<path d="M9 18h6M10 21h4"/><path d="M12 3a6 6 0 0 0-3.6 10.8c.6.5 1.1 1.3 1.1 2.2h5c0-.9.5-1.7 1.1-2.2A6 6 0 0 0 12 3z"/>';
-/* (firmware 1.0.1) Identify: the gateway blinks its LED white/cyan for a few seconds - an
-   operator's, like its other commands; there only when its hello says it can */
-function espIdentifyBtn(g) {
+/* (firmware 1.0.1) Identify: the gateway blinks its LED - an operator's, like its other commands; there only
+   when its hello says it can. (5.82.0, firmware 1.7.3) A toggle: pressed, its LEDs blink fast (in silent mode too)
+   until pressed again, 4 min at most - every button of that gateway on the page shows it, counting down. */
+var ESP_IDENT_S = 240;
+ESP.ident = ESP.ident || {};          // gateway id -> {until, at}: a press here wins over a view fetched before it
+function espIdentUntil(g) {
+  var loc = ESP.ident[g.id];
+  if (loc && Date.now() - loc.at < 8000) return loc.until;
+  return g.ident_left > 0 ? Date.now() + g.ident_left * 1000 : 0;
+}
+function espIdentDraw(b) {
+  var until = +b.dataset.until || 0, s = until ? Math.max(0, Math.round((until - Date.now()) / 1000)) : 0;
+  var on = s > 0;
+  b.classList.toggle('on', on);
+  b.setAttribute('aria-pressed', on ? 'true' : 'false');
+  var w = b.querySelector('.esp-id-w');
+  if (w) w.textContent = on ? (b.dataset.short ? Math.floor(s / 60) + ':' + ('0' + (s % 60)).slice(-2) : 'Identifying ' + Math.floor(s / 60) + ':' + ('0' + (s % 60)).slice(-2)) : 'Identify';
+  if (!b.disabled) b.title = on ? 'Its LEDs blink - press to stop' : 'Blink its LEDs fast until pressed again (4 min at most), to find it among other boards';
+  return on;
+}
+function espIdentTick() {
+  var any = false;
+  Array.prototype.forEach.call(document.querySelectorAll('.esp-identify'), function (b) { if (espIdentDraw(b)) any = true; });
+  if (!any && ESP.identTimer) { clearInterval(ESP.identTimer); ESP.identTimer = null; }
+  if (any && !ESP.identTimer) ESP.identTimer = setInterval(espIdentTick, 1000);
+}
+function espIdentifyBtn(g, cls, short) {
   if (!g || !g.identify) return null;
-  var b = espBtn('Identify', 'bulb', 'esp-identify');
-  b.title = 'Blink its LED for 10 s, to find it among other boards';
+  var b = el('button', 'esp-identify ' + (cls || 'btn cmd esp-btn'));
+  b.type = 'button';
+  b.dataset.gw = g.id;
+  if (short) b.dataset.short = '1';
+  b.innerHTML = espSvg('bulb', 14);
+  b.appendChild(el('span', 'esp-id-w', 'Identify'));
+  b.dataset.until = String(espIdentUntil(g));
   b.disabled = !g.enabled || g.online === false || !mayOperate();
   if (!mayOperate()) b.title = 'Sign in as an operator to use it';
+  else if (b.disabled) b.title = g.online === false ? 'It is offline' : 'It is switched off in ZIGMon';
+  b.addEventListener('keydown', function (ev) { if (ev.key === 'Enter' || ev.key === ' ') ev.stopPropagation(); });
   b.onclick = function (ev) {
     if (ev) ev.stopPropagation();
-    withPin('Identify ' + g.name, '', function () {
+    var on = !(+b.dataset.until > Date.now());
+    withPin((on ? 'Identify ' : 'Stop identifying ') + g.name, '', function () {
       zbusy(b, true);
-      return post('esp-command', {id: 'esp:' + g.id, action: 'identify', seconds: 10}).then(function (r) {
-        zbusy(b, false); return r.message || (g.name + ' blinks its LED');
+      return post('esp-command', {id: 'esp:' + g.id, action: 'identify', seconds: on ? ESP_IDENT_S : 0}).then(function (r) {
+        zbusy(b, false);
+        var until = on ? Date.now() + ESP_IDENT_S * 1000 : 0;
+        ESP.ident[g.id] = {until: until, at: Date.now()};
+        Array.prototype.forEach.call(document.querySelectorAll('.esp-identify[data-gw="' + g.id + '"]'), function (x) { x.dataset.until = String(until); });
+        espIdentTick();
+        return r.message || (on ? g.name + ' blinks its LEDs' : g.name + ': identify stopped');
       }, function (x) { zbusy(b, false); throw x; });
     });
   };
+  espIdentDraw(b);
+  setTimeout(espIdentTick, 0);
   return b;
 }
 /* (firmware 1.0.1) the gateway's Status LED, drawn from what its led module described (g.led:
@@ -48660,6 +48708,8 @@ function espGwTile(g) {
   if (!bw.children.length && stt[0] === 'on') bw.appendChild(el('span', 'esp-gwt-fine', 'All good'));
   else if (!bw.children.length) bw.appendChild(el('span', 'esp-gwt-fine dim', g.error ? g.error : stt[1]));
   ft.appendChild(bw);
+  var idt = espIdentifyBtn(g, 'esp-gwt-web esp-id-pill', true);   // (5.82.0) next to its web page
+  if (idt) ft.appendChild(idt);
   var web = espGwWebLink(g, 'esp-gwt-web', 'Web page');
   if (web) ft.appendChild(web);
   var go = el('span', 'esp-gwt-go');
@@ -48812,6 +48862,8 @@ function espSheetDraw(fresh) {
   var pill = el('span', 'esp-status ' + stt[0]); pill.appendChild(el('i')); pill.appendChild(el('span', '', stt[1]));
   if (g.since) pill.title = 'since ' + stamp(g.since);
   h.appendChild(pill);
+  var shi = espIdentifyBtn(g, 'esp-sh-web esp-id-pill');          // (5.82.0) at the top of its details
+  if (shi) h.appendChild(shi);
   var shw = espGwWebLink(g, 'esp-sh-web', 'Web page');
   if (shw) h.appendChild(shw);
   var x = el('button', 'esp-sh-x');
@@ -48822,7 +48874,6 @@ function espSheetDraw(fresh) {
   box.appendChild(h);
   var acts = el('div', 'esp-gw-acts esp-sh-acts');
   ['detect', 'rename', 'address', 'configure'].forEach(function (k) { acts.appendChild(espGwAct(g, k)); });
-  if (!g.led && g.identify) acts.appendChild(espIdentifyBtn(g));
   acts.appendChild(el('span', 'esp-gap'));
   var dz = el('span', 'esp-sh-dz');
   dz.appendChild(espGwAct(g, 'power'));
@@ -51403,9 +51454,16 @@ function espCfgActions(C, pane) {
     zconfirm('Restart ' + g.name + '?', 'Its locks and switches do not answer for the few seconds it takes.', 'Restart', function () { simple('reboot', 'Restart')(t); }, false);
   });
   tile('clock', 'Sync time', 'Set its clock from its NTP servers now.', '', simple('ntp_sync', 'Sync the time of'));
-  if (g.identify) tile('bulb', 'Identify', 'Blink its LED for 10 s, to find it.', '', function (t) {
+  if (g.identify) tile('bulb', 'Identify', 'Its LEDs blink fast until you press it again (4 min at most), to find it.', '', function (t) {
+    var on = !(espIdentUntil(g) > Date.now());
     zbusy(t, true);
-    post('esp-admin', {action: 'identify', id: g.id, seconds: 10}).then(function (r) { zbusy(t, false); toast(r.message, true); }, function (e) { zbusy(t, false); zoops(e); });
+    post('esp-admin', {action: 'identify', id: g.id, seconds: on ? ESP_IDENT_S : 0}).then(function (r) {
+      zbusy(t, false); toast(r.message, true);
+      var until = on ? Date.now() + ESP_IDENT_S * 1000 : 0;
+      ESP.ident[g.id] = {until: until, at: Date.now()};
+      Array.prototype.forEach.call(document.querySelectorAll('.esp-identify[data-gw="' + g.id + '"]'), function (x) { x.dataset.until = String(until); });
+      espIdentTick();
+    }, function (e) { zbusy(t, false); zoops(e); });
   });
   tile('pulse', 'Network tests', 'What its network tests and its link said, from its log.', '', function () { espLogDialog(g, true); });
   tile('doc', 'Show log', 'The last 200 lines of its log - already free of secrets.', '', function () { espLogDialog(g, false); });

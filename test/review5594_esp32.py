@@ -434,12 +434,32 @@ try:
     n = len(events())
     code, out = say('/api/esp/command', {'id': 'esp:' + GWID, 'action': 'identify', 'seconds': 10}, SO)
     check(code == 200 and out.get('ok') and gw.identified[-1:] == [10], 'identify: %s %r %r' % (code, out, gw.identified))
-    check(until(lambda: 'ESP32 gateway Hall: identify (10 s) by jana' in events()[n:], 4),
+    check(until(lambda: 'ESP32 gateway Hall: identify on (10 s) by jana' in events()[n:], 4),
           'the identify event: %r' % events()[n:])
     code, out = say('/api/esp/command', {'id': 'esp:' + GWID, 'action': 'identify'}, SV)
     check(code == 403, 'a viewer identifying: %s' % code)
     code, out = say('/api/esp/command', {'id': 'esp:' + GWID, 'action': 'identify', 'seconds': 500}, SO)
-    check(code == 502 and '1 to 120' in out.get('error', '') and gw.identified[-1:] == [10], 'identify 500 s: %s %r' % (code, out))
+    check(code == 502 and '1 to 240' in out.get('error', '') and gw.identified[-1:] == [10], 'identify 500 s: %s %r' % (code, out))
+    # (5.82.0) a toggle: on for 4 min, off again - a firmware before 1.7.3 gets 120 s and stops by itself
+    code, out = say('/api/esp/command', {'id': 'esp:' + GWID, 'action': 'identify', 'seconds': 240}, SO)
+    check(code == 200 and gw.identified[-1:] == [120], 'an older firmware: 120 s at most: %s %r %r' % (code, out, gw.identified))
+    code, out = say('/api/esp/command', {'id': 'esp:' + GWID, 'action': 'identify', 'seconds': 0}, SO)
+    check(code == 200 and 'stops by itself' in out.get('message', '') and gw.identified[-1:] == [120],
+          'an older firmware stopped: nothing sent: %s %r %r' % (code, out, gw.identified))
+    real_fw = gw.fw
+    gw.fw = '1.7.3'
+    d._esp_rt_of(GWID).setdefault('hello', {})['fw'] = '1.7.3'
+    n = len(events())
+    code, out = say('/api/esp/command', {'id': 'esp:' + GWID, 'action': 'identify', 'seconds': 240}, SO)
+    gv = [g for g in d.esp_admin_view()['gateways'] if g['id'] == GWID][0]
+    check(code == 200 and gw.identified[-1:] == [240] and 230 <= gv.get('ident_left', 0) <= 240, 'identify on: %s %r %r' % (code, out, gv.get('ident_left')))
+    code, out = say('/api/esp/command', {'id': 'esp:' + GWID, 'action': 'identify', 'seconds': 0}, SO)
+    gv = [g for g in d.esp_admin_view()['gateways'] if g['id'] == GWID][0]
+    check(code == 200 and gw.identified[-1:] == [0] and gv.get('ident_left') == 0 and gw.identify_until == 0,
+          'identify off: %s %r %r' % (code, out, gv.get('ident_left')))
+    check(until(lambda: 'ESP32 gateway Hall: identify stopped by jana' in events()[n:], 4), 'the stop said: %r' % events()[n:])
+    gw.fw = real_fw
+    d._esp_rt_of(GWID)['hello']['fw'] = real_fw
     code, out = say('/api/esp/command', {'id': 'esp:' + GWID, 'action': 'reboot'}, SO)
     check(code == 400, 'another action on the gateway itself: %s %r' % (code, out))
     code, out = say('/api/esp', {'action': 'identify', 'id': GWID, 'seconds': 3}, S)
@@ -450,7 +470,7 @@ try:
           'the gateway\'s identify(): %r' % gm.get('identify'))
     ran = d.run_script({'name': 'find it', 'body': 'Hall.identify(5)'}, {}, 'script find it')
     check(not ran.get('faults') and gw.identified[-1:] == [5], 'Hall.identify(5) from a script: %r %r' % (ran, gw.identified))
-    check(until(lambda: any(e == 'ESP32 gateway Hall: identify (5 s) by script find it' for e in events()), 4),
+    check(until(lambda: any(e == 'ESP32 gateway Hall: identify on (5 s) by script find it' for e in events()), 4),
           'the script\'s identify said: %r' % events()[-3:])
     out = d.object_call('Hall', 'identify', '', origin='the object view')
     check('10 s' in out and gw.identified[-1:] == [10], 'Hall.identify() - 10 s: %r' % out)

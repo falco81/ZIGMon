@@ -882,11 +882,12 @@ class FakeGateway(object):
             return self.answer(h, 202, {'ok': True, 'job': job}, nonce)
         if what == 'identify' and method == 'POST' and self.led:
             secs = body.get('seconds', 10)
-            if not isinstance(secs, int) or isinstance(secs, bool) or not 1 <= secs <= 120:
-                return self.answer(h, 400, {'ok': False, 'error': 'seconds: 1 to 120'}, nonce)
+            most = 240 if vkey(self.fw) >= (1, 7, 3) else 120   # (firmware 1.7.3) up to 240, 0 stops it
+            if not isinstance(secs, int) or isinstance(secs, bool) or not (0 if most == 240 else 1) <= secs <= most:
+                return self.answer(h, 400, {'ok': False, 'error': 'seconds: 1 to %d' % most}, nonce)
             with self.cond:
                 self.identified.append(secs)
-                self.identify_until = time.time() + secs
+                self.identify_until = time.time() + secs if secs else 0
                 self._led_states()
             self.push('led.status', 'state')
             return self.answer(h, 200, {'ok': True, 'seconds': secs}, nonce)

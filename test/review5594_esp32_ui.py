@@ -395,8 +395,8 @@ try:
         for line in res.get('said') or []:
             print('  ' + line)
         check(res.get('checked', 0) > 30, 'the page checked too little: %r' % res.get('checked'))
-    check(any(e.startswith('ESP32 gateway Hall: identify (10 s) by owner') for e in events()),
-          'the identify from the page not said: %r' % [e for e in events() if 'identify' in e])
+    check(any(e.startswith('ESP32 gateway Hall: identify on (120 s) by owner') for e in events()),
+          'the identify from the page (a toggle: 240 s asked, 120 to an older firmware) not said: %r' % [e for e in events() if 'identify' in e])
     check(until(lambda: gw.nvs.get('mode') == 'manual' and gw.nvs.get('brightness') == 140, 6),
           'the LED as the page set it, not kept: %r' % gw.nvs)
     # after the page: the gone thing removed by the administrator (the page tried the operator's refusal)

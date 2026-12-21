@@ -12819,6 +12819,7 @@ class EspGateways(object):
                         'room': r.get('room') or '',                 # (5.62) where it is, for the BLE tags' rooms
                         'stored': hello.get('stored') if hello.get('store_forward') else None,
                         'identify': hello.get('identify') is True, 'led': self._esp_led(r, rt),
+                        'ident_left': max(0, int(round((rt.get('ident_until') or 0) - time.time()))),   # (5.82.0) the toggle
                         # (esp32 PROTOCOL.md 14) the board's EFR32 as a second radio: its state and the Zigbee channels' noise
                         'radio2': self._esp_radio2(r, rt),
                         'online': rt.get('online'), 'error': rt.get('error') or '', 'cert_bad': rt.get('kind') == 'cert',
@@ -12876,6 +12877,7 @@ class EspGateways(object):
                         'cert_bad': rt.get('kind') == 'cert',
                         # (firmware 1.0.1) Identify, and the Status LED block when it has the led module
                         'identify': hello.get('identify') is True, 'led': self._esp_led(r, rt),
+                        'ident_left': max(0, int(round((rt.get('ident_until') or 0) - time.time()))),   # (5.82.0) the toggle
                         # (5.59.6) a newer firmware for its chip in the repository: the badge
                         'fw_update': (self._esp_fw_newest(self._esp_chip(r), hello.get('fw'), self._esp_board(r)) or {}).get('version')
                         if hello.get('fw') and rt.get('fw_api') is not False else None,
@@ -13017,8 +13019,12 @@ class EspGateways(object):
         return {'parts': out, 'pin': attrs.get('pin'), 'identify_left': attrs.get('identify') or 0,
                 'available': any(p['available'] for p in out.values())}
 
+    ESP_IDENT_MAX_S = 240     # (5.82.0, firmware 1.7.3) Identify as a toggle: on until pressed again, 4 min at most
+
     def esp_identify(self, gwid, seconds=None, origin='the dashboard'):
-        """(firmware 1.0.1) POST /identify: the gateway blinks its LED for a few seconds - (ok, words)."""
+        """(firmware 1.0.1) POST /identify: the gateway blinks its LED for a few seconds - (ok, words).
+        (5.82.0) A toggle: seconds 1-240 starts it (firmware 1.7.3; an older one takes 120 at most), 0 stops it
+        (1.7.3 - an older one stops by itself); rt['ident_until'] keeps when it ends, for the page's buttons."""
         row = self.esp_row(gwid)
         if row is None:
             return False, 'no such gateway'
@@ -13031,17 +13037,29 @@ class EspGateways(object):
         if seconds in (None, ''):
             seconds = 10
         num = numeric(seconds)
-        if num is None or num != int(num) or not 1 <= int(num) <= 120:
-            return False, 'Identify takes 1 to 120 seconds'
+        if num is None or num != int(num) or not 0 <= int(num) <= self.ESP_IDENT_MAX_S:
+            return False, 'Identify takes 1 to %d seconds, or 0 to stop it' % self.ESP_IDENT_MAX_S
         seconds = int(num)
+        k = esp_version_key(hello.get('fw'))
+        new = k is not None and k >= (1, 7, 3)
+        rt = self._esp_rt_of(gwid)
+        if seconds == 0 and not new:
+            rt['ident_until'] = 0
+            return True, '%s stops by itself (firmware %s cannot be stopped early; 1.7.3 can)' % (name, hello.get('fw') or '?')
+        sent = seconds if new else min(seconds, 120)
         try:
-            self._esp_call(row, 'POST', '/identify', {'seconds': seconds})
+            self._esp_call(row, 'POST', '/identify', {'seconds': sent})
         except EspError as e:
             return False, '%s: %s' % (name, e.words)
-        self.store.add_event('device', 'ESP32 gateway %s: identify (%d s) %s' % (name, seconds, self._esp_by(origin)),
-                             'info', self.esp_device_id(gwid))
+        rt['ident_until'] = time.time() + sent if sent else 0
+        if sent:
+            self.store.add_event('device', 'ESP32 gateway %s: identify on (%d s) %s' % (name, sent, self._esp_by(origin)),
+                                 'info', self.esp_device_id(gwid))
+        else:
+            self.store.add_event('device', 'ESP32 gateway %s: identify stopped %s' % (name, self._esp_by(origin)),
+                                 'info', self.esp_device_id(gwid))
         self.bump()
-        return True, '%s blinks its LED for %d s' % (name, seconds)
+        return True, ('%s blinks its LEDs for %d s' % (name, sent)) if sent else '%s: identify stopped' % name
 
     def esp_targets(self):
         """Every entity that does something, as the editors offer targets (switch_targets)."""
@@ -14017,7 +14035,7 @@ class EspGateways(object):
                  use='{%s.since}' % name)
             proc('detect', '%s.detect()' % name, 'ask it again what its modules carry', direct=True)
             if hello.get('identify') is True:
-                proc('identify', '%s.identify(10)' % name, 'blink its LED for a few seconds (1-120, 10 when left out), '
+                proc('identify', '%s.identify(10)' % name, 'blink its LEDs for a few seconds (1-240, 10 when left out; 0 stops it), '
                      'to find it', direct=True, takes='seconds')
             return
         info = self.esp_entity_of(oid)
