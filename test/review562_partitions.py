@@ -102,6 +102,23 @@ def image(size, version='1.2.0', chip='esp32s3', board=None):
     return bytes(raw)
 
 
+# ---- the factory image carries the sketch's table ---------------------------------------------------
+def pt_bin(rows):
+    out = b''
+    for name, t, st, off, size in rows:
+        out += b'\xaa\x50' + bytes([t, st]) + off.to_bytes(4, 'little') + size.to_bytes(4, 'little') \
+            + name.encode().ljust(16, b'\x00') + b'\x00' * 4
+    return out + b'\xff' * 32
+
+
+def factory(rows, app):
+    head = bytearray(b'\xff' * d.APP_AT)
+    head[0] = 0xE9
+    t = pt_bin(rows)
+    head[d.PT_AT:d.PT_AT + len(t)] = t
+    return bytes(head) + app
+
+
 ver = d.gw_version()
 dist = work / 'dist'
 dist.mkdir()
@@ -127,12 +144,17 @@ check(r.returncode == 0 and r.stdout == '', 'app-size of a 3 MB image: %s %r' % 
 ok.unlink()
 # an image over 3 MB (the SLZB-06Mg26U's is about that) goes into the manifest and passes check
 big.write_bytes(image(4 * MB, ver))
-d.write_manifest(dist, d.SKETCH, ver, {}, [('esp32s3', 'generic', str(big), '', 'fqbn', {})])
+fac = dist / ('ZigmonGateway-%s-esp32s3-factory.bin' % ver)            # (5.81) every build has its factory image
+fac.write_bytes(factory(want, big.read_bytes()))
+d.write_manifest(dist, d.SKETCH, ver, {}, [('esp32s3', 'generic', str(big), str(fac), 'fqbn', {})])
 noradio = lambda probs: [x for x in probs if 'radio' not in x and 'pinned' not in x]
 check(noradio(d.check(dist)) == [], 'a dist with a 4 MB image: %r' % d.check(dist))
 # a manifest that was right, and then an image over 6 MB in its place (size and SHA-256 updated): check says why
 big.write_bytes(image(2 * MB, ver))
+fac.write_bytes(factory(want, big.read_bytes()))
 d.write_manifest(dist, d.SKETCH, ver, {}, [('esp32s3', 'generic', str(big), '', 'fqbn', {})])
+check(any('has no factory image' in x for x in d.check(dist)), 'a build without its factory image passes: %r' % d.check(dist))
+d.write_manifest(dist, d.SKETCH, ver, {}, [('esp32s3', 'generic', str(big), str(fac), 'fqbn', {})])
 # (this fake dist carries no radio images: what check says of those is another test's, review563_efr32_modes)
 check(noradio(d.check(dist)) == [], 'a good dist: %r' % d.check(dist))
 big.write_bytes(image(d.OTA_MAX + 1, ver))
@@ -141,23 +163,6 @@ m['builds'][0].update(size=big.stat().st_size, sha256=hashlib.sha256(big.read_by
 (dist / 'firmware.json').write_text(json.dumps(m))
 got = d.check(dist)
 check(any('6 MB' in x and big.name in x for x in got), 'check of an image over 6 MB: %r' % got)
-
-
-# ---- the factory image carries the sketch's table ---------------------------------------------------
-def pt_bin(rows):
-    out = b''
-    for name, t, st, off, size in rows:
-        out += b'\xaa\x50' + bytes([t, st]) + off.to_bytes(4, 'little') + size.to_bytes(4, 'little') \
-            + name.encode().ljust(16, b'\x00') + b'\x00' * 4
-    return out + b'\xff' * 32
-
-
-def factory(rows, app):
-    head = bytearray(b'\xff' * d.APP_AT)
-    head[0] = 0xE9
-    t = pt_bin(rows)
-    head[d.PT_AT:d.PT_AT + len(t)] = t
-    return bytes(head) + app
 
 
 app = image(4096, ver, board='slzb-06mg26u')
