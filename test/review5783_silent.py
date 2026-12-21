@@ -29,7 +29,7 @@ check('silent::setJson(sd.as<JsonObjectConst>()' in api, 'saving it applies it')
 b = rd('core_board_hw.cpp')
 rj = b[b.index('void applyRj45(bool on)'):]
 rj = rj[:rj.index('\n}\n')]
-check('silent::dark(silent::K_RJ45)' in rj and rj.index('silent::dark') < rj.index('digitalWrite'), 'RJ45 LEDs dark in silent mode unless kept')
+check('silent::dark(silent::K_RJ45)' in rj and rj.index('silent::dark') < rj.index('ledLevel('), 'RJ45 LEDs dark in silent mode unless kept')
 lp = b[b.index('void loop() {'):]
 lp = lp[:lp.index('\n}\n')]
 check('eth::linkUp() && !silent::dark(silent::K_LINK)' in lp and 'silent::tick()' in lp, 'link LED dark in silent mode unless kept; the window checked each loop')
