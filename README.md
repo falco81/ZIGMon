@@ -2387,7 +2387,15 @@ H&T Gen3 and a Plug M Gen3 over `shellies/`:
 * a polled sensor, GET and POST webhook pushes, and a push carrying nothing usable
 * the installer's dry run
 
-Current version: **5.81.0**
+Current version: **5.82.0**
+
+5.82.0 — Set up an ESP over USB, in full; Identify as a toggle; firmware updates that survive a dropped connection; gateway firmware 1.7.3.
+
+- **Flash a new ESP, the set-up after the flash**: the gateway's console is found again after the restart - the same port retried for a few seconds (a USB-serial chip such as the Waveshare kit's CH343 keeps it busy a moment), its modem lines let go (a held RTS keeps an ESP behind such a chip in reset), and Enter pressed until it shows its prompt (its first-start banner is long gone by then). One form sets it up: **names** (the name shown in ZIGMon, the hostname), **Wi-Fi** from its own scan or a **hidden network** typed, the **address** - DHCP or a **static** one (address, mask, router, DNS; on Ethernet for a board that has it), tried first and kept only if it gets through - the **admin password**, and **Add it to ZIGMon when done** (on by default). *Apply* runs only what changed, as a checklist (hostname, name, password, Wi-Fi, address, connected, paired); a step that fails stops there, the ones before kept, the form as it was.
+- **Set up over USB** (Settings → Devices, beside *Flash a new ESP*, and on the Firmware card): for an ESP that runs the gateway already - opened without restarting it, it shows what the gateway says (firmware, network, address, password, ZIGMon) and what needs doing: no password, no network, a certificate other than the one ZIGMon paired with or a pairing it forgot (*pair it again*), a newer firmware (**Update over USB** - written with its settings kept: the bootloader, the partition table and the app, the slot choice cleared, its settings and data partitions never written). **Ask it**: status, network, modules, memory, its recent log, its last crash, its firmware slots, blink its LED, any command typed (not `password`, not `factory-reset`), restart it. *Set up* is the same form as above.
+- **Identify as a toggle** (gateway firmware 1.7.3): pressed, the gateway's LEDs blink fast - its RGB LED on an S3 or C5 board, on the SLZB-06Mg26U its side LEDs, in **silent mode too**, and with the board's own LEDs when the LED module is off - until pressed again, 4 minutes at most. On each gateway tile next to *Web page*, at the top of its details, in its Advanced actions, and at the top of the gateway's own Overview page; the time left counts down on every button. An older firmware gets 120 s and stops by itself.
+- **Firmware updates over the network**: a piece the gateway did not answer for (its own web page open in a browser holds some of its few HTTPS sessions, Wi-Fi blinked) is sent again after a pause, up to 6 times with the pause doubling, instead of failing the update; the progress row says so.
+- **Gateway firmware 1.7.3**: `status json` (one line for the USB set-up, never a password or a key) and `name` on its console; `identify` up to 240 s, `identify off`; `identify_left` in hello, its overview and system answers; POST /identify takes 0 (stop) to 240.
 
 5.81.0 — Flash a new ESP from the browser over USB; gateway firmware 1.7.2 (a factory image for every build); the Arduino IDE source package says what to install.
 

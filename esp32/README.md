@@ -2422,3 +2422,18 @@ by default, verifies it (MD5) and restarts the ESP. Then, on the gateway's conso
 `wifi scan`, `wifi set`, `password` and `pair` - the Wi-Fi and admin passwords never leave the browser, and ZIGMon pairs
 only when the certificate fingerprint it sees equals the one `pair` printed over USB. The console is on the UART port:
 with *USB CDC On Boot* disabled (the generic builds) a board's native USB port flashes but shows no console.
+
+## 22. Set up over USB, and Identify as a toggle (1.7.3, ZIGMon 5.82)
+
+The console has `status json` - one line, `STATUS-JSON {...}`: the firmware, chip, board, id, name, hostname, address,
+whether a password is set and ZIGMon paired, the certificate's fingerprint, the Wi-Fi and Ethernet settings and state;
+never a password or a key - and `name ["<name>"]`, the name shown in ZIGMon. ZIGMon's USB set-up reads `status json`
+(an older gateway's `status` as before) and types `hostname`, `name`, `password`, `wifi set`, `wifi static|dhcp` or
+`eth static|dhcp`, then `pair`. Its *Update over USB* writes the bootloader and partition table (0x0-0x9000), clears the
+otadata (0xE000) and writes the app at 0x10000: NVS and the data partitions are never written, so every setting stays.
+
+Identify takes 1-240 s (`identify [s]`, `identify off`; POST /identify and /api/system/identify 0-240, 0 stops it) and
+shows in silent mode too. The led module blinks its LEDs fast on and off while it runs; with the led module off (or
+without a LED of its own) the board's LEDs do it themselves: the RGB LED white, the status and link LEDs together.
+`identify_left` (seconds) is in hello while it runs, and in the web UI's overview and system answers.
+
