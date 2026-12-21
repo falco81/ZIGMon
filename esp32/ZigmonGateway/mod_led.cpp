@@ -144,6 +144,13 @@ bool loadSettings2(Settings2& s, int rgbPin) {
   return true;
 }
 
+// (1.7.2) The second LED's polarity: on the board's own status LED (the SLZB-06Mg26U's LED1) the board's setting
+// (board::statusLedLow, the LEDs page), not the one this module saved with its pin before.
+bool low2Of(const Settings2& s2) {
+  const board::Profile& p = board::current();
+  return (p.statusLed >= 0 && s2.pin == p.statusLed) ? board::statusLedLow() : s2.activeLow != 0;
+}
+
 // (Ethernet) a board's own status LED (the SLZB-06Mg26U's LED1) is the second LED, showing the status
 Settings2 defaults2() {
   const board::Profile& p = board::current();
@@ -217,7 +224,7 @@ class Led : public Module {
   bool start() override {
     out2_.hold(board::current().statusLed);   // (1.7.0) the board's status LED stays driven dark when let go
     out_.write(set_.pin, 0, 0, 0);
-    out2_.write(set2_.pin, set2_.activeLow, false);
+    out2_.write(set2_.pin, low2Of(set2_), false);
     signal::setIdentify(&Led::identifyThunk, &Led::availableThunk);
     signal::setLedToggle(&Led::toggleThunk);   // (1.3.0) the board button's "toggle the status LED"
     claimPins();
@@ -268,7 +275,7 @@ class Led : public Module {
       c = frame(now);
       pin = set_.pin;
       pin2 = set2_.pin;
-      low2 = set2_.activeLow;
+      low2 = low2Of(set2_);
       lit2 = test2On_ ? led::testLit(now - test2Start_) : led::render2(set2_.mode, ident_, in_, now);
       // (1.3.0) the board button held long: the LEDs count down over everything else
       const bool holding = signal::holdStage() >= 2;
@@ -488,12 +495,12 @@ class Led : public Module {
     JsonArray bl = s["board_leds"].to<JsonArray>();
     if (bp.statusLed >= 0) {
       JsonObject o = bl.add<JsonObject>();
-      o["key"] = "led1"; o["name"] = board::statusLedName(bp); o["pin"] = bp.statusLed; o["active_low"] = bp.statusLedLow;
+      o["key"] = "led1"; o["name"] = board::statusLedName(bp); o["pin"] = bp.statusLed; o["active_low"] = board::statusLedLow();
       o["role"] = "status"; o["setting"] = "mode2";
     }
     if (bp.linkLed >= 0) {
       JsonObject o = bl.add<JsonObject>();
-      o["key"] = "led2"; o["name"] = board::linkLedName(bp); o["pin"] = bp.linkLed; o["active_low"] = bp.linkLedLow;
+      o["key"] = "led2"; o["name"] = board::linkLedName(bp); o["pin"] = bp.linkLed; o["active_low"] = board::linkLedLow();
       o["role"] = "link"; o["setting"] = "link_mode";
     }
     if (!board::hasRgb(bp)) { boardSchema(f, bp); return; }
@@ -548,7 +555,7 @@ class Led : public Module {
     if (bp.statusLed >= 0) {
       JsonObject m2 = f.add<JsonObject>();
       m2["key"] = "mode2"; m2["label"] = String(board::statusLedName(bp)) + " mode"; m2["type"] = "select";
-      m2["help"] = String("GPIO ") + bp.statusLed + (bp.statusLedLow ? ", active low" : "") +
+      m2["help"] = String("GPIO ") + bp.statusLed + (board::statusLedLow() ? ", lit at LOW" : ", lit at HIGH") +
                    ". Status: slow blink while connecting, a flash for a job, fast blink on an error, steady when all is well.";
       JsonArray mo2 = m2["options"].to<JsonArray>();
       option(mo2, "off", "Off");
@@ -1020,7 +1027,7 @@ void ledEarlyOff() {
   loadSettings(s);
   Settings2 s2 = defaults2();
   loadSettings2(s2, s.pin);
-  static_cast<Led*>(ledModule())->earlyPin(s.pin, s2.pin, s2.activeLow);
+  static_cast<Led*>(ledModule())->earlyPin(s.pin, s2.pin, low2Of(s2));
 }
 
 }  // namespace gw

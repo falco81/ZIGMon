@@ -50,8 +50,10 @@ static void testProfiles() {
   CHECK(S.ethMhz == 20);
   CHECK(S.netPriority == eth::P_ETH_FIRST);   // first boot without Wi-Fi: Ethernet, DHCP
   CHECK(S.rgbLed == -1);                      // no WS2812: GPIO 48 is the PoE-to-USB power switch
-  CHECK(S.statusLed == 46 && S.statusLedLow && S.statusLedMode == led::M2_STATUS);
-  CHECK(S.linkLed == 45 && S.linkLedLow);
+  // (1.7.2) LED1 and LED2 lit while HIGH (silent mode drove them HIGH as "dark" and left them lit); the jack's enable low
+  CHECK(S.statusLed == 46 && !S.statusLedLow && S.statusLedMode == led::M2_STATUS);
+  CHECK(S.linkLed == 45 && !S.linkLedLow);
+  CHECK(S.rj45Led == 1 && S.rj45LedLow);
   CHECK(S.rj45Led == 1 && S.rj45LedLow);
   CHECK(S.radioRst == 21 && S.radioRstLow && S.radioBoot == 16);
   CHECK(S.button == 0);

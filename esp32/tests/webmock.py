@@ -129,6 +129,11 @@ SLZB = MODE in ('slzb', 'slzb-wifi') + webmock_efr32.MODES + webmock_wifisniff.M
 # (1.6.4) silent mode: the System page's LEDs card
 SILENT = {'mode': 'window', 'from': '22:00', 'to': '07:00', 'keep_status': False, 'keep_link': False, 'keep_rj45': True,
           'keep_brief': True, 'active': False, 'clock_set': True, 'leds': {'status': True, 'link': SLZB, 'rj45': SLZB}}
+# (1.7.2) the SLZB's LEDs: lit at LOW or HIGH, each (the board's guess: LED1 / LED2 HIGH, the jack's enable LOW)
+if SLZB:
+    SILENT['leds']['polarity'] = [{'key': 'led1', 'name': 'LED1 (status)', 'pin': 46, 'lit_at': 'high', 'guess': 'high'},
+                                  {'key': 'led2', 'name': 'LED2 (link)', 'pin': 45, 'lit_at': 'high', 'guess': 'high'},
+                                  {'key': 'rj45', 'name': 'Ethernet jack LEDs (their enable line)', 'pin': 1, 'lit_at': 'low', 'guess': 'low'}]
 EFR = webmock_efr32.Efr(MODE)
 SUBS = webmock_radiosub.Subs(EFR, MODE)
 WS = webmock_wifisniff.Sniff(MODE)
@@ -2442,6 +2447,12 @@ class H(BaseHTTPRequestHandler):
             led_command(eid, body.get('action', ''), body.get('args'))
             return self.send(202, {'ok': True, 'job': 'jdeadbeef'})
         if p == '/system/silent' and body is None:   # (1.6.4) GET
+            return self.send(200, dict({'ok': True, 'rj45_on': BOARD.get('settings', {}).get('rj45_leds', True)}, **SILENT))
+        if p == '/system/silent' and body is not None and 'led' in body:   # (1.7.2) one LED's polarity
+            one = next((x for x in SILENT['leds'].get('polarity', []) if x['key'] == body.get('led')), None)
+            if one is None: return self.send(400, {'ok': False, 'error': 'led: this board has no %s' % body.get('led')})
+            if body.get('lit_at') not in ('low', 'high'): return self.send(400, {'ok': False, 'error': 'lit_at: low or high'})
+            one['lit_at'] = body['lit_at']
             return self.send(200, dict({'ok': True, 'rj45_on': BOARD.get('settings', {}).get('rj45_leds', True)}, **SILENT))
         if p == '/system/silent' and body is not None:   # (1.6.4)
             for k in ('mode', 'from', 'to', 'keep_status', 'keep_link', 'keep_rj45', 'keep_brief'):

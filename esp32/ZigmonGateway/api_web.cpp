@@ -519,14 +519,23 @@ void silentOut(JsonObject o) {
   l["link"] = board::linkPin() >= 0;
   l["rj45"] = bp.rj45Led >= 0;
   if (bp.fixedLeds && *bp.fixedLeds) l["fixed"] = bp.fixedLeds;   // (1.7.0) wired to the supply: no GPIO darkens them
+  board::ledPolarityJson(l["polarity"].to<JsonArray>());               // (1.7.2) lit at LOW or HIGH, each
   JsonDocument b(jsonAlloc());
   board::settingsGet(b.to<JsonObject>());
   o["rj45_on"] = b["rj45_leds"] | true;
 }
 
-// GET /api/system/silent: the record above. POST {mode, from, to, keep_status, keep_link, keep_rj45, keep_brief}
+// GET /api/system/silent: the record above. POST {mode, from, to, keep_status, keep_link, keep_rj45, keep_brief}, or
+// (1.7.2) POST {led, lit_at}: the polarity of one of the board's LEDs
 void systemSilent(Ctx& c, bool post) {
-  if (post) {
+  if (post && !c.in["led"].isNull()) {
+    // (1.7.2) {"led": "led1"|"led2"|"rj45", "lit_at": "low"|"high"}: one LED's polarity, applied at once
+    String err;
+    if (board::ledPolaritySet(jstr(c.in, "led", 8), jstr(c.in, "lit_at", 8), "web UI", err)) {
+      https::error(*c.r, 400, err.c_str());
+      return;
+    }
+  } else if (post) {
     String err;
     if (silent::setJson(c.in, "web UI", err)) { https::error(*c.r, 400, err.c_str()); return; }
   }

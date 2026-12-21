@@ -51955,7 +51955,7 @@ function flBoardStep() {
       }
       if (!builds.length) {
         main.appendChild(el('p', 'note bad', 'Firmware ' + r.version + ' on GitHub has no image to flash for ' + mine.chipName
-          + ' (every build carries one from 1.7.1).'));
+          + ' (every build carries one from 1.7.2).'));
         return;
       }
       var grid = el('div', 'fl-boards');

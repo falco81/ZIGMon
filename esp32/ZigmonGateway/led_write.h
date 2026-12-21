@@ -107,6 +107,9 @@ class Out2 {
       low_ = activeLow;
       known_ = false;
       if (pin < 0) return;
+      // (1.7.2) the level into the output register first, then the output: a pin that turns output at the
+      // register's 0 flashes an active-low LED for a moment
+      digitalWrite((uint8_t)pin, lit != activeLow ? HIGH : LOW);
       pinMode((uint8_t)pin, OUTPUT);
     }
     if (pin < 0) return;

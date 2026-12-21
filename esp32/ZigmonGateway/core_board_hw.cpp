@@ -26,12 +26,18 @@ const char* const K_RADIO = "b_radio";
 const char* const K_RJ45 = "b_rj45";
 const char* const K_LINK = "b_link";
 const char* const K_LINKLOW = "b_linklow";
+const char* const K_LEDPOL = "b_ledpol";   // (1.7.2) bit 0 LED1 low, bit 1 LED2 low, bit 2 RJ45 low; bit 7 = set
 
 Settings g_run;      // what runs (loaded at boot)
 Settings g_saved;    // what NVS holds (pins: from the next start)
 bool g_loaded = false;
 int8_t g_linkOut = -1;
 int8_t g_linkLit = -1;   // -1 unknown
+uint8_t g_pol = 0;       // (1.7.2) the LEDs' polarity: K_LEDPOL's bits, the profile's guess when unset
+
+uint8_t polGuess(const Profile& p) {
+  return (uint8_t)((p.statusLedLow ? 1 : 0) | (p.linkLedLow ? 2 : 0) | (p.rj45LedLow ? 4 : 0));
+}
 
 void load() {
   if (g_loaded) return;
@@ -48,8 +54,14 @@ void load() {
     s.rj45Leds = pr.getBool(K_RJ45, true);
     if (pr.isKey(K_LINK)) s.linkLed = pr.getChar(K_LINK, p.linkLed);
     if (pr.isKey(K_LINKLOW)) s.linkLedLow = pr.getBool(K_LINKLOW, p.linkLedLow);
+    uint8_t pol = pr.getUChar(K_LEDPOL, 0);
+    g_pol = (pol & 0x80) ? (uint8_t)(pol & 7) : polGuess(p);
     pr.end();
+  } else {
+    g_pol = polGuess(p);
   }
+  // the board's own link LED: its polarity is the LED's (b_ledpol), not what 1.3-1.7.1 saved with its pin
+  if (p.linkLed >= 0 && s.linkLed == p.linkLed) s.linkLedLow = (g_pol & 2) != 0;
   if (settingsProblem(p, s, (uint8_t)led::buildTarget())) s = defaults(p);   // a broken record: the board's defaults
   g_run = g_saved = s;
 }
@@ -86,9 +98,8 @@ void applyRadio(uint8_t radio) {
 void applyRj45(bool on) {
   const Profile& p = current();
   if (p.rj45Led < 0) return;
-  pinMode((uint8_t)p.rj45Led, OUTPUT);
   if (silent::dark(silent::K_RJ45)) on = false;   // (1.6.3) silent mode: the jack's LEDs dark too (1.6.4: unless kept)
-  digitalWrite((uint8_t)p.rj45Led, on == p.rj45LedLow ? LOW : HIGH);
+  ledLevel(p.rj45Led, (g_pol & 4) != 0, on);
 }
 
 void writeLink(bool lit) {
@@ -108,10 +119,7 @@ bool boardLedPin(int8_t pin) {
 void holdDark(int8_t pin) {
   const Profile& p = current();
   if (pin < 0) return;
-  const bool low = pin == p.statusLed ? p.statusLedLow : p.linkLedLow;
-  digitalWrite((uint8_t)pin, low ? HIGH : LOW);
-  pinMode((uint8_t)pin, OUTPUT);
-  digitalWrite((uint8_t)pin, low ? HIGH : LOW);
+  ledLevel(pin, pin == p.statusLed ? (g_pol & 1) != 0 : (g_pol & 2) != 0, false);
 }
 
 void setLinkPin(int8_t pin, bool low) {
@@ -124,8 +132,8 @@ void setLinkPin(int8_t pin, bool low) {
   g_run.linkLedLow = low;
   g_linkLit = -1;
   if (pin >= 0) {
-    pinMode((uint8_t)pin, OUTPUT);
-    writeLink(false);
+    ledLevel(pin, low, false);       // (1.7.2) the level first, then the output: no flash
+    g_linkLit = 0;
   }
 }
 
@@ -194,6 +202,66 @@ void loop() {
   const int8_t o = g_linkOverride;
   // (1.6.3) silent mode: the link LED dark unless the led module asks for it (identify, a test)
   writeLink(o < 0 ? eth::linkUp() && !silent::dark(silent::K_LINK) : o == 1);
+}
+
+bool statusLedLow() { load(); return (g_pol & 1) != 0; }
+bool linkLedLow() { load(); return (g_pol & 2) != 0; }
+bool rj45LedLow() { load(); return (g_pol & 4) != 0; }
+
+void ledLevel(int8_t pin, bool low, bool lit) {
+  if (pin < 0) return;
+  const uint8_t v = lit != low ? HIGH : LOW;
+  digitalWrite((uint8_t)pin, v);     // into the output register while the pin is still an input
+  pinMode((uint8_t)pin, OUTPUT);
+  digitalWrite((uint8_t)pin, v);
+}
+
+void ledPolarityJson(JsonArray a) {
+  load();
+  const Profile& p = current();
+  const uint8_t guess = polGuess(p);
+  auto one = [&](const char* key, const char* name, int8_t pin, uint8_t bit) {
+    if (pin < 0) return;
+    JsonObject o = a.add<JsonObject>();
+    o["key"] = key;
+    o["name"] = name;
+    o["pin"] = pin;
+    o["lit_at"] = (g_pol & bit) ? "low" : "high";
+    o["guess"] = (guess & bit) ? "low" : "high";
+  };
+  one("led1", statusLedName(p), p.statusLed, 1);
+  one("led2", linkLedName(p), p.linkLed, 2);
+  one("rj45", "Ethernet jack LEDs (their enable line)", p.rj45Led, 4);
+}
+
+int ledPolaritySet(const char* key, const char* litAt, const char* source, String& err) {
+  load();
+  const Profile& p = current();
+  uint8_t bit = 0;
+  int8_t pin = -1;
+  if (key && strcmp(key, "led1") == 0) { bit = 1; pin = p.statusLed; }
+  else if (key && strcmp(key, "led2") == 0) { bit = 2; pin = p.linkLed; }
+  else if (key && strcmp(key, "rj45") == 0) { bit = 4; pin = p.rj45Led; }
+  if (!bit || pin < 0) { err = String("led: this board has no ") + (key ? key : "?"); return 400; }
+  bool low;
+  if (litAt && strcmp(litAt, "low") == 0) low = true;
+  else if (litAt && strcmp(litAt, "high") == 0) low = false;
+  else { err = "lit_at: low or high"; return 400; }
+  g_pol = (uint8_t)((g_pol & ~bit) | (low ? bit : 0));
+  Preferences pr;
+  if (pr.begin(GW_NVS_NAMESPACE, false)) {
+    pr.putUChar(K_LEDPOL, (uint8_t)(0x80 | g_pol));
+    pr.end();
+  }
+  if (bit == 2 && g_linkOut == p.linkLed) {
+    g_run.linkLedLow = g_saved.linkLedLow = low;
+    g_linkLit = -1;                  // loop() writes it again at the new polarity
+  }
+  if (bit == 1) holdDark(p.statusLed);   // the led module writes it again at its next frame
+  if (bit == 4) applyRj45(g_run.rj45Leds);
+  LOGI("board", "%s (GPIO %d): lit while the pin is %s (by %s)", bit == 4 ? "the RJ45 LEDs' enable line" : bit == 1 ?
+       statusLedName(p) : linkLedName(p), pin, low ? "LOW" : "HIGH", source);
+  return 0;
 }
 
 void ledsApply() {

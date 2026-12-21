@@ -1259,20 +1259,24 @@ static void testLed() {
   g_pins.clear();
   led2WriteNew(-1, false, true);                             // no pin: nothing at all
   CHECK(g_pins.empty());
-  led2WriteNew(2, false, false);                             // active high, dark: OUTPUT, LOW
-  CHECK(g_pins.size() == 2 && g_pins[0].what == 'm' && g_pins[0].pin == 2 && g_pins[0].val == OUTPUT_ && g_pins[1].what == 'w' && g_pins[1].val == 0);
+  // (1.7.2) the level goes into the output register before the pin turns output (no flash): w, m OUTPUT, w
+  led2WriteNew(2, false, false);                             // active high, dark: LOW, OUTPUT, LOW
+  CHECK(g_pins.size() == 3 && g_pins[0].what == 'w' && g_pins[0].pin == 2 && g_pins[0].val == 0 && g_pins[1].what == 'm'
+        && g_pins[1].val == OUTPUT_ && g_pins[2].what == 'w' && g_pins[2].val == 0);
   led2WriteNew(2, false, false);                             // unchanged: not written
-  CHECK(g_pins.size() == 2);
+  CHECK(g_pins.size() == 3);
   led2WriteNew(2, false, true);                              // lit: HIGH
-  CHECK(g_pins.size() == 3 && g_pins[2].val == 1);
-  led2WriteNew(2, true, true);                               // active low now: released, then lit = LOW
-  CHECK(g_pins.size() == 7 && g_pins[3].what == 'w' && g_pins[3].val == 0 && g_pins[4].what == 'm' && g_pins[4].val == INPUT_);
-  CHECK(g_pins[5].what == 'm' && g_pins[5].val == OUTPUT_ && g_pins[6].what == 'w' && g_pins[6].pin == 2 && g_pins[6].val == 0);
+  CHECK(g_pins.size() == 4 && g_pins[3].val == 1);
+  led2WriteNew(2, true, true);                               // active low now: released, then lit = LOW first
+  CHECK(g_pins.size() == 9 && g_pins[4].what == 'w' && g_pins[4].val == 0 && g_pins[5].what == 'm' && g_pins[5].val == INPUT_);
+  CHECK(g_pins[6].what == 'w' && g_pins[6].val == 0 && g_pins[7].what == 'm' && g_pins[7].val == OUTPUT_ && g_pins[8].what == 'w'
+        && g_pins[8].pin == 2 && g_pins[8].val == 0);
   led2WriteNew(2, true, false);                              // active low, dark: HIGH
-  CHECK(g_pins.size() == 8 && g_pins[7].val == 1);
+  CHECK(g_pins.size() == 10 && g_pins[9].val == 1);
   led2WriteNew(21, true, false);                             // another pin: the old one dark (HIGH) and an input
-  CHECK(g_pins[8].pin == 2 && g_pins[8].val == 1 && g_pins[9].pin == 2 && g_pins[9].what == 'm' && g_pins[9].val == INPUT_);
-  CHECK(g_pins[10].pin == 21 && g_pins[10].val == OUTPUT_ && g_pins[11].pin == 21 && g_pins[11].val == 1);
+  CHECK(g_pins[10].pin == 2 && g_pins[10].val == 1 && g_pins[11].pin == 2 && g_pins[11].what == 'm' && g_pins[11].val == INPUT_);
+  CHECK(g_pins[12].pin == 21 && g_pins[12].what == 'w' && g_pins[12].val == 1 && g_pins[13].pin == 21 && g_pins[13].val == OUTPUT_
+        && g_pins[14].pin == 21 && g_pins[14].val == 1);
   size_t n0 = g_pins.size();
   led2LevelNew(5, true);                                     // the finder: a level as such
   CHECK(g_pins.size() == n0 + 4 && g_pins[n0 + 1].val == INPUT_ && g_pins[n0 + 3].pin == 5 && g_pins[n0 + 3].val == 1);

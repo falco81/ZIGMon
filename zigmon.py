@@ -16250,7 +16250,7 @@ class EspGateways(object):
             raise ValueError('firmware %s has no build for %s, board %s' % (man['version'], chip, board))
         fac = b.get('factory')
         if not fac:
-            raise ValueError('firmware %s carries no factory image for %s, board %s (from 1.7.1 every build has one)'
+            raise ValueError('firmware %s carries no factory image for %s, board %s (from 1.7.2 every build has one)'
                              % (man['version'], chip, board))
         try:
             data = esp_gh_get(base + fac['file'], ESP_FW_MOST + ESP_FACTORY_HEAD)

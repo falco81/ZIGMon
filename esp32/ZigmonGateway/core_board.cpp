@@ -94,8 +94,11 @@ const Profile kSlzb = {
     20,
     1,                           // Ethernet first, Wi-Fi as the fallback
     -1,                          // no WS2812
-    46, true, 2,                 // LED1: active low, status
-    45, true,                    // LED2: active low, the Ethernet link
+    // (1.7.2) LED1 and LED2: lit while the pin is HIGH. SMLIGHT's sources disagree - slzb-esphome's hw_defs say
+    // inverted, slzb-os-scripts' blink_led example writes 1 for "on" - and on the gateways out there silent mode (which
+    // drove them HIGH as "dark") left both lit. Each one's polarity is a setting (board::ledPolarity*, the LEDs page).
+    46, false, 2,                // LED1: active high, status
+    45, false,                   // LED2: active high, the Ethernet link
     1, true,                     // the RJ45 LEDs: enabled low
     21, true, 16,                // EFR32 RESET (low = reset), BOOT
     0,

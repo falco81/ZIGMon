@@ -1721,12 +1721,43 @@
       toast(r.mode === 'off' ? 'Silent mode off' : r.active ? 'Silent: the LEDs are dark now' : 'Saved: silent from ' + r.from, 'ok');
       if (s0 && s0.onSaved) s0.onSaved(r);
     }));
+    // (1.7.2) Each of the board's LEDs: lit while its pin is LOW or HIGH. SMLIGHT's own sources disagree for the
+    // SLZB-06Mg26U, and a wrong one is exactly "lit while silent": one click turns it, at once, no restart.
+    function polBox() {
+      const pol = leds.polarity || [];
+      if (!pol.length) return null;
+      const rows = pol.map((p) => {
+        const sub = h('span.mono', '');
+        const say = () => { sub.textContent = 'GPIO ' + p.pin + (p.lit_at === p.guess ? ' · as the board is known' : ' · set here'); };
+        say();
+        const sg = segmented([['low', 'LOW'], ['high', 'HIGH']], p.lit_at, async (v) => {
+          try {
+            const r = await api('/system/silent', { led: p.key, lit_at: v });
+            const now = ((r.leds || {}).polarity || []).find((x) => x.key === p.key);
+            p.lit_at = now ? now.lit_at : v;
+            say();
+            toast(p.name + ': lit at ' + p.lit_at.toUpperCase(), 'ok');
+          } catch (e) {
+            for (const x of sg.el.children) x.classList.toggle('on', x.textContent.toLowerCase() === p.lit_at);
+            toast(e.message, 'crit');
+          }
+        });
+        sg.el.classList.add('sl-pol-seg');
+        sg.el.dataset.led = p.key;
+        return h('div.sl-pol-row', h('div.sl-pol-n', h('b', p.name), sub),
+          h('div.sl-pol-l', h('span', 'Lit at'), sg.el));
+      });
+      return h('div.sl-pol', h('div.sub-h', 'Still lit while silent?'),
+        h('div.help', 'Switch that LED to the other level - it goes dark at once. (SMLIGHT\'s own sources disagree which level lights them.)'),
+        rows);
+    }
     draw();
     return h('div.card.sl-card', h('h2', icon('moon'), 'Silent mode', h('span.right', s.active ? badge('silent now', 'info') : null)),
       h('div.help', { style: 'margin-bottom:12px' }, 'Darkens the gateway\'s LEDs, whatever their own settings below say - for a bedroom or a dark cabinet.'),
       seg.el, state, times, keepBox,
       // (1.7.0) LEDs wired to the supply or a charger (the Waveshare ESP32-C5-WIFI6-KIT's red ones): said, not hidden
       leds.fixed ? h('div.sl-fixed', icon('info'), h('span', 'Also on this board: ' + leds.fixed + ' - wired to the power, no setting can darken them.')) : null,
+      polBox(),
       h('div.card-foot', save));
   }
   // (1.6.4) The Ethernet jack's LEDs (a board that can switch them: the SLZB-06Mg26U): on or off; silent mode above

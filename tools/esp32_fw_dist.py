@@ -17,7 +17,7 @@ esp32/dist/ holds only the latest build:
 
   ZigmonGateway-<ver>-<chip>.bin   the OTA app image (Arduino IDE's "Export Compiled Binary")
   ZigmonGateway-<ver>-<chip>-<board>.bin          the same for a board profile (the SLZB-06Mg26U)
-  ZigmonGateway-<ver>-<chip>[-<board>]-factory.bin  ... (every build, 1.7.1) its first flash over USB at 0x0: the bootloader,
+  ZigmonGateway-<ver>-<chip>[-<board>]-factory.bin  ... (every build, 1.7.2) its first flash over USB at 0x0: the bootloader,
                                    the partition table, boot_app0 and the app (esp32/README.md 16)
   ZigmonGateway-<ver>.zip          the source package for Arduino IDE: (1.7.0) README.txt and a folder per board
                                    (VARIANTS), each with ARDUINO-IDE.txt and the sketch folder ZigmonGateway/ (exactly
@@ -824,7 +824,7 @@ def check(dist=DIST, sketch=SKETCH):
             bad.append('the build for %s/%s has no folder in the source package (VARIANTS)' % key)
         elif e.get('ide') and e.get('ide') != var[key]:
             bad.append('the build for %s/%s names other Arduino IDE settings than its folder in the source package' % key)
-        # (1.7.1) every build has its factory image: ZIGMon's Flash over USB writes it from the browser
+        # (1.7.2) every build has its factory image: ZIGMon's Flash over USB writes it from the browser
         if not isinstance(e.get('factory'), dict):
             bad.append('the build for %s/%s has no factory image (Flash over USB needs one)' % key)
     src = m.get('source') or {}

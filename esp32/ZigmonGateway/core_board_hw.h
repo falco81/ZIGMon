@@ -29,6 +29,18 @@ void setLinkOverride(int8_t lit);
 // (1.6.3) Writes the RJ45 LEDs again and the link LED at the next loop() (silent mode changed).
 void ledsApply();
 int8_t linkPin();
+// (1.7.2) The polarity of the board's own LEDs - "led1" (the status LED), "led2" (the link LED), "rj45" (the jack's
+// LEDs' enable line): lit (enabled) while the pin is LOW, or HIGH. The profile's guess until set (NVS b_ledpol); the
+// led module and the link LED read it on every write, so a change shows at once.
+bool statusLedLow();
+bool linkLedLow();
+bool rj45LedLow();
+// [{key, name, pin, lit_at: "low"|"high", guess}] of this board's LEDs that have a polarity (none on a WS2812 board).
+void ledPolarityJson(JsonArray a);
+// key "led1" | "led2" | "rj45", lit_at "low" | "high": saved and applied; 0 or 400 with err.
+int ledPolaritySet(const char* key, const char* litAt, const char* source, String& err);
+// The board's LED dark (or lit) at its polarity, the level written before the pin turns output (no flash).
+void ledLevel(int8_t pin, bool low, bool lit);
 
 Settings& settings();            // as loaded (what runs)
 // (EFR32) The radio's RESET line as the setting says, again: the efr32radio module hands it back here

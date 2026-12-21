@@ -46,7 +46,7 @@ const stateText = (p) => inCard(p, "return card.querySelector('.sl-state').textC
     ok((await p.evaluate(() => document.querySelector('#title').textContent)) === 'LEDs', W + 'the page title is LEDs');
     const t = await inCard(p, 'return card.textContent;');
     ok(/Silent mode/.test(t) && /Darkens the gateway/.test(t), W + 'the silent mode card says what it is');
-    const segs = await inCard(p, "return Array.from(card.querySelectorAll('.tabs.seg button')).map((b) => b.textContent + (b.classList.contains('on') ? '*' : ''));");
+    const segs = await inCard(p, "return Array.from(card.querySelectorAll('.tabs.seg:not(.sl-pol-seg) button')).map((b) => b.textContent + (b.classList.contains('on') ? '*' : ''));");
     ok(JSON.stringify(segs) === JSON.stringify(['Off', 'Always', 'Scheduled*']), W + 'the three modes, the saved one chosen: ' + JSON.stringify(segs));
     ok(await inCard(p, "return !card.querySelector('.sl-times').hidden && card.querySelectorAll('.sl-times input[type=time]').length === 2;"), W + 'the two times shown with "Scheduled"');
     const keeps = await inCard(p, "return Array.from(card.querySelectorAll('.sl-keep label.switch')).map((l) => l.querySelector('span').textContent + '=' + l.querySelector('input').checked);");
@@ -83,6 +83,22 @@ const stateText = (p) => inCard(p, "return card.querySelector('.sl-state').textC
       const bp = posts.filter((x) => x[0] === 'board').pop();
       ok(bp && JSON.parse(bp[1]).rj45_leds === false && Object.keys(JSON.parse(bp[1])).length === 1, W + 'the jack LEDs off: only that is sent: ' + (bp && bp[1]));
       await p.evaluate(() => Array.from(document.querySelectorAll('.jack-led')).find((x) => /Ethernet jack LEDs/.test(x.textContent)).querySelector('input.toggle').click());
+      await wait(400);
+    }
+    // (1.7.2) each board LED's polarity: rows on the SLZB, none on a plain ESP32-S3; a click sends only that LED's level
+    const pol = await inCard(p, "return Array.from(card.querySelectorAll('.sl-pol-seg')).map((x) => x.dataset.led + '=' + x.querySelector('.on').textContent);");
+    ok(SLZB ? JSON.stringify(pol) === JSON.stringify(['led1=HIGH', 'led2=HIGH', 'rj45=LOW']) : pol.length === 0, W + 'the LEDs\' polarity: ' + JSON.stringify(pol));
+    if (SLZB) {
+      await inCard(p, "Array.from(card.querySelector('.sl-pol-seg[data-led=\"led1\"]').children).find((x) => x.textContent === 'LOW').click(); return true;");
+      await wait(500);
+      const pp = JSON.parse((posts.filter((x) => x[0] === 'silent').pop() || [0, '{}'])[1]);
+      ok(pp.led === 'led1' && pp.lit_at === 'low' && Object.keys(pp).length === 2, W + 'LED1 to LOW: ' + JSON.stringify(pp));
+      const again = await (await p.request.get(cfg.base + '/api/system/silent')).json().catch(() => ({}));
+      ok(((again.leds || {}).polarity || []).find((x) => x.key === 'led1').lit_at === 'low', W + 'LED1 not kept at LOW');
+      ok(/set here/.test(await inCard(p, "return card.querySelector('.sl-pol-row').textContent;")), W + 'LED1 not said as set here');
+      await p.evaluate(() => document.querySelector('.sl-pol').scrollIntoView());
+      await p.screenshot({path: cfg.shots + '/leds-' + cfg.mode + '-polarity-' + vw[2] + '.png'});
+      await inCard(p, "Array.from(card.querySelector('.sl-pol-seg[data-led=\"led1\"]').children).find((x) => x.textContent === 'HIGH').click(); return true;");
       await wait(400);
     }
     await clickIn(p, 'Scheduled');

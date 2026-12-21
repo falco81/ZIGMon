@@ -2411,12 +2411,12 @@ on the S3); while connected on 5 GHz in Client mode it hears that channel's fram
 points it hears. Wi-Fi 6 (HE) frames are counted with an estimate of their air time (HE-MCS 7, the driver does
 not report their MCS).
 
-## 21. Flash a new ESP from ZIGMon over USB (1.7.1, ZIGMon 5.81)
+## 21. Flash a new ESP from ZIGMon over USB (1.7.2, ZIGMon 5.81)
 
 ZIGMon's Settings → Devices → **Flash a new ESP** writes the gateway firmware into a new ESP32-S3 or ESP32-C5 from Chrome or
 Edge (Web Serial) with Espressif's esptool-js 0.7.1 (`web/esptool.js`, npm `esptool-js@0.7.1` bundle.js unchanged, Apache
 2.0). It reads the chip, offers that chip's boards, backs the whole flash up into a file if asked, writes the build's
-factory image (every build has one from 1.7.1: `ZigmonGateway-<ver>-<chip>[-<board>]-factory.bin`, at 0x0) - fetched by
+factory image (every build has one from 1.7.2: `ZigmonGateway-<ver>-<chip>[-<board>]-factory.bin`, at 0x0) - fetched by
 ZIGMon from the release repository (`fw_factory` on `/api/esp`, checked against the signed firmware.json) - erasing first
 by default, verifies it (MD5) and restarts the ESP. Then, on the gateway's console over the same port: `status`,
 `wifi scan`, `wifi set`, `password` and `pair` - the Wi-Fi and admin passwords never leave the browser, and ZIGMon pairs
