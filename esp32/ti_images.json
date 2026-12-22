@@ -27,6 +27,21 @@
       "fingerprint": "9e85e556",
       "source": "Koenkk/Z-Stack-firmware CC1352P2_CC2652P_launchpad_router_20250403.hex",
       "license": "TI Z-Stack (BSD-3-Clause TI); Koenkk's patch MIT"
+    },
+    {
+      "mode": "router",
+      "variant": "64children",
+      "variant_label": "64 children",
+      "target": "cc2652p",
+      "board": "slzb-06u",
+      "product": "Z-Stack router",
+      "version": "20250403",
+      "file": "CC1352P2_CC2652P_launchpad_router_64children_20250403.bin",
+      "size": 360448,
+      "sha256": "b9a68c388d23546e7cc98574cb458b6a1a361522b9699c7af43a158438f6ff68",
+      "fingerprint": "398582f2",
+      "source": "ZIGMon build (cc26xx/) of Koenkk router 20250403, 64 children",
+      "license": "TI Z-Stack (BSD-3-Clause TI); Koenkk's patch MIT"
     }
   ]
 }

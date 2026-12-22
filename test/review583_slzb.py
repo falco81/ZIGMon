@@ -139,7 +139,8 @@ check(d._esp_ti_radio(row, rt)['mode'] is None, 'a mode not known taken')
 
 print('the TI images of the release')
 pins = esp32_fw_dist.ti_pins()
-check([(e['mode'], e['version']) for e in pins] == [('coordinator', '20250321'), ('router', '20250403')], 'the pins: %r' % pins)
+check([(e['mode'], e['version'], e.get('variant', '')) for e in pins] == [('coordinator', '20250321', ''), ('router', '20250403', ''),
+                                                                         ('router', '20250403', '64children')], 'the pins: %r' % pins)
 check(esp32_fw_dist.ti_problems() == [], 'esp32/dist: %r' % esp32_fw_dist.ti_problems())
 known = (HERE / 'esp32' / 'ZigmonGateway' / 'mod_tiradio.cpp').read_text()
 for e in pins:

@@ -11,4 +11,8 @@ Koenkk/Z-Stack-firmware (the patches and build): MIT License, Copyright (c) 2018
 Z-Stack and the SimpleLink CC13xx/CC26xx SDK: Copyright (c) Texas Instruments Incorporated, distributed under
 TI's BSD-3-Clause style licence for use on TI devices (see the SDK's manifest).
 
-ZIGMon does not build these images; it only installs them on the CC2652P and bridges a coordinator's UART.
+CC1352P2_CC2652P_launchpad_router_64children_*.bin is ZIGMon's own build of the same router (cc26xx/: TI's SDK
+8.30.01.01, Koenkk's patch, and one change - NWK_MAX_DEVICE_LIST 64 instead of 50), built by .github/workflows/
+ti-router.yml with TI's own tools.
+
+Apart from that one, ZIGMon does not build these images; it only installs them on the CC2652P and bridges a coordinator's UART.

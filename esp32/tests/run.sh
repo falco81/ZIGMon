@@ -63,7 +63,7 @@ echo "== unit tests"
 # (1.3) the generic modules and core features: I2C drivers (datasheet maths), 1-Wire, GPIO, several Wi-Fi
 # networks, the backup (AES-256-GCM, the passphrase round trip, partial restore, pins across boards), local
 # rules, safe mode - once per board profile
-for b in GW_BOARD_GENERIC_S3 GW_BOARD_SLZB06MG26U GW_BOARD_WS_C5KIT; do
+for b in GW_BOARD_GENERIC_S3 GW_BOARD_SLZB06MG26U GW_BOARD_SLZB06U GW_BOARD_WS_C5KIT; do
   "$CXX" -std=gnu++17 -O1 $WARN -Werror -g $SAN -DGW_BOARD=$b -I"$here" \
     "$here/test_generic.cpp" "$here/shim_crypto.cpp" "$sketch/core_crypto_portable.cpp" "$sketch/core_util.cpp" \
     "$sketch/core_localevents.cpp" "$sketch/drv_i2c.cpp" "$sketch/drv_bosch.cpp" "$sketch/drv_sensirion.cpp" \
@@ -89,7 +89,7 @@ done
   "$sketch/core_util.cpp" "$sketch/core_board.cpp" "$sketch/led_logic.cpp" -o "$out/unit_gh"
 "$out/unit_gh"
 # (Ethernet) the board profiles, Ethernet, the marker's board field: once per board profile
-for b in GW_BOARD_GENERIC_S3 GW_BOARD_SLZB06MG26U GW_BOARD_WS_C5KIT; do
+for b in GW_BOARD_GENERIC_S3 GW_BOARD_SLZB06MG26U GW_BOARD_SLZB06U GW_BOARD_WS_C5KIT; do
   "$CXX" -std=gnu++17 -O1 $WARN -Werror -g $SAN -DGW_BOARD=$b \
     "$here/test_board.cpp" "$sketch/core_board.cpp" "$sketch/core_ethlogic.cpp" "$sketch/core_netcfg.cpp" \
     "$sketch/core_util.cpp" "$sketch/core_ghlogic.cpp" "$sketch/core_otalogic.cpp" "$sketch/led_logic.cpp" -o "$out/board_$b"
@@ -108,13 +108,15 @@ src = open(sys.argv[1]).read()
 rows = re.findall(r"^\s+'([a-z0-9]+)\|([a-z0-9-]+)\|([^|']+)\|", src, re.M)
 byb = {(chip, b): fqbn for chip, b, fqbn in rows}
 # (1.7.0) the ESP32-C5: a generic build and the Waveshare ESP32-C5-WIFI6-KIT's
-assert set(byb) == {('esp32s3', 'generic'), ('esp32s3', 'slzb-06mg26u'), ('esp32c5', 'generic'), ('esp32c5', 'ws-c5-wifi6-kit')}, \
+assert set(byb) == {('esp32s3', 'generic'), ('esp32s3', 'slzb-06mg26u'), ('esp32s3', 'slzb-06u'), ('esp32c5', 'generic'),
+                    ('esp32c5', 'ws-c5-wifi6-kit')}, \
     'build-firmware.sh: one build per chip and board: %r' % sorted(byb)
 g, s = byb[('esp32s3', 'generic')], byb[('esp32s3', 'slzb-06mg26u')]
 assert 'CDCOnBoot=default' in g and 'CDCOnBoot=cdc' not in g, 'the generic release build must have USB CDC On Boot disabled'
 assert 'PSRAM=opi' in g and 'FlashMode=qio' in g
 assert 'CDCOnBoot=cdc' in s and 'PSRAM=enabled' in s and 'FlashMode=dio' in s and 'PartitionScheme=custom' in s and 'PartitionScheme=custom' in g
 assert 'FlashSize=16M' in s
+assert byb[('esp32s3', 'slzb-06u')] == s, '(1.8.0) the SLZB-06U: the SLZB-06Mg26U\'s board, its build the same menu'
 for k in (('esp32c5', 'generic'), ('esp32c5', 'ws-c5-wifi6-kit')):
     c = byb[k]
     assert c.startswith('esp32:esp32:esp32c5:') and 'CDCOnBoot=default' in c and 'PSRAM=enabled' in c and 'FlashMode=qio' in c, c
@@ -126,7 +128,7 @@ if os.path.exists(sys.argv[2]):
         assert 'CDCOnBoot=default' in json.dumps(b) and '"Enabled"' not in json.dumps(b).replace('"psram": "Enabled"', ''), 'esp32/dist was built with USB CDC On Boot enabled'
     for b in m.get('board_builds', []):
         assert b['board'] != 'generic'
-        assert ('CDCOnBoot=cdc' in b['fqbn']) == (b['board'] == 'slzb-06mg26u'), b['fqbn']
+        assert ('CDCOnBoot=cdc' in b['fqbn']) == (b['board'] in ('slzb-06mg26u', 'slzb-06u')), b['fqbn']
 print('the generic release builds have USB CDC On Boot disabled (the S3, the C5, the Waveshare C5 kit); the SLZB-06Mg26U build enabled, QSPI PSRAM, DIO')
 PY
 
@@ -152,7 +154,7 @@ z = zipfile.ZipFile(sys.argv[3])
 names = z.namelist()
 assert names[0] == 'README.txt' and sorted(names) == d.expected_zip_names(sys.argv[2]) and not d.zip_problems(sys.argv[3], sys.argv[2])
 folders = [v[0] for v in d.VARIANTS]
-assert folders == ['ESP32-S3-N16R8', 'SMLIGHT-SLZB-06Mg26U', 'Waveshare-ESP32-C5-WIFI6-KIT', 'ESP32-C5-N16R8'], folders
+assert folders == ['ESP32-S3-N16R8', 'SMLIGHT-SLZB-06Mg26U', 'SMLIGHT-SLZB-06U', 'Waveshare-ESP32-C5-WIFI6-KIT', 'ESP32-C5-N16R8'], folders
 files = d.sketch_files(sys.argv[2])
 cfg = open(os.path.join(sys.argv[2], 'gw_config.h'), 'rb').read()
 for folder, chip, board, define, ide in d.VARIANTS:

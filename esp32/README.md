@@ -2448,3 +2448,42 @@ proxy's `gw_bproxy` too, made with `xTaskCreateWithCaps` - when the proxy stops,
 runs while the flash cache is off, and neither task writes to flash. About 12 KB more internal RAM free with the proxy
 on. The number of HTTPS sessions (3), the proxy's connections and every function are the same on all chips.
 `gw_bproxy` is in `mem`'s stack list. The host syntax check has an ESP32-C5 pass.
+
+## 24. The SMLIGHT SLZB-06U: a TI CC2652P as the Zigbee radio (1.8.0, ZIGMon 5.83)
+
+The SLZB-06U is the SLZB-06Mg26U's board (PCB 1.73: ESP32-S3R2, the W5500, the same LEDs and pins - SMLIGHT's
+`hw_defs/06xu/r1_73.yaml` covers both) with a **TI CC2652P** instead of the EFR32MG26, on the same UART (ESP TX GPIO 17,
+RX GPIO 18) and lines (FLASH GPIO 16, RESET GPIO 21, both active low). Its build is `GW_BOARD_SLZB06U` (board id
+`slzb-06u`, `GW_WITH_TI`); everything that is not the radio is the SLZB-06Mg26U's.
+
+The **tiradio** module (`mod_tiradio.cpp`, `core_ti.cpp`; off by default, the radio held in reset while it is off):
+
+* **What runs is looked at**, not assumed: the chip's ROM bootloader first (FLASH low through a reset; `ti_bsl.cpp`,
+  TI's serial bootloader protocol as cc2538-bsl speaks it) - the chip (wafer 0xBB41: CC26x2/CC13x2, 352 KB in 8 KB pages),
+  its IEEE address, and the **fingerprint**: the ROM's CRC-32 of the first 64 KB (code, never Z-Stack's NV pages). Then
+  the application: a coordinator answers Z-Stack MT `SYS_PING` and `SYS_VERSION` (`ti_proto.cpp`). A router says nothing
+  over the UART; it is told by its fingerprint (Koenkk's images are known; what the gateway installs itself is kept).
+* **Modes**: *coordinator* - its UART bridged to TCP 6638 (the EFR32's bridge, `MODE_TI_ZNP`: 115200 8N1, no flow
+  control, the frames counted as Z-Stack MT: answers, events, requests, bad FCS) for Zigbee2MQTT (`adapter: zstack`) or
+  ZHA (ZNP); *router* - Z-Stack's router runs on its own, nothing bridged. A mode whose image does not run: the chip held
+  in reset and "needs its image".
+* **Installing** (the page's Switch / Install, or `POST /zigmon/v1/ti-radio {mode, source, confirm: "REPLACE"}`): the image
+  pinned in the signed `firmware.json` (`radio_ti`, fetched from GitHub, its size and SHA-256 checked as it streams), or
+  an upload (a whole-flash `.bin`, or Koenkk's Intel `.hex` - converted on the gateway). **Checked before anything is
+  erased** (`ti::imageCheck`): a CC26xx program, and a CCFG that keeps the bootloader and its backdoor on - an image that
+  would lock the chip out of its bootloader is refused. Then the bank erased, the image written in rising order (its CCFG
+  last: cut short, the flash holds no valid image and the ROM runs its bootloader by itself), the ROM's CRC-32 compared
+  with the image's, the radio looked at again; installed means *running as the mode*. The bootloader is in ROM: a failed
+  install can always be done again.
+* **Images** (`esp32/ti_images.json`, shipped in `esp32/dist`): Koenkk's Z-Stack **coordinator 20250321** and **router
+  20250403** for the CC1352P2_CC2652P_launchpad, his `.hex` turned into the whole 352 KB flash (`tools/ti-image.py`);
+  the licence note is `esp32/dist/zstack-NOTICE.txt`. `firmware.json`'s `radio_ti` is a key of its own: gateways before
+  1.8.0 skip it.
+* ZIGMon: `hello` says `"ti_radio": true`; `GET/POST /zigmon/v1/ti-radio`, `POST .../reset`, `POST .../check`; the entity
+  `tiradio.status` (its mode, image, Z-Stack version, whether a client is connected) is drawn on the gateway's card.
+
+The flasher in ZIGMon (Settings → Devices → Flash a new ESP) offers the SLZB-06U as a board, and for every SLZB it can
+put **SMLIGHT's own SLZB-OS** back instead (ZIGMon 5.83): the newest release SMLIGHT's update service lists, fetched by
+ZIGMon from `updates.smlight.tech` (`slzb-os-u-*` for the ESP32-S3 boards, `slzb-os-*` for the classic ESP32 SLZB-06
+family), checked as a whole image for the chip and written at 0x0. It finds SLZB-OS on a board (its app), and backs it up
+first by default.

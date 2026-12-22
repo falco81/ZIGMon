@@ -71,6 +71,17 @@ static void testProfiles() {
   CHECK(S.pinSource && strstr(S.pinSource, "06xu"));
   // lookups
   CHECK(board::byKey("slzb-06mg26u") == &S && board::byKey("generic") == &G && board::byKey("") == &G);
+  // (1.8.0) the SLZB-06U: the same board as the SLZB-06Mg26U - Ethernet, LEDs, the radio's RESET and FLASH lines, the PSRAM -
+  // with its CC2652P named in its reserved pins
+  const board::Profile& U = board::of(GW_BOARD_SLZB06U);
+  CHECK(board::byKey("slzb-06u") == &U && !strcmp(U.key, "slzb-06u") && !strcmp(U.name, "SMLIGHT SLZB-06U"));
+  CHECK(U.ethernet && U.eth.cs == S.eth.cs && U.eth.sck == S.eth.sck && U.statusLed == S.statusLed && U.linkLed == S.linkLed);
+  CHECK(U.radioRst == 21 && U.radioRstLow && U.radioBoot == 16 && U.psramBytes == S.psramBytes && !U.gpioHeader);
+  CHECK(board::isSlzbU(U) && board::isSlzbU(S) && !board::isSlzbU(G));
+  bool namesTi = false;
+  for (size_t i = 0; i < U.nReserved; i++) namesTi = namesTi || (U.reserved[i].pin == 16 && strstr(U.reserved[i].role, "CC2652P"));
+  CHECK(namesTi);
+  CHECK(!strcmp(board::statusLedName(U), "LED1 (status)") && !strcmp(board::linkLedName(U), "LED2 (link)"));
   CHECK(board::byKey(nullptr) == &G && board::byKey("other-board") == nullptr && board::byKey("SLZB") == nullptr);
   CHECK(&board::of(99) == &G);
   // (1.7.0) the Waveshare ESP32-C5-WIFI6-KIT, from its schematic: WS2812B on 27, BOOT on 28, the battery on 6 (1:3),
@@ -104,6 +115,10 @@ static void testProfiles() {
   CHECK(&board::current() == &S);
   CHECK_STR(GW_BOARD_KEY, "slzb-06mg26u");
   CHECK(GW_SMALL_PSRAM);
+#elif GW_BOARD == GW_BOARD_SLZB06U
+  CHECK(&board::current() == &board::of(GW_BOARD_SLZB06U));
+  CHECK_STR(GW_BOARD_KEY, "slzb-06u");
+  CHECK(GW_SMALL_PSRAM && GW_WITH_TI && !GW_WITH_EFR32 && GW_WITH_RADIO_BRIDGE);
 #elif GW_BOARD == GW_BOARD_WS_C5KIT
   CHECK(&board::current() == &W);
   CHECK_STR(GW_BOARD_KEY, "ws-c5-wifi6-kit");
@@ -186,7 +201,7 @@ static void testPins() {
   CHECK(strcmp(board::statusLedName(S), "LED1 (status)") == 0 && strcmp(board::linkLedName(S), "LED2 (link)") == 0);
   CHECK(board::statusLedName(G) == nullptr && board::linkLedName(G) == nullptr);
   CHECK(S.button == 0 && G.button == 0);
-#if GW_BOARD == GW_BOARD_SLZB06MG26U
+#if GW_SLZB_U
   CHECK(led::pin2Problem(46, led::T_ESP32S3, -1) == nullptr);   // LED1: the status LED
   CHECK(led::pin2Problem(45, led::T_ESP32S3, -1) == nullptr);
 #else
@@ -196,7 +211,7 @@ static void testPins() {
   // no free GPIO header: ir, rf433, nRF24 only once a pin is set
   CHECK(board::gpioProblem(G, false) == nullptr && board::gpioProblem(G, true) == nullptr);
   const char* gp = board::gpioProblem(S, false);
-  CHECK(gp && strstr(gp, "no free GPIO header") && strstr(gp, "SLZB-06Mg26U"));
+  CHECK(gp && strstr(gp, "no free GPIO header") && strstr(gp, "SLZB"));
   CHECK(board::gpioProblem(S, true) == nullptr);
   CHECK_STR(board::gpioNote(G), "");
   CHECK(strstr(board::gpioNote(S), "No free GPIO header") != nullptr);
@@ -297,6 +312,8 @@ static void testMarker() {
   constexpr marker::Text cur = marker::make(GW_FW_VERSION, GW_CHIP_NAME, GW_PROTOCOL_VERSION, GW_BUILD_UNIX, GW_MARKER_BOARD);
 #if GW_BOARD == GW_BOARD_SLZB06MG26U
   CHECK(strstr(cur.s, "|slzb-06mg26u|") != nullptr);
+#elif GW_BOARD == GW_BOARD_SLZB06U
+  CHECK(strstr(cur.s, "|slzb-06u|") != nullptr);
 #else
   CHECK(strstr(cur.s, "slzb") == nullptr);
 #endif

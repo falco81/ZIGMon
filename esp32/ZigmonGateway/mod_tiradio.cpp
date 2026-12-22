@@ -46,6 +46,7 @@ struct Builtin {
 const Builtin BUILTIN_KNOWN[] = {
     {0x28eee284u, ti::MODE_COORDINATOR, "Z-Stack coordinator 20250321"},
     {0x9e85e556u, ti::MODE_ROUTER, "Z-Stack router 20250403"},
+    {0x398582f2u, ti::MODE_ROUTER, "Z-Stack router 20250403 (64 children)"},
 };
 
 int b64v(char c) {
