@@ -12015,7 +12015,8 @@ ESP_FW_MARKER_RE = re.compile(rb'ZGWFW1\|([^|\x00]{1,24})\|([^|\x00]{1,16})\|([^
 ESP_FW_BOARD = 'generic'
 ESP_FW_BOARD_RE = re.compile(r'^[a-z][a-z0-9-]{2,15}$')
 ESP_FW_BOARD_NAMES = {'generic': 'ESP32 board (generic)', 'slzb-06mg26u': 'SMLIGHT SLZB-06Mg26U',
-                      'ws-c5-wifi6-kit': 'Waveshare ESP32-C5-WIFI6-KIT'}   # (5.80)
+                      'ws-c5-wifi6-kit': 'Waveshare ESP32-C5-WIFI6-KIT',   # (5.80)
+                      'slzb-06u': 'SMLIGHT SLZB-06U'}                      # (5.83) the same board with a TI CC2652P
 
 
 def esp_board(v):
@@ -12153,7 +12154,7 @@ def esp_factory_problem(data, chip):
     data = bytes(data or b'')
     if len(data) <= ESP_FACTORY_HEAD + 0x100:
         return 'too short for a factory image'
-    boot = 0x2000 if chip == 'esp32c5' else 0x0
+    boot = 0x2000 if chip == 'esp32c5' else 0x1000 if chip == 'esp32' else 0x0   # (5.83) a classic ESP32's ROM: 0x1000
     if data[boot] != 0xE9 or (boot and data[:boot].strip(b'\xff')):
         return 'no bootloader at 0x%x' % boot
     if data[0x8000:0x8002] != b'\xaa\x50':
@@ -12165,6 +12166,38 @@ def esp_factory_problem(data, chip):
     if want is not None and got != want:
         return 'its app is built for another chip (id %d, not %d)' % (got, want)
     return None
+
+
+# (5.83) SMLIGHT's own firmware (SLZB-OS) for the SLZB gateways, put back over USB: the newest release SMLIGHT's update
+# service lists (its JSON, never a development build), the full image (written at 0x0) from SMLIGHT's own server only -
+# not signed by ZIGMon: what is checked is that it comes from there over https and that it is a whole image for the chip
+# (bootloader, partition table, app). 'u': the ESP32-S3 boards (SLZB-06U, -06Mg26U, -06Mg24U, ...: slzb-os-u-*);
+# 'classic': the ESP32 ones (SLZB-06, -06M, -06p7, -06p10, -06Mg24, ...: slzb-os-*).
+SLZB_OS_HOST = 'updates.smlight.tech'
+SLZB_OS_API = 'https://updates.smlight.tech/services/api/slzb-06x-ota.php?type=ESP'
+SLZB_OS_FAMILY = {'u': ('esp32s3', 'slzb-os-u-'), 'classic': ('esp32', 'slzb-os-')}
+SLZB_OS_MOST = 16 * 1024 * 1024
+SLZB_OS_VER_RE = re.compile(r'^v\d{1,3}\.\d{1,3}\.\d{1,3}$')
+
+
+def slzb_os_latest(listing):
+    """The newest release in SMLIGHT's update service's answer ({"fw": [{"ver": "v3.4.8", "dev": false, ...}]}): its
+    version, or None. Development builds and anything that is not vX.Y.Z are left out."""
+    rows = (listing or {}).get('fw') if isinstance(listing, dict) else None
+    best = None
+    for r in rows if isinstance(rows, list) else []:
+        v = r.get('ver') if isinstance(r, dict) else None
+        if not isinstance(v, str) or not SLZB_OS_VER_RE.match(v) or r.get('dev') is True:
+            continue
+        key = tuple(int(x) for x in v[1:].split('.'))
+        if best is None or key > best[0]:
+            best = (key, v)
+    return best[1] if best else None
+
+
+def slzb_os_url(family, ver):
+    chip, prefix = SLZB_OS_FAMILY[family]
+    return 'https://%s/firmware/slzb06x/core/%s%s-full.bin' % (SLZB_OS_HOST, prefix, ver)
 
 
 def esp_gh_base(url=None):
@@ -12825,6 +12858,7 @@ class EspGateways(object):
                         'ident_left': max(0, int(round((rt.get('ident_until') or 0) - time.time()))),   # (5.82.0) the toggle
                         # (esp32 PROTOCOL.md 14) the board's EFR32 as a second radio: its state and the Zigbee channels' noise
                         'radio2': self._esp_radio2(r, rt),
+                        'ti_radio': self._esp_ti_radio(r, rt),   # (5.83) the SLZB-06U's CC2652P
                         'online': rt.get('online'), 'error': rt.get('error') or '', 'cert_bad': rt.get('kind') == 'cert',
                         'since': rt.get('since') or None, 'last_ok': rt.get('last_ok') or None, 'boot': r.get('boot') or '',
                         # (5.59.6) its firmware: what it runs, what the repository has newer, an update going on
@@ -12953,6 +12987,21 @@ class EspGateways(object):
                'noise': noise if any(v is not None for v in noise) else [],
                'online': bool(rt.get('online'))}
         return out
+
+    def _esp_ti_radio(self, row, rt):
+        """(5.83, esp32 1.8.0) the tiradio module of an SLZB-06U gateway, for its card: what the CC2652P runs (a Z-Stack
+        coordinator bridged to TCP, a router), its mode and image, whether a client (Zigbee2MQTT) is connected - drawn from
+        the tiradio.status entity. None without the module, or while it is off."""
+        m = next((x for x in (row.get('described') or {}).get('modules') or [] if x.get('id') == 'tiradio'), None)
+        if not m or m.get('enabled') is False:
+            return None
+        st = (rt.get('states') or {}).get('tiradio.status') or {}
+        a = st.get('attrs') or {}
+        txt = lambda v, n: v[:n] if isinstance(v, str) else None
+        mode = a.get('mode') if a.get('mode') in ('coordinator', 'router') else None
+        return {'state': txt(st.get('value'), 24), 'mode': mode, 'image': txt(a.get('image'), 60),
+                'firmware': txt(a.get('firmware'), 60), 'client': a.get('client') if isinstance(a.get('client'), bool) else None,
+                'online': bool(rt.get('online'))}
 
     def zigbee_channel_view(self, manual=None):
         """(5.63) GET /api/zigbee/channel-advice: the Zigbee channel advisor (zigbee_channel_advice) - off until an administrator
@@ -15701,6 +15750,8 @@ class EspGateways(object):
             return self.esp_fw_flash_builds(by)          # (5.81) Flash a new ESP: what there is to flash
         if act == 'fw_factory':
             return self.esp_fw_factory(body.get('chip'), body.get('board'), by)   # (5.81) ... its factory image
+        if act == 'fw_slzb_factory':
+            return self.esp_fw_slzb_factory(body.get('family'), by)   # (5.83) ... or SMLIGHT's SLZB-OS back
         if act == 'fw_update':
             return self.esp_fw_start(ids() or [gwid], str(body.get('fw') or ''), by or 'the dashboard',
                                      downgrade=body.get('downgrade') is True)
@@ -16313,6 +16364,38 @@ class EspGateways(object):
         return {'ok': True, 'file': fac['file'], 'version': man['version'], 'chip': chip, 'board': board,
                 'board_name': ESP_FW_BOARD_NAMES.get(board, board), 'size': len(data), 'sha256': fac['sha256'],
                 'signed_by': key, 'data': base64.b64encode(data).decode('ascii')}
+
+    def esp_fw_slzb_factory(self, family, by=''):
+        """(5.83) Flash an SLZB back to SMLIGHT's own firmware over USB: the newest SLZB-OS full image for the family
+        ('u' the ESP32-S3 boards, 'classic' the ESP32 ones), fetched from SMLIGHT's server and checked as a whole image for
+        that chip - for the browser, which writes it at 0x0. Not ZIGMon's: not signed by it (said on the page)."""
+        family = str(family or '')
+        if family not in SLZB_OS_FAMILY:
+            raise ValueError('which SLZB family: u (the ESP32-S3 SLZB-06U, -06Mg26U...) or classic (the ESP32 SLZB-06, -06M...)')
+        chip = SLZB_OS_FAMILY[family][0]
+        try:
+            listing = json.loads(esp_gh_get(SLZB_OS_API, 512 * 1024).decode('utf-8', 'replace'))
+        except Exception as e:                           # noqa: BLE001
+            raise ValueError('SMLIGHT\'s update service did not answer: %s' % _webproxy_error(getattr(e, 'reason', None) or e))
+        ver = slzb_os_latest(listing)
+        if not ver:
+            raise ValueError('SMLIGHT\'s update service lists no SLZB-OS release')
+        url = slzb_os_url(family, ver)
+        try:
+            data = esp_gh_get(url, SLZB_OS_MOST)
+        except Exception as e:                           # noqa: BLE001
+            code = getattr(e, 'code', None)
+            raise ValueError('%s: %s' % (url.rsplit('/', 1)[-1], ('HTTP %d' % code) if isinstance(code, int)
+                                         else _webproxy_error(getattr(e, 'reason', None) or e)))
+        why = esp_factory_problem(data, chip)
+        if why:
+            raise ValueError('%s: %s - refused' % (url.rsplit('/', 1)[-1], why))
+        sha = hashlib.sha256(data).hexdigest()
+        self.store.add_event('device', 'SMLIGHT SLZB-OS %s (%s) fetched from %s by %s to flash an SLZB back over USB'
+                             % (ver, chip, SLZB_OS_HOST, esp_words(by, 60) or 'somebody'), 'info')
+        return {'ok': True, 'file': url.rsplit('/', 1)[-1], 'version': ver, 'chip': chip, 'family': family,
+                'size': len(data), 'sha256': sha, 'source': url,
+                'data': base64.b64encode(data).decode('ascii')}
 
     def _esp_fw_github_daily(self, now=None):
         """The daily look, when switched on (off by default): once a day, from the automatic

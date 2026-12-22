@@ -161,6 +161,8 @@ export class ESPLoader {
       if (body.action === 'fw_flash_builds') return j({ok: true, version: cfg.fw, signed_by: 'zigmon-release-1', builds: cfg.builds});
       if (body.action === 'fw_factory') return j(Object.assign({ok: true, file: 'f.bin', version: cfg.fw, chip: body.chip, board: body.board,
         size: cfg.factorySize, signed_by: 'zigmon-release-1', data: cfg.factoryB64}, {sha256: cfg.tamper ? '0'.repeat(64) : cfg.factorySha}));
+      if (body.action === 'fw_slzb_factory') return j({ok: true, file: 'slzb-os-v3.4.8-full.bin', version: 'v3.4.8', chip: 'esp32',
+        family: body.family, size: cfg.slzbSize, sha256: cfg.slzbSha, source: 'https://updates.smlight.tech/x', data: cfg.slzbB64});
       if (body.action === 'probe') return j({ok: true, address: body.address, fingerprint: probeFp, groups: probeFp.match(/.{4}/g)});
       if (body.action === 'pair') return j({ok: true, id: 'c0ffee581aa1', name: body.name || 'Hall', fw: cfg.fw});
       if (body.action === 'detect') return j({ok: true, entities: [], modules: []});
@@ -474,6 +476,40 @@ export class ESPLoader {
         ok(/not the one firmware.json describes/.test(await p.textContent('#zmodal .fl-said')) && await p.evaluate(() => window.__fl.writeOpts === null),
           W + 'a firmware with another SHA-256 written');
         cfg.tamper = false;
+        // ---- (5.83) a classic SLZB-06 with SLZB-OS on it: found, only SLZB-OS offered (no ZIGMon build for the ESP32), backed
+        // up by default, put back: SMLIGHT's image ZIGMon fetched written at 0x0, erased first; then the end, no set-up
+        const sdisk = {boot: [0xe9, 3, 2, 0x4f], table: cfg.table, ota: otaOf(1), appAt: 0x10000, mark: 'made-up SLZB-OS v3.4.7 text'};
+        await again({chip: 'ESP32', flash: '16MB', vid: 0x10c4, disk: sdisk}, '#zmodal .fl-choice[data-target]');
+        const sb = await p.evaluate(() => ({on: (document.querySelector('#zmodal .fl-onit') || {}).textContent || '',
+          t: Array.from(document.querySelectorAll('#zmodal .fl-choice[data-target]')).map((x) => x.dataset.target + (x.classList.contains('on') ? '*' : '') + (x.disabled ? '-' : '')),
+          boards: document.querySelectorAll('#zmodal .fl-board').length, next: document.querySelector('#zmodal-foot .btn.primary').disabled}));
+        ok(/2 of 5/.test(await p.textContent('#zmodal-title')), W + 'SLZB-OS chosen: five steps at once');
+        ok(/SLZB-OS is on it/.test(sb.on) && JSON.stringify(sb.t) === JSON.stringify(['zigmon-', 'slzbos*']) && sb.boards === 0 && !sb.next,
+          W + 'a classic SLZB-06 with SLZB-OS: ' + JSON.stringify(sb));
+        await shot('2-slzbos');
+        await p.click('#zmodal-foot .btn.primary');
+        await p.waitForSelector('#zmodal .fl-choice[data-backup="1"]');
+        const sbk = await p.evaluate(() => ({c: Array.from(document.querySelectorAll('#zmodal .fl-choice')).map((x) => x.dataset.backup + (x.classList.contains('on') ? '*' : '')),
+          title: document.getElementById('zmodal-title').textContent}));
+        ok(JSON.stringify(sbk.c) === JSON.stringify(['0', '1*']) && /3 of 5/.test(sbk.title), W + 'SLZB-OS on it: backed up by default, five steps: ' + JSON.stringify(sbk));
+        await p.click('#zmodal .fl-choice[data-backup="0"]');
+        await p.click('#zmodal-foot .btn.primary');
+        await p.waitForSelector('#fl-go');
+        const s4s = await p.evaluate(() => ({go: document.getElementById('fl-go').textContent, sum: document.querySelector('#zmodal .fl-sum').textContent,
+          erase: !!document.querySelector('#zmodal .fl-opt input:checked')}));
+        ok(/Flash SLZB-OS/.test(s4s.go) && /not signed by ZIGMon/.test(s4s.sum) && s4s.erase, W + 'ready to put SLZB-OS back: ' + JSON.stringify(s4s));
+        await p.evaluate(() => { window.__fl.writeOpts = null; window.__fl.after = null; });
+        const before = asked.length;
+        await p.click('#fl-go');
+        await p.waitForSelector('#zmodal .fl-hero', {state: 'attached'});
+        await p.waitForFunction(() => /SLZB-OS v3\.4\.8 is on it/.test(document.querySelector('#zmodal .fl-hero') ? document.querySelector('#zmodal .fl-hero').textContent : ''), null, {timeout: 20000});
+        const ws = await p.evaluate(() => window.__fl.writeOpts);
+        const sent = asked.slice(before).map((x) => JSON.parse(x));
+        ok(ws && ws.n === 1 && ws.address === 0 && ws.length === cfg_len_slzb() && ws.eraseAll === true && sent.some((x) => x.action === 'fw_slzb_factory' && x.family === 'classic')
+          && !sent.some((x) => x.action === 'fw_factory'), W + 'SLZB-OS written at 0x0, erased first, asked for the classic family: ' + JSON.stringify({ws: ws && ws.all, sent}));
+        ok(/1 of 5|5 of 5/.test(await p.textContent('#zmodal-title')), W + 'the end in five steps');
+        await shot('5-slzbos-done');
+        await p.evaluate(() => { delete window.__fl.C.disk; });
       }
       await p.evaluate(() => closeZModal());
       // no browser serial: said, nothing asked
@@ -494,3 +530,4 @@ export class ESPLoader {
   console.log(JSON.stringify(out));
 })();
 function cfg_len() { return cfg.factorySize; }
+function cfg_len_slzb() { return cfg.slzbSize; }

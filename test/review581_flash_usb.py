@@ -159,6 +159,13 @@ else:
            'table': list(table),
            'md5In': [[], list(b'abc'), list(range(256)) * 3, list(b'x' * 55), list(b'y' * 56), list(b'z' * 64)]}
     cfg['md5Out'] = [hashlib.md5(bytes(x)).hexdigest() for x in cfg['md5In']]
+    # (5.83) SMLIGHT's SLZB-OS for a classic ESP32 SLZB-06 (its bootloader at 0x1000), as ZIGMon hands it over
+    sl = bytearray(b'\xff' * 0x10000)
+    sl[0x1000:0x1004] = b'\xe9\x03\x02\x4f'
+    sl[0x8000:0x8C00] = table
+    slzb = bytes(sl) + mockesp.fw_image('1.7.1', chip='esp32', size=40000, marker=False)
+    check(zigmon.esp_factory_problem(slzb, 'esp32') is None, 'the fake SLZB-OS image')
+    cfg.update(slzbB64=base64.b64encode(slzb).decode(), slzbSize=len(slzb), slzbSha=hashlib.sha256(slzb).hexdigest())
     node_path = subprocess.run(['npm', 'root', '-g'], capture_output=True, text=True).stdout.strip()
     web = W / 'web'
     shutil.copytree(str(HERE / 'web'), str(web))

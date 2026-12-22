@@ -57,9 +57,11 @@ import hashlib
 import json
 import os
 import re
+import struct
 import sys
 import time
 import zipfile
+import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -326,6 +328,114 @@ def third_party_check(entry, data):
     return app
 
 
+# (1.8.0) the SLZB-06U's TI CC2652P: Z-Stack images (Koenkk's builds, whole-flash binaries made from his .hex) shipped in
+# esp32/dist and pinned in esp32/ti_images.json - copied into firmware.json as "radio_ti" (a key of its own: gateways before
+# 1.8.0 skip it). Each one is checked as the gateway checks it (ti::imageCheck: a CC26xx program, the whole 352 KB flash,
+# its CCFG keeping the bootloader and its backdoor on) and its "fingerprint" (the first 64 KB's CRC-32, how the gateway
+# tells a silent router) must be what the pin says and what mod_tiradio.cpp's BUILTIN_KNOWN names.
+TI_PINS = 'ti_images.json'
+TI_MODES = {'coordinator': 'zstack_coordinator', 'router': 'zstack_router'}
+TI_FLASH = 0x58000
+TI_KEYS = ('mode', 'variant', 'variant_label', 'kind', 'target', 'board', 'product', 'version', 'file', 'url', 'size', 'sha256',
+           'source', 'license')
+
+
+def ti_image_problem(data):
+    """None when data is a whole-flash CC2652P image the gateway installs, else why (as ti::imageCheck)."""
+    if len(data) != TI_FLASH:
+        return 'not the whole 352 KB flash (%d bytes)' % len(data)
+    sp, rv = struct.unpack('<II', data[:8])
+    if sp & 0xFFF00000 != 0x20000000 or not rv & 1 or (rv & ~1) >= TI_FLASH:
+        return 'not a CC26xx program (its stack pointer or reset vector)'
+    bl = struct.unpack('<I', data[TI_FLASH - 88 + 0x30:TI_FLASH - 88 + 0x34])[0]
+    if bl >> 24 != 0xC5 or bl & 0xFF != 0xC5:
+        return 'its CCFG disables the bootloader or its backdoor'
+    return None
+
+
+def ti_fingerprint(data):
+    return '%08x' % (zlib.crc32(data[:0x10000]) & 0xFFFFFFFF)
+
+
+def ti_pins(root=None):
+    """The pins of esp32/ti_images.json, checked (ValueError), each with its kind; the standard ones first."""
+    root = Path(root) if root else Path(SKETCH).resolve().parent
+    try:
+        m = json.loads((root / TI_PINS).read_text())
+    except OSError:
+        return []
+    out = []
+    for e in list(m.get('images') or []):
+        if not isinstance(e, dict) or e.get('mode') not in TI_MODES:
+            raise ValueError('esp32/%s: an image for no mode (coordinator, router)' % TI_PINS)
+        if e.get('target') != 'cc2652p' or e.get('board') != 'slzb-06u':
+            raise ValueError('esp32/%s: %s is not for cc2652p / slzb-06u' % (TI_PINS, e.get('file')))
+        if not re.match(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,75}\.bin$', str(e.get('file') or '')):
+            raise ValueError('esp32/%s: %s: its file name (a .bin)' % (TI_PINS, e.get('file')))
+        if e.get('variant') and not VARIANT_RE.match(e['variant']):
+            raise ValueError('esp32/%s: %s: its variant' % (TI_PINS, e.get('file')))
+        if not re.match(r'^[0-9a-f]{64}$', str(e.get('sha256') or '')) or e.get('size') != TI_FLASH:
+            raise ValueError('esp32/%s: %s: its size or sha256' % (TI_PINS, e.get('file')))
+        if not re.match(r'^[0-9a-f]{8}$', str(e.get('fingerprint') or '')):
+            raise ValueError('esp32/%s: %s: its fingerprint' % (TI_PINS, e.get('file')))
+        for k in ('product', 'version', 'source', 'license'):
+            if not isinstance(e.get(k), str) or not TEXT_RE.match(e[k]):
+                raise ValueError('esp32/%s: %s: its %s' % (TI_PINS, e.get('file'), k))
+        if any(x['mode'] == e['mode'] and x.get('variant', '') == e.get('variant', '') for x in out):
+            raise ValueError('esp32/%s pins two images for %s' % (TI_PINS, e['mode']))
+        e = dict(e, kind=TI_MODES[e['mode']])
+        out.append(e)
+    out.sort(key=lambda x: (x['mode'], 1 if x.get('variant') else 0))
+    return out
+
+
+def ti_entry(e):
+    """A pin as firmware.json's radio_ti carries it (the fingerprint stays in the pins file: the gateway computes it)."""
+    return {k: e[k] for k in TI_KEYS if k in e}
+
+
+def ti_problems(dist=DIST, sketch=SKETCH, m=None):
+    """(1.8.0) the TI images: each pin's file in esp32/dist exactly as pinned (size, SHA-256, the gateway's checks, the
+    fingerprint), firmware.json's radio_ti exactly the pins, mod_tiradio.cpp knowing each fingerprint, no stray image."""
+    dist, bad = Path(dist), []
+    try:
+        pins = ti_pins(Path(sketch).resolve().parent)
+    except ValueError as x:
+        return [str(x)]
+    names = set()
+    try:
+        known = (Path(sketch) / 'mod_tiradio.cpp').read_text()
+    except OSError:
+        known = ''
+    for e in pins:
+        names.add(e['file'])
+        f = dist / e['file']
+        if not f.is_file():
+            bad.append('esp32/dist/%s (the pinned %s image) is missing' % (e['file'], e['mode']))
+            continue
+        data = f.read_bytes()
+        why = ti_image_problem(data)
+        if why:
+            bad.append('esp32/dist/%s: %s' % (e['file'], why))
+        if len(data) != e['size'] or hashlib.sha256(data).hexdigest() != e['sha256']:
+            bad.append('esp32/dist/%s is not what esp32/%s pins (size, SHA-256)' % (e['file'], TI_PINS))
+        if ti_fingerprint(data) != e['fingerprint']:
+            bad.append('esp32/dist/%s: its fingerprint is %s, the pin says %s' % (e['file'], ti_fingerprint(data), e['fingerprint']))
+        if known and ('0x%su' % e['fingerprint']) not in known:
+            bad.append('mod_tiradio.cpp\'s BUILTIN_KNOWN does not name %s (%s)' % (e['file'], e['fingerprint']))
+    stale = sorted(x.name for x in dist.glob('CC1352P2_CC2652P_*.bin') if x.name not in names)
+    if stale:
+        bad.append('esp32/dist holds TI images no pin names: %s' % ', '.join(stale))
+    if m is not None and list(m.get('radio_ti') or []) != [ti_entry(e) for e in pins]:
+        bad.append('firmware.json\'s radio_ti is not esp32/%s\'s images (run tools/build-firmware.sh)' % TI_PINS)
+    if pins and not (dist / TI_NOTICE).is_file():
+        bad.append('esp32/dist/%s (the Z-Stack licence note) is missing' % TI_NOTICE)
+    return bad
+
+
+TI_NOTICE = 'zstack-NOTICE.txt'
+
+
 def third_party_dist_problems(dist=DIST, efr=EFR):
     """(radio modes) the third-party images shipped in esp32/dist: each one a pin of efr32/third_party_images.json
     ('images' or 'variants') names, exactly as pinned (size, SHA-256, the gateway's GBL checks, the GBL application type
@@ -404,6 +514,10 @@ VARIANTS = (
      {"board": "ESP32S3 Dev Module", "flash_mode": "DIO 80MHz", "flash_size": "16MB (128Mb)", "partition_scheme": _CUSTOM,
       "psram": "QSPI PSRAM", "usb_cdc_on_boot": "Enabled", "usb_mode": "Hardware CDC and JTAG", "cpu_frequency": "240MHz (WiFi)",
       "core_debug_level": "None", "defines": "GW_BOARD=GW_BOARD_SLZB06MG26U (or in gw_config.h)"}),
+    ('SMLIGHT-SLZB-06U', 'esp32s3', 'slzb-06u', 'GW_BOARD_SLZB06U',
+     {"board": "ESP32S3 Dev Module", "flash_mode": "DIO 80MHz", "flash_size": "16MB (128Mb)", "partition_scheme": _CUSTOM,
+      "psram": "QSPI PSRAM", "usb_cdc_on_boot": "Enabled", "usb_mode": "Hardware CDC and JTAG", "cpu_frequency": "240MHz (WiFi)",
+      "core_debug_level": "None", "defines": "GW_BOARD=GW_BOARD_SLZB06U (or in gw_config.h)"}),
     ('Waveshare-ESP32-C5-WIFI6-KIT', 'esp32c5', 'ws-c5-wifi6-kit', 'GW_BOARD_WS_C5KIT',
      {"board": "ESP32C5 Dev Module", "flash_mode": "QIO", "flash_freq": "80MHz", "flash_size": "16MB (128Mb)",
       "partition_scheme": _CUSTOM, "psram": "Enabled", "usb_cdc_on_boot": "Disabled", "cpu_frequency": "240MHz (WiFi)",
@@ -418,6 +532,7 @@ _IDE_WORDS = (('board', 'Board'), ('flash_mode', 'Flash Mode'), ('flash_freq', '
               ('usb_mode', 'USB Mode'), ('cpu_frequency', 'CPU Frequency'), ('core_debug_level', 'Core Debug Level'))
 _TITLES = {'ESP32-S3-N16R8': 'an ESP32-S3 board (ESP32-S3-N16R8, DevKitC-1 and clones)',
            'SMLIGHT-SLZB-06Mg26U': 'the SMLIGHT SLZB-06Mg26U',
+           'SMLIGHT-SLZB-06U': 'the SMLIGHT SLZB-06U (the same board with a TI CC2652P radio)',
            'Waveshare-ESP32-C5-WIFI6-KIT': 'the Waveshare ESP32-C5-WIFI6-KIT (N16R8, N16R4, ...)',
            'ESP32-C5-N16R8': 'another ESP32-C5 board (ESP32-C5-DevKitC-1 and clones)'}
 
@@ -723,6 +838,9 @@ def write_manifest(dist, sketch, version, built_with, builds, radios=()):
     tp = third_party_images(Path(sketch).resolve().parent.parent / 'efr32')   # (radio modes)
     if tp:
         out['radio_third_party'] = tp
+    ti = [ti_entry(e) for e in ti_pins(Path(sketch).resolve().parent)]   # (1.8.0) the SLZB-06U's Z-Stack images
+    if ti:
+        out['radio_ti'] = ti
     out['source'] = _file_entry(dist / ('%s-%s.zip' % (NAME, version)))
     out['source']['download_as'] = NAME + '.zip'
     out['built_with'] = built_with
@@ -812,6 +930,7 @@ def check(dist=DIST, sketch=SKETCH):
         bad.append('firmware.json\'s radio_third_party is not efr32/third_party_images.json\'s images and variants '
                    '(run tools/build-firmware.sh)')
     bad += third_party_dist_problems(dist, efr)
+    bad += ti_problems(dist, sketch, m)
     bad += third_party_notice_problems(dist)
     stale = sorted(x.name for x in dist.glob('zigmon-radio-*.gbl') if x.name not in {str(r.get('file')) for r in radios})
     if stale:

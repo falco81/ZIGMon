@@ -92,7 +92,7 @@ struct ThirdParty {
   char board[17];       // "slzb-06mg26u"
   char product[40];     // "EmberZNet NCP"
   char version[24];     // the stack's version, free form ("8.0.2.0")
-  char kind[16];        // what the image is: "zigbee_ncp", "zigbee_router", "openthread_rcp" ("" when not named)
+  char kind[24];        // what the image is: "zigbee_ncp", "zigbee_router", "openthread_rcp", (1.8.0) "zstack_coordinator" ("" when not named)
   char file[81];        // its file name: fetched from the folder of firmware.json when it has no url
   char url[200];        // https:// where it is fetched from when not beside firmware.json ("" for the shipped ones)
   uint32_t size;

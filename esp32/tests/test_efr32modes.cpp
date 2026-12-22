@@ -1151,8 +1151,57 @@ static void testBridgeLook() {
   }
 }
 
+// (1.8.0) firmware.json's "radio_ti": the SLZB-06U's Z-Stack images - read for its board; the EFR32's readers skip the key;
+// a mode or kind not of the TI radio refused; and the bridge counts Z-Stack MT frames by type
+static std::string tiEntry(const char* mode, const char* board, const char* kind, const char* file) {
+  char b[700];
+  snprintf(b, sizeof b,
+           "{\"mode\":\"%s\",\"kind\":\"%s\",\"target\":\"cc2652p\",\"board\":\"%s\",\"product\":\"Z-Stack %s\","
+           "\"version\":\"20250321\",\"file\":\"%s\",\"size\":360448,\"sha256\":\"%s\",\"source\":\"Koenkk/Z-Stack-firmware\","
+           "\"license\":\"TI Z-Stack; MIT\"%s}",
+           mode, kind, board, mode, file, std::string(64, 'b').c_str(), strcmp(mode, "router") ? "" : ",\"variant\":\"\"");
+  return b;
+}
+static void testTi() {
+  printf("radio_ti: the TI radio's pinned images, and Z-Stack MT frames at the bridge\n");
+  std::string list = "[" + tiEntry("coordinator", "slzb-06u", "zstack_coordinator", "CC1352P2_CC2652P_launchpad_coordinator_20250321.bin") + "," +
+                     tiEntry("router", "slzb-06u", "zstack_router", "CC1352P2_CC2652P_launchpad_router_20250403.bin") + "," +
+                     tiEntry("router", "slzb-06", "zstack_router", "other.bin") + "]";
+  std::string m = manifest("[]");
+  m.insert(m.size() - 1, ",\"radio_ti\":" + list);
+  efr::ThirdParty t[4];
+  char why[160] = {0};
+  int n = gh::parseRadioTi(m.c_str(), m.size(), "cc2652p", "slzb-06u", t, 4, why, sizeof why);
+  if (n != 2) printf("  radio_ti: %d %s\n", n, why);
+  CHECK(n == 2 && !strcmp(t[0].mode, "coordinator") && !strcmp(t[1].mode, "router") && t[1].size == 360448);
+  // the EFR32's readers (and every gateway before 1.8.0) skip the key: their lists and builds as before
+  CHECK(gh::parseRadioThirdParty(m.c_str(), m.size(), "efr32mg26", "slzb-06mg26u", t, 4, why, sizeof why) == 0);
+  gh::RadioManifest rm;
+  CHECK(gh::parseRadioManifest(m.c_str(), m.size(), "efr32mg26", "slzb-06mg26u", &rm, why, sizeof why) && rm.hasBuild);
+  // nothing for the EFR32's board here
+  CHECK(gh::parseRadioTi(m.c_str(), m.size(), "cc2652p", "slzb-06mg26u", t, 4, why, sizeof why) == 0);
+  // an EFR32 mode, or a kind that is not its mode's: refused
+  std::string bad = manifest("[]");
+  bad.insert(bad.size() - 1, ",\"radio_ti\":[" + tiEntry("zigbee_ncp", "slzb-06u", "zigbee_ncp", "a.bin") + "]");
+  CHECK(gh::parseRadioTi(bad.c_str(), bad.size(), "cc2652p", "slzb-06u", t, 4, why, sizeof why) == -1);
+  std::string kind = manifest("[]");
+  kind.insert(kind.size() - 1, ",\"radio_ti\":[" + tiEntry("router", "slzb-06u", "zstack_coordinator", "a.bin") + "]");
+  CHECK(gh::parseRadioTi(kind.c_str(), kind.size(), "cc2652p", "slzb-06u", t, 4, why, sizeof why) == -1 && strstr(why, "kind"));
+  // MT frames: an SRSP, an AREQ, an SREQ, one with a bad FCS, noise between
+  efr::FrameScan f;
+  f.begin(efr::FR_ZNP);
+  const uint8_t w[] = {0x00, 0xFE, 0x02, 0x61, 0x01, 0x59, 0x06, 0x3D,          // SRSP SYS_PING (FCS 0x02^0x61^0x01^0x59^0x06)
+                       0xFE, 0x01, 0x45, 0xC0, 0x09, 0x8D,                      // AREQ ZDO_STATE_CHANGE_IND
+                       0x55, 0xFE, 0x00, 0x21, 0x01, 0x20,                      // SREQ SYS_PING
+                       0xFE, 0x00, 0x21, 0x02, 0x00};                           // a bad FCS
+  f.feed(w, sizeof w);
+  const efr::FrameTally& x = f.tally();
+  CHECK(x.frames == 4 && x.ack == 1 && x.data == 1 && x.other == 1 && x.error == 1);
+}
+
 int main(int argc, char** argv) {
   if (argc > 1 && !strcmp(argv[1], "--classify")) return classify();
+  testTi();
   testModes();
   testDetect();
   testDecide();

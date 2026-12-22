@@ -1,0 +1,14 @@
+Z-Stack images for the TI CC2652P (the SMLIGHT SLZB-06U's radio)
+================================================================
+
+CC1352P2_CC2652P_launchpad_coordinator_*.bin and CC1352P2_CC2652P_launchpad_router_*.bin are Koen Kanters'
+builds of Texas Instruments' Z-Stack (https://github.com/Koenkk/Z-Stack-firmware), published by him as Intel
+.hex files. They are shipped here unchanged except for the file format: the .hex turned into the whole 352 KB
+flash of the CC2652P, gaps filled with 0xFF (tools/ti-image.py), so the gateway can install them over the chip's
+ROM bootloader. esp32/ti_images.json pins each one (size, SHA-256, its source file).
+
+Koenkk/Z-Stack-firmware (the patches and build): MIT License, Copyright (c) 2018-2021 Koen Kanters.
+Z-Stack and the SimpleLink CC13xx/CC26xx SDK: Copyright (c) Texas Instruments Incorporated, distributed under
+TI's BSD-3-Clause style licence for use on TI devices (see the SDK's manifest).
+
+ZIGMon does not build these images; it only installs them on the CC2652P and bridges a coordinator's UART.

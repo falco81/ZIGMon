@@ -7363,6 +7363,7 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
     background:var(--panel);border:1.5px solid var(--line);color:var(--tx);font:inherit;transition:border-color .15s,background .15s,transform .15s}
   .fl-board:hover,.fl-choice:hover{border-color:rgba(88,166,255,.55);transform:translateY(-1px)}
   .fl-board.on,.fl-choice.on{border-color:var(--info);background:var(--info-bg);box-shadow:0 0 0 3px rgba(88,166,255,.15)}
+  .fl-choice.off,.fl-choice:disabled{opacity:.5;cursor:not-allowed;transform:none} /* (5.83) a target not built for this chip */
   .fl-board-h,.fl-choice-h{display:flex;align-items:center;gap:9px} .fl-board-h .esp-ic,.fl-choice-h .esp-ic{color:var(--info)}
   .fl-board-h b,.fl-choice-h b{font-size:14.5px}
   .fl-board-d,.fl-choice-d{font-size:12.5px;color:var(--tx-dim);line-height:1.45}
@@ -48486,8 +48487,15 @@ function espGwRadio(g) {
                   tag: r2.state === 'ready' ? 'ready' : r2.state === 'no_answer' ? 'not answering' : (r2.state || ''),
                   cls: r2.state === 'ready' ? 'ok' : r2.state === 'foreign' || r2.state === 'no_answer' || r2.state === 'bootloader' ? 'warn' : ''};
   if (g.radio_fw) return {words: 'Radio ' + (g.radio_fw.version || g.radio_fw.label || ''), tag: '', cls: ''};
+  var ti = g.ti_radio;   // (5.83) the SLZB-06U's CC2652P
+  if (ti) {
+    var run = ti.state === 'running';
+    return {words: 'CC2652P · ' + (ti.mode === 'router' ? 'Zigbee router' : 'Zigbee coordinator') + (ti.firmware ? ' · ' + ti.firmware : ti.image ? ' · ' + ti.image : ''),
+            tag: ESP_TI_TAG[ti.state] || ti.state || '', cls: run ? 'ok' : ti.state === 'flashing' || ti.state === 'looking' ? 'busy' : 'warn'};
+  }
   return null;
 }
+var ESP_TI_TAG = {running: 'runs', looking: 'looking', flashing: 'installing', needs_image: 'needs its image', empty: 'empty', no_answer: 'not answering', off: 'off'};
 function espGwMods(g) {
   var mods = (g.modules || []).slice();
   (g.gone || []).forEach(function (x) {
@@ -50063,7 +50071,7 @@ function espFwGithubRow(g) {
     });
   };
   var src = espBtn('Download source for Arduino IDE', 'download', 'espfw-gh-src');
-  src.title = 'ZigmonGateway.zip - a folder per board (ESP32-S3, SLZB-06Mg26U, ESP32-C5, Waveshare ESP32-C5-WIFI6-KIT), each with the sketch to open in Arduino IDE and its Tools settings in ARDUINO-IDE.txt; checked against the signed firmware.json';
+  src.title = 'ZigmonGateway.zip - a folder per board (ESP32-S3, SLZB-06Mg26U, SLZB-06U, ESP32-C5, Waveshare ESP32-C5-WIFI6-KIT), each with the sketch to open in Arduino IDE and its Tools settings in ARDUINO-IDE.txt; checked against the signed firmware.json';
   src.onclick = function () {
     espGo('Download the gateway source', '', function () {
       return espAsk({action: 'fw_source'}, src).then(function (r) {
@@ -51732,10 +51740,17 @@ ESP_SVG.dot = '<circle cx="12" cy="12" r="3.2"/>';
 var FL_ESPTOOL = 'esptool.js?v=0.7.1';
 var FL_VIDS = {0x303a: 'the ESP’s own USB', 0x1a86: 'WCH CH340 / CH343', 0x10c4: 'Silicon Labs CP210x', 0x0403: 'FTDI',
                0x067b: 'Prolific PL2303'};
-var FL_CHIPS = {'ESP32-S3': 'esp32s3', 'ESP32-C5': 'esp32c5'};
+var FL_CHIPS = {'ESP32-S3': 'esp32s3', 'ESP32-C5': 'esp32c5', 'ESP32': 'esp32'};   // (5.83) the classic ESP32: SMLIGHT's SLZB-06 family
+/* (5.83) SMLIGHT's own firmware put back: the SLZB family of each chip, as ZIGMon fetches SLZB-OS for it (fw_slzb_factory) */
+var FL_SLZB = {
+  esp32s3: {family: 'u', name: 'SMLIGHT SLZB-06U / 06Mg26U / 06Mg24U / 06MU / 06p10U', short: 'an SLZB 06xU'},
+  esp32: {family: 'classic', name: 'SMLIGHT SLZB-06 / 06M / 06p7 / 06p10 / 06Mg24', short: 'a classic SLZB-06'}
+};
+var FL_STEPS_SLZB = ['Connect', 'Board', 'Backup', 'Flash', 'Done'];
 var FL_BOARDS = {
   'esp32s3/generic': ['ESP32-S3 N16R8 board', 'A DevKitC-1 or one of its many clones: 16 MB flash, 8 MB octal PSRAM. Wi-Fi, Bluetooth, an RGB LED.'],
   'esp32s3/slzb-06mg26u': ['SMLIGHT SLZB-06Mg26U', 'Ethernet and the EFR32MG26 radio. This replaces SMLIGHT’s SLZB-OS - back it up first if you may want it back.'],
+  'esp32s3/slzb-06u': ['SMLIGHT SLZB-06U', 'Ethernet and the TI CC2652P radio (Z-Stack coordinator or router). This replaces SMLIGHT’s SLZB-OS - back it up first if you may want it back.'],
   'esp32c5/generic': ['ESP32-C5 N16R8 board', 'Wi-Fi 6 on 2.4 and 5 GHz, Bluetooth 5: 16 MB flash, 8 MB PSRAM.'],
   'esp32c5/ws-c5-wifi6-kit': ['Waveshare ESP32-C5-WIFI6-KIT', 'Its RGB LED (GPIO 27), BOOT button (GPIO 28) and battery sensor (GPIO 6) known.']
 };
@@ -52070,10 +52085,19 @@ function flFindMark(u8) {
   var m = FL_MARK.exec(t);
   return m ? {fw: m[1], chip: m[2], proto: +m[3], build: +m[4], board: m[5] || 'generic'} : null;
 }
+function flHasSlzbOs(u8) {
+  var want = [0x53, 0x4C, 0x5A, 0x42, 0x2D, 0x4F, 0x53];   // "SLZB-OS"
+  outer: for (var i = 0; i + 7 <= u8.length; i++) {
+    for (var k = 0; k < 7; k++) if (u8[i + k] !== want[k]) continue outer;
+    return true;
+  }
+  return false;
+}
 function flProbe(mine) {
   var L = mine.loader, rd = function (at, n) { return L.readFlash(at, n); };
-  var bootAt = mine.chip === 'esp32c5' ? 0x2000 : 0;
+  var bootAt = mine.chip === 'esp32c5' ? 0x2000 : mine.chip === 'esp32' ? 0x1000 : 0;
   mine.onIt = null;
+  mine.onSlzbOs = false;
   if (!mine.chip) return Promise.resolve();
   return rd(bootAt, 16).then(function (h) {
     if (!mine.flashSize && h[0] === 0xE9) {
@@ -52101,7 +52125,11 @@ function flProbe(mine) {
           if (at === undefined || tried >= 0x180000) return null;
           var n = Math.min(chunk + 96, end - at);
           tried += n;
-          return rd(app.off + at, n).then(function (u) { return flFindMark(u) || next(); });
+          return rd(app.off + at, n).then(function (u) {
+            var mk = flFindMark(u);
+            if (!mk && !mine.onSlzbOs && flHasSlzbOs(u)) mine.onSlzbOs = true;   // (5.83) SMLIGHT's own firmware runs on it
+            return mk || next();
+          });
         };
         return next();
       }).then(function (mk) {
@@ -52131,7 +52159,14 @@ function flBoardStep() {
       mine.guess = builds.some(function (x) { return x.board === guess; }) ? guess : '';
       mine.board = mine.guess || (builds[0] && builds[0].board) || '';
     }
-    var can = !!(mine.chip && builds.length && !small);
+    // (5.83) what goes on it: ZIGMon's gateway firmware, or (an SLZB) SMLIGHT's own SLZB-OS back
+    var slzb = FL_SLZB[mine.chip] || null;
+    var slzbBoard = !!slzb && (mine.chip === 'esp32' || String(mine.board).indexOf('slzb') === 0 || mine.onSlzbOs);
+    if (!builds.length && slzb) mine.target = 'slzbos';
+    if (!slzbBoard) mine.target = 'zigmon';
+    if (!mine.target) mine.target = 'zigmon';
+    var can = !!(mine.chip && !small && (mine.target === 'slzbos' ? slzb : builds.length));
+    mine.steps = mine.target === 'slzbos' ? FL_STEPS_SLZB : FL_STEPS;   // SLZB-OS: no set-up, no pairing
     flShow(2, function (main) {
       var card = el('div', 'fl-chip');
       var art = el('span', 'fl-chip-art');
@@ -52165,6 +52200,15 @@ function flBoardStep() {
         on.appendChild(ot);
         main.appendChild(on);
       }
+      if (mine.onSlzbOs && !mine.onIt) {
+        var so = el('div', 'fl-onit');
+        so.appendChild(espIcon('radio', 18));
+        var sot = el('span', '');
+        sot.appendChild(el('b', '', 'SMLIGHT SLZB-OS is on it'));
+        sot.appendChild(el('span', '', ' · ' + (slzb ? slzb.short : 'an SLZB') + ': ZIGMon’s firmware can replace it (back it up first), or a newer SLZB-OS can go on'));
+        so.appendChild(sot);
+        main.appendChild(so);
+      }
       if (!mine.chip) {
         var n = el('div', 'fl-unsup');
         n.innerHTML = espSvg('shieldalert', 22);
@@ -52181,6 +52225,31 @@ function flBoardStep() {
         main.appendChild(s);
         return;
       }
+      if (slzbBoard || (slzb && !builds.length)) {
+        main.appendChild(el('h3', 'fl-h', 'What goes on it?'));
+        var tg = el('div', 'fl-choices');
+        var tchoice = function (val, icon, title, words, tag, off) {
+          var c = el('button', 'fl-choice' + (mine.target === val ? ' on' : '') + (off ? ' off' : ''));
+          c.type = 'button';
+          c.dataset.target = val;
+          c.disabled = !!off;
+          c.setAttribute('aria-pressed', mine.target === val ? 'true' : 'false');
+          var hh = el('span', 'fl-choice-h');
+          hh.appendChild(espIcon(icon, 22));
+          hh.appendChild(el('b', '', title));
+          if (tag) hh.appendChild(el('span', 'fl-guess', tag));
+          c.appendChild(hh);
+          c.appendChild(el('span', 'fl-choice-d', words));
+          c.onclick = function () { mine.target = val; draw(); };
+          return c;
+        };
+        tg.appendChild(tchoice('zigmon', 'chip', 'ZIGMon Gateway', builds.length ? 'ZIGMon’s gateway firmware, signed: Ethernet, the radio, every module, '
+          + 'updates from ZIGMon.' : 'Not built for ' + (mine.chipName || 'this chip') + ' yet.', '', !builds.length));
+        tg.appendChild(tchoice('slzbos', 'radio', 'SMLIGHT SLZB-OS', 'SMLIGHT’s own firmware, the newest release, fetched by ZIGMon from '
+          + 'updates.smlight.tech - not signed by ZIGMon. For ' + slzb.name + '.', mine.onSlzbOs ? 'back to factory' : ''));
+        main.appendChild(tg);
+      }
+      if (mine.target === 'slzbos') return;
       main.appendChild(el('h3', 'fl-h', 'Which board is it?'));
       if (!r) {
         var wait = el('p', 'note', mine.buildsErr ? 'ZIGMon could not read what there is to flash: ' + mine.buildsErr
@@ -52219,7 +52288,11 @@ function flBoardStep() {
     }, [{words: 'Cancel', icon: 'close', close: true},
         {spacer: true},
         {words: 'Another port', icon: 'prev', go: function () { flRelease(mine).then(function () { mine.board = ''; flConnectStep(); }); }},
-        {words: 'Next', icon: 'next', cls: 'primary', disabled: !can, go: function () { flBackupStep(); }}]);
+        {words: 'Next', icon: 'next', cls: 'primary', disabled: !can, go: function () {
+          mine.steps = mine.target === 'slzbos' ? FL_STEPS_SLZB : FL_STEPS;
+          if (mine.target === 'slzbos') { mine.update = false; mine.board = ''; }
+          flBackupStep();
+        }}]);
   };
   draw();
   if (!mine.builds && !mine.buildsErr) mine.buildsAsk.then(function () { if (FL === mine && FL.step === 2) draw(); });
@@ -52228,10 +52301,10 @@ function flBoardStep() {
 /* ---- 3. Backup ---- */
 function flBackupStep() {
   var mine = FL;
-  var onIt = mine.onIt && mine.onIt.chip === mine.chip;
+  var onIt = mine.target !== 'slzbos' && mine.onIt && mine.onIt.chip === mine.chip;
   if (mine.backupAsked !== true) {
     if (onIt) { mine.update = true; mine.backup = false; }      // (5.82.1) a working gateway: update it, keep its settings
-    else if (mine.board === 'slzb-06mg26u') mine.backup = true;
+    else if (mine.onSlzbOs || String(mine.board).indexOf('slzb') === 0) mine.backup = true;   // (5.83) SLZB-OS and its settings
   }
   if (!onIt) mine.update = false;
   mine.backupAsked = true;
@@ -52262,9 +52335,9 @@ function flBackupStep() {
           + 'and every setting stay. About ' + Math.max(1, Math.round(3.6 * 1048576 / (mine.vid === 0x303a ? 400000 : 75000) / 60)) + ' min.', 'usual', true));
         row.appendChild(choice(false, 'flash', 'Start over', 'Everything on it is erased, and it is set up again from the start.', ''));
       } else
-      row.appendChild(choice(false, 'flash', 'No - it is new', 'Nothing on it to keep: straight to flashing.', mine.board !== 'slzb-06mg26u' ? 'usual' : ''));
+      row.appendChild(choice(false, 'flash', 'No - it is new', 'Nothing on it to keep: straight to flashing.', !mine.onSlzbOs && String(mine.board).indexOf('slzb') !== 0 ? 'usual' : ''));
       row.appendChild(choice(true, 'disk', 'Back it up first', 'All ' + mb + ' MB read into a file on this computer, about ' + mins
-        + ' min. Put back with esptool: write_flash 0x0 <file>.', mine.board === 'slzb-06mg26u' ? 'for SLZB-OS' : ''));
+        + ' min. Put back with esptool: write_flash 0x0 <file>.', mine.onSlzbOs ? 'its SLZB-OS and settings' : String(mine.board).indexOf('slzb') === 0 ? 'for SLZB-OS' : ''));
       main.appendChild(row);
     }, [{words: 'Back', icon: 'prev', go: function () { flBoardStep(); }},
         {spacer: true},
@@ -52339,6 +52412,7 @@ function flProgressSet(frac, words, title) {
 var FL_PHASES = [['get', 'Firmware from ZIGMon', 'download'], ['check', 'Its SHA-256 checked', 'shield'], ['erase', 'Flash erased', 'refresh'],
                  ['write', 'Written', 'flash'], ['verify', 'Verified', 'check'], ['restart', 'Restarted', 'refresh']];
 function flFlashStep() {
+  if (FL.target === 'slzbos') return flSlzbFlashStep();   // (5.83) SMLIGHT's own firmware back
   var mine = FL, r = mine.builds || {};
   var bd = ((r.builds || []).filter(function (x) { return x.chip === mine.chip && x.board === mine.board; }))[0] || {};
   var words = FL_BOARDS[mine.chip + '/' + mine.board] || [bd.board_name || mine.board, ''];
@@ -52400,7 +52474,9 @@ function flFlashRun() {
     main.appendChild(ul);
   }, [{words: 'Flashing…', icon: 'bolt', cls: 'primary', disabled: true, go: function () {}}]);
   phase('get', 'now');
-  post('esp-admin', {action: 'fw_factory', chip: mine.chip, board: mine.board}).then(function (f) {
+  var slzbos = mine.target === 'slzbos';
+  post('esp-admin', slzbos ? {action: 'fw_slzb_factory', family: (FL_SLZB[mine.chip] || {}).family}
+                           : {action: 'fw_factory', chip: mine.chip, board: mine.board}).then(function (f) {
     if (FL !== mine) throw {stopped: true};
     var bin = atob(f.data || ''), u8 = new Uint8Array(bin.length);
     for (var i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
@@ -52408,7 +52484,7 @@ function flFlashRun() {
     flLog('firmware ' + f.version + ': ' + f.file + ', ' + u8.length + ' bytes');
     return crypto.subtle.digest('SHA-256', u8).then(function (h) {
       var got = flHex(new Uint8Array(h));
-      if (got !== f.sha256 || (bd.sha256 && got !== bd.sha256)) throw new Error('the firmware that arrived is not the one firmware.json describes (SHA-256 ' + got.slice(0, 16) + '…) - nothing written');
+      if (got !== f.sha256 || (!slzbos && bd.sha256 && got !== bd.sha256)) throw new Error('the firmware that arrived is not the one ' + (slzbos ? 'ZIGMon fetched' : 'firmware.json describes') + ' (SHA-256 ' + got.slice(0, 16) + '…) - nothing written');
       phase('check', 'done');
       mine.fw = f;
       return u8;
@@ -52437,11 +52513,11 @@ function flFlashRun() {
   }).then(function () {
     if (FL !== mine) return;
     phase('restart', 'done');
-    flLog((up ? 'updated: ' : 'flashed: ') + 'firmware ' + mine.fw.version + ' for ' + mine.chip + '/' + mine.board);
+    flLog((up ? 'updated: ' : 'flashed: ') + (slzbos ? 'SLZB-OS ' : 'firmware ') + mine.fw.version + ' for ' + mine.chip + (slzbos ? '' : '/' + mine.board));
     return flRelease(mine).then(function () {
       flBusy(false);
       mine.flashed = true;
-      flSetupStep();
+      if (slzbos) flSlzbDone(); else flSetupStep();
     });
   }).catch(function (e) {
     if (e && e.stopped) return;
@@ -52453,6 +52529,57 @@ function flFlashRun() {
     }, [{words: 'Close', icon: 'close', close: true}, {spacer: true},
         {words: 'Try again', icon: 'refresh', cls: 'primary', go: function () { flFlashStep(); }}]);
   });
+}
+
+/* ---- (5.83) 4'. SMLIGHT's SLZB-OS back: fetched by ZIGMon from SMLIGHT, written at 0x0, then SLZB-OS starts as from
+   the factory (its own access point, or Ethernet with DHCP) - nothing of ZIGMon's is set up on it. ---- */
+function flSlzbFlashStep() {
+  var mine = FL, slzb = FL_SLZB[mine.chip] || {};
+  flShow(4, function (main) {
+    main.appendChild(flHero('radio', 'Ready to put SLZB-OS back', 'SMLIGHT’s own firmware, its newest release - written at 0x0 with its '
+      + 'bootloader and partition table, then checked. Its settings start over.'));
+    var sum = el('div', 'fl-sum');
+    var row = function (k, v) { var d = el('div', 'fl-sum-r'); d.appendChild(el('span', '', k)); d.appendChild(el('b', '', v)); sum.appendChild(d); };
+    row('ESP', (mine.chipName || '') + (mine.mac ? ' · ' + mine.mac.toUpperCase() : ''));
+    row('For', slzb.name || 'an SLZB');
+    row('Firmware', 'SLZB-OS, the newest release (fetched when you start)');
+    row('From', 'updates.smlight.tech - SMLIGHT’s, not signed by ZIGMon');
+    if (mine.backupFile) row('Backup', mine.backupFile.name + ' (' + sizeText(mine.backupFile.size) + ')');
+    main.appendChild(sum);
+    var er = el('label', 'fl-opt');
+    var sw = zSwitch(mine.erase);
+    sw.input.onchange = function () { mine.erase = sw.input.checked; };
+    er.appendChild(sw);
+    var et = el('span', '');
+    et.appendChild(el('b', '', 'Erase the whole flash first'));
+    et.appendChild(el('span', '', 'Recommended: SLZB-OS starts as it left the factory, nothing of ZIGMon’s firmware behind.'));
+    er.appendChild(et);
+    main.appendChild(er);
+  }, [{words: 'Back', icon: 'prev', go: function () { flBackupStep(); }},
+      {spacer: true},
+      {words: 'Cancel', icon: 'close', close: true},
+      {words: 'Flash SLZB-OS', icon: 'bolt', cls: 'primary', id: 'fl-go', go: function () { flFlashRun(); }}]);
+}
+function flSlzbDone() {
+  var mine = FL;
+  flShow(5, function (main) {
+    main.appendChild(flHero('check', 'SLZB-OS ' + ((mine.fw || {}).version || '') + ' is on it',
+      'It starts as from the factory. With an Ethernet cable it takes an address by DHCP: open http://slzb-06.local (or its address from your router). '
+      + 'Without one it opens its own Wi-Fi network (SLZB-06...) - join it and open http://192.168.1.1.'));
+    var tips = el('div', 'fl-tips');
+    [['radio', 'The radio', 'Its Zigbee radio keeps the firmware it has: SLZB-OS’s own Zigbee page updates it.'],
+     ['shield', 'Back to ZIGMon later', 'Flash a new ESP again and choose ZIGMon Gateway - back SLZB-OS up first if you may want it back.']
+    ].forEach(function (x) {
+      var t = el('div', 'fl-tip');
+      t.appendChild(espIcon(x[0], 18));
+      var tt = el('div', '');
+      tt.appendChild(el('b', '', x[1]));
+      tt.appendChild(el('span', '', x[2]));
+      t.appendChild(tt);
+      tips.appendChild(t);
+    });
+    main.appendChild(tips);
+  }, [{spacer: true}, {words: 'Done', icon: 'check', cls: 'primary', close: true}]);
 }
 
 /* ---- 5. Set up: the gateway's console ----------------------------------------------------------------------
