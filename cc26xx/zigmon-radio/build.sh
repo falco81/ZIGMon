@@ -111,8 +111,10 @@ echo "::endgroup::"
 echo "::group::the map: memory, sections, no heap in use"
 MAP=$B/$NAME.map
 sed -n '/MEMORY CONFIGURATION/,/SEGMENT ALLOCATION MAP/p' "$MAP" | head -n 20
-grep -nE '^\.(TI\.noinit|ramVecs|stack|sysmem|bss|data|ccfg|resetVecs)\b' "$MAP" || true
-grep -nE '\b(malloc|g_cr)\b' "$MAP" || echo "no malloc"
+grep -nE -A1 '^\.(TI\.noinit|ramVecs|stack|sysmem|bss|data|ccfg|resetVecs)\b' "$MAP" || true
+grep -nE '\bmalloc\b' "$MAP" || echo "no malloc"
+# the crash record must be in .TI.noinit (kept through a reset), not in .bss
+"$CGT/bin/tiarmnm" -S "$B/$NAME.out" | grep -E ' g_cr$' || true
 echo "::endgroup::"
 
 log "Check the image"
