@@ -119,9 +119,9 @@ INC=(--include='source/*' --include="workspace/$PROJ/*"
 # zr_genericapp.syscfg: COMPILE.md has it opened in CCS, "Minimal Poll Period" touched and saved, which makes SysConfig
 # rewrite the SDK's file in its own layout; the patch's hunks for it are against that layout. Headless there is no
 # such save, so the same four changes are made below by setting the same properties in the SDK's file.
-git apply --ignore-space-change --ignore-whitespace --verbose "${INC[@]}" --exclude="$SYSCFG" "$KPATCH" || {
+git apply --ignore-space-change --ignore-whitespace --verbose --exclude="$SYSCFG" "${INC[@]}" "$KPATCH" || {
     echo "::error::Koenkk's patch did not apply; with --reject:"
-    git apply --ignore-space-change --ignore-whitespace --reject --verbose "${INC[@]}" --exclude="$SYSCFG" "$KPATCH" || true
+    git apply --ignore-space-change --ignore-whitespace --reject --verbose --exclude="$SYSCFG" "${INC[@]}" "$KPATCH" || true
     find . -name '*.rej' -exec sh -c 'echo "--- $1"; cat "$1"' _ {} \;
     exit 1; }
 
