@@ -180,8 +180,8 @@ sh = (ROOT / 'tools' / 'build-firmware.sh').read_text()
 r = subprocess.run(['bash', '-c', 'eval "$(sed -n "/^BUILDS=(/,/^)/p" "$1")"; printf "%s\\n" "${BUILDS[@]}"', '-',
                     str(ROOT / 'tools' / 'build-firmware.sh')], capture_output=True, text=True)
 rows = [x.split('|', 3) for x in r.stdout.splitlines() if x]
-check(r.returncode == 0 and len(rows) == 4 and all(len(x) == 4 for x in rows),   # (5.80) and the ESP32-C5's two
-      'build-firmware.sh: the four builds: %s %r' % (r.returncode, [x[:2] for x in rows]))
+check(r.returncode == 0 and len(rows) == 5 and all(len(x) == 4 for x in rows),   # (5.80) the ESP32-C5's two, (5.83) the SLZB-06U
+      'build-firmware.sh: the five builds: %s %r' % (r.returncode, [x[:2] for x in rows]))
 for chip, prof, fqbn, ide in (x for x in rows if len(x) == 4):
     words = json.loads(ide)
     check(words.get('partition_scheme') == "Custom (the sketch's partitions.csv: 2 x 6 MB app slots)",

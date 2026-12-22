@@ -158,13 +158,20 @@ assert folders == ['ESP32-S3-N16R8', 'SMLIGHT-SLZB-06Mg26U', 'SMLIGHT-SLZB-06U',
 files = d.sketch_files(sys.argv[2])
 cfg = open(os.path.join(sys.argv[2], 'gw_config.h'), 'rb').read()
 for folder, chip, board, define, ide in d.VARIANTS:
-    want = [folder + '/', folder + '/ARDUINO-IDE.txt', folder + '/ZigmonGateway/'] + [folder + '/ZigmonGateway/' + f for f in files]
+    # (5.83) the web pages' sources once, in web-sources/: not in the board folders
+    want = [folder + '/', folder + '/ARDUINO-IDE.txt', folder + '/ZigmonGateway/'] + [folder + '/ZigmonGateway/' + f for f in files
+                                                                                      if not f.startswith('web/')]
     for root, dirs, _f in os.walk(sys.argv[2]):
         for x in dirs:
-            want.append(folder + '/ZigmonGateway/' + os.path.relpath(os.path.join(root, x), sys.argv[2]).replace(os.sep, '/') + '/')
+            rel = os.path.relpath(os.path.join(root, x), sys.argv[2]).replace(os.sep, '/')
+            if rel != 'web' and not rel.startswith('web/'):
+                want.append(folder + '/ZigmonGateway/' + rel + '/')
     have = [n for n in names if n.startswith(folder + '/')]
     assert sorted(have) == sorted(want), (folder, sorted(set(have) ^ set(want))[:5])
     for f in files:
+        if f.startswith('web/'):
+            assert z.read('web-sources/' + f[4:]) == open(os.path.join(sys.argv[2], f), 'rb').read(), f
+            continue
         if f != 'gw_config.h':
             assert z.read(folder + '/ZigmonGateway/' + f) == open(os.path.join(sys.argv[2], f), 'rb').read(), (folder, f)
     g = z.read(folder + '/ZigmonGateway/gw_config.h')

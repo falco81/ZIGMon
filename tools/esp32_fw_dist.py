@@ -437,7 +437,7 @@ def ti_problems(dist=DIST, sketch=SKETCH, m=None):
     if m is not None and list(m.get('radio_ti') or []) != [ti_entry(e) for e in pins]:
         bad.append('firmware.json\'s radio_ti is not esp32/%s\'s images (run tools/build-firmware.sh)' % TI_PINS)
     if pins and not (dist / TI_NOTICE).is_file():
-        bad.append('esp32/dist/%s (the Z-Stack licence note) is missing' % TI_NOTICE)
+        bad.append('esp32/dist/%s (the licence note of the TI radio images) is missing' % TI_NOTICE)
     return bad
 
 
@@ -633,7 +633,9 @@ def readme_text():
     for folder, chip, board, define, ide in VARIANTS:
         lines.append('  %-30s %s' % (folder + '/', _TITLES.get(folder, folder)))
     lines += ['', 'Each folder holds the sketch folder ZigmonGateway/ (open ZigmonGateway.ino in it) with gw_config.h set for',
-              'that board, and ARDUINO-IDE.txt with the settings of the Tools menu. The sketches differ only in that line.', '']
+              'that board, and ARDUINO-IDE.txt with the settings of the Tools menu. The sketches differ only in that line.',
+              'The web pages are built into the sketch (web_assets.h); their sources are once in web-sources/ - to change a',
+              'page, edit them there and run tools/esp32-embed-web.py from the ZIGMon repository.', '']
     lines += install_text()
     return '\n'.join(lines).encode()
 
@@ -641,8 +643,13 @@ def readme_text():
 def src_zip_entries(sketch):
     """[(name, bytes or None for a directory)] of the source package, in order."""
     out = [('README.txt', readme_text())]
+    web = {}
     for folder, chip, board, define, ide in VARIANTS:
         files = variant_sources(sketch, define)
+        # (5.83) the web pages' sources once, beside the folders: Arduino IDE builds from web_assets.h (they are embedded
+        # there), and five copies of them pushed the package over the 8 MB every ZIGMon since 5.61 takes
+        web.update({f[len(WEB_DIR):]: d for f, d in files.items() if f.startswith(WEB_DIR)})
+        files = {f: d for f, d in files.items() if not f.startswith(WEB_DIR)}
         dirs = sorted({'/'.join(f.split('/')[:i]) for f in files for i in range(1, f.count('/') + 1)})
         out.append((folder + '/', None))
         out.append((folder + '/ARDUINO-IDE.txt', ide_text(folder, chip, board, define, ide)))
@@ -650,7 +657,15 @@ def src_zip_entries(sketch):
             out.append(('%s/%s/%s' % (folder, NAME, d + '/' if d else ''), None))
         for f in sorted(files, key=lambda s: s.encode('utf-8')):
             out.append(('%s/%s/%s' % (folder, NAME, f), files[f]))
+    if web:
+        out.append((WEB_FOLDER + '/', None))
+        for f in sorted(web, key=lambda s: s.encode('utf-8')):
+            out.append(('%s/%s' % (WEB_FOLDER, f), web[f]))
     return out
+
+
+WEB_DIR = 'web/'                  # the sketch's web pages (embedded into web_assets.h by tools/esp32-embed-web.py)
+WEB_FOLDER = 'web-sources'        # ... in the source package: once, beside the board folders
 
 
 def make_src_zip(sketch, out):

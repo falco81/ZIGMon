@@ -271,8 +271,8 @@
  ],
  "source": {
   "file": "ZigmonGateway-1.8.0.zip",
-  "size": 8718249,
-  "sha256": "1ec47988c03d36c2fea2bb65f5aac6c709e77ff0732fd3c67345b63231f2a150",
+  "size": 7827265,
+  "sha256": "69f26068f9036bdf0be129cfc9dfcff265d76d7299a2001c3264b9743d35a26b",
   "download_as": "ZigmonGateway.zip"
  },
  "built_with": {

@@ -212,11 +212,11 @@ if dist.exists():
     check(len(gen) == len(set(gen)) and all(b.get('board') == 'generic' for b in m['builds']),
           'esp32/dist: builds[] is one generic build per chip (a 5.60 reader refuses two): %r' % gen)
     # (5.80) and the Waveshare ESP32-C5-WIFI6-KIT's, and a generic ESP32-C5 build
-    check(sorted(b['board'] for b in m.get('board_builds', [])) == [SLZB, 'ws-c5-wifi6-kit'], 'esp32/dist: board_builds: %r'
+    check(sorted(b['board'] for b in m.get('board_builds', [])) == [SLZB, 'slzb-06u', 'ws-c5-wifi6-kit'], 'esp32/dist: board_builds: %r'
           % [b['board'] for b in m.get('board_builds', [])])
     got = zigmon.esp_gh_manifest(dist.read_bytes())
     check(sorted((b['chip'], b['board']) for b in got['builds']) == [('esp32c5', 'generic'), ('esp32c5', 'ws-c5-wifi6-kit'),
-                                                                      ('esp32s3', 'generic'), ('esp32s3', SLZB)],
+                                                                      ('esp32s3', 'generic'), ('esp32s3', SLZB), ('esp32s3', 'slzb-06u')],
           'esp32/dist read: %r' % [(b['chip'], b['board']) for b in got['builds']])
     sb = next(b for b in m['board_builds'] if b['board'] == SLZB)
     wb = next(b for b in m['board_builds'] if b['board'] == 'ws-c5-wifi6-kit')

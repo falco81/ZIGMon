@@ -124,6 +124,14 @@ try:
 except ValueError as e:
     check('no SLZB-OS release' in str(e), 'no release: %s' % e)
 
+# the release's firmware.json stays readable by every ZIGMon since 5.61: its source package within their 8 MB (five board
+# folders took it to 8.7 MB until the web pages' sources went into it once)
+fwj = json.loads((HERE / 'esp32' / 'dist' / 'firmware.json').read_text())
+check(fwj['source']['size'] <= 8 * 1024 * 1024 and zigmon.ESP_GH_SRC_MOST == 8 * 1024 * 1024,
+      'the source package: %d bytes, over what ZIGMon 5.61-5.82 take' % fwj['source']['size'])
+check(len(zigmon.esp_gh_manifest((HERE / 'esp32' / 'dist' / 'firmware.json').read_bytes())['builds']) == 5,
+      'firmware.json not read with its five builds')
+
 print('the SLZB-06U: its name, its radio on the card')
 check(zigmon.esp_board_name('slzb-06u') == 'SMLIGHT SLZB-06U', 'its name')
 row = {'described': {'modules': [{'id': 'tiradio', 'enabled': True}]}}

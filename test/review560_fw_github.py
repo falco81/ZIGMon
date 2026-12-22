@@ -430,7 +430,8 @@ try:
     # (5.80) README.txt and a folder per board, each with the sketch folder ZigmonGateway/
     check(names[0] == 'README.txt' and 'ESP32-S3-N16R8/ZigmonGateway/ZigmonGateway.ino' in names
           and 'Waveshare-ESP32-C5-WIFI6-KIT/ZigmonGateway/ZigmonGateway.ino' in names
-          and all(n == 'README.txt' or n.split('/')[0] in [v[0] for v in esp32_fw_dist.VARIANTS] for n in names), 'the zip: %r' % names[:5])
+          and all(n == 'README.txt' or n.split('/')[0] in [v[0] for v in esp32_fw_dist.VARIANTS] + [esp32_fw_dist.WEB_FOLDER] for n in names)
+          and 'web-sources/app.js' in names and not any('/ZigmonGateway/web/' in n for n in names), 'the zip: %r' % names[:5])
     release('1.0.6', tamper='zip')
     code, out = esp({'action': 'fw_source'})
     check(code == 400 and 'is not the file firmware.json describes' in out.get('error', ''), 'a changed zip: %s %r' % (code, out))
