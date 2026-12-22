@@ -1818,7 +1818,7 @@
   // (Ethernet) The board profile: what it has, its pins (and where they come from), its hardware settings.
   function boardCard(b) {
     const st = b.settings || {};
-    const radio = h('select', [['reset', 'Held in reset (quiet)'], ['run', 'Released (not used)']].map(([v, l]) => { const o = h('option', { value: v }, l); if (v === st.radio) o.selected = true; return o; }));
+    const radio = h('select', [['reset', 'Held in reset (quiet)'], ['run', 'Released (runs its own image)']].map(([v, l]) => { const o = h('option', { value: v }, l); if (v === st.radio) o.selected = true; return o; }));
     const pinIn = (v) => h('input', { type: 'number', min: -1, max: 48, value: v === undefined ? -1 : v, inputmode: 'numeric', style: 'min-width:0' });
     const link = pinIn(st.link_led);
     const keys = [['eth_sck', 'SCK'], ['eth_miso', 'MISO'], ['eth_mosi', 'MOSI'], ['eth_cs', 'CS'], ['eth_int', 'INT'], ['eth_rst', 'RST']];
@@ -1843,7 +1843,10 @@
       (b.pins || []).length ? [h('div.sub', 'Pins'), list] : null,
       b.source ? h('div.help', { style: 'margin-top:8px' }, 'Pin map: ' + b.source + '. Unsure of one? Fix it on the right without a rebuild.') : null),
       h('div', h('div.sub.first', 'Settings'),
-      hasRadio ? fld('Radio chip (EFR32)', radio, 'This firmware never flashes it or talks to it. Held in reset it stays quiet and draws least.') : null,
+      hasRadio ? (b.id === 'slzb-06u'
+        // (1.9.0) the SLZB-06U's CC2652P belongs to the Zigbee radio module while that is on: this only says what it does while the module is off
+        ? fld('Radio chip (CC2652P), while Zigbee radio is off', radio, 'While the Zigbee radio module is on, it runs the chip and this is not used. While it is off: held in reset the chip stays quiet; released, it runs whatever image it has (a router keeps routing, with nothing bridged).')
+        : fld('Radio chip (EFR32), while ZIGMon radio is off', radio, 'While the ZIGMon radio module is on, it runs the chip and this is not used. While it is off: held in reset the chip stays quiet and draws least; released, it runs whatever image it has.')) : null,
       h('div.inline.stack-narrow', fld('Link LED (GPIO)', link, 'Its pin; -1 = none. What it shows, the Ethernet jack\'s LEDs and silent mode: the LEDs page.')),
       h('div.field', h('span.lbl', 'W5500 pins (from the next start; -1 = none)'), h('div.bp-grid', keys.map(([k, l]) => fld(l, pins[k])))))),
       h('div.card-foot', save));

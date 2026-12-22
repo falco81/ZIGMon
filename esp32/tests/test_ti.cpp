@@ -140,7 +140,8 @@ struct Rom : ti::Link {
         uint32_t addr = be(a), size = be(a + 4);
         ack();
         uint32_t c = ti::crc32(flash.data() + addr, size);
-        answer(std::vector<uint8_t>{(uint8_t)c, (uint8_t)(c >> 8), (uint8_t)(c >> 16), (uint8_t)(c >> 24)});
+        // as the real ROM (seen on an SLZB-06U, and cc2538-bsl): most significant byte first
+        answer(std::vector<uint8_t>{(uint8_t)(c >> 24), (uint8_t)(c >> 16), (uint8_t)(c >> 8), (uint8_t)c});
         lastStatus = 0x40;
         break;
       }

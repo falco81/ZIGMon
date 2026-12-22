@@ -131,7 +131,9 @@ bool Bsl::crc(uint32_t addr, uint32_t size, uint32_t* out) {
   // the ROM reads the whole range before it answers: about 1 s for 352 KB
   if (!send(pkt, n, 5000, "crc") || !answer(a, sizeof a, &an, 5000, "crc")) return false;
   if (an < 4) { fail("crc", "a short answer"); return false; }
-  *out = le32(a);
+  // (1.9.0) the ROM answers the CRC most significant byte first (cc2538-bsl decodes it so); read the other way, a
+  // good install read as a bad one ("CRC-32 is 523437cb, not cb373452") and no fingerprint matched a known image
+  *out = ((uint32_t)a[0] << 24) | ((uint32_t)a[1] << 16) | ((uint32_t)a[2] << 8) | a[3];
   return status("crc");
 }
 
