@@ -48,15 +48,23 @@ jobs:
             libpython2.7 libgtk-3-0 libasound2 libnss3 libxss1 libxtst6 unzip file > /dev/null || \
           sudo apt-get install -y -qq libc6-i386 libusb-0.1-4 libncurses5 libtinfo5 libgtk-3-0 unzip file > /dev/null
 
-      - name: Cache TI downloads
-        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+      - name: TI downloads kept from an earlier run
+        id: dlcache
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
         with:
           path: ~/ti-downloads
-          key: ti-downloads-ccs20.1.0-sdk8.30.01.01-v1
+          key: ti-downloads-ccs20.1.0.00006-sdk8.30.01.01-v1
 
       - name: Install the TI tools and build
         id: build
         run: cc26xx/build-router.sh "$RUNNER_TEMP/out"
+
+      - name: Keep the TI downloads (also when the build failed)
+        if: always() && steps.dlcache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ~/ti-downloads
+          key: ti-downloads-ccs20.1.0.00006-sdk8.30.01.01-v1
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()

@@ -77,6 +77,7 @@ if [ ! -d "$CCS_DIR/ccs" ]; then
     "$setup" --mode unattended --prefix "$CCS_DIR" --enable-components PF_WCONN \
         --install-BlackHawk false --install-Segger false || {
         echo "::error::CCS installer failed"; find /tmp -maxdepth 2 -name '*.log' -newer "$setup" -exec tail -n 60 {} \; ; exit 1; }
+    rm -rf "$DL/ccs"
 fi
 ls "$CCS_DIR/ccs" "$CCS_DIR/ccs/tools/compiler" "$CCS_DIR/ccs/utils" || true
 CLI=$(find "$CCS_DIR/ccs" -maxdepth 3 -name 'ccs-server-cli.sh' | head -n1)
@@ -112,18 +113,52 @@ ls -la "$WS/$PROJ"
 log "Apply Koenkk's patch (SDK sources, this router project, and the shared CC1352P-2 sysconfig outputs)"
 cd "$SDK"
 SYSCFG=workspace/$PROJ/zr_genericapp.syscfg
-head -n 8 "$SYSCFG"
-# COMPILE.md: open zr_genericapp.syscfg, touch "Minimal Poll Period" and save -- that rewrites the header with the
-# SysConfig version (Koenkk's: 1.23.0+4000), which is the context of the patch's first syscfg hunk.
-sed -i -E 's#^( \* @versions \{"tool":")[^"]*("\}.*)$#\11.23.0+4000\2#' "$SYSCFG"
 INC=(--include='source/*' --include="workspace/$PROJ/*"
      --include="workspace/$ZNP/ti_devices_config.c" --include="workspace/$ZNP/ti_drivers_config.h"
      --include="workspace/$ZNP/ti_radio_config.c" --include="workspace/$ZNP/ti_radio_config.h")
-git apply --ignore-space-change --ignore-whitespace --verbose "${INC[@]}" "$KPATCH" || {
+# zr_genericapp.syscfg: COMPILE.md has it opened in CCS, "Minimal Poll Period" touched and saved, which makes SysConfig
+# rewrite the SDK's file in its own layout; the patch's hunks for it are against that layout. Headless there is no
+# such save, so the same four changes are made below by setting the same properties in the SDK's file.
+git apply --ignore-space-change --ignore-whitespace --verbose "${INC[@]}" --exclude="$SYSCFG" "$KPATCH" || {
     echo "::error::Koenkk's patch did not apply; with --reject:"
-    git apply --ignore-space-change --ignore-whitespace --reject --verbose "${INC[@]}" "$KPATCH" || true
+    git apply --ignore-space-change --ignore-whitespace --reject --verbose "${INC[@]}" --exclude="$SYSCFG" "$KPATCH" || true
     find . -name '*.rej' -exec sh -c 'echo "--- $1"; cat "$1"' _ {} \;
     exit 1; }
+
+log "Koenkk's zr_genericapp.syscfg changes"
+cp "$SYSCFG" /tmp/zr_genericapp.syscfg.orig
+grep -nE '^(CCFG|NVS1|zstack\.rf)\.|scripting\.(addModule|excludeFromBuild)|^ \* @' "$SYSCFG" || true
+# set <var.prop> <value> <anchor regex>: replace the property's line, or add it after the anchor line
+setprop() {
+    local key=$1 val=$2 anchor=$3 k
+    k=$(printf '%s' "$key" | sed 's/[.$]/\\&/g')
+    if grep -qE "^$k *=" "$SYSCFG"; then
+        sed -i -E "s#^($k *= *).*#\1$val;#" "$SYSCFG"
+    elif grep -qE "$anchor" "$SYSCFG"; then
+        sed -i -E "0,/$anchor/{/$anchor/a\\
+$key = $val;
+}" "$SYSCFG"
+    else
+        echo "::error::$SYSCFG: no line for $key and no anchor $anchor"; exit 1
+    fi
+}
+# 1. use the CC1352P-2 SysConfig outputs Koenkk ships (linked from the znp project by the patch) instead of these
+grep -q 'excludeFromBuild("ti_devices_config.c")' "$SYSCFG" || cat >> "$SYSCFG" <<'JS'
+
+scripting.excludeFromBuild("ti_devices_config.c");
+scripting.excludeFromBuild("ti_radio_config.c");
+scripting.excludeFromBuild("ti_radio_config.h");
+scripting.excludeFromBuild("ti_drivers_config.h");
+JS
+# 2. DC/DC off
+setprop 'CCFG.enableDCDC' 'false' '^CCFG\.dioBootloaderBackdoor'
+# 3. internal NV: 0x50000, 0x6000 bytes (3 NV pages, NVOCMP_NVPAGES 3)
+setprop 'NVS1.internalFlash.regionBase' '0x50000' '^NVS1\.internalFlash\.\$name'
+setprop 'NVS1.internalFlash.regionSize' '0x6000' '^NVS1\.internalFlash\.\$name'
+# 4. 20 dBm, every channel
+setprop 'zstack.rf.txPower' '"20"' '^zstack\.rf\.\$name'
+setprop 'zstack.rf.primaryChannels' '[11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26]' '^zstack\.rf\.\$name'
+diff -u /tmp/zr_genericapp.syscfg.orig "$SYSCFG" || true
 
 log "Apply ZIGMon's change: router-64children.patch"
 git apply --verbose "$HERE/router-64children.patch"
