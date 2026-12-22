@@ -305,6 +305,7 @@ const char* modeId(int m) {
   switch (m) {
     case MODE_COORDINATOR: return "coordinator";
     case MODE_ROUTER: return "router";
+    case MODE_THREAD_RCP: return "thread_rcp";
     default: return "off";
   }
 }
@@ -320,6 +321,7 @@ const char* modeLabel(int m) {
   switch (m) {
     case MODE_COORDINATOR: return "Zigbee coordinator (Z-Stack ZNP)";
     case MODE_ROUTER: return "Zigbee router (Z-Stack)";
+    case MODE_THREAD_RCP: return "Thread RCP (OpenThread)";
     default: return "Off (held in reset)";
   }
 }
@@ -329,6 +331,7 @@ const char* foundName(int f) {
     case FOUND_ZNP: return "znp";
     case FOUND_SILENT: return "silent";
     case FOUND_EMPTY: return "empty";
+    case FOUND_RCP: return "rcp";
     default: return "nothing";
   }
 }
@@ -351,11 +354,16 @@ Decision decide(int mode, int found, bool knownRouter) {
   if (found == FOUND_EMPTY) { d.state = MS_EMPTY; return d; }
   if (mode == MODE_COORDINATOR) {
     if (found == FOUND_ZNP) { d.state = MS_RUNNING; d.run = true; d.bridge = true; return d; }
-    d.state = MS_NEEDS_IMAGE;           // a router (or something silent) runs: the coordinator image is to be installed
+    d.state = MS_NEEDS_IMAGE;           // a router, an RCP (or something silent) runs: the coordinator image is to be installed
+    return d;
+  }
+  if (mode == MODE_THREAD_RCP) {
+    if (found == FOUND_RCP) { d.state = MS_RUNNING; d.run = true; d.bridge = true; return d; }
+    d.state = MS_NEEDS_IMAGE;
     return d;
   }
   // the router
-  if (found == FOUND_ZNP) { d.state = MS_NEEDS_IMAGE; return d; }   // a coordinator runs: the router image is to be installed
+  if (found == FOUND_ZNP || found == FOUND_RCP) { d.state = MS_NEEDS_IMAGE; return d; }   // another firmware answers
   d.state = knownRouter ? MS_RUNNING : MS_ASSUMED;
   d.run = true;
   return d;

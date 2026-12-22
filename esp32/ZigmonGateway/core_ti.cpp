@@ -14,6 +14,7 @@
 #include "core_mem.h"
 #include "core_sys.h"
 #include "core_util.h"
+#include "efr_modes.h"
 #include "ti_bsl.h"
 
 namespace gw {
@@ -23,7 +24,6 @@ namespace {
 
 const char* const TAG = "tiradio";
 const uart_port_t PORT = UART_NUM_1;
-const uint32_t BAUD = 115200;          // Z-Stack's ZNP (Koenkk's builds, SLZB OS: no flow control) and the ROM bootloader
 const uint32_t APP_BOOT_MS = 1800;     // after a reset, until Z-Stack answers MT
 const uint32_t PING_WAIT_MS = 1200;
 
@@ -74,11 +74,13 @@ void uartClose() {
   g_uartOpen = false;
 }
 
-bool uartOpen() {
+uint32_t g_baud = ti::BAUD_ZNP;
+bool uartOpen(uint32_t baud = ti::BAUD_ZNP) {
   const Wiring& w = wiring();
   uartClose();
+  g_baud = baud;
   uart_config_t c = {};
-  c.baud_rate = (int)BAUD;
+  c.baud_rate = (int)baud;
   c.data_bits = UART_DATA_8_BITS;
   c.parity = UART_PARITY_DISABLE;
   c.stop_bits = UART_STOP_BITS_1;
@@ -230,6 +232,34 @@ bool lookApplication() {
   return false;
 }
 
+// An OpenThread RCP: Spinel's NCP version asked at 460800 (SMLIGHT's build), after a reset into the application.
+bool lookRcp() {
+  if (!uartOpen(ti::BAUD_RCP)) return false;
+  resetInto(false);
+  delay(800);
+  uart_flush_input(PORT);
+  uint8_t req[24], rx[400];
+  for (int attempt = 0; attempt < 3; attempt++) {
+    size_t n = efr::spinelVersionRequest((uint8_t)(1 + attempt), req, sizeof req);
+    uart_write_bytes(PORT, req, n);
+    size_t got = 0;
+    uint32_t t0 = millis();
+    while (millis() - t0 < 700 && got < sizeof rx) {
+      int k = uart_read_bytes(PORT, rx + got, sizeof rx - got, pdMS_TO_TICKS(50));
+      if (k > 0) got += (size_t)k;
+      char ver[64] = "";
+      bool reset = false;
+      if (efr::spinelVersion(rx, got, ver, sizeof ver, &reset)) {
+        Lock l;
+        st().haveRcp = true;
+        copyStr(st().rcpText, sizeof st().rcpText, ver[0] ? ver : "OpenThread RCP");
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 void closeBridge() {
   if (!g_bridged) return;
   efr32bridge::close();
@@ -244,9 +274,11 @@ void look() {
     Lock l;
     st().haveZnp = false;
     st().znpText[0] = 0;
+    st().haveRcp = false;
+    st().rcpText[0] = 0;
     st().looks++;
   }
-  if (!uartOpen()) {
+  if (!uartOpen(ti::BAUD_ZNP)) {
     note("the UART could not be opened");
     setState(S_NO_ANSWER);
     return;
@@ -256,8 +288,9 @@ void look() {
   int found = ti::FOUND_NOTHING;
   if (bsl && empty) found = ti::FOUND_EMPTY;
   else {
-    bool znp = lookApplication();
+    bool znp = uartOpen(ti::BAUD_ZNP) && lookApplication();
     if (znp) found = ti::FOUND_ZNP;
+    else if (lookRcp()) found = ti::FOUND_RCP;
     else if (bsl) found = ti::FOUND_SILENT;
   }
   bool known;
@@ -279,7 +312,9 @@ void look() {
   if (!d.run) holdReset();
   if (d.bridge) {
     char err[96] = "";
-    if (efr32bridge::open(efr32bridge::MODE_TI_ZNP, (int)PORT, err, sizeof err)) {
+    bool rcp = mode == ti::MODE_THREAD_RCP;
+    if (!uartOpen(rcp ? ti::BAUD_RCP : ti::BAUD_ZNP)) snprintf(err, sizeof err, "the UART could not be opened");
+    else if (efr32bridge::open(rcp ? (int)efr::MODE_THREAD_RCP : efr32bridge::MODE_TI_ZNP, (int)PORT, err, sizeof err)) {
       g_bridged = true;
     } else {
       note("the bridge could not be opened: %s", err);
@@ -298,11 +333,12 @@ void look() {
   switch (s) {
     case S_RUNNING:
       if (mode == ti::MODE_COORDINATOR) note("a coordinator runs (%s): bridged on TCP %u", z, (unsigned)efr32bridge::config().portZigbee);
+      else if (mode == ti::MODE_THREAD_RCP) note("an OpenThread RCP runs: bridged on TCP %u (460800 baud)", (unsigned)efr32bridge::config().portThread);
       else note(known ? "the router runs" : "an image runs that says nothing over the UART: taken for the router");
       break;
     case S_NEEDS_IMAGE:
-      note(found == ti::FOUND_ZNP ? "a coordinator runs: install the router image to run as a router"
-                                  : "another firmware runs (no coordinator answers): install the coordinator image");
+      note(found == ti::FOUND_ZNP ? "a coordinator runs: install the %s image" : found == ti::FOUND_RCP ? "a Thread RCP runs: install the %s image"
+                                  : "another firmware runs: install the %s image", ti::modeId(mode));
       break;
     case S_EMPTY: note("the radio's flash is empty: install an image"); break;
     default: note("neither the bootloader nor a firmware answers: check the board (or press Check again)");
@@ -341,7 +377,7 @@ void doInstall() {
   bool ok = false;
   ti::ImageInfo info = {};
   ti::imageCheck(img, n, ti::CC2652_FLASH, &info, nullptr, 0);
-  if (uartOpen()) {
+  if (uartOpen(ti::BAUD_ZNP)) {
     UartLink link;
     ti::Bsl bsl(link);
     resetInto(true);
@@ -580,6 +616,7 @@ void cliRun(Print& out, int argc, char** argv) {
   if (s.haveChip) out.printf("  chip %s, %lu KB flash\n", s.chip.name, (unsigned long)(s.chip.flashBytes / 1024));
   if (s.haveFingerprint) out.printf("  image fingerprint %08lx %s\n", (unsigned long)s.fingerprint, s.image);
   if (s.haveZnp) out.printf("  %s\n", s.znpText);
+  if (s.haveRcp) out.printf("  OpenThread RCP: %s\n", s.rcpText);
   out.printf("  %s\n", s.note);
   if (s.flashAt || s.flashPhase[0])
     out.printf("  install: %s %lu/%lu %s\n", s.flashPhase, (unsigned long)s.flashSent, (unsigned long)s.flashTotal, s.flashResult);

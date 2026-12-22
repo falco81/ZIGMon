@@ -1187,6 +1187,16 @@ static void testTi() {
   std::string kind = manifest("[]");
   kind.insert(kind.size() - 1, ",\"radio_ti\":[" + tiEntry("router", "slzb-06u", "zstack_coordinator", "a.bin") + "]");
   CHECK(gh::parseRadioTi(kind.c_str(), kind.size(), "cc2652p", "slzb-06u", t, 4, why, sizeof why) == -1 && strstr(why, "kind"));
+  // (Thread) SMLIGHT's RCP: pinned with its URL (not shipped), a .hex
+  std::string rcp = manifest("[]");
+  std::string re = tiEntry("thread_rcp", "slzb-06u", "openthread_rcp", "ot-rcp-SLZB-06-20250325.hex");
+  re.insert(re.size() - 1, ",\"url\":\"https://updates.smlight.tech/firmware/smhub/radio/essential/cc26x/ot-rcp-SLZB-06-20250325.hex\"");
+  rcp.insert(rcp.size() - 1, ",\"radio_ti\":[" + re + "]");
+  CHECK(gh::parseRadioTi(rcp.c_str(), rcp.size(), "cc2652p", "slzb-06u", t, 4, why, sizeof why) == 1 && !strcmp(t[0].mode, "thread_rcp") &&
+        !strncmp(t[0].url, "https://updates.smlight.tech/", 29));
+  std::string http = rcp;
+  http.replace(http.find("https://updates"), 8, "http://");
+  CHECK(gh::parseRadioTi(http.c_str(), http.size(), "cc2652p", "slzb-06u", t, 4, why, sizeof why) == -1);
   // MT frames: an SRSP, an AREQ, an SREQ, one with a bad FCS, noise between
   efr::FrameScan f;
   f.begin(efr::FR_ZNP);

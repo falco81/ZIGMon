@@ -46,6 +46,7 @@ struct Builtin {
 const Builtin BUILTIN_KNOWN[] = {
     {0x28eee284u, ti::MODE_COORDINATOR, "Z-Stack coordinator 20250321"},
     {0x9e85e556u, ti::MODE_ROUTER, "Z-Stack router 20250403"},
+    {0xb37217bbu, ti::MODE_THREAD_RCP, "OpenThread RCP (SMLIGHT 20250325)"},
     {0x398582f2u, ti::MODE_ROUTER, "Z-Stack router 20250403 (64 children)"},
 };
 
@@ -90,8 +91,8 @@ class TiRadio : public Module {
   const char* version() const override { return "1.0.0"; }
   const char* icon() const override { return "radio"; }
   const char* description() const override {
-    return "The SLZB-06U's TI CC2652P: a Z-Stack coordinator bridged to TCP 6638 (Zigbee2MQTT adapter zstack) or a Z-Stack "
-           "router; installs its images over the chip's ROM bootloader";
+    return "The SLZB-06U's TI CC2652P: a Z-Stack coordinator bridged to TCP 6638 (Zigbee2MQTT adapter zstack), a Z-Stack "
+           "router, or an OpenThread RCP bridged to TCP 6639; installs its images over the chip's ROM bootloader";
   }
 
   void begin() override {
@@ -100,8 +101,9 @@ class TiRadio : public Module {
     Preferences p;
     if (p.begin(NVS, true)) {
       uint8_t m = p.getUChar("mode", ti::MODE_COORDINATOR);
-      mode_ = (m == ti::MODE_COORDINATOR || m == ti::MODE_ROUTER) ? m : (uint8_t)ti::MODE_COORDINATOR;
+      mode_ = (m > ti::MODE_OFF && m < ti::MODE_COUNT) ? m : (uint8_t)ti::MODE_COORDINATOR;
       bridge_.portZigbee = p.getUShort("bport", efr::PORT_ZIGBEE);
+      bridge_.portThread = p.getUShort("tport", efr::PORT_THREAD);
       String al = p.getString("ballow", "");
       copyStr(bridge_.allow, sizeof bridge_.allow, al.c_str());
       bridge_.ethOnly = p.getBool("beth", false);
@@ -138,7 +140,7 @@ class TiRadio : public Module {
     if (s.installedGen != installedGen_) {
       installedGen_ = s.installedGen;
       if (s.installedFp) rememberFp(s.installedFp, s.installedMode, s.installedLabel);
-      if (s.installedMode != mode_ && (s.installedMode == ti::MODE_COORDINATOR || s.installedMode == ti::MODE_ROUTER)) {
+      if (s.installedMode != mode_ && s.installedMode > ti::MODE_OFF && s.installedMode < ti::MODE_COUNT) {
         mode_ = s.installedMode;
         save();
       }
@@ -179,6 +181,10 @@ class TiRadio : public Module {
       efr::BridgeStats b = efr32bridge::stats();
       snprintf(t, sizeof t, "Coordinator (%s) on TCP %u%s", s.znpText[0] ? s.znpText : "Z-Stack", (unsigned)bridge_.portZigbee,
                b.clientIp ? " · a client is connected" : " · no client");
+    } else if (s.state == tiradio::S_RUNNING && s.mode == ti::MODE_THREAD_RCP) {
+      efr::BridgeStats b = efr32bridge::stats();
+      snprintf(t, sizeof t, "Thread RCP (%s) on TCP %u%s", s.rcpText[0] ? s.rcpText : "OpenThread", (unsigned)bridge_.portThread,
+               b.clientIp ? " · a border router is connected" : " · no client");
     } else if (s.state == tiradio::S_RUNNING) {
       snprintf(t, sizeof t, "Router%s%s", s.image[0] ? ": " : "", s.image);
     } else {
@@ -196,6 +202,10 @@ class TiRadio : public Module {
                              "adapter zstack. 6638 is the usual one.");
     pt["min"] = 1024;
     pt["max"] = 65535;
+    JsonObject tp = fieldOut(f, "thread_port", "Thread RCP TCP port", "number", "An OpenThread border router on another host: "
+                             "spinel+hdlc over tcp://<this gateway>:<port> (460800 baud on the radio's side).");
+    tp["min"] = 1024;
+    tp["max"] = 65535;
     JsonObject al = fieldOut(f, "allow", "Who may connect", "text", "Addresses or networks that may use the coordinator "
                              "(192.168.1.10, 192.168.1.0/24), comma-separated. Empty: nobody - set it to your Zigbee2MQTT's address.");
     al["max_len"] = 127;
@@ -203,6 +213,7 @@ class TiRadio : public Module {
   }
   void settingsGet(JsonObject v) override {
     v["port"] = bridge_.portZigbee;
+    v["thread_port"] = bridge_.portThread;
     v["allow"] = bridge_.allow;
     v["eth_only"] = bridge_.ethOnly;
   }
@@ -212,6 +223,14 @@ class TiRadio : public Module {
       if (!in["port"].is<long>() || in["port"].as<long>() < 1024 || in["port"].as<long>() > 65535) { err = "port: 1024-65535"; return false; }
       c.portZigbee = (uint16_t)in["port"].as<long>();
     }
+    if (!in["thread_port"].isNull()) {
+      if (!in["thread_port"].is<long>() || in["thread_port"].as<long>() < 1024 || in["thread_port"].as<long>() > 65535) {
+        err = "thread_port: 1024-65535";
+        return false;
+      }
+      c.portThread = (uint16_t)in["thread_port"].as<long>();
+    }
+    if (c.portThread == c.portZigbee) { err = "the coordinator's and the Thread RCP's ports must differ"; return false; }
     if (!in["allow"].isNull()) {
       const char* a = in["allow"] | "";
       efr::AllowList al;
@@ -295,8 +314,9 @@ class TiRadio : public Module {
       JsonObject e = ms.add<JsonObject>();
       e["id"] = ti::modeId(m);
       e["label"] = ti::modeLabel(m);
-      e["bridge"] = m == ti::MODE_COORDINATOR;
-      e["port"] = m == ti::MODE_COORDINATOR ? bridge_.portZigbee : 0;
+      e["bridge"] = m != ti::MODE_ROUTER;
+      e["port"] = m == ti::MODE_COORDINATOR ? bridge_.portZigbee : m == ti::MODE_THREAD_RCP ? bridge_.portThread : 0;
+      e["baud"] = m == ti::MODE_THREAD_RCP ? ti::BAUD_RCP : ti::BAUD_ZNP;
     }
     if (s.haveChip) {
       JsonObject c = o["chip"].to<JsonObject>();
@@ -315,6 +335,7 @@ class TiRadio : public Module {
     }
     o["image"] = s.image;
     if (s.haveZnp) o["znp"] = s.znpText;
+    if (s.haveRcp) o["rcp"] = s.rcpText;
     // the image the last install recorded
     if (img_[0]) {
       char f[7][48] = {};
@@ -352,7 +373,7 @@ class TiRadio : public Module {
   int modeSet(JsonObjectConst in, JsonObject out, String& err, const char* who) {
     if (!enabled()) { err = "switch the radio module on first"; return 409; }
     int m = ti::modeFromId(in["mode"] | "");
-    if (m != ti::MODE_COORDINATOR && m != ti::MODE_ROUTER) { err = "mode: coordinator or router"; return 400; }
+    if (m <= ti::MODE_OFF || m >= ti::MODE_COUNT) { err = "mode: coordinator, router or thread_rcp"; return 400; }
     const char* variant = in["variant"] | "";
     const char* src = in["source"] | "";
     const char* conf = in["confirm"] | "";
@@ -418,6 +439,7 @@ class TiRadio : public Module {
     if (!p.begin(NVS, false)) return;
     p.putUChar("mode", mode_);
     p.putUShort("bport", bridge_.portZigbee);
+    p.putUShort("tport", bridge_.portThread);
     p.putString("ballow", bridge_.allow);
     p.putBool("beth", bridge_.ethOnly);
     p.putString("img", img_);
@@ -481,7 +503,8 @@ class TiRadio : public Module {
     a["mode"] = ti::modeId(mode_);
     if (s.image[0]) a["image"] = s.image;
     if (s.haveZnp) a["firmware"] = s.znpText;
-    if (s.mode == ti::MODE_COORDINATOR) a["client"] = efr32bridge::clientConnected();
+    else if (s.haveRcp) a["firmware"] = s.rcpText;
+    if (s.mode != ti::MODE_ROUTER) a["client"] = efr32bridge::clientConnected();
   }
 
   uint8_t mode_ = ti::MODE_COORDINATOR;

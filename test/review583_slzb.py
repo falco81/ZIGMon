@@ -134,16 +134,27 @@ check(ti == {'state': 'running', 'mode': 'coordinator', 'image': 'Z-Stack coordi
              'client': True, 'online': True}, 'the radio on the card: %r' % ti)
 check(d._esp_ti_radio({'described': {'modules': [{'id': 'tiradio', 'enabled': False}]}}, rt) is None
       and d._esp_ti_radio({'described': {'modules': []}}, rt) is None, 'a radio module off, or none: still drawn')
+rt['states']['tiradio.status']['attrs']['mode'] = 'thread_rcp'
+check(d._esp_ti_radio(row, rt)['mode'] == 'thread_rcp', 'the Thread RCP mode on the card')
 rt['states']['tiradio.status']['attrs']['mode'] = '<script>'
 check(d._esp_ti_radio(row, rt)['mode'] is None, 'a mode not known taken')
 
 print('the TI images of the release')
 pins = esp32_fw_dist.ti_pins()
 check([(e['mode'], e['version'], e.get('variant', '')) for e in pins] == [('coordinator', '20250321', ''), ('router', '20250403', ''),
-                                                                         ('router', '20250403', '64children')], 'the pins: %r' % pins)
+                                                                         ('router', '20250403', '64children'), ('thread_rcp', '20250325', '')],
+      'the pins: %r' % pins)
+rcp = pins[-1]
+check(rcp['url'].startswith('https://updates.smlight.tech/') and rcp['file'].endswith('.hex')
+      and not (HERE / 'esp32' / 'dist' / rcp['file']).exists() and '0x%su' % rcp['fingerprint'] in
+      (HERE / 'esp32' / 'ZigmonGateway' / 'mod_tiradio.cpp').read_text(),
+      'SMLIGHT\'s Thread RCP: fetched from SMLIGHT by the gateway, not shipped (its licence), known by its fingerprint')
+check(all(e['mode'] != 'thread_rcp' or 'url' in esp32_fw_dist.ti_entry(e) for e in pins), 'the RCP pin in firmware.json without its URL')
 check(esp32_fw_dist.ti_problems() == [], 'esp32/dist: %r' % esp32_fw_dist.ti_problems())
 known = (HERE / 'esp32' / 'ZigmonGateway' / 'mod_tiradio.cpp').read_text()
 for e in pins:
+    if e.get('url'):
+        continue
     data = (HERE / 'esp32' / 'dist' / e['file']).read_bytes()
     check(esp32_fw_dist.ti_image_problem(data) is None and esp32_fw_dist.ti_fingerprint(data) == e['fingerprint']
           and '0x%su' % e['fingerprint'] in known, '%s: as pinned and known' % e['file'])

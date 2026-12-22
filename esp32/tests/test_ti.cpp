@@ -398,6 +398,16 @@ static void testModes() {
   CHECK(d.state == ti::MS_EMPTY && !d.run);
   d = ti::decide(ti::MODE_COORDINATOR, ti::FOUND_NOTHING, false);
   CHECK(d.state == ti::MS_NO_ANSWER && !d.run);
+  // (Thread) an OpenThread RCP: bridged in its mode, an image to install in the others
+  CHECK(ti::modeFromId("thread_rcp") == ti::MODE_THREAD_RCP && !strcmp(ti::foundName(ti::FOUND_RCP), "rcp"));
+  d = ti::decide(ti::MODE_THREAD_RCP, ti::FOUND_RCP, false);
+  CHECK(d.state == ti::MS_RUNNING && d.run && d.bridge);
+  d = ti::decide(ti::MODE_THREAD_RCP, ti::FOUND_ZNP, false);
+  CHECK(d.state == ti::MS_NEEDS_IMAGE && !d.run && !d.bridge);
+  d = ti::decide(ti::MODE_ROUTER, ti::FOUND_RCP, true);
+  CHECK(d.state == ti::MS_NEEDS_IMAGE && !d.run);
+  d = ti::decide(ti::MODE_COORDINATOR, ti::FOUND_RCP, false);
+  CHECK(d.state == ti::MS_NEEDS_IMAGE && !d.bridge);
   d = ti::decide(ti::MODE_OFF, ti::FOUND_ZNP, false);
   CHECK(d.state == ti::MS_OFF && !d.run && !d.bridge);
 }

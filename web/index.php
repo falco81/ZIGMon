@@ -48490,7 +48490,7 @@ function espGwRadio(g) {
   var ti = g.ti_radio;   // (5.83) the SLZB-06U's CC2652P
   if (ti) {
     var run = ti.state === 'running';
-    return {words: 'CC2652P · ' + (ti.mode === 'router' ? 'Zigbee router' : 'Zigbee coordinator') + (ti.firmware ? ' · ' + ti.firmware : ti.image ? ' · ' + ti.image : ''),
+    return {words: 'CC2652P · ' + (ti.mode === 'router' ? 'Zigbee router' : ti.mode === 'thread_rcp' ? 'Thread RCP' : 'Zigbee coordinator') + (ti.firmware ? ' · ' + ti.firmware : ti.image ? ' · ' + ti.image : ''),
             tag: ESP_TI_TAG[ti.state] || ti.state || '', cls: run ? 'ok' : ti.state === 'flashing' || ti.state === 'looking' ? 'busy' : 'warn'};
   }
   return null;

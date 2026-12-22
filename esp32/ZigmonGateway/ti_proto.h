@@ -118,8 +118,8 @@ bool mtPingAnswer(const MtFrame& f, uint16_t* caps);
 void znpVersionText(const ZnpVersion& v, char* out, size_t cap);
 
 // ---- what the radio runs, and what the gateway does with it -------------------------------------------------------------
-enum Mode : uint8_t { MODE_OFF = 0, MODE_COORDINATOR, MODE_ROUTER, MODE_COUNT };
-const char* modeId(int m);                 // "off", "coordinator", "router"
+enum Mode : uint8_t { MODE_OFF = 0, MODE_COORDINATOR, MODE_ROUTER, MODE_THREAD_RCP, MODE_COUNT };
+const char* modeId(int m);                 // "off", "coordinator", "router", "thread_rcp"
 int modeFromId(const char* id);            // -1 when unknown
 const char* modeLabel(int m);              // "Zigbee coordinator (Z-Stack ZNP)", ...
 
@@ -128,8 +128,10 @@ enum Found : uint8_t {
   FOUND_ZNP,            // a coordinator answered SYS_PING (a Z-Stack ZNP)
   FOUND_SILENT,         // the firmware says nothing, the bootloader answers: an image runs (a router, most likely)
   FOUND_EMPTY,          // the bootloader answers and the flash is empty
+  FOUND_RCP,            // an OpenThread RCP answered Spinel (at 460800)
 };
-const char* foundName(int f);              // "nothing", "znp", "silent", "empty"
+static const uint32_t BAUD_ZNP = 115200, BAUD_RCP = 460800;   // Z-Stack's ZNP and the bootloader; SMLIGHT's OpenThread RCP
+const char* foundName(int f);              // "nothing", "znp", "silent", "empty", "rcp"
 
 enum ModeState : uint8_t { MS_RUNNING = 0, MS_ASSUMED, MS_NEEDS_IMAGE, MS_EMPTY, MS_NO_ANSWER, MS_OFF };
 const char* modeStateName(int s);          // "running", "assumed", "needs_image", "empty", "no_answer", "off"

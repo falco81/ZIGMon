@@ -69,6 +69,8 @@ struct Status {
   bool haveZnp;
   ti::ZnpVersion znp;
   char znpText[40];        // "Z-Stack 3.x.0 20250321"
+  bool haveRcp;            // (Thread) an OpenThread RCP answered Spinel
+  char rcpText[64];        // its NCP version string
   char note[160];          // the last problem, or what is going on
   uint32_t lookedAt;       // unix time of the last look
   uint32_t looks, resets, bslRetries;

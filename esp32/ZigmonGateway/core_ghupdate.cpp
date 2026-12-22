@@ -1141,7 +1141,7 @@ int startRadioTi(int mode, const char* variant, const char* who, String& err) {
 #if GW_WITH_TI
   if (!variant) variant = "";
   if (!gh::variantOk(variant)) { err = "variant: a pinned variant's name (64children), or none for the standard build"; return 400; }
-  if (mode < -1 || mode == ti::MODE_OFF || mode > ti::MODE_COUNT) { err = "mode: coordinator or router (or none to just look)"; return 400; }
+  if (mode < -1 || mode == ti::MODE_OFF || mode > ti::MODE_COUNT) { err = "mode: coordinator, router or thread_rcp (or none to just look)"; return 400; }
   return start(false, false, who, err, false, -1, variant, mode < 0 ? (int)ti::MODE_COUNT : mode);
 #else
   (void)mode; (void)variant; (void)who;

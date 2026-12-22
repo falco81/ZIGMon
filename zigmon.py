@@ -12998,7 +12998,7 @@ class EspGateways(object):
         st = (rt.get('states') or {}).get('tiradio.status') or {}
         a = st.get('attrs') or {}
         txt = lambda v, n: v[:n] if isinstance(v, str) else None
-        mode = a.get('mode') if a.get('mode') in ('coordinator', 'router') else None
+        mode = a.get('mode') if a.get('mode') in ('coordinator', 'router', 'thread_rcp') else None
         return {'state': txt(st.get('value'), 24), 'mode': mode, 'image': txt(a.get('image'), 60),
                 'firmware': txt(a.get('firmware'), 60), 'client': a.get('client') if isinstance(a.get('client'), bool) else None,
                 'online': bool(rt.get('online'))}

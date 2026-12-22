@@ -5563,6 +5563,7 @@
   const TI_MODE = {
     coordinator: { name: 'Coordinator', icon: 'radio', lead: 'Z-Stack ZNP, bridged to TCP for Zigbee2MQTT (adapter zstack) or ZHA (ZNP).' },
     router: { name: 'Router', icon: 'wave', lead: 'A Z-Stack router: it joins your Zigbee network by itself and extends the mesh. Nothing is bridged.' },
+    thread_rcp: { name: 'Thread RCP', icon: 'link', lead: 'An OpenThread radio co-processor (SMLIGHT\'s), bridged to TCP for an OpenThread border router on another host.' },
   };
   function tiPage(page, ctx) {
     ctx.ti = ctx.ti || {};
@@ -5610,7 +5611,7 @@
       add(ui.prog, [ui.progT, h('div.ti-meter', ui.progBar), ui.progS]);
       // the two modes, side by side
       ui.modes = {};
-      const tiles = ['coordinator', 'router'].map((id) => {
+      const tiles = ['coordinator', 'router', 'thread_rcp'].map((id) => {
         const t = TI_MODE[id];
         const pill = h('span.badge.ok', { hidden: true }, 'this mode');
         const sub = h('div.ti-mode-sub');
@@ -5626,10 +5627,12 @@
       ui.brUrl = h('code.ti-url');
       const copy = h('button.small', { onclick: () => copyText(ui.brCfg.textContent, 'The Zigbee2MQTT settings') }, icon('copy'), 'Copy');
       ui.brCfg = h('pre.ti-cfg');
-      add(ui.br, [h('h2', icon('link'), 'The coordinator on the network'), ui.brKv.el, h('div.sub-h', 'Zigbee2MQTT (configuration.yaml)'), ui.brCfg,
+      ui.brH = h('h2', icon('link'), h('span', 'The coordinator on the network'));
+      ui.brSub = h('div.sub-h', 'Zigbee2MQTT (configuration.yaml)');
+      add(ui.br, [ui.brH, ui.brKv.el, ui.brSub, ui.brCfg,
         foot(h('div.help', 'One client at a time, from the addresses in Settings (Who may connect). Zigbee2MQTT keeps a backup of the network: '
           + 'after a new coordinator image it puts the network back.'), copy)]);
-      add(ctx.tiTop, [h('div.grid.g2', hero, ui.prog), section('Mode'), h('div.grid.g2', tiles), ui.br]);
+      add(ctx.tiTop, [h('div.grid.g2', hero, ui.prog), section('Mode'), h('div.grid.g3', tiles), ui.br]);
     }
     const ui = ctx.tiUi;
     const [kind, word] = TI_STATE[md.state] || ['plain', md.state];
@@ -5639,7 +5642,7 @@
     const c = md.chip || {};
     ui.kv.set('chip', c.name ? c.name + ' · ' + c.flash_kb + ' KB flash' : '');
     ui.kv.set('ieee', c.ieee || '');
-    ui.kv.set('runs', md.znp ? md.znp + ' (answers as a coordinator)' : md.found === 'silent' ? 'an image that says nothing over the UART (a router)'
+    ui.kv.set('runs', md.znp ? md.znp + ' (answers as a coordinator)' : md.rcp ? 'OpenThread RCP ' + md.rcp : md.found === 'silent' ? 'an image that says nothing over the UART (a router)'
       : md.found === 'empty' ? 'nothing: the flash is empty' : md.found === 'nothing' && md.state !== 'looking' ? 'nothing answers' : '');
     const inst = md.installed || {};
     ui.kv.set('image', md.image || (inst.product ? inst.product + (inst.version ? ' ' + inst.version : '') + (inst.variant_label ? ' (' + inst.variant_label + ')' : '') : ''));
@@ -5663,7 +5666,7 @@
       setText(ui.progS, (f.result || '') + ' · ' + ago(f.at));
     }
     // the modes
-    for (const id of ['coordinator', 'router']) {
+    for (const id of ['coordinator', 'router', 'thread_rcp']) {
       const m = ui.modes[id], cur = md.mode === id;
       m.tile.classList.toggle('cur', cur);
       showEl(m.pill, cur);
@@ -5676,18 +5679,22 @@
     }
     // the bridge
     const br = md.bridge || {};
-    showEl(ui.br, md.mode === 'coordinator');
-    if (md.mode === 'coordinator') {
-      const url = 'tcp://' + location.hostname + ':' + (br.port || br.port_zigbee || 6638);
+    const bridged = md.mode === 'coordinator' || md.mode === 'thread_rcp', thread = md.mode === 'thread_rcp';
+    showEl(ui.br, bridged);
+    if (bridged) {
+      const url = 'tcp://' + location.hostname + ':' + (br.port || (thread ? br.port_thread || 6639 : br.port_zigbee || 6638));
+      setText(ui.brH.lastChild, thread ? 'The Thread RCP on the network' : 'The coordinator on the network');
+      setText(ui.brSub, thread ? 'OpenThread border router (on the host)' : 'Zigbee2MQTT (configuration.yaml)');
       ui.brKv.set('url', url + (br.listening ? '' : ' (not listening)'));
       ui.brKv.set('client', br.client ? br.client.ip + ' · since ' + ago(br.client.since) : 'none');
       ui.brKv.set('allow', br.allow || 'nobody yet - set Who may connect below');
       const fr = br.frames || {}, a = fr.from_radio || {}, b = fr.to_radio || {};
-      ui.brKv.set('frames', fr.kind === 'znp' ? 'from the radio ' + (a.frames || 0) + ' (' + (a.srsp || 0) + ' answers, ' + (a.areq || 0) + ' events' + (a.bad ? ', ' + a.bad + ' bad' : '') +
+      ui.brKv.set('frames', fr.kind === 'hdlc' ? 'from the radio ' + (a.frames || 0) + ' · to it ' + (b.frames || 0) : fr.kind === 'znp' ? 'from the radio ' + (a.frames || 0) + ' (' + (a.srsp || 0) + ' answers, ' + (a.areq || 0) + ' events' + (a.bad ? ', ' + a.bad + ' bad' : '') +
         ') · to it ' + (b.frames || 0) : '');
       const s = br.stats || {};
       ui.brKv.set('bytes', s.to_client !== undefined ? bytes(s.to_client || 0) + ' to the client · ' + bytes(s.to_radio || 0) + ' to the radio' : '');
-      setText(ui.brCfg, 'serial:\n  port: ' + url + '\n  adapter: zstack\n  baudrate: 115200\n  rtscts: false');
+      setText(ui.brCfg, thread ? 'socat -d pty,raw,echo=0,link=/tmp/ttyTI ' + url.replace('tcp://', 'tcp:') + '\notbr-agent -I wpan0 -B eth0 \'spinel+hdlc+uart:///tmp/ttyTI?uart-baudrate=460800\''
+        : 'serial:\n  port: ' + url + '\n  adapter: zstack\n  baudrate: 115200\n  rtscts: false');
     }
   }
   // the switch / install: where the image comes from, the typed confirm

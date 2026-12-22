@@ -334,7 +334,7 @@ def third_party_check(entry, data):
 # its CCFG keeping the bootloader and its backdoor on) and its "fingerprint" (the first 64 KB's CRC-32, how the gateway
 # tells a silent router) must be what the pin says and what mod_tiradio.cpp's BUILTIN_KNOWN names.
 TI_PINS = 'ti_images.json'
-TI_MODES = {'coordinator': 'zstack_coordinator', 'router': 'zstack_router'}
+TI_MODES = {'coordinator': 'zstack_coordinator', 'router': 'zstack_router', 'thread_rcp': 'openthread_rcp'}
 TI_FLASH = 0x58000
 TI_KEYS = ('mode', 'variant', 'variant_label', 'kind', 'target', 'board', 'product', 'version', 'file', 'url', 'size', 'sha256',
            'source', 'license')
@@ -370,11 +370,15 @@ def ti_pins(root=None):
             raise ValueError('esp32/%s: an image for no mode (coordinator, router)' % TI_PINS)
         if e.get('target') != 'cc2652p' or e.get('board') != 'slzb-06u':
             raise ValueError('esp32/%s: %s is not for cc2652p / slzb-06u' % (TI_PINS, e.get('file')))
-        if not re.match(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,75}\.bin$', str(e.get('file') or '')):
+        # shipped here: a whole-flash .bin; or (url) fetched by the gateway from its maker - a .bin or Intel .hex
+        if not re.match(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,75}\.%s$' % ('(?:bin|hex)' if e.get('url') else 'bin'), str(e.get('file') or '')):
             raise ValueError('esp32/%s: %s: its file name (a .bin)' % (TI_PINS, e.get('file')))
+        if 'url' in e and not re.match(r'^https://[^\s"<>\\]{4,190}$', str(e.get('url') or '')):
+            raise ValueError('esp32/%s: %s: its URL (https only)' % (TI_PINS, e.get('file')))
         if e.get('variant') and not VARIANT_RE.match(e['variant']):
             raise ValueError('esp32/%s: %s: its variant' % (TI_PINS, e.get('file')))
-        if not re.match(r'^[0-9a-f]{64}$', str(e.get('sha256') or '')) or e.get('size') != TI_FLASH:
+        if not re.match(r'^[0-9a-f]{64}$', str(e.get('sha256') or '')) or not isinstance(e.get('size'), int) or \
+                not 64 <= e['size'] <= 1024 * 1024 or (not e.get('url') and e['size'] != TI_FLASH):
             raise ValueError('esp32/%s: %s: its size or sha256' % (TI_PINS, e.get('file')))
         if not re.match(r'^[0-9a-f]{8}$', str(e.get('fingerprint') or '')):
             raise ValueError('esp32/%s: %s: its fingerprint' % (TI_PINS, e.get('file')))
@@ -408,6 +412,10 @@ def ti_problems(dist=DIST, sketch=SKETCH, m=None):
     except OSError:
         known = ''
     for e in pins:
+        if e.get('url'):            # fetched by the gateway from its maker (not shipped here): its pin is what is checked
+            if (known and ('0x%su' % e['fingerprint']) not in known):
+                bad.append('mod_tiradio.cpp\'s BUILTIN_KNOWN does not name %s (%s)' % (e['file'], e['fingerprint']))
+            continue
         names.add(e['file'])
         f = dist / e['file']
         if not f.is_file():

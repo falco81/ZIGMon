@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "about": "(1.8.0) The SLZB-06U's TI CC2652P: Z-Stack images the gateway installs over the chip's ROM bootloader (core_ti.h). Koenkk's builds for the CC1352P2_CC2652P_launchpad (the SLZB-06U's radio wiring), unchanged: his Intel .hex turned into the whole 352 KB flash (gaps 0xFF) - tools/ti-image.py. tools/esp32_fw_dist.py copies 'images' into the signed firmware.json as 'radio_ti' and checks each file in esp32/dist (size, SHA-256, a CC26xx program whose CCFG keeps the bootloader and its backdoor on, the fingerprint: the first 64 KB's CRC-32, which mod_tiradio.cpp's BUILTIN_KNOWN must name).",
+  "about": "(1.8.0) The SLZB-06U's TI CC2652P: Z-Stack images the gateway installs over the chip's ROM bootloader (core_ti.h). Koenkk's builds for the CC1352P2_CC2652P_launchpad (the SLZB-06U's radio wiring), unchanged: his Intel .hex turned into the whole 352 KB flash (gaps 0xFF) - tools/ti-image.py. tools/esp32_fw_dist.py copies 'images' into the signed firmware.json as 'radio_ti' and checks each file in esp32/dist (size, SHA-256, a CC26xx program whose CCFG keeps the bootloader and its backdoor on, the fingerprint: the first 64 KB's CRC-32, which mod_tiradio.cpp's BUILTIN_KNOWN must name). A pin with a 'url' (SMLIGHT's OpenThread RCP: its licence allows no redistribution) is not shipped: the gateway fetches it from its maker and checks its size and SHA-256.",
   "images": [
     {
       "mode": "coordinator",
@@ -42,6 +42,20 @@
       "fingerprint": "398582f2",
       "source": "ZIGMon build (cc26xx/) of Koenkk router 20250403, 64 children",
       "license": "TI Z-Stack (BSD-3-Clause TI); Koenkk's patch MIT"
+    },
+    {
+      "mode": "thread_rcp",
+      "target": "cc2652p",
+      "board": "slzb-06u",
+      "product": "OpenThread RCP",
+      "version": "20250325",
+      "file": "ot-rcp-SLZB-06-20250325.hex",
+      "url": "https://updates.smlight.tech/firmware/smhub/radio/essential/cc26x/ot-rcp-SLZB-06-20250325.hex",
+      "size": 240386,
+      "sha256": "d740645ae82c9554cb27fa11d6d22a7cc919443a89dbd40907fa264ffff4d293",
+      "fingerprint": "b37217bb",
+      "source": "SMLIGHT, fetched by the gateway from updates.smlight.tech (not shipped)",
+      "license": "SMLIGHT terms (restrictive): downloaded from SMLIGHT, not redistributed"
     }
   ]
 }
