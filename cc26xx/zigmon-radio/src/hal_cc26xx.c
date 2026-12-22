@@ -221,8 +221,7 @@ static void watchdogStart(void) {
   IntRegister(INT_WDT_IRQ, wdogIrq);
   IntPrioritySet(INT_WDT_IRQ, INT_PRI_LEVEL0);
   IntEnable(INT_WDT_IRQ);
-  WatchdogEnable();
-  WatchdogLock();
+  WatchdogEnable();   /* left unlocked: a locked watchdog ignores the clears that feed it */
   g_wdogOn = true;
 }
 

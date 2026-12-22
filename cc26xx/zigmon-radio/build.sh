@@ -108,6 +108,12 @@ cat "$B/syscfg/ti_radio_config.h"
 grep -nE 'BL_CONFIG|SCLK_LF|DCDC' "$B/syscfg/ti_devices_config.c" || true
 grep -nE 'DIO|IOID|CONFIG_RF_|UART2' "$B/syscfg/ti_drivers_config.h" | head -n 60 || true
 echo "::endgroup::"
+echo "::group::the map: memory, sections, no heap in use"
+MAP=$B/$NAME.map
+sed -n '/MEMORY CONFIGURATION/,/SEGMENT ALLOCATION MAP/p' "$MAP" | head -n 20
+grep -nE '^\.(TI\.noinit|ramVecs|stack|sysmem|bss|data|ccfg|resetVecs)\b' "$MAP" || true
+grep -nE '\b(malloc|g_cr)\b' "$MAP" || echo "no malloc"
+echo "::endgroup::"
 
 log "Check the image"
 python3 - "$HEX" <<'PY'

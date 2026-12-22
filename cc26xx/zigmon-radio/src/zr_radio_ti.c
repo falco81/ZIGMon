@@ -90,6 +90,8 @@ static volatile uint8_t g_pqHead, g_pqTail;
 static RF_Op* g_rxOp;
 static RF_CmdHandle g_rxH;
 static volatile bool g_rxOn, g_rxDied, g_stopping;
+static RF_Op* g_retryOp;                 /* a receive that ended by itself, posted again at g_retryAt */
+static uint32_t g_retryAt;
 
 static void queueInit(void) {
   for (int i = 0; i < NENT; i++) {
@@ -185,6 +187,7 @@ static void rxCb(RF_Handle h, RF_CmdHandle ch, RF_EventMask e) {
 }
 
 static int postRx(RF_Op* op) {
+  g_retryOp = NULL;
   queueInit();
   g_rxStarts++;
   g_rxOp = op;
@@ -202,6 +205,7 @@ static int postRx(RF_Op* op) {
 }
 
 static void stopRx(void) {
+  g_retryOp = NULL;
   if (!g_rxOn) return;
   g_stopping = true;
   (void)RF_cancelCmd(g_rf, g_rxH, 0);   /* abort at once */
@@ -389,6 +393,8 @@ static rfc_CMD_BLE5_ADV_NC_t g_adv;      /* CMD_BLE5_ADV, _ADV_SCAN and _ADV_NC 
 static rfc_bleAdvPar_t g_advPar;
 static rfc_bleAdvOutput_t g_advOut;
 static rfc_bleWhiteListEntry_t g_wl;     /* one entry, disabled: no request is answered */
+static uint8_t g_advEnt[ENT_HDR + 64] __attribute__((aligned(4)));   /* where a request heard would go (none kept) */
+static dataQueue_t g_advQ;
 static uint16_t g_advAddr[3];
 static uint8_t g_advData[ZR_MAX_ADV_DATA];
 
@@ -410,7 +416,15 @@ static uint32_t advertise(uint8_t advCh, const uint8_t* pdu, uint8_t n) {
   g_adv.phyMode.mainMode = 0;
   g_adv.pParams = &g_advPar;
   g_adv.pOutput = &g_advOut;
-  g_advPar.pRxQ = NULL;
+  rfc_dataEntryGeneral_t* e = (rfc_dataEntryGeneral_t*)g_advEnt;
+  e->pNextEntry = g_advEnt;
+  e->status = DATA_ENTRY_PENDING;
+  e->config.type = DATA_ENTRY_TYPE_GEN;
+  e->config.lenSz = 1;
+  e->length = 64;
+  g_advQ.pCurrEntry = g_advEnt;
+  g_advQ.pLastEntry = NULL;
+  g_advPar.pRxQ = &g_advQ;
   g_advPar.rxConfig.bAutoFlushIgnored = 1;
   g_advPar.rxConfig.bAutoFlushCrcErr = 1;
   g_advPar.rxConfig.bAutoFlushEmpty = 1;
@@ -716,11 +730,19 @@ void zr_radio_drain(void) {
     }
     g_pqTail = (uint8_t)((g_pqTail + 1) % PKTQ);
   }
-  /* a receive that ended by itself (an error status): posted again, the same command */
+  /* a receive that ended by itself: posted again (the same command) at once when it ended normally, after 100 ms when
+   * in an error (status 0x0800 bit: 0x08xx, 0x18xx, 0x28xx, 0x38xx; its status kept for INFO) */
   if (g_rxDied && g_rxOn && g_rxOp && !g_stopping) {
-    RF_Op* op = g_rxOp;
     g_rxOn = false;
-    fail(ZR_STEP_START_RX, op->status);
+    g_rxDied = false;
+    g_retryOp = g_rxOp;
+    g_retryAt = zh_ms() + ((g_rxOp->status & 0x0800u) ? 100u : 0u);
+    fail(ZR_STEP_START_RX, g_rxOp->status);
+    g_rxSt = st8(g_rxOp->status >> 8);
+  }
+  if (g_retryOp && !g_rxOn && (int32_t)(zh_ms() - g_retryAt) >= 0) {
+    RF_Op* op = g_retryOp;
+    g_retryOp = NULL;
     (void)postRx(op);
   }
 }
