@@ -1,16 +1,16 @@
 {
  "product": "ZIGMon Gateway",
  "name": "ZigmonGateway",
- "version": "1.8.0",
+ "version": "1.9.0",
  "proto": 1,
  "builds": [
   {
-   "file": "ZigmonGateway-1.8.0-esp32s3.bin",
-   "size": 3096144,
-   "sha256": "d828b18d5568f32d781b4ea79a391fad19eeb3c9d11131fa016f4793cb602a88",
+   "file": "ZigmonGateway-1.9.0-esp32s3.bin",
+   "size": 3096544,
+   "sha256": "d816fa016adf332ede69e329c32fa401085ee272f5c47762b99f80437ea152ef",
    "chip": "esp32s3",
    "board": "generic",
-   "build": 1797959342,
+   "build": 1797973522,
    "fqbn": "esp32:esp32:esp32s3:FlashMode=qio,FlashSize=16M,PartitionScheme=custom,PSRAM=opi,CDCOnBoot=default",
    "ide": {
     "board": "ESP32S3 Dev Module",
@@ -24,19 +24,19 @@
     "core_debug_level": "None"
    },
    "factory": {
-    "file": "ZigmonGateway-1.8.0-esp32s3-factory.bin",
-    "size": 3161680,
-    "sha256": "99cbf12a8d1dcc5e076ca042b4e3314d6dd80a634c792d198ff7d5ceb19996c2",
+    "file": "ZigmonGateway-1.9.0-esp32s3-factory.bin",
+    "size": 3162080,
+    "sha256": "eb7b3e0a94207c5495b274c66fa234782e7fc376ef38e642f01d37ac6718dec4",
     "offset": 0
    }
   },
   {
-   "file": "ZigmonGateway-1.8.0-esp32c5.bin",
-   "size": 3735152,
-   "sha256": "ff446fc7c250aab339677e02e6ba9df1cfb55c85c9be25fb761c24911fc3cc6f",
+   "file": "ZigmonGateway-1.9.0-esp32c5.bin",
+   "size": 3735552,
+   "sha256": "3f4463c30ba45f1f61f9247ff00d01f4a2c0dfc78336e1aa3d611f375ce0948f",
    "chip": "esp32c5",
    "board": "generic",
-   "build": 1797959610,
+   "build": 1797973784,
    "fqbn": "esp32:esp32:esp32c5:FlashMode=qio,FlashSize=16M,PartitionScheme=custom,PSRAM=enabled,CDCOnBoot=default",
    "ide": {
     "board": "ESP32C5 Dev Module",
@@ -50,21 +50,21 @@
     "core_debug_level": "None"
    },
    "factory": {
-    "file": "ZigmonGateway-1.8.0-esp32c5-factory.bin",
-    "size": 3800688,
-    "sha256": "a21d95993ccde5a762c483e0d4317db2aa59fd45a346114dcca72c6816778667",
+    "file": "ZigmonGateway-1.9.0-esp32c5-factory.bin",
+    "size": 3801088,
+    "sha256": "fab6728405d2633db367523db1e1ee22ca88cae7b88e01d43a16c6735c41f681",
     "offset": 0
    }
   }
  ],
  "board_builds": [
   {
-   "file": "ZigmonGateway-1.8.0-esp32c5-ws-c5-wifi6-kit.bin",
-   "size": 3735136,
-   "sha256": "9edfa58edbce43067cbf49ead89df855f33301adf7fd09a97bc53c6d6f461f8e",
+   "file": "ZigmonGateway-1.9.0-esp32c5-ws-c5-wifi6-kit.bin",
+   "size": 3735536,
+   "sha256": "01761807a24f142ad022aa437b7507d1f1088c58a7f19a56f39f13d2ca010e24",
    "chip": "esp32c5",
    "board": "ws-c5-wifi6-kit",
-   "build": 1797959854,
+   "build": 1797974034,
    "fqbn": "esp32:esp32:esp32c5:FlashMode=qio,FlashSize=16M,PartitionScheme=custom,PSRAM=enabled,CDCOnBoot=default",
    "ide": {
     "board": "ESP32C5 Dev Module",
@@ -79,19 +79,19 @@
     "defines": "GW_BOARD=GW_BOARD_WS_C5KIT (or in gw_config.h)"
    },
    "factory": {
-    "file": "ZigmonGateway-1.8.0-esp32c5-ws-c5-wifi6-kit-factory.bin",
-    "size": 3800672,
-    "sha256": "9dbc858dd381ee4c696357b56a5fb242875e4e5c45378852f228b0aa17ebd14b",
+    "file": "ZigmonGateway-1.9.0-esp32c5-ws-c5-wifi6-kit-factory.bin",
+    "size": 3801072,
+    "sha256": "0dbc2c6598f547b892a951dfbcab1148ddbb6d444e153f5defb496d5d289bb0c",
     "offset": 0
    }
   },
   {
-   "file": "ZigmonGateway-1.8.0-esp32s3-slzb-06mg26u.bin",
-   "size": 3437056,
-   "sha256": "97670811b41922097c87036d4a17a7860c8a7189661db0ebf3910d5fd09add57",
+   "file": "ZigmonGateway-1.9.0-esp32s3-slzb-06mg26u.bin",
+   "size": 3437552,
+   "sha256": "492a2abd46e1223a314f2e77b681ae7c1e1fc77e364a8093c613d71e776600c1",
    "chip": "esp32s3",
    "board": "slzb-06mg26u",
-   "build": 1797960081,
+   "build": 1797974284,
    "fqbn": "esp32:esp32:esp32s3:FlashMode=dio,FlashSize=16M,PartitionScheme=custom,PSRAM=enabled,CDCOnBoot=cdc,USBMode=hwcdc",
    "ide": {
     "board": "ESP32S3 Dev Module",
@@ -106,19 +106,19 @@
     "defines": "GW_BOARD=GW_BOARD_SLZB06MG26U (or in gw_config.h)"
    },
    "factory": {
-    "file": "ZigmonGateway-1.8.0-esp32s3-slzb-06mg26u-factory.bin",
-    "size": 3502592,
-    "sha256": "e441992e67e9aeb7704144b36756a75286614c03221679e1899a0575cdce2691",
+    "file": "ZigmonGateway-1.9.0-esp32s3-slzb-06mg26u-factory.bin",
+    "size": 3503088,
+    "sha256": "ab100067d35f6b29146875f793425b0f2e6871cf20f12a5532e836d74b07c001",
     "offset": 0
    }
   },
   {
-   "file": "ZigmonGateway-1.8.0-esp32s3-slzb-06u.bin",
-   "size": 3147744,
-   "sha256": "a3c5b490e2a88aeb065f7e4db3c41adf19df29adf00cf45d319389f0230852ce",
+   "file": "ZigmonGateway-1.9.0-esp32s3-slzb-06u.bin",
+   "size": 3432768,
+   "sha256": "7f51b276ef0db550c85277d98ca39fceeadce5cf61829b80a308b74c0a06c4ba",
    "chip": "esp32s3",
    "board": "slzb-06u",
-   "build": 1797960325,
+   "build": 1797974585,
    "fqbn": "esp32:esp32:esp32s3:FlashMode=dio,FlashSize=16M,PartitionScheme=custom,PSRAM=enabled,CDCOnBoot=cdc,USBMode=hwcdc",
    "ide": {
     "board": "ESP32S3 Dev Module",
@@ -133,9 +133,9 @@
     "defines": "GW_BOARD=GW_BOARD_SLZB06U (or in gw_config.h)"
    },
    "factory": {
-    "file": "ZigmonGateway-1.8.0-esp32s3-slzb-06u-factory.bin",
-    "size": 3213280,
-    "sha256": "34f93d05f080fd8a9d6475ece03beb3c0af2505379c75b96d7815e7bceefaee2",
+    "file": "ZigmonGateway-1.9.0-esp32s3-slzb-06u-factory.bin",
+    "size": 3498304,
+    "sha256": "fa9c6b4432c1bcbbf7556cfb31662cd9adf75bfeba2150959749309b16915134",
     "offset": 0
    }
   }
@@ -267,12 +267,25 @@
    "sha256": "d740645ae82c9554cb27fa11d6d22a7cc919443a89dbd40907fa264ffff4d293",
    "source": "SMLIGHT, fetched by the gateway from updates.smlight.tech (not shipped)",
    "license": "SMLIGHT terms (restrictive): downloaded from SMLIGHT, not redistributed"
+  },
+  {
+   "mode": "zigmon",
+   "kind": "zigmon_radio",
+   "target": "cc2652p",
+   "board": "slzb-06u",
+   "product": "ZIGMon radio",
+   "version": "1.1.4",
+   "file": "zigmon-radio-cc2652p-1.1.4.bin",
+   "size": 360448,
+   "sha256": "a992210dcb0ff7af2b67bd77bd3483ccba543586d4fdcaf2371211ca11555f4f",
+   "source": "ZIGMon (cc26xx/zigmon-radio, efr32/src), built with TI SDK 8.30.01.01",
+   "license": "ZIGMon's licence; TI SimpleLink SDK parts: TI BSD-3-Clause"
   }
  ],
  "source": {
-  "file": "ZigmonGateway-1.8.0.zip",
-  "size": 7827265,
-  "sha256": "69f26068f9036bdf0be129cfc9dfcff265d76d7299a2001c3264b9743d35a26b",
+  "file": "ZigmonGateway-1.9.0.zip",
+  "size": 7843005,
+  "sha256": "207d6a9ed0bbbdc9415b0edc3d8391fab93c293eb475892a35cfe3e18c1472a7",
   "download_as": "ZigmonGateway.zip"
  },
  "built_with": {
@@ -287,6 +300,6 @@
    "rc-switch": "2.6.4"
   }
  },
- "sources_sha256": "28ff92853f68374acb3c57b29b923ae94893a95999decb8451acab1d660a18b6",
- "built_at": 1797960486
+ "sources_sha256": "ad789d622d025259fc5fceb5553733653927a497e490a29f4f2a1acb473d5aa9",
+ "built_at": 1797974744
 }
