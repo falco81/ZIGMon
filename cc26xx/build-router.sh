@@ -128,36 +128,29 @@ git apply --ignore-space-change --ignore-whitespace --verbose --exclude="$SYSCFG
 log "Koenkk's zr_genericapp.syscfg changes"
 cp "$SYSCFG" /tmp/zr_genericapp.syscfg.orig
 grep -nE '^(CCFG|NVS1|zstack\.rf)\.|scripting\.(addModule|excludeFromBuild)|^ \* @' "$SYSCFG" || true
-# set <var.prop> <value> <anchor regex>: replace the property's line, or add it after the anchor line
-setprop() {
-    local key=$1 val=$2 anchor=$3 k
-    k=$(printf '%s' "$key" | sed 's/[.$]/\\&/g')
-    if grep -qE "^$k *=" "$SYSCFG"; then
-        sed -i -E "s#^($k *= *).*#\1$val;#" "$SYSCFG"
-    elif grep -qE "$anchor" "$SYSCFG"; then
-        sed -i -E "0,/$anchor/{/$anchor/a\\
-$key = $val;
-}" "$SYSCFG"
-    else
-        echo "::error::$SYSCFG: no line for $key and no anchor $anchor"; exit 1
-    fi
-}
-# 1. use the CC1352P-2 SysConfig outputs Koenkk ships (linked from the znp project by the patch) instead of these
-grep -q 'excludeFromBuild("ti_devices_config.c")' "$SYSCFG" || cat >> "$SYSCFG" <<'JS'
+# The SDK's file is a script (CCFG is the variable "device", the internal NVS instance "NVS1", Z-Stack "zstack"); the
+# saved file Koenkk patched is the flat result of running it. Setting the same properties at the end of the script
+# gives the same configuration.
+for v in device NVS1 zstack; do
+    grep -qE "(var|const|let) +$v *=" "$SYSCFG" || { echo "::error::$SYSCFG has no top-level $v"; exit 1; }
+done
+cat >> "$SYSCFG" <<'JS'
 
+/* Koenkk's firmware.patch (Z-Stack-firmware coordinator/Z-Stack_3.x.0), its zr_genericapp.syscfg changes: */
+/* 1. use the CC1352P-2 SysConfig outputs Koenkk ships (linked from the znp project by the patch) */
 scripting.excludeFromBuild("ti_devices_config.c");
 scripting.excludeFromBuild("ti_radio_config.c");
 scripting.excludeFromBuild("ti_radio_config.h");
 scripting.excludeFromBuild("ti_drivers_config.h");
+/* 2. DC/DC off */
+device.enableDCDC = false;
+/* 3. internal NV at 0x50000, 0x6000 bytes (NVOCMP_NVPAGES 3) */
+NVS1.internalFlash.regionBase = 0x50000;
+NVS1.internalFlash.regionSize = 0x6000;
+/* 4. 20 dBm, every channel */
+zstack.rf.txPower = "20";
+zstack.rf.primaryChannels = [11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26];
 JS
-# 2. DC/DC off
-setprop 'CCFG.enableDCDC' 'false' '^CCFG\.dioBootloaderBackdoor'
-# 3. internal NV: 0x50000, 0x6000 bytes (3 NV pages, NVOCMP_NVPAGES 3)
-setprop 'NVS1.internalFlash.regionBase' '0x50000' '^NVS1\.internalFlash\.\$name'
-setprop 'NVS1.internalFlash.regionSize' '0x6000' '^NVS1\.internalFlash\.\$name'
-# 4. 20 dBm, every channel
-setprop 'zstack.rf.txPower' '"20"' '^zstack\.rf\.\$name'
-setprop 'zstack.rf.primaryChannels' '[11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26]' '^zstack\.rf\.\$name'
 diff -u /tmp/zr_genericapp.syscfg.orig "$SYSCFG" || true
 
 log "Apply ZIGMon's change: router-64children.patch"
