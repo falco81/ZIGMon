@@ -334,7 +334,7 @@ def third_party_check(entry, data):
 # its CCFG keeping the bootloader and its backdoor on) and its "fingerprint" (the first 64 KB's CRC-32, how the gateway
 # tells a silent router) must be what the pin says and what mod_tiradio.cpp's BUILTIN_KNOWN names.
 TI_PINS = 'ti_images.json'
-TI_MODES = {'coordinator': 'zstack_coordinator', 'router': 'zstack_router', 'thread_rcp': 'openthread_rcp'}
+TI_MODES = {'coordinator': 'zstack_coordinator', 'router': 'zstack_router', 'thread_rcp': 'openthread_rcp', 'zigmon': 'zigmon_radio'}
 TI_FLASH = 0x58000
 TI_KEYS = ('mode', 'variant', 'variant_label', 'kind', 'target', 'board', 'product', 'version', 'file', 'url', 'size', 'sha256',
            'source', 'license')

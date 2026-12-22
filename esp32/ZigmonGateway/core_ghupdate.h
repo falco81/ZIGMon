@@ -21,7 +21,7 @@
 
 #include "core_https.h"
 #include "gw_config.h"
-#if GW_WITH_EFR32
+#if GW_WITH_GECKO
 #  include "efr_modes.h"
 #endif
 
@@ -55,7 +55,7 @@ void radioStatus(JsonObject o);   // {"enabled","url","state","target","board","
 int startRadioMode(int mode, const char* variant, const char* who, String& err);
 // {"enabled","state","mode"?,"variant"?,"progress"?,"known","checked_at","images":[{...,"variant","variant_label"?}],"error"?}
 void radioModeStatus(JsonObject o);
-#if GW_WITH_EFR32
+#if GW_WITH_GECKO
 // (1.3.2) the pins of the signed firmware.json as last looked at (none before a check): into out (at most max); their count.
 int radioModePins(efr::ThirdParty* out, int max);
 #endif

@@ -64,12 +64,10 @@
 
 // (EFR32) The EFR32 as a second radio (core_efr32.h, the efr32radio module): only on a board that has
 // one wired to the ESP32. -DGW_WITH_EFR32=0 builds it out there too.
-#ifndef GW_WITH_EFR32
-#  define GW_WITH_EFR32 (GW_BOARD == GW_BOARD_SLZB06MG26U)
-#endif
-#if GW_WITH_EFR32 && GW_BOARD != GW_BOARD_SLZB06MG26U
-#  error "GW_WITH_EFR32: only the SLZB-06Mg26U profile has an EFR32"
-#endif
+// (1.9.0) GW_WITH_EFR32 is the ZIGMon radio client (core_efr32: BLE, GFSK, the spectrum, 802.15.4, the submodules): on the
+// SLZB-06Mg26U's EFR32, and on the SLZB-06U's CC2652P once ZIGMon radio runs there (GW_RADIO_TI: the tiradio module installs
+// it and hands the UART over). GW_WITH_GECKO is what only the EFR32 has: its Gecko bootloader, .gbl images and their
+// updates, the EFR32's radio modes (NCP, router, RCP) - the CC2652P's are the tiradio module's.
 // (1.8.0) The TI CC2652P (core_ti.h, the tiradio module): the SLZB-06U's radio. -DGW_WITH_TI=0 builds it out.
 #ifndef GW_WITH_TI
 #  define GW_WITH_TI (GW_BOARD == GW_BOARD_SLZB06U)
@@ -77,6 +75,17 @@
 #if GW_WITH_TI && GW_BOARD != GW_BOARD_SLZB06U
 #  error "GW_WITH_TI: only the SLZB-06U profile has a CC2652P"
 #endif
+#ifndef GW_WITH_EFR32
+#  define GW_WITH_EFR32 (GW_BOARD == GW_BOARD_SLZB06MG26U || (GW_BOARD == GW_BOARD_SLZB06U && GW_WITH_TI))
+#endif
+#if GW_WITH_EFR32 && GW_BOARD != GW_BOARD_SLZB06MG26U && GW_BOARD != GW_BOARD_SLZB06U
+#  error "GW_WITH_EFR32: only the SLZB-06Mg26U (its EFR32) and the SLZB-06U (ZIGMon radio on its CC2652P) have it"
+#endif
+#if GW_WITH_EFR32 && GW_BOARD == GW_BOARD_SLZB06U && !GW_WITH_TI
+#  error "GW_WITH_EFR32 on the SLZB-06U needs GW_WITH_TI (the tiradio module installs ZIGMon radio and hands the UART over)"
+#endif
+#define GW_RADIO_TI (GW_WITH_EFR32 && GW_BOARD == GW_BOARD_SLZB06U)
+#define GW_WITH_GECKO (GW_WITH_EFR32 && !GW_RADIO_TI)
 // the TCP serial bridge (core_efr32bridge.h) serves either radio
 #define GW_WITH_RADIO_BRIDGE (GW_WITH_EFR32 || GW_WITH_TI)
 

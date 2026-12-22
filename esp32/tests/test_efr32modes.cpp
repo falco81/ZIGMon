@@ -1197,6 +1197,13 @@ static void testTi() {
   std::string http = rcp;
   http.replace(http.find("https://updates"), 8, "http://");
   CHECK(gh::parseRadioTi(http.c_str(), http.size(), "cc2652p", "slzb-06u", t, 4, why, sizeof why) == -1);
+  // (1.9.0) ZIGMon radio for the CC2652P: mode zigmon, kind zigmon_radio
+  std::string zr = manifest("[]");
+  zr.insert(zr.size() - 1, ",\"radio_ti\":[" + tiEntry("zigmon", "slzb-06u", "zigmon_radio", "zigmon-radio-cc2652p-1.1.4.bin") + "]");
+  CHECK(gh::parseRadioTi(zr.c_str(), zr.size(), "cc2652p", "slzb-06u", t, 4, why, sizeof why) == 1 && !strcmp(t[0].mode, "zigmon"));
+  std::string zk = manifest("[]");
+  zk.insert(zk.size() - 1, ",\"radio_ti\":[" + tiEntry("zigmon", "slzb-06u", "zstack_router", "z.bin") + "]");
+  CHECK(gh::parseRadioTi(zk.c_str(), zk.size(), "cc2652p", "slzb-06u", t, 4, why, sizeof why) == -1);
   // MT frames: an SRSP, an AREQ, an SREQ, one with a bad FCS, noise between
   efr::FrameScan f;
   f.begin(efr::FR_ZNP);

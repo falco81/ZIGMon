@@ -306,6 +306,7 @@ const char* modeId(int m) {
     case MODE_COORDINATOR: return "coordinator";
     case MODE_ROUTER: return "router";
     case MODE_THREAD_RCP: return "thread_rcp";
+    case MODE_ZIGMON: return "zigmon";
     default: return "off";
   }
 }
@@ -322,6 +323,7 @@ const char* modeLabel(int m) {
     case MODE_COORDINATOR: return "Zigbee coordinator (Z-Stack ZNP)";
     case MODE_ROUTER: return "Zigbee router (Z-Stack)";
     case MODE_THREAD_RCP: return "Thread RCP (OpenThread)";
+    case MODE_ZIGMON: return "ZIGMon radio";
     default: return "Off (held in reset)";
   }
 }
@@ -332,6 +334,7 @@ const char* foundName(int f) {
     case FOUND_SILENT: return "silent";
     case FOUND_EMPTY: return "empty";
     case FOUND_RCP: return "rcp";
+    case FOUND_ZIGMON: return "zigmon";
     default: return "nothing";
   }
 }
@@ -348,7 +351,7 @@ const char* modeStateName(int s) {
 }
 
 Decision decide(int mode, int found, bool knownRouter) {
-  Decision d = {MS_OFF, false, false};
+  Decision d = {MS_OFF, false, false, false};
   if (mode == MODE_OFF) return d;
   if (found == FOUND_NOTHING) { d.state = MS_NO_ANSWER; return d; }
   if (found == FOUND_EMPTY) { d.state = MS_EMPTY; return d; }
@@ -357,13 +360,18 @@ Decision decide(int mode, int found, bool knownRouter) {
     d.state = MS_NEEDS_IMAGE;           // a router, an RCP (or something silent) runs: the coordinator image is to be installed
     return d;
   }
+  if (mode == MODE_ZIGMON) {
+    if (found == FOUND_ZIGMON) { d.state = MS_RUNNING; d.run = true; d.handOver = true; return d; }
+    d.state = MS_NEEDS_IMAGE;
+    return d;
+  }
   if (mode == MODE_THREAD_RCP) {
     if (found == FOUND_RCP) { d.state = MS_RUNNING; d.run = true; d.bridge = true; return d; }
     d.state = MS_NEEDS_IMAGE;
     return d;
   }
   // the router
-  if (found == FOUND_ZNP || found == FOUND_RCP) { d.state = MS_NEEDS_IMAGE; return d; }   // another firmware answers
+  if (found == FOUND_ZNP || found == FOUND_RCP || found == FOUND_ZIGMON) { d.state = MS_NEEDS_IMAGE; return d; }   // another answers
   d.state = knownRouter ? MS_RUNNING : MS_ASSUMED;
   d.run = true;
   return d;

@@ -4,13 +4,13 @@
 // signed firmware.json), uploaded on the EFR32 radio page, or the one built into this firmware. Every install goes
 // through core_efr32's XMODEM path with its refusals and efr::installSafe's check-and-restore (efr_update.h).
 //
-// Built only where the board has an EFR32 (GW_WITH_EFR32). Locks: a mutex of its own (never the gateway lock while it
+// Built only where the board has an EFR32 (GW_WITH_GECKO). Locks: a mutex of its own (never the gateway lock while it
 // waits for the EFR32); the image being received is a bigAlloc buffer (PSRAM: a ZIGMon radio .gbl is ~82 KB).
 #pragma once
 
 #include "core_board.h"
 
-#if GW_WITH_EFR32
+#if GW_WITH_GECKO
 
 #include <Arduino.h>
 #include <ArduinoJson.h>
@@ -43,4 +43,4 @@ int webCall(const char* nm, bool post, JsonObjectConst in, JsonObject out, Strin
 }  // namespace radiofw
 }  // namespace gw
 
-#endif  // GW_WITH_EFR32
+#endif  // GW_WITH_GECKO

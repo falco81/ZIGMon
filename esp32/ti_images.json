@@ -56,6 +56,19 @@
       "fingerprint": "b37217bb",
       "source": "SMLIGHT, fetched by the gateway from updates.smlight.tech (not shipped)",
       "license": "SMLIGHT terms (restrictive): downloaded from SMLIGHT, not redistributed"
+    },
+    {
+      "mode": "zigmon",
+      "target": "cc2652p",
+      "board": "slzb-06u",
+      "product": "ZIGMon radio",
+      "version": "1.1.4",
+      "file": "zigmon-radio-cc2652p-1.1.4.bin",
+      "size": 360448,
+      "sha256": "a992210dcb0ff7af2b67bd77bd3483ccba543586d4fdcaf2371211ca11555f4f",
+      "fingerprint": "bc8d6189",
+      "source": "ZIGMon (cc26xx/zigmon-radio, efr32/src), built with TI SDK 8.30.01.01",
+      "license": "ZIGMon's licence; TI SimpleLink SDK parts: TI BSD-3-Clause"
     }
   ]
 }

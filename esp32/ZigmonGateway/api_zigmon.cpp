@@ -100,7 +100,7 @@ static void hello(https::Response& r) {
   d["fw_build"] = ota::buildUnix();
   d["nettest"] = true;
   d["request_answers"] = true;      // (1.3.3) PROTOCOL.md 10.2: the offers' "request_answer" (ZIGMon answers a request)
-#if GW_WITH_EFR32
+#if GW_WITH_GECKO
   // (1.3.0) PROTOCOL.md 14.7: the second radio's firmware, /zigmon/v1/radio-firmware*
   if (efr32::available()) {
     d["radio_fw"] = true;
@@ -263,7 +263,7 @@ static const struct {
 // its EUI64, network, parent, children, neighbours and counters (the page's GET router) - and a refresh asked for, so the
 // next read is fresh (at most every 15 s: more often is a no-op). Read only: nothing is sent to the radio but the reads.
 void radioRouter(https::Response& r) {
-#if GW_WITH_EFR32
+#if GW_WITH_GECKO
   if (efr32::available()) {
     String err;
     efr32::routerRequest(efr32::RT_REFRESH, "", err);   // refused while it is busy or not a router: the last read stands
@@ -314,7 +314,7 @@ void tiRadio(const char* sub, bool post, JsonObjectConst in, https::Response& r)
 
 // (radio modes, PROTOCOL.md 14.8) GET/POST /zigmon/v1/radio-mode, POST .../reset, POST .../check. With the lock held.
 void radioMode(const char* sub, bool post, JsonObjectConst in, https::Response& r) {
-#if GW_WITH_EFR32
+#if GW_WITH_GECKO
   if (efr32::available()) {
     JsonDocument d(jsonAlloc());
     String err;
@@ -562,7 +562,7 @@ esp_err_t zigmon(httpd_req_t* req) {
   }
   if (radioFw) {
     bool done = false;
-#if GW_WITH_EFR32
+#if GW_WITH_GECKO
     if (isRadioChunk) {
       uint32_t off = 0;
       if (!queryU32(req, "offset", &off)) https::error(r, 400, "offset: the chunk's byte offset (?offset=N)");
@@ -575,7 +575,7 @@ esp_err_t zigmon(httpd_req_t* req) {
     if (!done) {
       bool known = false;
       for (const auto& k : kRoutes) known = known || strcmp(route, k.path) == 0;
-#if GW_WITH_EFR32
+#if GW_WITH_GECKO
       https::error(r, known ? 405 : 404, known ? "method not allowed" : "not found");
 #else
       https::error(r, 404, "this board has no second radio");

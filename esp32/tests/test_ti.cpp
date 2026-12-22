@@ -383,7 +383,7 @@ static void testMt() {
 static void testModes() {
   printf("modes\n");
   CHECK(ti::modeFromId("coordinator") == ti::MODE_COORDINATOR && ti::modeFromId("router") == ti::MODE_ROUTER);
-  CHECK(ti::modeFromId("zigmon") == -1 && ti::modeFromId(nullptr) == -1);
+  CHECK(ti::modeFromId("zigbee_ncp") == -1 && ti::modeFromId(nullptr) == -1);
   auto d = ti::decide(ti::MODE_COORDINATOR, ti::FOUND_ZNP, false);
   CHECK(d.state == ti::MS_RUNNING && d.run && d.bridge);
   d = ti::decide(ti::MODE_COORDINATOR, ti::FOUND_SILENT, true);
@@ -408,6 +408,18 @@ static void testModes() {
   CHECK(d.state == ti::MS_NEEDS_IMAGE && !d.run);
   d = ti::decide(ti::MODE_COORDINATOR, ti::FOUND_RCP, false);
   CHECK(d.state == ti::MS_NEEDS_IMAGE && !d.bridge);
+  // (1.9.0) ZIGMon radio: handed over to the ZIGMon radio client when it answers; never bridged; others need its image
+  CHECK(ti::modeFromId("zigmon") == ti::MODE_ZIGMON && !strcmp(ti::foundName(ti::FOUND_ZIGMON), "zigmon"));
+  d = ti::decide(ti::MODE_ZIGMON, ti::FOUND_ZIGMON, false);
+  CHECK(d.state == ti::MS_RUNNING && d.run && d.handOver && !d.bridge);
+  d = ti::decide(ti::MODE_ZIGMON, ti::FOUND_ZNP, false);
+  CHECK(d.state == ti::MS_NEEDS_IMAGE && !d.run && !d.handOver);
+  d = ti::decide(ti::MODE_COORDINATOR, ti::FOUND_ZIGMON, false);
+  CHECK(d.state == ti::MS_NEEDS_IMAGE && !d.handOver);
+  d = ti::decide(ti::MODE_ROUTER, ti::FOUND_ZIGMON, true);
+  CHECK(d.state == ti::MS_NEEDS_IMAGE && !d.run);
+  d = ti::decide(ti::MODE_COORDINATOR, ti::FOUND_ZNP, false);
+  CHECK(!d.handOver);
   d = ti::decide(ti::MODE_OFF, ti::FOUND_ZNP, false);
   CHECK(d.state == ti::MS_OFF && !d.run && !d.bridge);
 }

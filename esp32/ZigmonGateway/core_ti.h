@@ -99,6 +99,9 @@ void setMode(int mode);    // looked at again in the new mode
 int mode();
 void redetect();           // look again (the page's "Check again")
 bool resetRadio(String& err);   // the RESET line pulsed (the coordinator restarts; the bridge's buffer dropped)
+// (1.9.0) ZIGMon radio runs and its UART is the ZIGMon radio client's (core_efr32, the efr32radio module): it may start.
+// Anything that needs the pins again (a look, an install, a reset, the module off) stops that client first.
+bool zigmonHanded();
 
 // An install: data (bigAlloc, taken over and freed here) of n bytes - a whole-flash binary, or Intel hex (converted here).
 // Checked first; false with err when refused or busy. mode: what it is (ti::Mode; the mode is set to it once it is in).

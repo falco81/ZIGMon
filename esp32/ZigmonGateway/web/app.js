@@ -5564,6 +5564,7 @@
     coordinator: { name: 'Coordinator', icon: 'radio', lead: 'Z-Stack ZNP, bridged to TCP for Zigbee2MQTT (adapter zstack) or ZHA (ZNP).' },
     router: { name: 'Router', icon: 'wave', lead: 'A Z-Stack router: it joins your Zigbee network by itself and extends the mesh. Nothing is bridged.' },
     thread_rcp: { name: 'Thread RCP', icon: 'link', lead: 'An OpenThread radio co-processor (SMLIGHT\'s), bridged to TCP for an OpenThread border router on another host.' },
+    zigmon: { name: 'ZIGMon radio', icon: 'wave', lead: 'ZIGMon\'s own radio firmware: BLE receive and send, the 2.4 GHz remotes, the spectrum, Zigbee monitor and the other radio submodules (the ZIGMon radio page).' },
   };
   function tiPage(page, ctx) {
     ctx.ti = ctx.ti || {};
@@ -5611,7 +5612,7 @@
       add(ui.prog, [ui.progT, h('div.ti-meter', ui.progBar), ui.progS]);
       // the two modes, side by side
       ui.modes = {};
-      const tiles = ['coordinator', 'router', 'thread_rcp'].map((id) => {
+      const tiles = ['coordinator', 'router', 'thread_rcp', 'zigmon'].map((id) => {
         const t = TI_MODE[id];
         const pill = h('span.badge.ok', { hidden: true }, 'this mode');
         const sub = h('div.ti-mode-sub');
@@ -5632,7 +5633,7 @@
       add(ui.br, [ui.brH, ui.brKv.el, ui.brSub, ui.brCfg,
         foot(h('div.help', 'One client at a time, from the addresses in Settings (Who may connect). Zigbee2MQTT keeps a backup of the network: '
           + 'after a new coordinator image it puts the network back.'), copy)]);
-      add(ctx.tiTop, [h('div.grid.g2', hero, ui.prog), section('Mode'), h('div.grid.g3', tiles), ui.br]);
+      add(ctx.tiTop, [h('div.grid.g2', hero, ui.prog), section('Mode'), h('div.grid.g2', tiles), ui.br]);
     }
     const ui = ctx.tiUi;
     const [kind, word] = TI_STATE[md.state] || ['plain', md.state];
@@ -5666,7 +5667,7 @@
       setText(ui.progS, (f.result || '') + ' · ' + ago(f.at));
     }
     // the modes
-    for (const id of ['coordinator', 'router', 'thread_rcp']) {
+    for (const id of ['coordinator', 'router', 'thread_rcp', 'zigmon']) {
       const m = ui.modes[id], cur = md.mode === id;
       m.tile.classList.toggle('cur', cur);
       showEl(m.pill, cur);
@@ -5675,6 +5676,7 @@
         (pins.length ? 'Pinned on GitHub: ' + pins.map((x) => x.version + (x.variant ? ' (' + (x.variant_label || x.variant) + ')' : '')).join(', ') + '.'
           : 'Its image: from GitHub (Check GitHub in the switch) or uploaded (.bin or .hex).'));
       m.btn.lastChild.textContent = cur ? 'Install' : 'Switch';
+      if (id === 'zigmon' && cur && md.state === 'running') setText(m.sub, 'Runs now: its features on the ZIGMon radio page (#/m/efr32radio).');
       m.btn.disabled = flashing;
     }
     // the bridge
@@ -5833,6 +5835,14 @@
       ui.pZig = h('div.grid.g2.efr-top', efrStatusCard(ctx, ui), efrDiagCard(ctx, ui));
       ui.pRouter = h('div.efr-panel', { hidden: true }, efrRouterCards(ctx, ui));
       ui.pBridge = h('div.efr-panel', { hidden: true }, efrBridgeCard(ctx, ui), efrBridgeLookCard(ui));
+      if (st.chip === 'cc2652p') {
+        // (1.9.0) the SLZB-06U: ZIGMon radio on its CC2652P - installed, switched and reset on the Zigbee radio page
+        ui.tiNote = h('div.card.efr-ti', h('div.efr-ti-ic', icon('radio')), h('div', h('b', 'ZIGMon radio on the CC2652P'),
+          h('div.dim.small', 'Its firmware and the radio\'s other modes (Zigbee coordinator, router, Thread) are set on the Zigbee radio page. '
+            + 'Here: what ZIGMon radio does - BLE, the 2.4 GHz remotes, the spectrum, and the submodules below.')),
+          h('a.btn', { href: '#/m/tiradio' }, icon('chevron'), 'Zigbee radio'));
+        add(ctx.efrTop, [ui.tiNote, ui.pZig]);
+      } else
       add(ctx.efrTop, [efrModeCard(ctx, ui), ui.pZig, ui.pRouter, ui.pBridge, efrFwCard(ctx, ui)]);
     }
     const ui = ctx.efrUi;
@@ -5841,6 +5851,13 @@
     showEl(ui.pRouter, mode === 'zigbee_router');
     showEl(ui.pBridge, mode === 'zigbee_ncp' || mode === 'thread_rcp');
     showEl(ctx.efrSpecSec, mode === 'zigmon');
+    if (st.chip === 'cc2652p') {   // (1.9.0) ZIGMon radio only; its status card names the chip
+      showEl(ui.pRouter, false); showEl(ui.pBridge, false); showEl(ui.pZig, true);
+      efrPatchStatus(ctx, st);
+      efrPatchDiag(ctx, st);
+      efrDrawSettings(ctx);
+      return;
+    }
     efrPatchMode(ctx, ctx.efr.md);
     if (mode === 'zigmon') {
       efrPatchStatus(ctx, st);
@@ -5860,7 +5877,8 @@
       ['can', 'Can'], ['radio', 'Radio'], ['crash', 'Last crash'], ['ble', 'BLE'], ['rx', 'Received'], ['link', 'Link']]);
     ui.check = h('button', { onclick: (e) => efrPost(ctx, 'check', {}, e.currentTarget, 'Checking the EFR32 again') }, icon('refresh'), 'Check again');
     ui.blb = h('button.hide-phone', { onclick: (e) => efrPost(ctx, 'bootloader', {}, e.currentTarget, 'Reading the bootloader') }, icon('chip'), 'Bootloader version');
-    return h('div.card.efr-status', h('h2', icon('radio'), 'EFR32MG26', h('span.right', ui.badge)), ui.note, ui.kv.el,
+    const chipName = (ctx.efr.st && ctx.efr.st.chip === 'cc2652p') ? 'CC2652P' : 'EFR32MG26';
+    return h('div.card.efr-status', h('h2', icon('radio'), chipName, h('span.right', ui.badge)), ui.note, ui.kv.el,
       foot(h('div.help', 'While this module is off, the EFR32 is held in reset, quiet.'), h('div.row', ui.blb, ui.check)));
   }
   function efrPatchStatus(ctx, st) {

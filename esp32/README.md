@@ -2494,3 +2494,21 @@ put **SMLIGHT's own SLZB-OS** back instead (ZIGMon 5.83): the newest release SML
 ZIGMon from `updates.smlight.tech` (`slzb-os-u-*` for the ESP32-S3 boards, `slzb-os-*` for the classic ESP32 SLZB-06
 family), checked as a whole image for the chip and written at 0x0. It finds SLZB-OS on a board (its app), and backs it up
 first by default.
+
+## 25. ZIGMon radio on the SLZB-06U's CC2652P (1.9.0)
+
+The SLZB-06U's radio can run **ZIGMon radio** too - the same protocol (section 14, `efr32/src/zr_app.c` unchanged) on a
+hardware layer of its own for the CC2652P (`cc26xx/zigmon-radio/`: TI's RF driver; built by
+`.github/workflows/zigmon-radio-ti.yml` with TI's tools, like the 64-children router). With it, everything the
+SLZB-06Mg26U's EFR32 gives works on the SLZB-06U as well: the BLE receiver and sender, the 2.4 GHz remotes, the spectrum,
+and the radio submodules (Zigbee monitor, Interference guard, Green Power, BLE Long Range, Radio history, Range test) -
+what the CC2652P's build can do is in its `INFO` caps, and the pages offer only that.
+
+On the gateway the **tiradio** module owns the chip: its mode **ZIGMon radio** installs the image (pinned in
+`radio_ti` as mode `zigmon`, kind `zigmon_radio`), finds it by its `PING` at 460800 and then **hands the UART over** to the
+ZIGMon radio client - `core_efr32` and the efr32radio module (shown as "ZIGMon radio" on this board), built with
+`GW_RADIO_TI`: no Gecko bootloader, no pin discovery (the CC2652P's UART is on fixed DIOs), no `.gbl` images or EFR32 radio
+modes (`GW_WITH_GECKO` is off: `core_radiofw`, the EFR32 jobs of `core_ghupdate`, `/zigmon/v1/radio-firmware*` and
+`/zigmon/v1/radio-mode*` are left out). The client starts only while the radio is handed over; whatever needs the pins
+again - a look, an install, a reset, another mode, the module off - stops the client first, and the CC2652P is left running
+when the client stops (the tiradio module decides what happens to it).
