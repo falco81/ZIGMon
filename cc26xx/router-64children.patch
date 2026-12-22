@@ -1,0 +1,13 @@
+diff --git a/source/preinclude.h b/source/preinclude.h
+index 687c9ba..68aef8e 100644
+--- a/source/preinclude.h
++++ b/source/preinclude.h
+@@ -96,7 +96,7 @@
+     #define ZCL_REPORT_DESTINATION_DEVICE
+     #define BDB_REPORTING
+     #define CUI_DISABLE
+-    #define NWK_MAX_DEVICE_LIST     50
++    #define NWK_MAX_DEVICE_LIST     64
+     // Respond to routing table requests (Mgmt_Rtg_req)
+     #define ZDO_MGMT_RTG_RESPONSE
+     #define ATTRID_BASIC_TRANSMIT_POWER 0x1337
