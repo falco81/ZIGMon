@@ -19,6 +19,7 @@ on:
     paths:
       - 'cc26xx/**'
       - '!cc26xx/out/**'
+      - '!cc26xx/zigmon-radio/**'
       - '.github/workflows/ti-router.yml'
 
 permissions: {}

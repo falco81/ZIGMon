@@ -1,0 +1,66 @@
+/**
+ * ZIGMon radio for the TI CC2652P (SMLIGHT SLZB-06U): the SysConfig of its drivers, radio settings and CCFG.
+ * The SLZB-06U is wired as TI's CC1352P-2 LaunchPad, the board Koenkk's CC2652P Z-Stack images are built for (UART on
+ * DIO12 RX / DIO13 TX, the SKY13317 RF switch on DIO28 / DIO29 / DIO30, the 20 dBm PA on 2.4 GHz), so this is that
+ * board's configuration. No RTOS (the RF and UART2 drivers on kernel/nortos).
+ *
+ * @cliArgs --board "/ti/boards/CC1352P_2_LAUNCHXL" --rtos "nortos" --product "simplelink_cc13xx_cc26xx_sdk@8.30.01.01"
+ * @versions {"tool":"1.23.0+4000"}
+ */
+
+const CCFG     = scripting.addModule("/ti/devices/CCFG");
+const custom   = scripting.addModule("/ti/devices/radioconfig/custom");
+const rfdesign = scripting.addModule("/ti/devices/radioconfig/rfdesign");
+const RF       = scripting.addModule("/ti/drivers/RF");
+const UART2    = scripting.addModule("/ti/drivers/UART2", {}, false);
+const UART21   = UART2.addInstance();
+
+/* CCFG: the ROM bootloader and its backdoor on (DIO15, active low) exactly as Koenkk's images have them - the gateway
+ * reinstalls the chip through it, so this must never change (the build checks BL_CONFIG = 0xC5FE0FC5). DC/DC off as
+ * Koenkk's CC1352P-2 images; the 32 kHz clock from the RC oscillator (nothing here needs the crystal's precision). */
+CCFG.enableBootloader         = true;
+CCFG.enableBootloaderBackdoor = true;
+CCFG.dioBootloaderBackdoor    = 15;
+CCFG.levelBootloaderBackdoor  = "Active low";
+CCFG.enableDCDC               = false;
+CCFG.srcClkLF                 = "LF RCOSC";
+CCFG.ccfgTemplate.$name       = "ti_devices_CCFG_CCFGCC26XXTemplate0";
+
+/* the RF design of the LaunchPad: its 20 dBm PA on the 2.4 GHz path */
+rfdesign.rfDesign = "LAUNCHXL-CC1352P-2";
+rfdesign.pa20     = "fb24g";
+
+/* the radio settings, one per protocol (src/zr_ti_phys.h names what they generate): BLE 5 (its setup serves 1M and
+ * coded), IEEE 802.15.4, and the 2.4 GHz proprietary 250 kbps 2-GFSK one our GFSK PHYs are built from; each with the
+ * 20 dBm PA and the combined PA table (standard and 20 dBm PA in one) */
+custom.ble   = ["bt5le1m"];
+custom.ieee  = ["ieee154"];
+custom.prop2 = ["2gfsk250kbps"];
+
+custom.radioConfigbt5le1m.$name                       = "ti_devices_radioconfig_settings_ble0";
+custom.radioConfigbt5le1m.highPA                      = true;
+custom.radioConfigbt5le1m.codeExportConfig.$name      = "ti_devices_radioconfig_code_export_param0";
+custom.radioConfigbt5le1m.codeExportConfig.paExport   = "combined";
+
+custom.radioConfigieee154.$name                       = "ti_devices_radioconfig_settings_ieee_15_40";
+custom.radioConfigieee154.highPA                      = true;
+custom.radioConfigieee154.codeExportConfig.$name      = "ti_devices_radioconfig_code_export_param1";
+custom.radioConfigieee154.codeExportConfig.paExport   = "combined";
+
+custom.radioConfig2gfsk250kbps.$name                  = "ti_devices_radioconfig_settings_prop0";
+custom.radioConfig2gfsk250kbps.highPA                 = true;
+custom.radioConfig2gfsk250kbps.codeExportConfig.$name = "ti_devices_radioconfig_code_export_param2";
+custom.radioConfig2gfsk250kbps.codeExportConfig.paExport = "combined";
+
+/* the RF driver: the LaunchPad's antenna switch (SKY13317-373LF), switched by the driver's global callback */
+RF.$hardware              = system.deviceData.board.components["SKY13317-373LF"];
+RF.pinSelectionAntenna    = 3;
+RF.globalEventMask        = ["RF_GlobalEventInit", "RF_GlobalEventRadioSetup", "RF_GlobalEventRadioPowerDown"];
+RF.globalCallbackFunction = "rfDriverCallback";
+
+/* the UART to the ESP32: the LaunchPad's XDS110 UART pins (DIO12 RX, DIO13 TX), no flow control; the rings large
+ * enough for a burst of frames (src/hal_cc26xx.c) */
+UART21.$name            = "CONFIG_UART2_ZR";
+UART21.$hardware        = system.deviceData.board.components.XDS110UART;
+UART21.rxRingBufferSize = 2048;
+UART21.txRingBufferSize = 4096;

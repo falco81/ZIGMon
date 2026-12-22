@@ -1,0 +1,120 @@
+# ZIGMon radio for the TI CC2652P (SMLIGHT SLZB-06U): cc26xx/zigmon-radio/ (our HAL and radio on TI's RF driver, the
+# protocol logic shared with efr32/src), built by cc26xx/zigmon-radio/build.sh with TI's tools (CCS 20.1: TI Arm Clang,
+# SysConfig 1.23; SimpleLink Low Power F2 SDK 8.30.01.01), installed from TI's servers as ti-router.yml does (the same
+# download cache). The build checks the image (its CCFG keeps the ROM bootloader and its backdoor) and converts it with
+# tools/ti-image.py.
+#
+# The .hex is kept as a run artifact and committed to the branch the run was started from as
+# cc26xx/out/zigmon-radio-cc2652p-<version>.hex with its .sha256. That commit carries [skip ci] and only touches
+# cc26xx/out/, which no push trigger takes, so it starts no workflow. Nothing is signed here; esp32/dist is never touched.
+#
+# Runs: by hand (workflow_dispatch, once this file is on the default branch) and on a push to the working branch that
+# changes cc26xx/zigmon-radio/, the shared protocol logic it builds (efr32/src/zr_app.*, zr_frame.*, zr_ext.*, zr_hal.h,
+# zr_proto.h) or this file.
+name: ZIGMon radio (TI CC2652P)
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - claude/adoring-bell-mrcunj
+    paths:
+      - 'cc26xx/zigmon-radio/**'
+      - 'efr32/src/zr_app.*'
+      - 'efr32/src/zr_frame.*'
+      - 'efr32/src/zr_ext.*'
+      - 'efr32/src/zr_hal.h'
+      - 'efr32/src/zr_proto.h'
+      - 'tools/ti-image.py'
+      - '.github/workflows/zigmon-radio-ti.yml'
+
+permissions: {}
+
+concurrency:
+  group: zigmon-radio-ti-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build ZIGMon radio for the CC2652P
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    outputs:
+      name: ${{ steps.build.outputs.name }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Packages Code Composer Studio needs
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libc6-i386 libusb-0.1-4 libgconf-2-4 libncurses5 libtinfo5 \
+            libpython2.7 libgtk-3-0 libasound2 libnss3 libxss1 libxtst6 unzip file > /dev/null || \
+          sudo apt-get install -y -qq libc6-i386 libusb-0.1-4 libncurses5 libtinfo5 libgtk-3-0 unzip file > /dev/null
+
+      - name: TI downloads kept from an earlier run
+        id: dlcache
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ~/ti-downloads
+          key: ti-downloads-ccs20.1.0.00006-sdk8.30.01.01-v1
+
+      - name: Install the TI tools, build and check the image
+        id: build
+        run: cc26xx/zigmon-radio/build.sh "$RUNNER_TEMP/out"
+
+      - name: Keep the TI downloads (also when the build failed)
+        if: always() && steps.dlcache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ~/ti-downloads
+          key: ti-downloads-ccs20.1.0.00006-sdk8.30.01.01-v1
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: zigmon-radio-ti
+          path: ${{ runner.temp }}/out
+          if-no-files-found: warn
+          retention-days: 14
+
+  commit:
+    name: Commit the image to the branch
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.ref_name }}
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: zigmon-radio-ti
+          path: ${{ runner.temp }}/out
+
+      - name: Commit cc26xx/out/<name>.hex
+        env:
+          NAME: ${{ needs.build.outputs.name }}
+          BRANCH: ${{ github.ref_name }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          mkdir -p cc26xx/out
+          cp "$RUNNER_TEMP/out/$NAME.hex" cc26xx/out/
+          (cd cc26xx/out && sha256sum "$NAME.hex" > "$NAME.hex.sha256" && cat "$NAME.hex.sha256")
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add "cc26xx/out/$NAME.hex" "cc26xx/out/$NAME.hex.sha256"
+          if git diff --cached --quiet; then echo "the same image is committed already"; exit 0; fi
+          git commit -m "cc26xx: built $NAME.hex [skip ci]" -m "Built by .github/workflows/zigmon-radio-ti.yml: $RUN_URL"
+          for i in 1 2 3 4 5; do
+            if git push origin "HEAD:$BRANCH"; then exit 0; fi
+            git fetch origin "$BRANCH" && git merge --no-edit FETCH_HEAD -m "Merge $BRANCH [skip ci]"
+            sleep 5
+          done
+          echo "::error::could not push"; exit 1
