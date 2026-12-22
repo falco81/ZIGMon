@@ -29,7 +29,7 @@
 #include "core_sys.h"
 #include "core_util.h"
 #include "gw_config.h"
-#if GW_WITH_EFR32
+#if GW_WITH_GECKO
 #  include "core_crypto.h"
 #  include "core_efr32.h"
 #  include "core_radiofw.h"
@@ -82,7 +82,7 @@ struct State {
   uint32_t radioAt = 0, radioMono = 0;
   char radioError[200] = {0};
   uint32_t radioErrorAt = 0;
-#if GW_WITH_EFR32
+#if GW_WITH_GECKO
   // (radio modes, PROTOCOL.md 14.8) the third-party images pinned in the signed firmware.json: a look, or one fetched
   int8_t modeJob = -1;             // -1 none, MODE_COUNT: just look, else the mode whose image is fetched and installed
   char modeVariant[24] = {0};     // (variants) the variant of the mode's image the job fetches ("": the standard build)
@@ -347,7 +347,7 @@ bool fetchSigned(const char* base, uint8_t** man, size_t* manLen, uint8_t** sig,
 }
 
 #if GW_WITH_RADIO_BRIDGE
-#if GW_WITH_EFR32
+#if GW_WITH_GECKO
 // (1.3.0) firmware.json and its signature, then the radio build of this board (efr::checkSignedRadio).
 bool fetchRadioManifest(const char* base, gh::RadioManifest* m, String& err) {
   uint8_t *man = nullptr, *sig = nullptr;
@@ -415,7 +415,7 @@ bool downloadRadio(const char* base, const gh::RadioManifest& m, String& err) {
   LOGI("github", "ZIGMon radio %s from GitHub checked (%lu bytes): installing it", m.build.version, (unsigned long)off);
   return efr32::installFrom(buf, off, "github", err);   // takes buf over (freed when refused)
 }
-#endif  // GW_WITH_EFR32
+#endif  // GW_WITH_GECKO
 
 // (radio modes) A GET of an absolute https URL, following up to 4 redirects (a GitHub release asset answers 302 to its
 // storage host): the certificate of every host is checked; what is fetched is checked by its SHA-256 anyway.
@@ -467,7 +467,7 @@ bool openGetFollow(const char* url, Get& r, String& err) {
   }
 }
 
-#if GW_WITH_EFR32
+#if GW_WITH_GECKO
 // (radio modes) firmware.json (signed), its third-party images for this target and board
 bool fetchThirdParty(const char* base, String& err) {
   uint8_t *man = nullptr, *sig = nullptr;
@@ -572,7 +572,7 @@ void modeJob(const char* base, int mode, const char* variant) {
   }
 }
 
-#endif  // GW_WITH_EFR32
+#endif  // GW_WITH_GECKO
 
 #if GW_WITH_TI
 // (1.8.0) firmware.json (signed), its radio_ti images for this board
@@ -680,7 +680,7 @@ void tiJob(const char* base, int mode, const char* variant) {
 }
 #endif
 
-#if GW_WITH_EFR32
+#if GW_WITH_GECKO
 void radioJob(const char* base, bool install, bool downgrade) {
   String err;
   gh::RadioManifest m;
@@ -724,7 +724,7 @@ void radioJob(const char* base, bool install, bool downgrade) {
     LOGW("github", "radio firmware: %s", buf);
   }
 }
-#endif  // GW_WITH_EFR32
+#endif  // GW_WITH_GECKO
 #endif  // GW_WITH_RADIO_BRIDGE
 
 // firmware.json and its signature, verified, parsed for this chip.
@@ -818,7 +818,7 @@ void task(void*) {
     radio = ghs().radio;
     // (1.3.1) a radio job (ZIGMon radio, a mode's pinned image) from the radio images' source; the gateway's from its own
     bool radioJob = radio;
-#if GW_WITH_EFR32
+#if GW_WITH_GECKO
     radioJob = radioJob || ghs().modeJob >= 0;
 #endif
 #if GW_WITH_TI
@@ -845,7 +845,7 @@ void task(void*) {
     return;
   }
 #endif
-#if GW_WITH_EFR32
+#if GW_WITH_GECKO
   int8_t mj;
   char mv[sizeof ghs().modeVariant];
   {
@@ -946,7 +946,7 @@ int start(bool install, bool downgrade, const char* who, String& err, bool radio
     err = "an update is already in progress";
     return 409;
   }
-#if GW_WITH_EFR32
+#if GW_WITH_GECKO
   if (radio) {
     if (!efr32::available()) { err = "this board has no EFR32"; return 409; }
     if (install && !efr32::running()) { err = "the EFR32 radio module is off: switch it on first"; return 409; }
@@ -1091,7 +1091,7 @@ int settingsSet(JsonObjectConst vals, const char* who, String& err) {
     ghs().known = false;     // what was seen came from the other source
     if (!ghs().rurl[0]) {    // the radio's follows it
       ghs().radioKnown = false;
-#if GW_WITH_EFR32
+#if GW_WITH_GECKO
       ghs().tpKnown = false;
 #endif
     }
@@ -1099,7 +1099,7 @@ int settingsSet(JsonObjectConst vals, const char* who, String& err) {
   if (rurlGiven && strcmp(rnext, ghs().rurl) != 0) {
     copyStr(ghs().rurl, sizeof ghs().rurl, rnext);
     ghs().radioKnown = false;   // the radio images seen came from the other source
-#if GW_WITH_EFR32
+#if GW_WITH_GECKO
     ghs().tpKnown = false;
 #endif
     LOGI("github", "the radio images' source: %s (%s)", ghs().rurl[0] ? ghs().rurl : "the gateway's", who ? who : "?");
@@ -1115,7 +1115,7 @@ int settingsSet(JsonObjectConst vals, const char* who, String& err) {
 int startCheck(const char* who, String& err) { return start(false, false, who, err); }
 
 int startRadio(bool install, bool downgrade, const char* who, String& err) {
-#if GW_WITH_EFR32
+#if GW_WITH_GECKO
   return start(install, downgrade, who, err, true);
 #else
   (void)install; (void)downgrade; (void)who;
@@ -1125,7 +1125,7 @@ int startRadio(bool install, bool downgrade, const char* who, String& err) {
 }
 
 int startRadioMode(int mode, const char* variant, const char* who, String& err) {
-#if GW_WITH_EFR32
+#if GW_WITH_GECKO
   if (mode > efr::MODE_COUNT || mode == efr::MODE_ZIGMON) { err = "a third-party radio mode, or none to just look"; return 400; }
   if (!variant) variant = "";
   if (!gh::variantOk(variant)) { err = "variant: a pinned variant's name (64children), or none for the standard build"; return 400; }
@@ -1199,7 +1199,7 @@ void radioModeStatus(JsonObject o) {
   o["gateway_url"] = ghs().url;
   o["default_url"] = gh::DEFAULT_URL;
   o["available"] = GW_HAVE_GH_UPDATE != 0;
-#if GW_WITH_EFR32
+#if GW_WITH_GECKO
   o["state"] = ghs().modeJob >= 0 ? phaseName(ghs().phase) : "idle";
   if (ghs().modeJob >= 0 && ghs().modeJob < efr::MODE_COUNT) {
     o["mode"] = efr::modeInfo(ghs().modeJob).id;
@@ -1236,7 +1236,7 @@ void radioModeStatus(JsonObject o) {
 #endif
 }
 
-#if GW_WITH_EFR32
+#if GW_WITH_GECKO
 int radioModePins(efr::ThirdParty* out, int max) {
   Guard gd;
   int n = 0;
@@ -1251,13 +1251,13 @@ void radioStatus(JsonObject o) {
   o["url"] = gh::radioSource(ghs().url, ghs().rurl);   // (1.3.1) the radio images' source
   o["radio_url"] = ghs().rurl;
   o["available"] = GW_HAVE_GH_UPDATE != 0;
-#if GW_WITH_EFR32
+#if GW_WITH_GECKO
   o["state"] = ghs().radio && ghs().modeJob < 0 ? phaseName(ghs().phase) : "idle";
 #else
   o["state"] = ghs().radio ? phaseName(ghs().phase) : "idle";
 #endif
   o["busy"] = ghs().phase != Phase::Idle;   // a job of either kind: one at a time
-#if GW_WITH_EFR32
+#if GW_WITH_GECKO
   o["target"] = radiofw::TARGET;
   o["board"] = GW_BOARD_KEY;
   if (ghs().radio && ghs().phase == Phase::Downloading) {

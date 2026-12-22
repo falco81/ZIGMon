@@ -118,8 +118,8 @@ bool mtPingAnswer(const MtFrame& f, uint16_t* caps);
 void znpVersionText(const ZnpVersion& v, char* out, size_t cap);
 
 // ---- what the radio runs, and what the gateway does with it -------------------------------------------------------------
-enum Mode : uint8_t { MODE_OFF = 0, MODE_COORDINATOR, MODE_ROUTER, MODE_THREAD_RCP, MODE_COUNT };
-const char* modeId(int m);                 // "off", "coordinator", "router", "thread_rcp"
+enum Mode : uint8_t { MODE_OFF = 0, MODE_COORDINATOR, MODE_ROUTER, MODE_THREAD_RCP, MODE_ZIGMON, MODE_COUNT };
+const char* modeId(int m);                 // "off", "coordinator", "router", "thread_rcp", (1.9.0) "zigmon"
 int modeFromId(const char* id);            // -1 when unknown
 const char* modeLabel(int m);              // "Zigbee coordinator (Z-Stack ZNP)", ...
 
@@ -129,16 +129,18 @@ enum Found : uint8_t {
   FOUND_SILENT,         // the firmware says nothing, the bootloader answers: an image runs (a router, most likely)
   FOUND_EMPTY,          // the bootloader answers and the flash is empty
   FOUND_RCP,            // an OpenThread RCP answered Spinel (at 460800)
+  FOUND_ZIGMON,         // (1.9.0) ZIGMon radio answered its PING (at 460800, esp32/PROTOCOL.md 14)
 };
 static const uint32_t BAUD_ZNP = 115200, BAUD_RCP = 460800;   // Z-Stack's ZNP and the bootloader; SMLIGHT's OpenThread RCP
-const char* foundName(int f);              // "nothing", "znp", "silent", "empty", "rcp"
+const char* foundName(int f);              // "nothing", "znp", "silent", "empty", "rcp", "zigmon"
 
 enum ModeState : uint8_t { MS_RUNNING = 0, MS_ASSUMED, MS_NEEDS_IMAGE, MS_EMPTY, MS_NO_ANSWER, MS_OFF };
 const char* modeStateName(int s);          // "running", "assumed", "needs_image", "empty", "no_answer", "off"
 struct Decision {
   uint8_t state;
   bool run;       // let the chip run (false: held in reset)
-  bool bridge;    // the TCP bridge (the coordinator)
+  bool bridge;    // the TCP bridge (the coordinator, the RCP)
+  bool handOver;  // (1.9.0) ZIGMon radio runs: its UART goes to the ZIGMon radio client (core_efr32)
 };
 // knownRouter: the silent image's fingerprint is a router the gateway knows (installed from its pins, or ZIGMon's)
 Decision decide(int mode, int found, bool knownRouter);

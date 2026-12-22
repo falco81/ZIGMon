@@ -1,7 +1,7 @@
 // ZIGMon ESP32 Gateway - the second radio's firmware (see core_radiofw.h, PROTOCOL.md 14.7).
 #include "core_radiofw.h"
 
-#if GW_WITH_EFR32
+#if GW_WITH_GECKO
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -758,4 +758,4 @@ int webCall(const char* nm, bool post, JsonObjectConst in, JsonObject out, Strin
 }  // namespace radiofw
 }  // namespace gw
 
-#endif  // GW_WITH_EFR32
+#endif  // GW_WITH_GECKO

@@ -20,6 +20,9 @@
 #include "core_sys.h"
 #include "core_util.h"
 #include "efr_router.h"
+#if GW_RADIO_TI
+#  include "core_ti.h"
+#endif
 #define EFR32_FW_WANT_DATA
 #include "efr32_fw.h"
 
@@ -1095,7 +1098,53 @@ void serviceRouter() {
   if (g_rt) g_rt->busy = false;
 }
 
+#if GW_RADIO_TI
+// (1.9.0) the SLZB-06U's CC2652P: the tiradio module installed ZIGMon radio, found it answering and handed the UART over.
+// No Gecko bootloader, no pin discovery (its UART is on fixed DIOs), no other mode: its RESET pulsed (the FLASH line high:
+// the application), ZIGMon radio asked at 460800.
+void doBootTi(uint32_t pingMs) {
+  setState(S_STARTING);
+  note("starting: reset, looking for ZIGMon radio on the CC2652P");
+  g_haveCfg = false;
+  g_haveEvSeq = false;
+  g_dec.reset();
+  {
+    Lock l;
+    efrSt().detail[0] = 0;
+    efrSt().cli = false;
+    efrSt().mode = efr::MODE_ZIGMON;
+  }
+  resetInto(false, efr::MODE_ZIGMON);
+  delay(300);
+  if (!uartOpen(efr::BAUD)) { note("the UART did not start"); setState(S_NO_ANSWER); return; }
+  bool ours = pingOurs(pingMs);
+  {
+    Lock l;
+    efrSt().firmware = ours ? efr::FW_ZIGMON : efr::FW_NONE;
+    efrSt().modeState = ours ? efr::MS_RUNNING : efr::MS_NO_ANSWER;
+    if (!ours) efrSt().haveInfo = false;
+  }
+  if (!ours) {
+    uartClose();
+    setState(S_NO_ANSWER);
+    note("ZIGMon radio does not answer on the CC2652P: the Zigbee radio page looks at it again");
+    tiradio::redetect();
+    return;
+  }
+  fetchInfo();
+  g_appliedGen = g_appliedListen = 0xFFFFFFFF;
+  setState(S_READY);
+  note("ZIGMon radio %u.%u.%u answers (CC2652P)", efrSt().info.ver[0], efrSt().info.ver[1], efrSt().info.ver[2]);
+  LOGI(TAG, "ZIGMon radio %u.%u.%u is up on the CC2652P", efrSt().info.ver[0], efrSt().info.ver[1], efrSt().info.ver[2]);
+}
+#endif
+
 void doBootAs(int mode, uint32_t pingMs) {
+#if GW_RADIO_TI
+  (void)mode;
+  doBootTi(pingMs);
+  return;
+#endif
   BootFlag bf;
   setState(S_STARTING);
   efr32bridge::close();
@@ -1639,9 +1688,15 @@ void taskMain(void*) {
   }
   efr32bridge::close();
   uartClose();
+#if GW_RADIO_TI
+  // (1.9.0) the CC2652P is the tiradio module's again: left running as it is (that module looks at it, resets it, holds it)
+  for (int8_t pin : {wiring().tx, wiring().rx})
+    if (pin >= 0) pinMode((uint8_t)pin, INPUT);
+#else
   holdReset();
   if (wiring().boot >= 0) pinMode((uint8_t)wiring().boot, INPUT);   // left alone again, as the board does
   board::radioApply();
+#endif
   setState(S_OFF);
   note("off");
   g_task = nullptr;
@@ -1765,6 +1820,10 @@ Status status() {
 void start(const Want& w) {
   ensureMutex();
   if (!available() || g_run) { setWant(w); return; }
+#if GW_RADIO_TI
+  // only once the tiradio module found ZIGMon radio running and let go of the UART (the efr32radio module tries again)
+  if (!tiradio::zigmonHanded()) { setWant(w); setState(S_OFF); note("waiting: the Zigbee radio (CC2652P) is not in the ZIGMon radio mode"); return; }
+#endif
   // switched off a moment ago: the old task finishes first (an install it runs is never cut short)
   for (int i = 0; i < 300 && g_task; i++) vTaskDelay(pdMS_TO_TICKS(10));
   if (g_task) { LOGW(TAG, "the previous EFR32 task still runs: switch it on again in a moment"); return; }
@@ -1808,9 +1867,17 @@ void redetect() {
 
 void readBootloader() {
   ensureMutex();
+#if GW_RADIO_TI
+  return;   // no Gecko bootloader
+#endif
   Lock l;
   g_readBl = true;
 }
+
+#if GW_RADIO_TI
+// (1.9.0) the CC2652P's firmware is the tiradio module's to install (over its ROM bootloader): nothing here writes it
+static const char* const TI_INSTALL = "on the SLZB-06U the radio's firmware is set on the Zigbee radio (CC2652P) page";
+#endif
 
 const uint8_t* builtinImage(size_t* n, const char** version) {
   *n = EFR32_FW_SIZE;
@@ -1822,6 +1889,12 @@ bool install(uint8_t* data, size_t n, String& err) { return installFrom(data, n,
 
 bool installFrom(uint8_t* data, size_t n, const char* source, String& err) {
   ensureMutex();
+#if GW_RADIO_TI
+  (void)n; (void)source;
+  err = TI_INSTALL;
+  if (data) bigFree(data);
+  return false;
+#endif
   const uint8_t* img = data ? data : EFR32_FW;
   size_t len = data ? n : EFR32_FW_SIZE;
   efr::GblInfo gi;
@@ -1839,6 +1912,9 @@ bool installFrom(uint8_t* data, size_t n, const char* source, String& err) {
 }
 
 void setMode(int m) {
+#if GW_RADIO_TI
+  m = efr::MODE_ZIGMON;   // the CC2652P's other modes are the tiradio module's
+#endif
   if (m < 0 || m >= efr::MODE_COUNT) return;
   ensureMutex();
   Lock l;
@@ -1852,6 +1928,12 @@ int mode() { return g_mode; }
 
 bool switchMode(int m, uint8_t* data, size_t n, const char* source, String& err) {
   ensureMutex();
+#if GW_RADIO_TI
+  (void)m; (void)n; (void)source;
+  err = TI_INSTALL;
+  if (data) bigFree(data);
+  return false;
+#endif
   if (m < 0 || m >= efr::MODE_COUNT) { err = "an unknown radio mode"; if (data) bigFree(data); return false; }
   if (m != efr::MODE_ZIGMON && !data) {
     err = "this mode needs its image (fetched from its pin, or uploaded): none is built into the gateway";

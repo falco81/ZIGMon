@@ -444,6 +444,13 @@ if echo '#include "core_board.h"' | "$CXX" -std=gnu++17 -fsyntax-only $base -DCO
 else
   echo "  GW_WITH_EFR32 refuses a board without an EFR32"
 fi
+# ... (1.9.0) the ZIGMon radio client on the SLZB-06U needs the tiradio module (it hands the CC2652P over)
+if echo '#include "core_board.h"' | "$CXX" -std=gnu++17 -fsyntax-only $base -DCONFIG_IDF_TARGET_ESP32S3=1 \
+    -DGW_BOARD=GW_BOARD_SLZB06U -DGW_WITH_TI=0 -DGW_WITH_EFR32=1 -I"$here/stubs" -I"$sketch" -x c++ - 2>/dev/null; then
+  echo "FAIL GW_WITH_EFR32 builds on the SLZB-06U without GW_WITH_TI"; fails=$((fails + 1))
+else
+  echo "  GW_WITH_EFR32 on the SLZB-06U refuses a build without GW_WITH_TI"
+fi
 # ... and GW_WITH_TI is refused on a board without a CC2652P (1.8.0)
 if echo '#include "core_board.h"' | "$CXX" -std=gnu++17 -fsyntax-only $base -DCONFIG_IDF_TARGET_ESP32S3=1 \
     -DGW_BOARD=GW_BOARD_SLZB06MG26U -DGW_WITH_TI=1 -I"$here/stubs" -I"$sketch" -x c++ - 2>/dev/null; then

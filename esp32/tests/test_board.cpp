@@ -114,11 +114,13 @@ static void testProfiles() {
 #if GW_BOARD == GW_BOARD_SLZB06MG26U
   CHECK(&board::current() == &S);
   CHECK_STR(GW_BOARD_KEY, "slzb-06mg26u");
-  CHECK(GW_SMALL_PSRAM);
+  CHECK(GW_SMALL_PSRAM && GW_WITH_EFR32 && GW_WITH_GECKO && !GW_RADIO_TI && !GW_WITH_TI);
 #elif GW_BOARD == GW_BOARD_SLZB06U
   CHECK(&board::current() == &board::of(GW_BOARD_SLZB06U));
   CHECK_STR(GW_BOARD_KEY, "slzb-06u");
-  CHECK(GW_SMALL_PSRAM && GW_WITH_TI && !GW_WITH_EFR32 && GW_WITH_RADIO_BRIDGE);
+  CHECK(GW_SMALL_PSRAM && GW_WITH_TI && GW_WITH_RADIO_BRIDGE);
+  // (1.9.0) the ZIGMon radio client on the CC2652P: no Gecko bootloader, .gbl images or EFR32 radio modes
+  CHECK(GW_WITH_EFR32 && GW_RADIO_TI && !GW_WITH_GECKO);
 #elif GW_BOARD == GW_BOARD_WS_C5KIT
   CHECK(&board::current() == &W);
   CHECK_STR(GW_BOARD_KEY, "ws-c5-wifi6-kit");

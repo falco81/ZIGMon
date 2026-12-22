@@ -544,7 +544,8 @@ bool readThirdParty(Reader& r, efr::ThirdParty* t, char* why, size_t cap, bool t
     } while (r.eat(','));
     if (!r.eat('}')) { say(why, cap, "firmware.json does not read"); return false; }
   }
-  if (ti ? (strcmp(t->mode, "coordinator") && strcmp(t->mode, "router") && strcmp(t->mode, "thread_rcp")) : !thirdPartyMode(t->mode)) {
+  if (ti ? (strcmp(t->mode, "coordinator") && strcmp(t->mode, "router") && strcmp(t->mode, "thread_rcp") && strcmp(t->mode, "zigmon"))
+         : !thirdPartyMode(t->mode)) {
     say(why, cap, "firmware.json: a third-party radio image is for no known radio mode");
     return false;
   }
@@ -559,7 +560,7 @@ bool readThirdParty(Reader& r, efr::ThirdParty* t, char* why, size_t cap, bool t
   }
   // the kind as tools/esp32_fw_dist.py names it (efr::thirdPartyKind; not linked here: the host tests build this alone)
   const char* wantKind = ti ? (!strcmp(t->mode, "coordinator") ? "zstack_coordinator" : !strcmp(t->mode, "router") ? "zstack_router"
-                                                                                                         : "openthread_rcp")
+                               : !strcmp(t->mode, "zigmon") ? "zigmon_radio" : "openthread_rcp")
                             : !strcmp(t->mode, "thread_rcp") ? "openthread_rcp" : t->mode;
   if (t->kind[0] && strcmp(t->kind, wantKind) != 0) {
     say(why, cap, "firmware.json: a third-party radio image is of another kind than its mode %s", t->mode);

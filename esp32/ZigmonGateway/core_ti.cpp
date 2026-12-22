@@ -14,7 +14,11 @@
 #include "core_mem.h"
 #include "core_sys.h"
 #include "core_util.h"
+#include "efr_link.h"
 #include "efr_modes.h"
+#if GW_RADIO_TI
+#  include "core_efr32.h"
+#endif
 #include "ti_bsl.h"
 
 namespace gw {
@@ -52,6 +56,7 @@ int g_imgMode = -1;
 bool g_imgPending = false;
 bool g_uartOpen = false;
 bool g_bridged = false;
+volatile bool g_handed = false;   // (1.9.0) ZIGMon radio runs and the ZIGMon radio client (core_efr32) has the UART
 
 void note(const char* fmt, ...) {
   char b[160];
@@ -260,6 +265,42 @@ bool lookRcp() {
   return false;
 }
 
+// (1.9.0) ZIGMon radio: its PING (esp32/PROTOCOL.md 14) at 460800, after a reset into the application; INFO's version kept.
+bool lookZigmon() {
+  if (!uartOpen(efr::BAUD)) return false;
+  resetInto(false);
+  delay(300);
+  uart_flush_input(PORT);
+  const uint8_t hello[4] = {'Z', 'G', 'M', 'N'};
+  uint8_t wire[efr::MAX_WIRE], rx[128];
+  efr::Decoder dec;
+  for (int attempt = 0; attempt < 4; attempt++) {
+    size_t n = efr::frameBuild(efr::PING, (uint8_t)(0x70 + attempt), hello, 4, wire, sizeof wire);
+    uart_write_bytes(PORT, wire, n);
+    uint32_t t0 = millis();
+    while (millis() - t0 < 250) {
+      int k = uart_read_bytes(PORT, rx, sizeof rx, pdMS_TO_TICKS(20));
+      for (int i = 0; i < k; i++) {
+        efr::Frame f;
+        if (dec.feed(rx[i], f) && f.type == (efr::PING | 0x80) && f.len == 5 && f.payload[0] == efr::ST_OK &&
+            !memcmp(f.payload + 1, hello, 4))
+          return true;
+      }
+    }
+  }
+  return false;
+}
+
+// (1.9.0) Before the pins are touched again (a look, an install, a reset): the ZIGMon radio client lets go of the UART.
+void takeBack() {
+  if (!g_handed) return;
+#if GW_RADIO_TI
+  efr32::stop();
+  for (int i = 0; i < 500 && efr32::running(); i++) vTaskDelay(pdMS_TO_TICKS(10));
+#endif
+  g_handed = false;
+}
+
 void closeBridge() {
   if (!g_bridged) return;
   efr32bridge::close();
@@ -268,6 +309,7 @@ void closeBridge() {
 
 // What runs, and what the mode makes of it: run (bridged) or held in reset.
 void look() {
+  takeBack();
   closeBridge();
   setState(S_LOOKING);
   {
@@ -288,9 +330,18 @@ void look() {
   int found = ti::FOUND_NOTHING;
   if (bsl && empty) found = ti::FOUND_EMPTY;
   else {
-    bool znp = uartOpen(ti::BAUD_ZNP) && lookApplication();
-    if (znp) found = ti::FOUND_ZNP;
+    int m0;
+    {
+      Lock l;
+      m0 = g_mode;
+    }
+    // (1.9.0) ZIGMon radio first when that is the mode (it answers at once; the others take seconds)
+    bool zig = m0 == ti::MODE_ZIGMON && lookZigmon();
+    bool znp = !zig && uartOpen(ti::BAUD_ZNP) && lookApplication();
+    if (zig) found = ti::FOUND_ZIGMON;
+    else if (znp) found = ti::FOUND_ZNP;
     else if (lookRcp()) found = ti::FOUND_RCP;
+    else if (m0 != ti::MODE_ZIGMON && lookZigmon()) found = ti::FOUND_ZIGMON;
     else if (bsl) found = ti::FOUND_SILENT;
   }
   bool known;
@@ -310,6 +361,10 @@ void look() {
     st().modeState = d.state;
   }
   if (!d.run) holdReset();
+  if (d.handOver) {   // (1.9.0) the UART goes to the ZIGMon radio client: closed here, the chip left running
+    uartClose();
+    g_handed = true;
+  }
   if (d.bridge) {
     char err[96] = "";
     bool rcp = mode == ti::MODE_THREAD_RCP;
@@ -334,6 +389,7 @@ void look() {
     case S_RUNNING:
       if (mode == ti::MODE_COORDINATOR) note("a coordinator runs (%s): bridged on TCP %u", z, (unsigned)efr32bridge::config().portZigbee);
       else if (mode == ti::MODE_THREAD_RCP) note("an OpenThread RCP runs: bridged on TCP %u (460800 baud)", (unsigned)efr32bridge::config().portThread);
+      else if (mode == ti::MODE_ZIGMON) note("ZIGMon radio runs: its features are the ZIGMon radio module's (BLE, the spectrum, Zigbee monitor...)");
       else note(known ? "the router runs" : "an image runs that says nothing over the UART: taken for the router");
       break;
     case S_NEEDS_IMAGE:
@@ -371,6 +427,7 @@ void doInstall() {
     st().flashResult[0] = 0;
     copyStr(st().flashPhase, sizeof st().flashPhase, "erasing");
   }
+  takeBack();
   closeBridge();
   setState(S_FLASHING);
   char why[120] = "";
@@ -441,12 +498,16 @@ void taskMain(void*) {
     if (inst) doInstall();
     else if (rd) look();
     else if (rst) {
+      bool wasHanded = g_handed;
+      takeBack();
       resetInto(false);
       if (g_bridged) efr32bridge::radioReset();
       LOGI(TAG, "the radio was reset (RESET pulsed)");
+      if (wasHanded) look();   // (1.9.0) ZIGMon radio: looked at and handed over again
     } else if (g_bridged) efr32bridge::service(10);
     else vTaskDelay(pdMS_TO_TICKS(100));
   }
+  takeBack();
   closeBridge();
   uartClose();
   holdReset();
@@ -558,6 +619,8 @@ void redetect() {
   Lock l;
   g_redetect = true;
 }
+
+bool zigmonHanded() { return g_run && g_handed; }
 
 bool resetRadio(String& err) {
   ensureMutex();

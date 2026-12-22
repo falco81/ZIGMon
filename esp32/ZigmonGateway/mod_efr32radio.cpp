@@ -29,7 +29,12 @@
 #include "core_util.h"
 #include "efr32_fw.h"
 #include "irrf_common.h"
-#include "core_radiofw.h"
+#if GW_WITH_GECKO
+#  include "core_radiofw.h"
+#endif
+#if GW_RADIO_TI
+#  include "core_ti.h"
+#endif
 #include "efr_router.h"
 
 namespace gw {
@@ -109,10 +114,13 @@ long b64decode(const char* s, uint8_t* out, size_t cap) {
 class Efr32Radio : public Module {
  public:
   const char* id() const override { return MOD; }
-  const char* name() const override { return "EFR32 radio"; }
+  const char* name() const override { return GW_RADIO_TI ? "ZIGMon radio" : "EFR32 radio"; }
   const char* version() const override { return "1.0.0"; }
   const char* icon() const override { return "radio"; }
   const char* description() const override {
+    if (GW_RADIO_TI)
+      return "ZIGMon radio on the board's CC2652P (instead of Zigbee; installed on the Zigbee radio page): BLE receive and "
+             "send, 2.4 GHz remotes, the spectrum, Zigbee monitor and the other radio submodules";
     return "The board's EFR32 as a second 2.4 GHz radio (instead of Zigbee): BLE receive and send, Mi-Light/XN297 for Light "
            "remotes, a spectrum view";
   }
@@ -169,9 +177,15 @@ class Efr32Radio : public Module {
     uint32_t now = (uint32_t)millis();
     if ((uint32_t)(now - tickAt_) < 1000) return;
     tickAt_ = now;
+#if GW_WITH_GECKO
     radiofw::loop();   // (1.3.0) an abandoned upload from ZIGMon, an old install request
+#endif
     Guard g;
     if (!enabled()) return;
+#if GW_RADIO_TI
+    // (1.9.0) the CC2652P: the client runs while the tiradio module has handed ZIGMon radio over; started again once it has
+    if (!efr32::running() && tiradio::zigmonHanded()) efr32::start(want());
+#endif
     efr32::Status s = efr32::status();
     // (radio modes) a switch ended in another mode (or the one before came back): kept for the next start
     int m = efr32::mode();
@@ -513,7 +527,16 @@ class Efr32Radio : public Module {
   int webCall(const char* nm, bool post, JsonObjectConst in, JsonObject out, String& err) override {
     if (!strcmp(nm, "status")) { statusJson(out); return 200; }
     // (1.3.0) the radio firmware card: the offers from ZIGMon, install requests, GitHub (core_radiofw.h)
+#if GW_WITH_GECKO
     if (!strncmp(nm, "fw", 2) && (!nm[2] || nm[2] == '_')) return radiofw::webCall(nm, post, in, out, err);
+#else
+    if (!strncmp(nm, "fw", 2) && (!nm[2] || nm[2] == '_')) { err = "on the SLZB-06U the radio's firmware is set on the Zigbee radio (CC2652P) page"; return 409; }
+    if (!strcmp(nm, "mode_set") || !strcmp(nm, "install") || !strcmp(nm, "mode_check") || !strcmp(nm, "bootloader") ||
+        !strncmp(nm, "upload", 6) || !strncmp(nm, "router", 6)) {
+      err = "on the SLZB-06U the radio's firmware and its modes are set on the Zigbee radio (CC2652P) page";
+      return 409;
+    }
+#endif
     if (!strcmp(nm, "spectrum")) {
       efr32::spectrumJson(out, true);
       out["on"] = cfg_.spectrum != 0;
@@ -900,7 +923,11 @@ class Efr32Radio : public Module {
     efr::ImageRecord r;
     if (!efr::parseImageRecord(img_, &r) || strcmp(r.mode, efr::modeInfo(mode_).id)) { o["image"] = nullptr; return; }
     efr::ThirdParty* pins = (efr::ThirdParty*)bigAlloc(sizeof(efr::ThirdParty) * efr::MAX_THIRD_PARTY);
+#if GW_WITH_GECKO
     int n = pins ? ghupdate::radioModePins(pins, efr::MAX_THIRD_PARTY) : 0;
+#else
+    int n = 0;
+#endif
     bool known = false;
     if (efr::resolveImageRecord(&r, pins, n, &known)) {
       char was[sizeof img_];
@@ -1225,6 +1252,7 @@ class Efr32Radio : public Module {
     efr32::Status s = efr32::status();
     pinsJson(o, false);   // (1.3.2)
     o["state"] = efr32::stateName(s.state);
+    o["chip"] = GW_RADIO_TI ? "cc2652p" : "efr32mg26";   // (1.9.0) the SLZB-06U: its firmware and modes on the Zigbee radio page
     o["mode"] = efr::modeInfo(mode_).id;   // (radio modes)
     o["firmware"] = efr::firmwareName(s.firmware);
     o["firmware_label"] = efr::firmwareLabel(s.firmware);
