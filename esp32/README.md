@@ -2477,7 +2477,14 @@ The **tiradio** module (`mod_tiradio.cpp`, `core_ti.cpp`; off by default, the ra
   install can always be done again.
 * **Images** (`esp32/ti_images.json`, shipped in `esp32/dist`): Koenkk's Z-Stack **coordinator 20250321** and **router
   20250403** for the CC1352P2_CC2652P_launchpad, his `.hex` turned into the whole 352 KB flash (`tools/ti-image.py`);
-  the licence note is `esp32/dist/zstack-NOTICE.txt`. `firmware.json`'s `radio_ti` is a key of its own: gateways before
+  the licence note is `esp32/dist/zstack-NOTICE.txt`.
+  The **router with 64 children** is ZIGMon's own build of the same router (`cc26xx/`, `.github/workflows/ti-router.yml`:
+  TI's SDK 8.30.01.01 and CCS 20.1 on a GitHub runner, Koenkk's patch, and `NWK_MAX_DEVICE_LIST 64` instead of 50 -
+  its child table holds 64 + its parent), a variant of the router mode as the EFR32's is.
+* **Thread RCP** (mode `thread_rcp`): SMLIGHT's OpenThread RCP for the CC2652P (`ot-rcp-SLZB-06-20250325.hex`, the one
+  SMLIGHT lists for the SLZB-06U), bridged to TCP 6639 at 460800 baud for an OpenThread border router on another host;
+  found by Spinel's NCP version. Its licence allows no redistribution: it is pinned by its URL on `updates.smlight.tech`,
+  size and SHA-256, and the gateway fetches it from SMLIGHT itself. `firmware.json`'s `radio_ti` is a key of its own: gateways before
   1.8.0 skip it.
 * ZIGMon: `hello` says `"ti_radio": true`; `GET/POST /zigmon/v1/ti-radio`, `POST .../reset`, `POST .../check`; the entity
   `tiradio.status` (its mode, image, Z-Stack version, whether a client is connected) is drawn on the gateway's card.

@@ -49101,7 +49101,18 @@ function espShFirmware(sec, g) {
   sec.appendChild(repo);
 }
 function espShRadio(sec, g) {
-  var r2 = g.radio2, rrow = espRfwRow(g), rmode = espRmodeBlock(g);
+  var r2 = g.radio2, rrow = espRfwRow(g), rmode = espRmodeBlock(g), ti = g.ti_radio;
+  if (ti) {   // (5.83) the SLZB-06U's CC2652P: what it runs; switched and installed on the gateway's own page
+    var tiRun = ti.state === 'running';
+    espShHead(sec, 'Zigbee radio', 'The board’s TI CC2652P: a Z-Stack coordinator for Zigbee2MQTT / ZHA, a Z-Stack router, or a Thread RCP - set on the gateway’s page (Zigbee radio).');
+    sec.appendChild(espShFacts([
+      ['Mode', ti.mode === 'router' ? 'Zigbee router' : ti.mode === 'thread_rcp' ? 'Thread RCP (TCP 6639)' : 'Zigbee coordinator (TCP 6638)'],
+      ['State', ESP_TI_TAG[ti.state] || ti.state || '–', tiRun ? 'ok' : ti.state === 'looking' || ti.state === 'flashing' ? '' : 'warn'],
+      ti.firmware || ti.image ? ['Runs', ti.firmware || ti.image] : null,
+      ti.mode !== 'router' && ti.client !== null && ti.client !== undefined ? ['Client', ti.client ? 'connected' : 'none'] : null
+    ]));
+    return;
+  }
   if (!r2 && !rrow && !rmode) {
     espShHead(sec, 'Radio');
     var none = el('div', 'esp-sh-empty');
