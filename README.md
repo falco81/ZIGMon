@@ -2387,7 +2387,9 @@ H&T Gen3 and a Plug M Gen3 over `shellies/`:
 * a polled sensor, GET and POST webhook pushes, and a push carrying nothing usable
 * the installer's dry run
 
-Current version: **5.83.0**
+Current version: **5.84.0**
+
+5.84.0 — **ZIGMon radio on the SLZB-06U's CC2652P** (gateway firmware 1.9.0). ZIGMon's own radio firmware, built for the CC2652P with TI's tools (cc26xx/zigmon-radio, the same protocol as the EFR32's), is the Zigbee radio's fourth mode: installed over the chip's bootloader, found by its PING, and then the ZIGMon radio page and its submodules - BLE receive and send, the 2.4 GHz remotes, the spectrum, Zigbee monitor, Interference guard, Green Power, BLE Long Range, Radio history, Range test - work on the SLZB-06U as on the SLZB-06Mg26U. The gateway's card shows the CC2652P running ZIGMon radio and its channels' noise. Not yet tried on a real SLZB-06U.
 
 5.83.0 — SMLIGHT's SLZB boards. The **SLZB-06U** (the SLZB-06Mg26U's board with a TI CC2652P) gets ZIGMon's gateway firmware 1.8.0: its radio as a Z-Stack coordinator bridged to TCP 6638 for Zigbee2MQTT (adapter zstack) or as a Z-Stack router, looked at through the chip's ROM bootloader (the chip, its IEEE address, which image runs) and installed from the signed release (Koenkk's coordinator 20250321 and router 20250403, ZIGMon's build of that router with 64 children, SMLIGHT's OpenThread RCP fetched from SMLIGHT) or an uploaded .bin/.hex - never an image that would lock the bootloader out. Flash a new ESP offers the SLZB-06U, finds SMLIGHT's SLZB-OS on a board (backing it up by default), and can put **SLZB-OS back** on any SLZB - the ESP32-S3 06xU boards and the classic ESP32 SLZB-06 family - fetched by ZIGMon from SMLIGHT's update server and checked as a whole image for the chip. The gateway's card shows the CC2652P's mode and what it runs.
 
