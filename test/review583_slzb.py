@@ -168,9 +168,10 @@ check('g.ti_radio' in sh and "'Zigbee radio'" in sh and 'This board has no secon
 print('the TI images of the release')
 pins = esp32_fw_dist.ti_pins()
 check([(e['mode'], e['version'], e.get('variant', '')) for e in pins] == [('coordinator', '20250321', ''), ('router', '20250403', ''),
-                                                                         ('router', '20250403', '64children'), ('thread_rcp', '20250325', '')],
+                                                                         ('router', '20250403', '64children'), ('thread_rcp', '20250325', ''),
+                                                                         ('zigmon', '1.1.4', '')],
       'the pins: %r' % pins)
-rcp = pins[-1]
+rcp = [e for e in pins if e['mode'] == 'thread_rcp'][0]
 check(rcp['url'].startswith('https://updates.smlight.tech/') and rcp['file'].endswith('.hex')
       and not (HERE / 'esp32' / 'dist' / rcp['file']).exists() and '0x%su' % rcp['fingerprint'] in
       (HERE / 'esp32' / 'ZigmonGateway' / 'mod_tiradio.cpp').read_text(),

@@ -47,6 +47,7 @@ const Builtin BUILTIN_KNOWN[] = {
     {0x28eee284u, ti::MODE_COORDINATOR, "Z-Stack coordinator 20250321"},
     {0x9e85e556u, ti::MODE_ROUTER, "Z-Stack router 20250403"},
     {0xb37217bbu, ti::MODE_THREAD_RCP, "OpenThread RCP (SMLIGHT 20250325)"},
+    {0xbc8d6189u, ti::MODE_ZIGMON, "ZIGMon radio 1.1.4 (CC2652P)"},
     {0x398582f2u, ti::MODE_ROUTER, "Z-Stack router 20250403 (64 children)"},
 };
 
