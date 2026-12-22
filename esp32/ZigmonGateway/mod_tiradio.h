@@ -24,5 +24,25 @@ void tiradioRecordSent(int mode, const char* product, const char* version, const
                        const char* sha256);
 int tiradioReset(String& err);
 
+// (1.9.0) On the SLZB-06U (GW_RADIO_TI) the tiradio module is not registered: the efr32radio module drives it - one radio
+// page, the EFR32's, for the CC2652P too. Its switch is efr32radio's, its entity efr32radio.chip, its settings and NVS
+// (m_tiradio) its own as before.
+void tiradioOwn();                                  // before begin(): owned (the entity's id, its module)
+void tiradioSwitch(bool on);                        // the efr32radio module's start() / stop()
+bool tiradioWasOn();                                // 1.8.0's own switch (m_tiradio "enabled"): efr32radio's default
+void tiradioLoop();
+void tiradioOverview(JsonObject out);
+void tiradioDescribe(JsonArray out);
+void tiradioState(JsonObject out);
+bool tiradioStateOf(const char* eid, JsonObject out);
+void tiradioEfrModeJson(JsonObject o);              // /m/efr32radio/x/mode, the EFR32 page's shape
+// the EFR32 page's mode calls (mode, mode_set, mode_check, check, reset, bridge_reset, upload_*); -1 when nm is not one
+int tiradioEfrCall(const char* nm, bool post, JsonObjectConst in, JsonObject out, String& err);
+}  // namespace gw
+#include "core_efr32bridge.h"
+namespace gw {
+efr32bridge::Config tiradioBridge();
+void tiradioSetBridge(const efr32bridge::Config& c);
+
 }  // namespace gw
 #endif

@@ -1,6 +1,8 @@
 // ZIGMon ESP32 Gateway - the module registry.
 #include "core_registry.h"
 
+#include "core_board.h"
+
 #include "radio_clash.h"
 
 #include <Preferences.h>
@@ -143,7 +145,7 @@ int setEnabled(Module* m, bool on, const char* by, bool* reboot, String& err) {
     Module* o = clashWith(m);
     if (o) {
       err = String(m->name()) + " and " + o->name() +
-            " cannot run together: both need the EFR32's receiver nearly all the time. Switch " + o->name() + " off first.";
+            " cannot run together: both need the " + String(GW_RADIO_CHIP) + "'s receiver nearly all the time. Switch " + o->name() + " off first.";
       return 409;
     }
   }

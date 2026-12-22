@@ -92,8 +92,10 @@ static void registerModules() {
   gw::registry::add(gw::i2cModule());          // (1.3) off by default
   gw::registry::add(gw::onewireModule());      // (1.3) off by default
   gw::registry::add(gw::localrulesModule());   // (1.3) off by default
-#if GW_WITH_TI
-  gw::registry::add(gw::tiradioModule());       // (1.8.0) the SLZB-06U's CC2652P: Z-Stack coordinator or router; off by default
+#if GW_WITH_TI && !GW_RADIO_TI
+  // (1.8.0) the SLZB-06U's CC2652P on a page of its own - only in a build without ZIGMon radio (GW_WITH_EFR32=0); with it
+  // (1.9.0, the default) the efr32radio module drives the chip: one radio page, the EFR32's
+  gw::registry::add(gw::tiradioModule());
 #endif
 #if GW_WITH_EFR32
   gw::registry::add(gw::efr32radioModule());    // (EFR32) the SLZB-06Mg26U's EFR32 as a second radio; off by default

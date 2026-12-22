@@ -136,6 +136,15 @@ const char* foundName(int f);              // "nothing", "znp", "silent", "empty
 
 enum ModeState : uint8_t { MS_RUNNING = 0, MS_ASSUMED, MS_NEEDS_IMAGE, MS_EMPTY, MS_NO_ANSWER, MS_OFF };
 const char* modeStateName(int s);          // "running", "assumed", "needs_image", "empty", "no_answer", "off"
+
+// (1.9.0) The SLZB-06U's radio page is the EFR32's: its modes under the EFR32 page's names, so the same page draws them.
+//   coordinator -> "zigbee_ncp", router -> "zigbee_router", thread_rcp -> "thread_rcp", zigmon -> "zigmon"
+const char* efrModeId(int m);              // "" for MODE_OFF
+int modeFromEfrId(const char* id);         // the EFR32 page's id (or this file's own id) -> ti::Mode; -1 unknown
+const char* modeProduct(int m);            // "Z-Stack coordinator", "Z-Stack router", "OpenThread RCP", "ZIGMon radio"
+// the mode's state as the EFR32 page says it: "off", "starting" (looking or installing), "running", "assumed",
+// "needs_image" (an empty flash too), "no_answer"
+const char* efrModeState(int coreState, int modeState);   // coreState: tiradio::State (0 off, 1 looking, 5 flashing)
 struct Decision {
   uint8_t state;
   bool run;       // let the chip run (false: held in reset)

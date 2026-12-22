@@ -425,12 +425,32 @@ static void testModes() {
   CHECK(d.state == ti::MS_OFF && !d.run && !d.bridge);
 }
 
+// (1.9.0) the SLZB-06U's radio on the EFR32's page: its modes under that page's names, its states in its words
+static void testEfrPage() {
+  CHECK(!strcmp(ti::efrModeId(ti::MODE_COORDINATOR), "zigbee_ncp") && !strcmp(ti::efrModeId(ti::MODE_ROUTER), "zigbee_router"));
+  CHECK(!strcmp(ti::efrModeId(ti::MODE_THREAD_RCP), "thread_rcp") && !strcmp(ti::efrModeId(ti::MODE_ZIGMON), "zigmon"));
+  CHECK(!strcmp(ti::efrModeId(ti::MODE_OFF), "") && !strcmp(ti::efrModeId(99), ""));
+  for (int m = ti::MODE_COORDINATOR; m < ti::MODE_COUNT; m++) {
+    CHECK(ti::modeFromEfrId(ti::efrModeId(m)) == m);   // both ways
+    CHECK(ti::modeFromEfrId(ti::modeId(m)) == m);      // the page of 1.8.0 (and ZIGMon's /ti-radio) say it so
+    CHECK(*ti::modeProduct(m));
+  }
+  CHECK(ti::modeFromEfrId("off") == -1 && ti::modeFromEfrId("") == -1 && ti::modeFromEfrId(nullptr) == -1 && ti::modeFromEfrId("ember") == -1);
+  CHECK(!strcmp(ti::modeProduct(ti::MODE_ROUTER), "Z-Stack router") && !strcmp(ti::modeProduct(ti::MODE_ZIGMON), "ZIGMon radio"));
+  CHECK(!strcmp(ti::efrModeState(0, ti::MS_RUNNING), "off"));
+  CHECK(!strcmp(ti::efrModeState(1, ti::MS_RUNNING), "starting") && !strcmp(ti::efrModeState(5, ti::MS_RUNNING), "starting"));
+  CHECK(!strcmp(ti::efrModeState(2, ti::MS_RUNNING), "running") && !strcmp(ti::efrModeState(2, ti::MS_ASSUMED), "assumed"));
+  CHECK(!strcmp(ti::efrModeState(3, ti::MS_NEEDS_IMAGE), "needs_image") && !strcmp(ti::efrModeState(4, ti::MS_EMPTY), "needs_image"));
+  CHECK(!strcmp(ti::efrModeState(6, ti::MS_NO_ANSWER), "no_answer"));
+}
+
 int main(int argc, char** argv) {
   testPackets();
   testImages(argc, argv);
   testInstall();
   testMt();
   testModes();
+  testEfrPage();
   printf("ti: %d passed, %d failed\n", g_pass, g_fail);
   return g_fail ? 1 : 0;
 }

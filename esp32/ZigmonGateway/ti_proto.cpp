@@ -339,6 +339,47 @@ const char* foundName(int f) {
   }
 }
 
+const char* efrModeId(int m) {
+  switch (m) {
+    case MODE_COORDINATOR: return "zigbee_ncp";
+    case MODE_ROUTER: return "zigbee_router";
+    case MODE_THREAD_RCP: return "thread_rcp";
+    case MODE_ZIGMON: return "zigmon";
+    default: return "";
+  }
+}
+
+int modeFromEfrId(const char* id) {
+  if (!id || !*id) return -1;
+  for (int m = MODE_COORDINATOR; m < MODE_COUNT; m++)
+    if (!strcmp(id, efrModeId(m))) return m;
+  int m = modeFromId(id);
+  return m > MODE_OFF && m < MODE_COUNT ? m : -1;
+}
+
+const char* modeProduct(int m) {
+  switch (m) {
+    case MODE_COORDINATOR: return "Z-Stack coordinator";
+    case MODE_ROUTER: return "Z-Stack router";
+    case MODE_THREAD_RCP: return "OpenThread RCP";
+    case MODE_ZIGMON: return "ZIGMon radio";
+    default: return "";
+  }
+}
+
+const char* efrModeState(int coreState, int modeState) {
+  if (coreState == 0) return "off";
+  if (coreState == 1 || coreState == 5) return "starting";
+  switch (modeState) {
+    case MS_RUNNING: return "running";
+    case MS_ASSUMED: return "assumed";
+    case MS_NEEDS_IMAGE:
+    case MS_EMPTY: return "needs_image";
+    case MS_NO_ANSWER: return "no_answer";
+    default: return "off";
+  }
+}
+
 const char* modeStateName(int s) {
   switch (s) {
     case MS_RUNNING: return "running";

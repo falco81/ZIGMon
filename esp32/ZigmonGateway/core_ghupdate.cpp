@@ -1154,6 +1154,9 @@ void radioTiStatus(JsonObject o) {
   Guard gd;
   o["enabled"] = ghs().on;
   o["url"] = gh::radioSource(ghs().url, ghs().rurl);
+  o["radio_url"] = ghs().rurl;   // (1.9.0) as radioModeStatus: the page's "Source" of the radio images
+  o["gateway_url"] = ghs().url;
+  o["default_url"] = gh::DEFAULT_URL;
   o["available"] = GW_HAVE_GH_UPDATE != 0;
 #if GW_WITH_TI
   o["state"] = ghs().tiJob >= 0 ? phaseName(ghs().phase) : "idle";

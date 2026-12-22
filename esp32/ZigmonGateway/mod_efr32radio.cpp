@@ -34,6 +34,7 @@
 #endif
 #if GW_RADIO_TI
 #  include "core_ti.h"
+#  include "mod_tiradio.h"
 #endif
 #include "efr_router.h"
 
@@ -114,18 +115,27 @@ long b64decode(const char* s, uint8_t* out, size_t cap) {
 class Efr32Radio : public Module {
  public:
   const char* id() const override { return MOD; }
-  const char* name() const override { return GW_RADIO_TI ? "ZIGMon radio" : "EFR32 radio"; }
+  const char* name() const override { return GW_RADIO_TI ? "CC2652P radio" : "EFR32 radio"; }
   const char* version() const override { return "1.0.0"; }
   const char* icon() const override { return "radio"; }
   const char* description() const override {
     if (GW_RADIO_TI)
-      return "ZIGMon radio on the board's CC2652P (instead of Zigbee; installed on the Zigbee radio page): BLE receive and "
-             "send, 2.4 GHz remotes, the spectrum, Zigbee monitor and the other radio submodules";
+      return "The board's CC2652P: ZIGMon radio (BLE receive and send, 2.4 GHz remotes, the spectrum, Zigbee monitor and the "
+             "other radio submodules), a Z-Stack Zigbee coordinator (bridged to TCP 6638), a Z-Stack router or a Thread RCP";
     return "The board's EFR32 as a second 2.4 GHz radio (instead of Zigbee): BLE receive and send, Mi-Light/XN297 for Light "
            "remotes, a spectrum view";
   }
 
+#if GW_RADIO_TI
+  // (1.9.0) the SLZB-06U: 1.8.0 had the CC2652P on a module of its own (tiradio); its switch carries over
+  bool enabledByDefault() const override { return tiradioWasOn(); }
+#endif
+
   void begin() override {
+#if GW_RADIO_TI
+    tiradioOwn();               // the CC2652P's own part (mod_tiradio): its NVS, its images, its entity efr32radio.chip
+    tiradioModule()->begin();
+#endif
     cfg_ = defaults();
     filters_[0] = 0;
     Preferences p;
@@ -152,12 +162,19 @@ class Efr32Radio : public Module {
       zpinsAt_ = p.getUInt("zpat", 0);
       p.end();
     }
+#if GW_RADIO_TI
+    mode_ = efr::MODE_ZIGMON;   // the client only speaks ZIGMon radio; the CC2652P's mode is tiradio's
+    bridge_ = tiradioBridge();  // one bridge: the CC2652P's settings (m_tiradio), shown and set here
+#endif
     efr32::setMode(mode_);
     efr32bridge::configure(bridge_);
-    LOGI(MOD, "%s (the EFR32 stays in reset while it is off)", enabled() ? "on" : "off (the default)");
+    LOGI(MOD, "%s (the %s stays in reset while it is off)", enabled() ? "on" : "off (the default)", GW_RADIO_TI ? "CC2652P" : "EFR32");
   }
 
   bool start() override {
+#if GW_RADIO_TI
+    tiradioSwitch(true);   // the CC2652P looked at, its mode's image run (ZIGMon radio: handed to the client below)
+#endif
     efr32::setMode(mode_);
     efr32::start(want());
     blescan::setEspScan(cfg_.espScan || !cfg_.bleRx || mode_ != efr::MODE_ZIGMON);   // (radio modes) no second receiver then
@@ -168,6 +185,9 @@ class Efr32Radio : public Module {
 
   bool stop() override {
     efr32::stop();
+#if GW_RADIO_TI
+    tiradioSwitch(false);
+#endif
     blescan::setEspScan(true);
     freeUpload();
     return true;
@@ -179,6 +199,9 @@ class Efr32Radio : public Module {
     tickAt_ = now;
 #if GW_WITH_GECKO
     radiofw::loop();   // (1.3.0) an abandoned upload from ZIGMon, an old install request
+#endif
+#if GW_RADIO_TI
+    tiradioLoop();     // the CC2652P's part: an install's result, its state's events (without the gateway lock, as a module's)
 #endif
     Guard g;
     if (!enabled()) return;
@@ -239,7 +262,10 @@ class Efr32Radio : public Module {
   // ---- entities --------------------------------------------------------------------------------------
   void describe(JsonArray out) override {
     if (!enabled()) return;
-    JsonObject o = entityOut(out, "efr32radio.status", MOD, "sensor", "EFR32 radio");
+#if GW_RADIO_TI
+    tiradioDescribe(out);   // efr32radio.chip: the CC2652P's mode and what runs
+#endif
+    JsonObject o = entityOut(out, "efr32radio.status", MOD, "sensor", GW_RADIO_TI ? "ZIGMon radio (CC2652P)" : "EFR32 radio");
     o["actions"].to<JsonArray>();
     o["category"] = "diagnostic";
     JsonArray at = o["attrs"].to<JsonArray>();
@@ -251,7 +277,7 @@ class Efr32Radio : public Module {
     attrOut(at, "best_zigbee", "Quietest Zigbee channel", "number", nullptr);
     attrOut(at, "best_wifi", "Quietest Wi-Fi channel", "number", nullptr);
     o["confirm"].to<JsonArray>();
-    JsonObject t = entityOut(out, "efr32radio.temperature", MOD, "sensor", "EFR32 temperature");
+    JsonObject t = entityOut(out, "efr32radio.temperature", MOD, "sensor", GW_RADIO_TI ? "CC2652P temperature" : "EFR32 temperature");
     t["actions"].to<JsonArray>();
     t["unit"] = "°C";
     t["category"] = "diagnostic";
@@ -273,6 +299,9 @@ class Efr32Radio : public Module {
 
   void state(JsonObject out) override {
     if (!enabled()) return;
+#if GW_RADIO_TI
+    tiradioState(out);
+#endif
     statusState(out["efr32radio.status"].to<JsonObject>());
     tempState(out["efr32radio.temperature"].to<JsonObject>());
     if (!cfg_.spectrum) return;
@@ -287,6 +316,9 @@ class Efr32Radio : public Module {
 
   bool stateOf(const char* eid, JsonObject out) override {
     if (!enabled()) return false;
+#if GW_RADIO_TI
+    if (tiradioStateOf(eid, out)) return true;
+#endif
     if (!strcmp(eid, "efr32radio.status")) { statusState(out); return true; }
     if (!strcmp(eid, "efr32radio.temperature")) { tempState(out); return true; }
     unsigned ch;
@@ -306,6 +338,9 @@ class Efr32Radio : public Module {
   }
 
   void overview(JsonObject out) override {
+#if GW_RADIO_TI
+    if (!tiradio::zigmonHanded()) { tiradioOverview(out); return; }   // a coordinator, a router, an RCP, an install
+#endif
     efr32::Status s = efr32::status();
     char t[96];
     const char* level = "ok";
@@ -329,7 +364,7 @@ class Efr32Radio : public Module {
     } else if (s.state == efr32::S_FLASHING) {
       snprintf(t, sizeof t, "Installing: %u %%", s.flashTotal ? (unsigned)(100ull * s.flashSent / s.flashTotal) : 0);
     } else {
-      copyStr(t, sizeof t, s.state == efr32::S_NO_ANSWER ? "The EFR32 does not answer" : "Starting...");
+      copyStr(t, sizeof t, s.state == efr32::S_NO_ANSWER ? (GW_RADIO_TI ? "ZIGMon radio on the CC2652P does not answer" : "The EFR32 does not answer") : "Starting...");
       if (s.state == efr32::S_NO_ANSWER) level = "warn";
     }
     out["text"] = t;
@@ -359,11 +394,13 @@ class Efr32Radio : public Module {
     optionOut(sto, "1", "1 MHz");
     optionOut(sto, "2", "2 MHz");
     numField(f, "tx_power", "TX power", "The EFR32's transmit power (it may give less at the band's top).", -30, 20, "dBm");
-    JsonObject rp = fieldOut(f, "rf_path", "RF path", "select", "The EFR32's 2.4 GHz RF port the radio uses (RAIL's default "
-                             "path). 0 is what an SDK project sets by default; the radio self-test shows whether it hears.");
-    JsonArray rpo = rp["options"].to<JsonArray>();
-    optionOut(rpo, "0", "Path 0 (default)");
-    optionOut(rpo, "1", "Path 1");
+    if (!GW_RADIO_TI) {   // (1.9.0) an EFR32 RAIL setting: not on the CC2652P
+      JsonObject rp = fieldOut(f, "rf_path", "RF path", "select", "The EFR32's 2.4 GHz RF port the radio uses (RAIL's default "
+                               "path). 0 is what an SDK project sets by default; the radio self-test shows whether it hears.");
+      JsonArray rpo = rp["options"].to<JsonArray>();
+      optionOut(rpo, "0", "Path 0 (default)");
+      optionOut(rpo, "1", "Path 1");
+    }
     JsonObject b = fieldOut(f, "beacon", "Beacon", "select", "A BLE beacon sent by the EFR32: iBeacon, or BTHome with its "
                             "temperature (Home Assistant and others pick that up).");
     JsonArray bo = b["options"].to<JsonArray>();
@@ -384,6 +421,18 @@ class Efr32Radio : public Module {
     boolField(f, "bridge_eth_only", "Bridge: only over Ethernet", "Refuse bridge connections that come in over Wi-Fi.");
     numField(f, "bridge_port", "Bridge port (Zigbee coordinator)", "TCP; 6638 is what SLZB OS and Zigbee2MQTT use.", 1024, 65535, "");
     numField(f, "thread_port", "Bridge port (Thread RCP)", "TCP; 6639 by default.", 1024, 65535, "");
+#if GW_RADIO_TI
+    // (1.9.0) the SLZB-06U: the same settings in the CC2652P's words; no RF path (an EFR32 RAIL setting)
+    for (JsonObject x : f) {
+      for (const char* k : {"label", "help"}) {
+        if (!x[k].is<const char*>()) continue;
+        String v = x[k].as<const char*>();
+        v.replace("SLZB OS", "SLZB-OS");
+        v.replace("EFR32", "CC2652P");
+        x[k] = v;
+      }
+    }
+#endif
   }
 
   void settingsGet(JsonObject v) override {
@@ -509,7 +558,11 @@ class Efr32Radio : public Module {
     copyStr(filters_, sizeof filters_, flt);
     if (bridgeChanged) {
       bridge_ = brc;
+#if GW_RADIO_TI
+      tiradioSetBridge(bridge_);   // kept with the CC2652P's settings (m_tiradio)
+#else
       efr32bridge::configure(bridge_);
+#endif
     }
     save();
     if (enabled()) {
@@ -530,11 +583,21 @@ class Efr32Radio : public Module {
 #if GW_WITH_GECKO
     if (!strncmp(nm, "fw", 2) && (!nm[2] || nm[2] == '_')) return radiofw::webCall(nm, post, in, out, err);
 #else
-    if (!strncmp(nm, "fw", 2) && (!nm[2] || nm[2] == '_')) { err = "on the SLZB-06U the radio's firmware is set on the Zigbee radio (CC2652P) page"; return 409; }
-    if (!strcmp(nm, "mode_set") || !strcmp(nm, "install") || !strcmp(nm, "mode_check") || !strcmp(nm, "bootloader") ||
-        !strncmp(nm, "upload", 6) || !strncmp(nm, "router", 6)) {
-      err = "on the SLZB-06U the radio's firmware and its modes are set on the Zigbee radio (CC2652P) page";
-      return 409;
+    // (1.9.0) the SLZB-06U: the CC2652P on this same page - its modes, images and uploads through its own part (mod_tiradio)
+    if (!strcmp(nm, "fw")) { tiFwJson(out); return 200; }
+    if (!strcmp(nm, "fw_github_check")) {
+      if (!post) { err = "POST"; return 405; }
+      int st = ghupdate::startRadioTi(-1, "", "web UI", err);
+      if (st) return st;
+      tiFwJson(out);
+      return 202;
+    }
+    if (!strncmp(nm, "fw_", 3)) { err = "ZIGMon radio for the CC2652P comes from GitHub (Images from GitHub) or an upload"; return 409; }
+    if (!strcmp(nm, "install") || !strcmp(nm, "bootloader")) { err = "the CC2652P: Switch… ZIGMon radio (Radio mode) installs it"; return 409; }
+    if (!strncmp(nm, "router", 6)) { err = "a Z-Stack router has no console"; return 409; }
+    {
+      int r = tiradioEfrCall(nm, post, in, out, err);
+      if (r >= 0) return r;
     }
 #endif
     if (!strcmp(nm, "spectrum")) {
@@ -1247,6 +1310,25 @@ class Efr32Radio : public Module {
     char hint[300];
     if (zpins_[1] != 0xFF && efr::pinsHint(zpins_[0], zpins_[1], ir, it, hint, sizeof hint)) o["pins_hint"] = hint;
   }
+
+#if GW_RADIO_TI
+  // (1.9.0) the Radio firmware card's JSON for the CC2652P: ZIGMon radio is one of its pinned images (Images from GitHub);
+  // nothing built in, nothing offered by ZIGMon
+  void tiFwJson(JsonObject o) {
+    o["target"] = "cc2652p";
+    o["board"] = GW_BOARD_KEY;
+    o["state"] = "idle";
+    JsonDocument t(jsonAlloc());
+    ghupdate::radioTiStatus(t.to<JsonObject>());
+    JsonObject g = o["github"].to<JsonObject>();
+    g["enabled"] = t["enabled"];
+    g["url"] = t["url"];
+    g["available"] = t["available"];
+    g["state"] = "idle";
+    o["offer"].to<JsonArray>();
+    o["offer_images"].to<JsonArray>();
+  }
+#endif
 
   void statusJson(JsonObject o) {
     efr32::Status s = efr32::status();

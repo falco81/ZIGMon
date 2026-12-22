@@ -12992,10 +12992,17 @@ class EspGateways(object):
         """(5.83, esp32 1.8.0) the tiradio module of an SLZB-06U gateway, for its card: what the CC2652P runs (a Z-Stack
         coordinator bridged to TCP, a router), its mode and image, whether a client (Zigbee2MQTT) is connected - drawn from
         the tiradio.status entity. None without the module, or while it is off."""
-        m = next((x for x in (row.get('described') or {}).get('modules') or [] if x.get('id') == 'tiradio'), None)
-        if not m or m.get('enabled') is False:
+        mods = (row.get('described') or {}).get('modules') or []
+        states = rt.get('states') or {}
+        # (5.84, esp32 1.9.0) one radio page: the efr32radio module drives the CC2652P, its entity efr32radio.chip;
+        # 1.8.0 had a tiradio module of its own (tiradio.status)
+        for mid, eid in (('efr32radio', 'efr32radio.chip'), ('tiradio', 'tiradio.status')):
+            m = next((x for x in mods if x.get('id') == mid), None)
+            if m and m.get('enabled') is not False and (mid == 'tiradio' or eid in states):
+                break
+        else:
             return None
-        st = (rt.get('states') or {}).get('tiradio.status') or {}
+        st = states.get(eid) or {}
         a = st.get('attrs') or {}
         txt = lambda v, n: v[:n] if isinstance(v, str) else None
         mode = a.get('mode') if a.get('mode') in ('coordinator', 'router', 'thread_rcp', 'zigmon') else None

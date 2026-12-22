@@ -164,8 +164,8 @@ class Blelr : public Module {
   const char* whyNow() {
     Module* c = registry::yields(this) ? registry::clashWith(this) : nullptr;
     if (c) {
-      snprintf(waitWhy_, sizeof waitWhy_, "%s needs the EFR32's receiver nearly all the time - switch it off to run this",
-               c->name());
+      snprintf(waitWhy_, sizeof waitWhy_, "%s needs the %s's receiver nearly all the time - switch it off to run this",
+               c->name(), GW_RADIO_CHIP);
       return waitWhy_;
     }
     return radiosub::whyText(efr::CAP_BLE_EXT);

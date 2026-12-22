@@ -138,6 +138,7 @@ class TiRadio : public Module {
     tickAt_ = now;
     if (!enabled()) return;
     tiradio::Status s = tiradio::status();
+    if (s.state != tiradio::S_FLASHING && s.state != tiradio::S_LOOKING) flashTo_ = 0;
     // an install the radio now runs: its fingerprint kept (the router is told by it), the mode it put in place
     if (s.installedGen != installedGen_) {
       installedGen_ = s.installedGen;
@@ -149,29 +150,29 @@ class TiRadio : public Module {
     }
     if (s.state != lastState_) {
       lastState_ = s.state;
-      events::emitEntity("tiradio.status", "state");
+      events::emitEntity(entityId_, "state");
     }
   }
 
   // ---- entities ------------------------------------------------------------------------------------------------------------
   void describe(JsonArray out) override {
     if (!enabled()) return;
-    JsonObject o = entityOut(out, "tiradio.status", MOD, "sensor", "Zigbee radio");
+    JsonObject o = entityOut(out, entityId_, owned_ ? "efr32radio" : MOD, "sensor", owned_ ? "CC2652P radio" : "Zigbee radio");
     o["actions"].to<JsonArray>();
     o["category"] = "diagnostic";
     o["icon"] = "radio";
   }
   void state(JsonObject out) override {
     if (!enabled()) return;
-    statusState(out["tiradio.status"].to<JsonObject>());
+    statusState(out[entityId_].to<JsonObject>());
   }
   bool stateOf(const char* eid, JsonObject out) override {
-    if (!enabled() || strcmp(eid, "tiradio.status")) return false;
+    if (!enabled() || strcmp(eid, entityId_)) return false;
     statusState(out);
     return true;
   }
   CommandResult command(const char* eid, const char*, JsonObjectConst) override {
-    if (strcmp(eid, "tiradio.status")) return CommandResult::fail(404, "unknown entity");
+    if (strcmp(eid, entityId_)) return CommandResult::fail(404, "unknown entity");
     return CommandResult::fail(400, "a sensor has no actions");
   }
 
@@ -431,6 +432,193 @@ class TiRadio : public Module {
     return 400;
   }
 
+  // ---- (1.9.0) owned by the efr32radio module: the SLZB-06U's radio on the EFR32's page --------------------------------------
+  void own() {
+    owned_ = true;
+    entityId_ = "efr32radio.chip";
+  }
+  void switchOn(bool on) {   // the efr32radio module's switch
+    if (on == enabled()) return;
+    if (on) {
+      setRunState(true, true);
+      start();
+    } else {
+      stop();
+      setRunState(false, true);
+    }
+  }
+  const efr32bridge::Config& bridge() const { return bridge_; }
+  bool setBridge(const efr32bridge::Config& c) {
+    bridge_ = c;
+    efr32bridge::configure(bridge_);
+    save();
+    return true;
+  }
+  bool wasOnAlone() {   // the tiradio module's own switch, as 1.8.0 saved it (m_tiradio "enabled")
+    Preferences p;
+    bool on = false;
+    if (p.begin(NVS, true)) {
+      on = p.getBool("enabled", false);
+      p.end();
+    }
+    return on;
+  }
+
+  // The mode JSON of the EFR32 page (mod_efr32radio's modeJson), for the CC2652P
+  void efrModeJson(JsonObject o) {
+    tiradio::Status s = tiradio::status();
+    o["available"] = tiradio::available();
+    o["module_on"] = enabled();
+    o["mode"] = ti::efrModeId(mode_);
+    o["label"] = ti::modeLabel(mode_);
+    o["state"] = tiradio::stateName(s.state);
+    o["mode_state"] = ti::efrModeState(s.state, s.modeState);
+    o["firmware"] = s.haveZnp ? "zstack" : s.haveRcp ? "openthread_rcp" : s.found == ti::FOUND_ZIGMON ? "zigmon" : s.image[0] ? "known" : "unknown";
+    o["firmware_label"] = s.image[0] ? s.image : s.haveZnp ? s.znpText : s.haveRcp ? s.rcpText : ti::foundName(s.found);
+    char det[96] = "";
+    if (s.haveZnp) copyStr(det, sizeof det, s.znpText);
+    else if (s.haveRcp) copyStr(det, sizeof det, s.rcpText);
+    else if (s.image[0]) copyStr(det, sizeof det, s.image);
+    o["detail"] = det;
+    o["note"] = s.note;
+    o["radio_resets"] = s.resets;
+    o["zigmon_features"] = mode_ == ti::MODE_ZIGMON;
+    o["chip"] = "CC2652P";
+    o["bootloader"] = "";
+    o["bootloader_kind"] = "ti_rom";   // (1.9.0) the page says "TI ROM bootloader" for it
+    if (s.haveChip) {
+      char ie[24];
+      snprintf(ie, sizeof ie, "%02X:%02X:%02X:%02X:%02X:%02X:%02X:%02X", s.ieee[0], s.ieee[1], s.ieee[2], s.ieee[3], s.ieee[4],
+               s.ieee[5], s.ieee[6], s.ieee[7]);
+      o["ieee"] = ie;
+      char cn[64];
+      snprintf(cn, sizeof cn, "%s · %u KB flash", s.chip.name, (unsigned)(s.chip.flashBytes / 1024));
+      o["chip_detail"] = cn;
+    }
+    if (s.haveFingerprint) {
+      char fp[12];
+      snprintf(fp, sizeof fp, "%08lx", (unsigned long)s.fingerprint);
+      o["fingerprint"] = fp;
+    }
+    o["looked_at"] = s.lookedAt;
+    // the image the last install recorded (the page's "Image" row and the Installed badges)
+    if (img_[0]) {
+      char f[7][48] = {};
+      splitImg(img_, f);
+      int im = ti::modeFromId(f[0]);
+      if (im == mode_) {
+        JsonObject x = o["image"].to<JsonObject>();
+        x["product"] = f[1];
+        x["version"] = f[2];
+        x["file"] = f[3];
+        x["variant"] = f[4];
+        if (f[5][0]) x["variant_label"] = f[5];
+        if (f[6][0]) x["sha256"] = f[6];
+        x["build_known"] = true;
+      }
+    }
+    if (o["image"].isNull() && s.image[0] && s.found != ti::FOUND_NOTHING) {   // told by its fingerprint
+      JsonObject x = o["image"].to<JsonObject>();
+      x["product"] = s.image;
+      x["build_known"] = false;
+    }
+    if (s.state == tiradio::S_FLASHING) {
+      JsonObject sw = o["switch"].to<JsonObject>();
+      sw["to"] = ti::efrModeId(flashTo_ > ti::MODE_OFF ? flashTo_ : mode_);
+      sw["from"] = ti::efrModeId(mode_);
+      sw["phase"] = s.flashPhase;
+      sw["progress"] = s.flashTotal ? (unsigned)(100ull * s.flashSent / s.flashTotal) : 0;
+    } else {
+      o["switch"] = nullptr;
+    }
+    JsonObject last = o["last"].to<JsonObject>();
+    last["ok"] = s.flashOk;
+    last["msg"] = s.flashResult;
+    last["at"] = s.flashAt;
+    last["restored"] = false;
+    JsonObject gh = o["github"].to<JsonObject>();
+    ghupdate::radioTiStatus(gh);
+    // the pins under the EFR32 page's mode names
+    JsonArray ghImgs = gh["images"].as<JsonArray>();
+    for (JsonObject im : ghImgs) {
+      int m = ti::modeFromId(im["mode"] | "");
+      if (m > ti::MODE_OFF) im["mode"] = ti::efrModeId(m);
+    }
+    if (!gh["mode"].isNull()) {
+      int m = ti::modeFromId(gh["mode"] | "");
+      if (m > ti::MODE_OFF) gh["mode"] = ti::efrModeId(m);
+    }
+    JsonArray ms = o["modes"].to<JsonArray>();
+    const int order[] = {ti::MODE_ZIGMON, ti::MODE_COORDINATOR, ti::MODE_ROUTER, ti::MODE_THREAD_RCP};   // as the EFR32's
+    for (int m : order) {
+      JsonObject e = ms.add<JsonObject>();
+      e["id"] = ti::efrModeId(m);
+      e["label"] = ti::modeLabel(m);
+      e["product"] = ti::modeProduct(m);
+      e["third_party"] = m != ti::MODE_ZIGMON;
+      bool br = m == ti::MODE_COORDINATOR || m == ti::MODE_THREAD_RCP;
+      e["bridge"] = br;
+      if (br) e["port"] = m == ti::MODE_THREAD_RCP ? bridge_.portThread : bridge_.portZigbee;
+      e["baud"] = m == ti::MODE_THREAD_RCP || m == ti::MODE_ZIGMON ? ti::BAUD_RCP : ti::BAUD_ZNP;
+      bool pinned = false;
+      for (JsonObject im : ghImgs)
+        if (!strcmp(im["mode"] | "", ti::efrModeId(m))) pinned = true;
+      e["image"] = pinned ? "pinned" : "upload";
+      e["warning"] = mode_ == ti::MODE_COORDINATOR && m != ti::MODE_COORDINATOR
+                         ? "the coordinator's network is in the radio: Zigbee2MQTT loses its adapter until it is a coordinator "
+                           "again (Zigbee2MQTT puts the network back from its coordinator backup)"
+                         : "";
+    }
+    JsonObject b = o["bridge"].to<JsonObject>();
+    efr32bridge::json(b);
+    b["running"] = s.state == tiradio::S_RUNNING && (s.mode == ti::MODE_COORDINATOR || s.mode == ti::MODE_THREAD_RCP);
+    JsonObject u = o["upload"].to<JsonObject>();
+    u["size"] = (uint32_t)upSize_;
+    u["got"] = (uint32_t)upGot_;
+    if (up_) u["name"] = upName_;
+    o["confirm_word"] = CONFIRM;
+  }
+
+  // The EFR32 page's calls for the CC2652P; -1: not one of them
+  int efrCall(const char* nm, bool post, JsonObjectConst in, JsonObject out, String& err) {
+    if (!strcmp(nm, "mode")) { efrModeJson(out); return 200; }
+    bool ours = !strcmp(nm, "mode_set") || !strcmp(nm, "mode_check") || !strcmp(nm, "check") || !strcmp(nm, "reset") ||
+                !strcmp(nm, "bridge_reset") || !strncmp(nm, "upload_", 7);
+    if (!ours) return -1;
+    if (!post) { err = "POST"; return 405; }
+    if (!strcmp(nm, "mode_set")) {
+      JsonDocument d(jsonAlloc());
+      for (JsonPairConst kv : in) d[kv.key().c_str()] = kv.value();
+      int m = ti::modeFromEfrId(in["mode"] | "");
+      if (m < 0) { err = "mode: zigmon, zigbee_ncp, zigbee_router or thread_rcp"; return 400; }
+      d["mode"] = ti::modeId(m);
+      JsonDocument r(jsonAlloc());
+      int st = modeSet(d.as<JsonObjectConst>(), r.to<JsonObject>(), err, "web UI");
+      if (st >= 300) return st;
+      if (strcmp(in["source"] | "", "none")) flashTo_ = (uint8_t)m;
+      efrModeJson(out);
+      return st;
+    }
+    if (!strcmp(nm, "mode_check")) {   // the signed firmware.json's pinned images, looked at
+      int st = ghupdate::startRadioTi(-1, "", "web UI", err);
+      if (st) return st;
+      efrModeJson(out);
+      return 202;
+    }
+    if (!strcmp(nm, "check")) {
+      if (!enabled()) { err = "switch the radio module on first"; return 409; }
+      tiradio::redetect();
+      efrModeJson(out);
+      return 202;
+    }
+    if (!strcmp(nm, "reset") || !strcmp(nm, "bridge_reset")) {
+      if (!tiradio::resetRadio(err)) return 409;
+      efrModeJson(out);
+      return 202;
+    }
+    return webCall(nm, post, in, out, err);   // upload_begin / upload_chunk / upload_cancel
+  }
+
   void recordImage(int m, const char* product, const char* version, const char* file, const char* variant, const char* label,
                    const char* sha) {
     snprintf(img_, sizeof img_, "%s|%s|%s|%s|%s|%s|%s", ti::modeId(m), product ? product : "", version ? version : "",
@@ -514,12 +702,16 @@ class TiRadio : public Module {
 
   uint8_t mode_ = ti::MODE_COORDINATOR;
   efr32bridge::Config bridge_ = {};
+  // (1.9.0) owned by the efr32radio module (the SLZB-06U's one radio page): its entity is efr32radio.chip
+  bool owned_ = false;
+  const char* entityId_ = "tiradio.status";
   char img_[200] = "";
   KeptFp kept_[4] = {};
   uint8_t* up_ = nullptr;
   size_t upSize_ = 0, upGot_ = 0;
   char upName_[48] = "";
   uint32_t tickAt_ = 0, installedGen_ = 0;
+  uint8_t flashTo_ = 0;   // the mode a switch installs (the page's progress names it)
   uint8_t lastState_ = 0xFF;
 };
 
@@ -531,6 +723,21 @@ TiRadio& tiMod() {
 }  // namespace
 
 Module* tiradioModule() { return &tiMod(); }
+// (1.9.0) the efr32radio module drives it on the SLZB-06U (mod_tiradio.h)
+void tiradioOwn() { tiMod().own(); }
+void tiradioSwitch(bool on) { tiMod().switchOn(on); }
+bool tiradioWasOn() { return tiMod().wasOnAlone(); }
+void tiradioLoop() { tiMod().loop(); }
+void tiradioOverview(JsonObject out) { tiMod().overview(out); }
+void tiradioDescribe(JsonArray out) { tiMod().describe(out); }
+void tiradioState(JsonObject out) { tiMod().state(out); }
+bool tiradioStateOf(const char* eid, JsonObject out) { return tiMod().stateOf(eid, out); }
+void tiradioEfrModeJson(JsonObject o) { tiMod().efrModeJson(o); }
+int tiradioEfrCall(const char* nm, bool post, JsonObjectConst in, JsonObject out, String& err) {
+  return tiMod().efrCall(nm, post, in, out, err);
+}
+efr32bridge::Config tiradioBridge() { return tiMod().bridge(); }
+void tiradioSetBridge(const efr32bridge::Config& c) { tiMod().setBridge(c); }
 void tiradioModeJson(JsonObject o) { tiMod().modeJson(o); }
 int tiradioModeSet(JsonObjectConst in, JsonObject out, String& err, const char* who) { return tiMod().modeSet(in, out, err, who); }
 void tiradioRecordSent(int mode, const char* product, const char* version, const char* file, const char* variant, const char* label,

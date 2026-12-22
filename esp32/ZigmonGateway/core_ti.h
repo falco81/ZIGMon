@@ -44,6 +44,7 @@ enum State : uint8_t {
   S_NO_ANSWER,      // neither the bootloader nor a firmware answers
 };
 const char* stateName(int s);   // "off", "looking", "running", "needs_image", "empty", "flashing", "no_answer"
+static_assert(S_OFF == 0 && S_LOOKING == 1 && S_FLASHING == 5, "ti::efrModeState() takes these numbers");
 
 // An image the gateway knows by its fingerprint (the first 64 KB's CRC-32): the pinned ones of firmware.json and what it
 // installed itself. The module sets them.

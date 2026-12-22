@@ -148,6 +148,16 @@ rt['states']['tiradio.status']['attrs']['mode'] = 'zigmon'
 check(d._esp_ti_radio(row, rt)['mode'] == 'zigmon', 'the ZIGMon radio mode on the card')
 rt['states']['tiradio.status']['attrs']['mode'] = '<script>'
 check(d._esp_ti_radio(row, rt)['mode'] is None, 'a mode not known taken')
+# (5.84, esp32 1.9.0) one radio page: the efr32radio module drives the CC2652P, its entity efr32radio.chip
+rt9 = {'online': True, 'states': {'efr32radio.status': {'value': 'off'}, 'efr32radio.chip': {'value': 'running', 'attrs': {
+    'mode': 'router', 'image': 'Z-Stack router 20250403 (64 children)'}}}}
+row9 = {'described': {'modules': [{'id': 'efr32radio', 'name': 'CC2652P radio', 'enabled': True}]}}
+t9 = d._esp_ti_radio(row9, rt9)
+check(t9 and t9['mode'] == 'router' and t9['image'] == 'Z-Stack router 20250403 (64 children)' and t9['state'] == 'running',
+      'the 1.9.0 radio (efr32radio.chip) on the card: %r' % t9)
+check(d._esp_ti_radio({'described': {'modules': [{'id': 'efr32radio', 'enabled': True}]}}, {'online': True, 'states': {'efr32radio.status': {}}}) is None,
+      'an EFR32 gateway (no efr32radio.chip) taken for a CC2652P')
+check(d._esp_ti_radio({'described': {'modules': [{'id': 'efr32radio', 'enabled': False}]}}, rt9) is None, 'the radio module off: still drawn')
 
 # the card's line for it (web/index.php's espGwRadio, run in node) and the gateway's detail (espShRadio, as text)
 page = (HERE / 'web' / 'index.php').read_text()

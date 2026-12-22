@@ -2504,11 +2504,27 @@ SLZB-06Mg26U's EFR32 gives works on the SLZB-06U as well: the BLE receiver and s
 and the radio submodules (Zigbee monitor, Interference guard, Green Power, BLE Long Range, Radio history, Range test) -
 what the CC2652P's build can do is in its `INFO` caps, and the pages offer only that.
 
-On the gateway the **tiradio** module owns the chip: its mode **ZIGMon radio** installs the image (pinned in
+**One radio page, the EFR32's.** On the SLZB-06U (a build with ZIGMon radio, `GW_RADIO_TI`, the default) the CC2652P has
+no page of its own: the **efr32radio** module - named "CC2652P radio" there - is its switch and its page, with the same
+cards, the same submodules under it and the same calls as the SLZB-06Mg26U's: *Radio mode* with four tiles (ZIGMon radio,
+Zigbee coordinator (Z-Stack ZNP), Zigbee router (Z-Stack), Thread RCP (OpenThread)), the coordinator's / RCP's bridge
+(Zigbee2MQTT `adapter: zstack`, ZHA radio type ZNP), *Radio firmware*, *Images from GitHub* (ZIGMon radio's CC2652P image
+and every pinned Z-Stack / RCP build: Switch…, Install…, Install again…), *Upload a .hex* (Intel hex or a whole-flash
+`.bin`; you choose the mode it is the image of) and the settings. The words follow the chip (CC2652P, the TI ROM
+bootloader, `.hex`); *Images from ZIGMon* is not shown (ZIGMon offers nothing for the CC2652P). The Z-Stack router has no
+console: its card says what runs, its image and fingerprint, the IEEE address, and restarts it. Behind it the CC2652P's own
+part (`mod_tiradio.cpp`, no longer registered as a module there) answers the page's mode calls in the EFR32's shape
+(`/m/efr32radio/x/mode`, `mode_set` with the EFR32 page's mode ids `zigbee_ncp` / `zigbee_router` / `thread_rcp` /
+`zigmon`, `mode_check`, `check`, `reset`, `bridge_reset`, `upload_*`; `ti::efrModeId` / `ti::modeFromEfrId`), keeps its
+settings and installs in NVS `m_tiradio` as 1.8.0 did, and its entity is **efr32radio.chip** (ZIGMon reads it, or 1.8.0's
+`tiradio.status`). The switch carries over: a gateway whose tiradio module was on comes up with the CC2652P radio on. A
+build without ZIGMon radio (`GW_WITH_EFR32=0`) keeps 1.8.0's separate *Zigbee radio (CC2652P)* page.
+
+How the chip is handed over: the mode **ZIGMon radio** installs the image (pinned in
 `radio_ti` as mode `zigmon`, kind `zigmon_radio`), finds it by its `PING` at 460800 and then **hands the UART over** to the
-ZIGMon radio client - `core_efr32` and the efr32radio module (shown as "ZIGMon radio" on this board), built with
+ZIGMon radio client - `core_efr32` and the efr32radio module, built with
 `GW_RADIO_TI`: no Gecko bootloader, no pin discovery (the CC2652P's UART is on fixed DIOs), no `.gbl` images or EFR32 radio
 modes (`GW_WITH_GECKO` is off: `core_radiofw`, the EFR32 jobs of `core_ghupdate`, `/zigmon/v1/radio-firmware*` and
 `/zigmon/v1/radio-mode*` are left out). The client starts only while the radio is handed over; whatever needs the pins
 again - a look, an install, a reset, another mode, the module off - stops the client first, and the CC2652P is left running
-when the client stops (the tiradio module decides what happens to it).
+when the client stops (the CC2652P's part decides what happens to it).
