@@ -11,6 +11,9 @@
 //   GW_BOARD_SLZB06MG26U  SMLIGHT SLZB-06Mg26U: an ESP32-S3R2 (2 MB quad PSRAM, 16 MB flash), a
 //                         WIZnet W5500 Ethernet (PoE or USB-C power) and an EFR32MG26 Zigbee radio,
 //                         which this firmware keeps in reset (no Zigbee here).
+//   GW_BOARD_SLZB06U      (1.8.0) SMLIGHT SLZB-06U: the same board (PCB 1.73, the same pins) with a TI CC2652P radio
+//                         instead of the EFR32MG26: Z-Stack coordinator (bridged to TCP 6638) or router, installed
+//                         over the chip's ROM bootloader (core_ti.h, the tiradio module).
 // A profile gives the defaults (the LEDs, the W5500's pins, the network priority), what the board
 // has (Ethernet, a free GPIO header) and how much PSRAM to expect. The pins a board wires to its own
 // parts are claimed for "board" (core_pins.h), so no module can take them. The Ethernet, radio and
@@ -36,24 +39,28 @@
 #define GW_BOARD_GENERIC_S3 1
 #define GW_BOARD_SLZB06MG26U 2
 #define GW_BOARD_WS_C5KIT 3
+#define GW_BOARD_SLZB06U 4
 
 #ifndef GW_BOARD
 #  define GW_BOARD GW_BOARD_GENERIC_S3
 #endif
 
-#if GW_BOARD != GW_BOARD_GENERIC_S3 && GW_BOARD != GW_BOARD_SLZB06MG26U && GW_BOARD != GW_BOARD_WS_C5KIT
-#  error "GW_BOARD: GW_BOARD_GENERIC_S3, GW_BOARD_SLZB06MG26U or GW_BOARD_WS_C5KIT"
+#if GW_BOARD != GW_BOARD_GENERIC_S3 && GW_BOARD != GW_BOARD_SLZB06MG26U && GW_BOARD != GW_BOARD_WS_C5KIT && \
+    GW_BOARD != GW_BOARD_SLZB06U
+#  error "GW_BOARD: GW_BOARD_GENERIC_S3, GW_BOARD_SLZB06MG26U, GW_BOARD_SLZB06U or GW_BOARD_WS_C5KIT"
 #endif
+// (1.8.0) the SLZB 06xU family: the SLZB-06Mg26U and the SLZB-06U share the board, its pins and its parts
+#define GW_SLZB_U (GW_BOARD == GW_BOARD_SLZB06MG26U || GW_BOARD == GW_BOARD_SLZB06U)
 #if GW_BOARD == GW_BOARD_WS_C5KIT && defined(ESP_PLATFORM) && !defined(CONFIG_IDF_TARGET_ESP32C5)
 #  error "GW_BOARD_WS_C5KIT is an ESP32-C5 board: Tools > Board > ESP32C5 Dev Module"
 #endif
-#if GW_BOARD == GW_BOARD_SLZB06MG26U && defined(ESP_PLATFORM) && !defined(CONFIG_IDF_TARGET_ESP32S3)
-#  error "GW_BOARD_SLZB06MG26U is an ESP32-S3 board: Tools > Board > ESP32S3 Dev Module"
+#if GW_SLZB_U && defined(ESP_PLATFORM) && !defined(CONFIG_IDF_TARGET_ESP32S3)
+#  error "the SLZB-06Mg26U and the SLZB-06U are ESP32-S3 boards: Tools > Board > ESP32S3 Dev Module"
 #endif
 
 // (Ethernet) A board with little PSRAM (the SLZB-06Mg26U: 2 MB): the learn lists and the event
 // history are smaller (esp32/README.md section 16, the memory plan).
-#define GW_SMALL_PSRAM (GW_BOARD == GW_BOARD_SLZB06MG26U)
+#define GW_SMALL_PSRAM GW_SLZB_U
 
 // (EFR32) The EFR32 as a second radio (core_efr32.h, the efr32radio module): only on a board that has
 // one wired to the ESP32. -DGW_WITH_EFR32=0 builds it out there too.
@@ -63,10 +70,21 @@
 #if GW_WITH_EFR32 && GW_BOARD != GW_BOARD_SLZB06MG26U
 #  error "GW_WITH_EFR32: only the SLZB-06Mg26U profile has an EFR32"
 #endif
+// (1.8.0) The TI CC2652P (core_ti.h, the tiradio module): the SLZB-06U's radio. -DGW_WITH_TI=0 builds it out.
+#ifndef GW_WITH_TI
+#  define GW_WITH_TI (GW_BOARD == GW_BOARD_SLZB06U)
+#endif
+#if GW_WITH_TI && GW_BOARD != GW_BOARD_SLZB06U
+#  error "GW_WITH_TI: only the SLZB-06U profile has a CC2652P"
+#endif
+// the TCP serial bridge (core_efr32bridge.h) serves either radio
+#define GW_WITH_RADIO_BRIDGE (GW_WITH_EFR32 || GW_WITH_TI)
 
 // The runtime id this build reports (hello, describe, the marker). Lower case, [a-z0-9-], 3-16.
 #if GW_BOARD == GW_BOARD_SLZB06MG26U
 #  define GW_BOARD_KEY "slzb-06mg26u"
+#elif GW_BOARD == GW_BOARD_SLZB06U
+#  define GW_BOARD_KEY "slzb-06u"
 #elif GW_BOARD == GW_BOARD_WS_C5KIT
 #  define GW_BOARD_KEY "ws-c5-wifi6-kit"
 #else
@@ -137,6 +155,8 @@ const Profile& current();                      // the profile this image is buil
 const Profile* byKey(const char* key);         // nullptr when unknown
 const Profile& of(uint8_t id);                 // GW_BOARD_* (unknown: the generic one)
 inline const char* key() { return current().key; }
+// (1.8.0) one of SMLIGHT's 06xU boards (the SLZB-06Mg26U, the SLZB-06U): the same PCB, pins and parts
+inline bool isSlzbU(const Profile& p) { return p.id == GW_BOARD_SLZB06MG26U || p.id == GW_BOARD_SLZB06U; }
 
 // A board id as a reader takes it: "" / missing means "generic" (old gateways, old manifests).
 // nullptr when it is not a valid id ([a-z][a-z0-9-]{2,15}).

@@ -53,6 +53,7 @@
 #include "mod_blepresence.h"
 #include "mod_blesense.h"
 #include "mod_efr32radio.h"
+#include "mod_tiradio.h"
 #include "mod_zbmon.h"
 #include "mod_rfguard.h"
 #include "mod_gpower.h"
@@ -91,6 +92,9 @@ static void registerModules() {
   gw::registry::add(gw::i2cModule());          // (1.3) off by default
   gw::registry::add(gw::onewireModule());      // (1.3) off by default
   gw::registry::add(gw::localrulesModule());   // (1.3) off by default
+#if GW_WITH_TI
+  gw::registry::add(gw::tiradioModule());       // (1.8.0) the SLZB-06U's CC2652P: Z-Stack coordinator or router; off by default
+#endif
 #if GW_WITH_EFR32
   gw::registry::add(gw::efr32radioModule());    // (EFR32) the SLZB-06Mg26U's EFR32 as a second radio; off by default
   gw::registry::add(gw::zbmonModule());        // (1.5.0) its submodules: under it in the menu, off by default

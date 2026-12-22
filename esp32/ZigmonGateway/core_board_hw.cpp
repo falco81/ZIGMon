@@ -6,6 +6,7 @@
 
 #include "core_cli.h"
 #include "core_efr32.h"
+#include "core_ti.h"
 #include "core_eth.h"
 #include "core_log.h"
 #include "core_memdiag.h"
@@ -398,6 +399,9 @@ int settingsSet(JsonObjectConst in, const char* source, String& err) {
     g_run.radio = s.radio;
 #if GW_WITH_EFR32
     if (!efr32::running())   // the efr32radio module owns the line while it runs
+#endif
+#if GW_WITH_TI
+    if (!tiradio::running())   // (1.8.0) as the tiradio module does
 #endif
       applyRadio(s.radio);
   }

@@ -2470,6 +2470,8 @@
     onewire: { all: true, draw: (ctx) => owView(ctx), refresh: live13Refresh, poll: 5000 },
     localrules: { all: true, draw: (ctx) => rulesView(ctx), refresh: live13Refresh, poll: 5000 },
     // (EFR32) its state, the firmware (install, restore Zigbee), the spectrum; the settings form below
+    // (1.8.0) the SLZB-06U's CC2652P: what runs, the two modes and their images, the coordinator's bridge; settings below
+    tiradio: { keys: [], page: tiPage, draw: tiDraw, refresh: tiRefresh, poll: 1500 },
     efr32radio: { keys: [], page: efrPage, draw: efrDraw, refresh: efrRefresh, poll: 1500, settings: (page, ctx, fields) => efrSettings(page, ctx, fields) },
     // (1.3.0) the Wi-Fi sniffer: tabs of live tables patched in place by a timer of its own (wsPage); drawn off too
     // (its Settings tab, the tracked devices), but switched as most modules are: /m/wifisniff/enabled (enabled: true)
@@ -5553,6 +5555,224 @@
   // switch; then only what belongs to the mode - ZIGMon radio: its status, the link test and self-test, the spectrum; the Zigbee
   // router: its network, children and neighbours, Join / Leave / Identify / Restart and the console; a coordinator or an RCP:
   // its TCP bridge. The settings below are grouped by mode (the others' are kept, folded away).
+  // ---- (1.8.0) the SLZB-06U's TI CC2652P: Z-Stack coordinator (bridged to TCP) or router, its images ---------------------
+  const TI_STATE = {
+    off: ['plain', 'off'], looking: ['info', 'looking'], running: ['ok', 'running'], needs_image: ['warn', 'needs its image'],
+    empty: ['warn', 'empty'], flashing: ['info', 'installing'], no_answer: ['crit', 'no answer'],
+  };
+  const TI_MODE = {
+    coordinator: { name: 'Coordinator', icon: 'radio', lead: 'Z-Stack ZNP, bridged to TCP for Zigbee2MQTT (adapter zstack) or ZHA (ZNP).' },
+    router: { name: 'Router', icon: 'wave', lead: 'A Z-Stack router: it joins your Zigbee network by itself and extends the mesh. Nothing is bridged.' },
+  };
+  function tiPage(page, ctx) {
+    ctx.ti = ctx.ti || {};
+    ctx.tiUi = null;
+    ctx.tiTop = h('div.ti-top-w');
+    add(page, ctx.tiTop);
+    tiRefresh(ctx, true);
+  }
+  async function tiRefresh(ctx) {
+    const md = await api('/m/tiradio/x/status').catch(() => null);
+    if (!md || ctx.token !== S.pageToken) return;
+    ctx.ti.md = md;
+    tiDraw(ctx);
+  }
+  async function tiPost(ctx, call, body, btn, what) {
+    ctx.ti.busy = true;
+    try {
+      await withBusy(btn, async () => { ctx.ti.md = await api('/m/tiradio/x/' + call, body); toast(what, 'ok'); });
+    } catch (e) { /* withBusy showed it */ }
+    ctx.ti.busy = false;
+    setTimeout(() => tiRefresh(ctx), 500);
+  }
+  const tiPins = (md, mode) => (((md || {}).github || {}).images || []).filter((x) => x.mode === mode)
+    .sort((a, b) => (a.variant ? 1 : 0) - (b.variant ? 1 : 0));
+  function tiDraw(ctx) {
+    const md = ctx.ti.md;
+    if (!md || !ctx.tiTop) return;
+    if (!ctx.tiUi) {
+      const ui = ctx.tiUi = {};
+      clear(ctx.tiTop);
+      // the hero: what runs
+      ui.badge = h('span.badge.plain');
+      ui.note = h('div.efr-note');
+      ui.kv = liveKv([['chip', 'Chip'], ['ieee', 'IEEE address'], ['runs', 'Runs'], ['image', 'Image'], ['fp', 'Fingerprint'], ['looked', 'Looked at']]);
+      ui.check = h('button', { onclick: (e) => tiPost(ctx, 'check', {}, e.currentTarget, 'Looking at the radio again') }, icon('refresh'), 'Check again');
+      ui.reset = h('button.hide-phone', { onclick: (e) => tiPost(ctx, 'reset', {}, e.currentTarget, 'The radio was reset') }, icon('power'), 'Reset radio');
+      const hero = h('div.card.ti-hero', h('h2', icon('radio'), 'TI CC2652P', h('span.right', ui.badge)), ui.note, ui.kv.el,
+        foot(h('div.help', 'While this module is off, the radio is held in reset, quiet. Its bootloader is in ROM: a failed install can always be done again.'),
+          h('div.row', ui.reset, ui.check)));
+      // the install going on
+      ui.prog = h('div.card.ti-prog', { hidden: true });
+      ui.progT = h('div.ti-prog-t');
+      ui.progBar = h('i');
+      ui.progS = h('div.dim.small');
+      add(ui.prog, [ui.progT, h('div.ti-meter', ui.progBar), ui.progS]);
+      // the two modes, side by side
+      ui.modes = {};
+      const tiles = ['coordinator', 'router'].map((id) => {
+        const t = TI_MODE[id];
+        const pill = h('span.badge.ok', { hidden: true }, 'this mode');
+        const sub = h('div.ti-mode-sub');
+        const btn = h('button.primary', { onclick: () => tiModeSheet(ctx, id) }, icon('radio'), h('span', 'Switch'));
+        const tile = h('div.card.ti-mode', h('div.ti-mode-h', h('span.ti-mode-ic', icon(t.icon)), h('div', h('h2', t.name), h('div.dim.small', t.lead)), pill),
+          sub, foot(h('div.grow'), btn));
+        ui.modes[id] = { tile, pill, sub, btn };
+        return tile;
+      });
+      // the coordinator's bridge
+      ui.br = h('div.card.ti-bridge', { hidden: true });
+      ui.brKv = liveKv([['url', 'Address'], ['client', 'Client'], ['allow', 'Allowed'], ['frames', 'Frames'], ['bytes', 'Bytes']]);
+      ui.brUrl = h('code.ti-url');
+      const copy = h('button.small', { onclick: () => copyText(ui.brCfg.textContent, 'The Zigbee2MQTT settings') }, icon('copy'), 'Copy');
+      ui.brCfg = h('pre.ti-cfg');
+      add(ui.br, [h('h2', icon('link'), 'The coordinator on the network'), ui.brKv.el, h('div.sub-h', 'Zigbee2MQTT (configuration.yaml)'), ui.brCfg,
+        foot(h('div.help', 'One client at a time, from the addresses in Settings (Who may connect). Zigbee2MQTT keeps a backup of the network: '
+          + 'after a new coordinator image it puts the network back.'), copy)]);
+      add(ctx.tiTop, [h('div.grid.g2', hero, ui.prog), section('Mode'), h('div.grid.g2', tiles), ui.br]);
+    }
+    const ui = ctx.tiUi;
+    const [kind, word] = TI_STATE[md.state] || ['plain', md.state];
+    ui.badge.className = 'badge ' + kind;
+    setText(ui.badge, word);
+    setText(ui.note, md.note || '');
+    const c = md.chip || {};
+    ui.kv.set('chip', c.name ? c.name + ' · ' + c.flash_kb + ' KB flash' : '');
+    ui.kv.set('ieee', c.ieee || '');
+    ui.kv.set('runs', md.znp ? md.znp + ' (answers as a coordinator)' : md.found === 'silent' ? 'an image that says nothing over the UART (a router)'
+      : md.found === 'empty' ? 'nothing: the flash is empty' : md.found === 'nothing' && md.state !== 'looking' ? 'nothing answers' : '');
+    const inst = md.installed || {};
+    ui.kv.set('image', md.image || (inst.product ? inst.product + (inst.version ? ' ' + inst.version : '') + (inst.variant_label ? ' (' + inst.variant_label + ')' : '') : ''));
+    ui.kv.set('fp', md.fingerprint ? md.fingerprint + ' (the first 64 KB\'s CRC-32)' : '');
+    ui.kv.set('looked', md.looked_at ? ago(md.looked_at) : '');
+    const flashing = md.state === 'flashing';
+    ui.check.disabled = ui.reset.disabled = flashing || md.state === 'looking';
+    // the install
+    const f = md.install || {};
+    showEl(ui.prog, flashing || !!f.at);
+    if (flashing) {
+      const pct = f.total ? Math.round(f.sent * 100 / f.total) : 0;
+      setText(ui.progT, 'Installing ' + (f.label || 'an image') + ' · ' + (f.phase || '') + (f.phase === 'writing' ? ' ' + pct + '%' : ''));
+      ui.progBar.style.width = (f.phase === 'writing' ? pct : f.phase === 'erasing' ? 3 : 100) + '%';
+      ui.progBar.className = '';
+      setText(ui.progS, 'From ' + (f.source || '?') + '. The bootloader erases the flash, writes the image and checks its CRC-32; then the radio is looked at again.');
+    } else if (f.at) {
+      setText(ui.progT, (f.ok ? 'Installed: ' : 'The install failed: ') + (f.label || ''));
+      ui.progBar.style.width = '100%';
+      ui.progBar.className = f.ok ? 'ok' : 'crit';
+      setText(ui.progS, (f.result || '') + ' · ' + ago(f.at));
+    }
+    // the modes
+    for (const id of ['coordinator', 'router']) {
+      const m = ui.modes[id], cur = md.mode === id;
+      m.tile.classList.toggle('cur', cur);
+      showEl(m.pill, cur);
+      const pins = tiPins(md, id);
+      setText(m.sub, (cur ? (md.state === 'running' ? 'Runs now.' : md.state === 'needs_image' ? 'Wanted, but another image runs: install it.' : '') + ' ' : '') +
+        (pins.length ? 'Pinned on GitHub: ' + pins.map((x) => x.version + (x.variant ? ' (' + (x.variant_label || x.variant) + ')' : '')).join(', ') + '.'
+          : 'Its image: from GitHub (Check GitHub in the switch) or uploaded (.bin or .hex).'));
+      m.btn.lastChild.textContent = cur ? 'Install' : 'Switch';
+      m.btn.disabled = flashing;
+    }
+    // the bridge
+    const br = md.bridge || {};
+    showEl(ui.br, md.mode === 'coordinator');
+    if (md.mode === 'coordinator') {
+      const url = 'tcp://' + location.hostname + ':' + (br.port || br.port_zigbee || 6638);
+      ui.brKv.set('url', url + (br.listening ? '' : ' (not listening)'));
+      ui.brKv.set('client', br.client ? br.client.ip + ' · since ' + ago(br.client.since) : 'none');
+      ui.brKv.set('allow', br.allow || 'nobody yet - set Who may connect below');
+      const fr = br.frames || {}, a = fr.from_radio || {}, b = fr.to_radio || {};
+      ui.brKv.set('frames', fr.kind === 'znp' ? 'from the radio ' + (a.frames || 0) + ' (' + (a.srsp || 0) + ' answers, ' + (a.areq || 0) + ' events' + (a.bad ? ', ' + a.bad + ' bad' : '') +
+        ') · to it ' + (b.frames || 0) : '');
+      const s = br.stats || {};
+      ui.brKv.set('bytes', s.to_client !== undefined ? bytes(s.to_client || 0) + ' to the client · ' + bytes(s.to_radio || 0) + ' to the radio' : '');
+      setText(ui.brCfg, 'serial:\n  port: ' + url + '\n  adapter: zstack\n  baudrate: 115200\n  rtscts: false');
+    }
+  }
+  // the switch / install: where the image comes from, the typed confirm
+  function tiModeSheet(ctx, id) {
+    const md = ctx.ti.md || {}, t = TI_MODE[id];
+    openSheet((p, close) => {
+      const pins = tiPins(md, id);
+      const srcs = [['github', 'From GitHub (pinned)'], ['upload', 'Upload a .bin or .hex'], ['none', 'Already installed']];
+      let src = 'github', variant = (pins[0] && pins[0].variant) || '', buf = null, fname = '';
+      const varBox = h('div.efr-variants');
+      const showVariants = () => {
+        clear(varBox);
+        if (src !== 'github' || pins.length < 2) return;
+        const vseg = segmented(pins.map((x) => [x.variant || '', [h('span.seg-main', x.variant ? (x.variant_label || x.variant) : 'Standard'),
+          h('span.seg-sub', x.product + ' ' + x.version)]]), variant, (v) => { variant = v; });
+        add(varBox, [h('div.sub-h', 'Build'), vseg.el]);
+      };
+      const ghNote = h('div.help');
+      const ghCheck = h('button.small', { onclick: (e) => withBusy(e.currentTarget, async () => {
+        ctx.ti.md = await api('/m/tiradio/x/github_check', {});
+        toast('Looking at the signed release', 'ok');
+        setTimeout(async () => { await tiRefresh(ctx); close(); tiModeSheet(ctx, id); }, 6000);
+      }) }, icon('refresh'), 'Check GitHub');
+      const gh = md.github || {};
+      setText(ghNote, !gh.enabled ? 'Updates from GitHub are off (Firmware page): switch them on, or upload the image.'
+        : gh.error ? 'GitHub: ' + gh.error : !gh.known ? 'Not looked at yet: Check GitHub.' : pins.length ? '' : 'The signed release pins no ' + t.name.toLowerCase() + ' image for this board.');
+      const conf = textIn('', { autocomplete: 'off', placeholder: md.confirm || 'REPLACE', 'aria-label': 'Type REPLACE' });
+      const inp = h('input', { type: 'file', accept: '.bin,.hex', hidden: true });
+      const fileInfo = h('div.fw-detail');
+      const zone = h('label.fw-drop', icon('upload'), h('div.t', 'Choose the image'), h('div.s', 'A whole-flash .bin (352 KB) or Koenkk\'s .hex for the CC2652P (CC1352P2_CC2652P_launchpad)'), inp);
+      const upBox = h('div', zone, fileInfo);
+      const help = h('div.help');
+      const ghBox = h('div', varBox, h('div.row', ghNote, h('div.grow'), ghCheck));
+      const showSrc = () => {
+        showEl(upBox, src === 'upload');
+        showEl(ghBox, src === 'github');
+        setText(help, src === 'github' ? 'The gateway fetches the image pinned in the signed release, checks its size and SHA-256, then installs it.'
+          : src === 'upload' ? 'Checked before anything is erased: it must be a CC26xx program whose CCFG keeps the bootloader and its backdoor on.'
+          : 'Nothing is written: the gateway only looks at the radio again in this mode.');
+      };
+      const seg = segmented(srcs, src, (v) => { src = v; showVariants(); showSrc(); });
+      inp.addEventListener('change', async () => {
+        const f = inp.files[0];
+        if (!f) return;
+        buf = new Uint8Array(await f.arrayBuffer());
+        fname = f.name;
+        clear(fileInfo);
+        const isHex = buf[0] === 0x3A, ok = isHex || (buf.length >= 64 && (buf[3] & 0xF0) === 0x20);
+        if (!ok || buf.length > 600 * 1024) { buf = null; add(fileInfo, banner('crit', 'alert', h('b', f.name + ': not an image for the CC2652P'), h('div', 'A .bin starting with its vector table, or an Intel .hex.'))); return; }
+        add(fileInfo, kv([['File', f.name], ['Size', bytes(buf.length)], ['Kind', isHex ? 'Intel hex (converted on the gateway)' : 'binary']]));
+      });
+      const go = h('button.primary', { onclick: async () => {
+        if (src !== 'none' && conf.value.trim() !== (md.confirm || 'REPLACE')) { toast('Type ' + (md.confirm || 'REPLACE') + ' to confirm', 'warn'); conf.focus(); return; }
+        if (src === 'upload' && !buf) { toast('Choose the image first', 'warn'); return; }
+        if (src === 'github' && !pins.length) { toast('No pinned image: Check GitHub, or upload one', 'warn'); return; }
+        await withBusy(go, async () => {
+          if (src === 'upload') {
+            try {
+              const b = await api('/m/tiradio/x/upload_begin', { size: buf.length, name: fname });
+              const chunk = b.chunk || 4096;
+              for (let o = 0; o < buf.length; o += chunk) {
+                const part = buf.subarray(o, Math.min(buf.length, o + chunk));
+                let s = '';
+                for (let i = 0; i < part.length; i++) s += String.fromCharCode(part[i]);
+                await api('/m/tiradio/x/upload_chunk', { offset: o, data: btoa(s) });
+                go.lastChild.textContent = 'Uploading ' + Math.round((o + part.length) * 100 / buf.length) + '%';
+              }
+            } catch (e) { api('/m/tiradio/x/upload_cancel', {}).catch(() => {}); throw e; }
+          }
+          ctx.ti.md = await api('/m/tiradio/x/mode_set', Object.assign({ mode: id, source: src, confirm: conf.value.trim() }, src === 'github' && variant ? { variant } : {}));
+          toast(src === 'none' ? 'The mode is ' + t.name.toLowerCase() : 'Installing the ' + t.name.toLowerCase() + ' image', 'ok');
+          close();
+        });
+        tiRefresh(ctx);
+      } }, icon('radio'), h('span', md.mode === id ? 'Install' : 'Switch'));
+      const warn = md.mode === 'coordinator' && md.state === 'running'
+        ? banner('warn', 'alert', h('b', 'Before you install: '), 'the coordinator\'s network lives in its flash and is erased. Zigbee2MQTT restores it from its coordinator backup when it connects again; stop Zigbee2MQTT first.')
+        : null;
+      add(p, [h('h2', (md.mode === id ? 'Install the ' : 'Switch to the ') + t.name.toLowerCase()), h('p.lead', t.lead),
+        h('div.sub-h', 'The image'), seg.el, ghBox, help, upBox, warn, fld('Type ' + (md.confirm || 'REPLACE') + ' to confirm', conf),
+        h('div.actions', h('button', { onclick: close }, 'Cancel'), go)]);
+      showVariants();
+      showSrc();
+    });
+  }
   function efrPage(page, ctx) {
     ctx.efr = ctx.efr || {};
     ctx.efrUi = null;

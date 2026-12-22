@@ -1,7 +1,7 @@
 // ZIGMon ESP32 Gateway - the TCP serial bridge's device side (see core_efr32bridge.h, efr_bridge.h, PROTOCOL.md 14.8).
 #include "core_efr32bridge.h"
 
-#if GW_WITH_EFR32
+#if GW_WITH_RADIO_BRIDGE
 
 #include <errno.h>
 #include <memory>
@@ -71,6 +71,19 @@ uint32_t g_clockMs = 0;
 void closeFd(int& fd) {
   if (fd >= 0) ::close(fd);
   fd = -1;
+}
+
+// (1.8.0) what a mode is to the bridge: an EFR32 mode, or the TI coordinator
+struct Kind {
+  const char* id;
+  const char* label;
+  bool swFlow;
+  efr::Framing framing;
+};
+Kind kindOf(int mode) {
+  if (mode == MODE_TI_ZNP) return {"ti_coordinator", "Zigbee coordinator (Z-Stack ZNP)", false, efr::FR_ZNP};
+  const efr::ModeInfo& mi = efr::modeInfo(mode);
+  return {mi.id, mi.label, mi.swFlow, mi.swFlow ? efr::FR_ASH : efr::FR_HDLC};
 }
 
 uint16_t portOf(const Config& c, int mode) { return mode == efr::MODE_THREAD_RCP ? c.portThread : c.portZigbee; }
@@ -253,7 +266,8 @@ bool open(int mode, int uart, char* err, size_t cap) {
   if (!g_ring) { snprintf(err, cap, "no memory for the bridge's buffer"); return false; }
   g_mode = mode;
   g_uart = (uart_port_t)uart;
-  g_br.begin(g_ring, RING, efr::modeInfo(mode).swFlow);
+  g_br.begin(g_ring, RING, kindOf(mode).swFlow);
+  g_br.framing(kindOf(mode).framing);
   g_br.now(nowUnix());
   g_openGen = 0;
   {
@@ -265,7 +279,7 @@ bool open(int mode, int uart, char* err, size_t cap) {
   applyConfig();
   Lock l;
   if (!g_listening) { snprintf(err, cap, "%s", g_err); return false; }
-  LOGI(TAG, "%s bridged on TCP port %u", efr::modeInfo(mode).label, (unsigned)g_statPort);
+  LOGI(TAG, "%s bridged on TCP port %u", kindOf(mode).label, (unsigned)g_statPort);
   return true;
 }
 
@@ -355,7 +369,7 @@ void json(JsonObject o) {
     copyStr(err, sizeof err, g_err);
   }
   o["listening"] = lis;
-  if (mode >= 0) o["mode"] = efr::modeInfo(mode).id;
+  if (mode >= 0) o["mode"] = kindOf(mode).id;
   else o["mode"] = nullptr;
   o["port"] = lis ? port : 0;
   o["port_zigbee"] = c.portZigbee;
@@ -409,13 +423,21 @@ void json(JsonObject o) {
   if (!lp) return;
   const Look& look = *lp;
   // (1.3.6) the look: frames each way, the last hour per minute (the oldest first), the log (the newest last)
-  bool ash = mode >= 0 && efr::modeInfo(mode).swFlow;
+  bool ash = mode >= 0 && kindOf(mode).swFlow;
+  bool znp = mode >= 0 && kindOf(mode).framing == efr::FR_ZNP;
   JsonObject fr = o["frames"].to<JsonObject>();
-  fr["kind"] = ash ? "ash" : "hdlc";
+  fr["kind"] = znp ? "znp" : ash ? "ash" : "hdlc";
   auto tally = [&](const char* k, const efr::FrameTally& t) {
     JsonObject x = fr[k].to<JsonObject>();
     x["frames"] = t.frames;
     x["cancelled"] = t.cancelled;
+    if (znp) {   // (1.8.0) Z-Stack MT: what the radio said by itself, its answers, the requests, bad FCS
+      x["areq"] = t.data;
+      x["srsp"] = t.ack;
+      x["sreq"] = t.other;
+      x["bad"] = t.error;
+      return;
+    }
     if (!ash) return;
     x["data"] = t.data;
     x["ack"] = t.ack;
@@ -458,4 +480,4 @@ void json(JsonObject o) {
 }  // namespace efr32bridge
 }  // namespace gw
 
-#endif  // GW_WITH_EFR32
+#endif  // GW_WITH_RADIO_BRIDGE

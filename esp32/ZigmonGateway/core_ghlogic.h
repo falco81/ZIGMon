@@ -129,6 +129,11 @@ const char* radioInstallProblem(const RadioManifest& m, const char* target, cons
 // another target or board is skipped; more than 32 entries in all are refused.
 int parseRadioThirdParty(const char* json, size_t n, const char* target, const char* board, efr::ThirdParty* out, int max,
                          char* why, size_t cap);
+// (1.8.0) firmware.json's "radio_ti" (a key of its own: gateways before 1.8.0 skip it): the TI CC2652P's Z-Stack images,
+// entries as radio_third_party's with "mode" coordinator or router, "kind" zstack_coordinator / zstack_router, "target"
+// "cc2652p", "board" "slzb-06u" and a .bin (a whole-flash binary) as "file".
+int parseRadioTi(const char* json, size_t n, const char* target, const char* board, efr::ThirdParty* out, int max,
+                 char* why, size_t cap);
 // (variants) whether v names a variant as firmware.json may: "" (the standard build) or 1-23 of a-z 0-9 _ -, the first
 // a letter or digit.
 bool variantOk(const char* v);

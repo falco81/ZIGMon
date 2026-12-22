@@ -24,6 +24,7 @@
 // its line, or build with -DGW_BOARD=... as tools/build-firmware.sh does (esp32/README.md section 16). The
 // source package (Download source for Arduino IDE) has a folder per board with its line already set.
 // #define GW_BOARD GW_BOARD_SLZB06MG26U
+// #define GW_BOARD GW_BOARD_SLZB06U       // (1.8.0) the SLZB-06U: the same board with a TI CC2652P radio
 // #define GW_BOARD GW_BOARD_WS_C5KIT
 
 // ---- Limits (contract section 2) -------------------------------------------------------

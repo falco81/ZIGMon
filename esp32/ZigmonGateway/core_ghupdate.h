@@ -60,6 +60,13 @@ void radioModeStatus(JsonObject o);
 int radioModePins(efr::ThirdParty* out, int max);
 #endif
 
+// (1.8.0) the TI radio's Z-Stack images pinned in the same signed firmware.json ("radio_ti"): mode -1 just looks; a mode
+// (ti::Mode) fetches its pinned image (and variant: "" the standard build), checks the size and the SHA-256 as it streams
+// and installs it (core_ti's install). 0, or 409/400 with err.
+int startRadioTi(int mode, const char* variant, const char* who, String& err);
+// {"enabled","state","mode"?,"variant"?,"progress"?,"known","checked_at","images":[...],"error"?}
+void radioTiStatus(JsonObject o);
+
 // GET /api/fw/github.
 void status(JsonObject o);
 void printStatus(Print& p);

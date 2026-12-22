@@ -160,7 +160,33 @@ void FrameScan::end() {
   esc_ = false;
 }
 
+void FrameScan::feedMt(uint8_t b) {
+  switch (mt_) {
+    case 0: if (b == 0xFE) mt_ = 1; break;
+    case 1:
+      if (b > 250) { mt_ = 0; break; }
+      mtLen_ = b; mtFcs_ = b; len_ = 0; mt_ = 2;
+      break;
+    case 2: mtCmd0_ = b; mtFcs_ ^= b; mt_ = 3; break;
+    case 3: mtFcs_ ^= b; mt_ = mtLen_ ? 4 : 5; break;
+    case 4: mtFcs_ ^= b; if (++len_ >= mtLen_) mt_ = 5; break;
+    default:
+      t_.frames++;
+      if (b != mtFcs_) t_.error++;
+      else if ((mtCmd0_ & 0xE0) == 0x40) t_.data++;
+      else if ((mtCmd0_ & 0xE0) == 0x60) t_.ack++;
+      else if ((mtCmd0_ & 0xE0) == 0x20) t_.other++;
+      else t_.nak++;
+      len_ = 0;
+      mt_ = 0;
+  }
+}
+
 void FrameScan::feed(const uint8_t* p, size_t n) {
+  if (fr_ == FR_ZNP) {
+    for (size_t i = 0; i < n; i++) feedMt(p[i]);
+    return;
+  }
   for (size_t i = 0; i < n; i++) {
     uint8_t b = p[i];
     if (b == 0x7E) { end(); continue; }                               // the flag: a frame ends

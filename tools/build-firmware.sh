@@ -52,6 +52,7 @@ LIBS=(
 #   ws-c5-wifi6-kit  (1.7.0) the Waveshare ESP32-C5-WIFI6-KIT: the same chip and menu as esp32c5, its board profile
 #                 (the WS2812B on GPIO 27, BOOT 28, the battery's voltage on GPIO 6); a factory image for its first flash
 #                 (its bootloader at 0x2000 is in it: the image is written at 0x0)
+#   slzb-06u      (1.8.0) the SMLIGHT SLZB-06U: the same board and menu as slzb-06mg26u, a TI CC2652P radio (tiradio)
 #   slzb-06mg26u  the SMLIGHT SLZB-06Mg26U: an ESP32-S3R2, 2 MB QSPI PSRAM (PSRAM=enabled), DIO flash (as
 #                 its stock bootloader), USB CDC On Boot ENABLED: its only port is the USB-C on the native
 #                 USB (its GPIO 43/44, UART0, are wired to the board's I2C)
@@ -66,9 +67,10 @@ BUILDS=(
     'esp32c5|generic|esp32:esp32:esp32c5:FlashMode=qio,FlashSize=16M,PartitionScheme=custom,PSRAM=enabled,CDCOnBoot=default|{"board":"ESP32C5 Dev Module","flash_mode":"QIO","flash_freq":"80MHz","flash_size":"16MB (128Mb)","partition_scheme":"Custom (the sketch'\''s partitions.csv: 2 x 6 MB app slots)","psram":"Enabled","usb_cdc_on_boot":"Disabled","cpu_frequency":"240MHz (WiFi)","core_debug_level":"None"}'
     'esp32c5|ws-c5-wifi6-kit|esp32:esp32:esp32c5:FlashMode=qio,FlashSize=16M,PartitionScheme=custom,PSRAM=enabled,CDCOnBoot=default|{"board":"ESP32C5 Dev Module","flash_mode":"QIO","flash_freq":"80MHz","flash_size":"16MB (128Mb)","partition_scheme":"Custom (the sketch'\''s partitions.csv: 2 x 6 MB app slots)","psram":"Enabled","usb_cdc_on_boot":"Disabled","cpu_frequency":"240MHz (WiFi)","core_debug_level":"None","defines":"GW_BOARD=GW_BOARD_WS_C5KIT (or in gw_config.h)"}'
     'esp32s3|slzb-06mg26u|esp32:esp32:esp32s3:FlashMode=dio,FlashSize=16M,PartitionScheme=custom,PSRAM=enabled,CDCOnBoot=cdc,USBMode=hwcdc|{"board":"ESP32S3 Dev Module","flash_mode":"DIO 80MHz","flash_size":"16MB (128Mb)","partition_scheme":"Custom (the sketch'\''s partitions.csv: 2 x 6 MB app slots)","psram":"QSPI PSRAM","usb_cdc_on_boot":"Enabled","usb_mode":"Hardware CDC and JTAG","cpu_frequency":"240MHz (WiFi)","core_debug_level":"None","defines":"GW_BOARD=GW_BOARD_SLZB06MG26U (or in gw_config.h)"}'
+    'esp32s3|slzb-06u|esp32:esp32:esp32s3:FlashMode=dio,FlashSize=16M,PartitionScheme=custom,PSRAM=enabled,CDCOnBoot=cdc,USBMode=hwcdc|{"board":"ESP32S3 Dev Module","flash_mode":"DIO 80MHz","flash_size":"16MB (128Mb)","partition_scheme":"Custom (the sketch'\''s partitions.csv: 2 x 6 MB app slots)","psram":"QSPI PSRAM","usb_cdc_on_boot":"Enabled","usb_mode":"Hardware CDC and JTAG","cpu_frequency":"240MHz (WiFi)","core_debug_level":"None","defines":"GW_BOARD=GW_BOARD_SLZB06U (or in gw_config.h)"}'
 )
 # the -D of a board profile
-board_define() { case "$1" in generic) echo "" ;; slzb-06mg26u) echo "-DGW_BOARD=GW_BOARD_SLZB06MG26U" ;; ws-c5-wifi6-kit) echo "-DGW_BOARD=GW_BOARD_WS_C5KIT" ;; *) return 1 ;; esac; }
+board_define() { case "$1" in generic) echo "" ;; slzb-06mg26u) echo "-DGW_BOARD=GW_BOARD_SLZB06MG26U" ;; slzb-06u) echo "-DGW_BOARD=GW_BOARD_SLZB06U" ;; ws-c5-wifi6-kit) echo "-DGW_BOARD=GW_BOARD_WS_C5KIT" ;; *) return 1 ;; esac; }
 
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 SKETCH="$HERE/esp32/ZigmonGateway"

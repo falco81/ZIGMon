@@ -502,7 +502,8 @@ bool thirdPartyMode(const char* m) {
   return !strcmp(m, "zigbee_ncp") || !strcmp(m, "zigbee_router") || !strcmp(m, "thread_rcp");
 }
 
-bool readThirdParty(Reader& r, efr::ThirdParty* t, char* why, size_t cap) {
+// (1.8.0) ti: an entry of "radio_ti" (the TI CC2652P's Z-Stack images: modes coordinator and router, a .bin or .hex)
+bool readThirdParty(Reader& r, efr::ThirdParty* t, char* why, size_t cap, bool ti = false) {
   memset(t, 0, sizeof *t);
   bool hasSize = false;
   if (!r.eat('{')) { say(why, cap, "firmware.json: a third-party radio image is not an object"); return false; }
@@ -543,7 +544,10 @@ bool readThirdParty(Reader& r, efr::ThirdParty* t, char* why, size_t cap) {
     } while (r.eat(','));
     if (!r.eat('}')) { say(why, cap, "firmware.json does not read"); return false; }
   }
-  if (!thirdPartyMode(t->mode)) { say(why, cap, "firmware.json: a third-party radio image is for no known radio mode"); return false; }
+  if (ti ? (strcmp(t->mode, "coordinator") && strcmp(t->mode, "router")) : !thirdPartyMode(t->mode)) {
+    say(why, cap, "firmware.json: a third-party radio image is for no known radio mode");
+    return false;
+  }
   if (!chipOk(t->target)) { say(why, cap, "firmware.json: a third-party radio image's target is not valid"); return false; }
   if (!t->board[0]) snprintf(t->board, sizeof t->board, "%s", board::GENERIC);
   if (!board::normKey(t->board)) { say(why, cap, "firmware.json: a third-party radio image's board is not valid"); return false; }
@@ -554,7 +558,8 @@ bool readThirdParty(Reader& r, efr::ThirdParty* t, char* why, size_t cap) {
     return false;
   }
   // the kind as tools/esp32_fw_dist.py names it (efr::thirdPartyKind; not linked here: the host tests build this alone)
-  const char* wantKind = !strcmp(t->mode, "thread_rcp") ? "openthread_rcp" : t->mode;
+  const char* wantKind = ti ? (!strcmp(t->mode, "coordinator") ? "zstack_coordinator" : "zstack_router")
+                            : !strcmp(t->mode, "thread_rcp") ? "openthread_rcp" : t->mode;
   if (t->kind[0] && strcmp(t->kind, wantKind) != 0) {
     say(why, cap, "firmware.json: a third-party radio image is of another kind than its mode %s", t->mode);
     return false;
@@ -609,6 +614,59 @@ int parseRadioThirdParty(const char* json, size_t n, const char* target, const c
           do {
             efr::ThirdParty t;
             if (!readThirdParty(r, &t, why, cap)) return -1;
+            if (++listed > 32) { say(why, cap, "firmware.json lists too many third-party radio images"); return -1; }
+            if (!target || strcmp(t.target, target) != 0 || !board::sameBoard(t.board, boardId)) continue;
+            for (int i = 0; i < count; i++)
+              if (!strcmp(out[i].mode, t.mode) && !strcmp(out[i].variant, t.variant)) {
+                char what[64];
+                snprintf(what, sizeof what, "%s%s%s", t.mode, t.variant[0] ? ", variant " : "", t.variant);
+                say(why, cap, "firmware.json lists two third-party images for the mode %s", what);
+                return -1;
+              }
+            if (count < max) out[count++] = t;
+          } while (r.eat(','));
+          if (!r.eat(']')) { say(why, cap, "firmware.json does not read"); return -1; }
+        }
+      } else if (!r.skip(1)) {
+        say(why, cap, "firmware.json does not read");
+        return -1;
+      }
+    } while (r.eat(','));
+    if (!r.eat('}')) { say(why, cap, "firmware.json does not read"); return -1; }
+  }
+  r.ws();
+  if (r.p != r.end) { say(why, cap, "firmware.json has more after its end"); return -1; }
+  if (!product) { say(why, cap, "firmware.json is not of the ZIGMon Gateway"); return -1; }
+  return count;
+}
+
+// (1.8.0) firmware.json's "radio_ti": the TI radio's pinned Z-Stack images (see core_ghlogic.h)
+int parseRadioTi(const char* json, size_t n, const char* target, const char* boardId, efr::ThirdParty* out, int max,
+                         char* why, size_t cap) {
+  if (!json || n == 0 || n > MANIFEST_MAX) {
+    say(why, cap, "firmware.json is empty or too big");
+    return -1;
+  }
+  Reader r{json, json + n};
+  int count = 0;
+  bool product = false;
+  if (!r.eat('{')) { say(why, cap, "firmware.json is not a JSON object"); return -1; }
+  if (!r.eat('}')) {
+    do {
+      char key[24];
+      bool fits;
+      if (!r.str(key, sizeof key, &fits) || !r.eat(':')) { say(why, cap, "firmware.json does not read"); return -1; }
+      if (strcmp(key, "product") == 0) {
+        char v[32];
+        if (!r.str(v, sizeof v, &fits)) { say(why, cap, "firmware.json does not read"); return -1; }
+        product = strcmp(v, "ZIGMon Gateway") == 0;
+      } else if (strcmp(key, "radio_ti") == 0) {
+        if (!r.eat('[')) { say(why, cap, "firmware.json: radio_ti is not a list"); return -1; }
+        int listed = 0;
+        if (!r.eat(']')) {
+          do {
+            efr::ThirdParty t;
+            if (!readThirdParty(r, &t, why, cap, true)) return -1;
             if (++listed > 32) { say(why, cap, "firmware.json lists too many third-party radio images"); return -1; }
             if (!target || strcmp(t.target, target) != 0 || !board::sameBoard(t.board, boardId)) continue;
             for (int i = 0; i < count; i++)

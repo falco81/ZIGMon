@@ -63,7 +63,7 @@ class Button : public Module {
   const char* version() const override { return "1.0.0"; }
   const char* icon() const override { return "switch"; }
   const char* description() const override {
-    return board::current().id == GW_BOARD_SLZB06MG26U
+    return board::isSlzbU(board::current())
                ? "The SLZB's button (GPIO 0): presses for ZIGMon's rules, identify, the LED; reboot on a 10 s hold."
                : "The board's BOOT button (GPIO 0): presses for ZIGMon's rules, identify, the LED; reboot on a 10 s hold.";
   }
@@ -135,7 +135,7 @@ class Button : public Module {
     e["module"] = MOD;
     e["type"] = "button";
     e["input"] = true;     // (PROTOCOL.md 11.10) pressed on the gateway, not by ZIGMon: no actions
-    e["name"] = board::current().id == GW_BOARD_SLZB06MG26U ? "Gateway button" : "BOOT button";
+    e["name"] = board::isSlzbU(board::current()) ? "Gateway button" : "BOOT button";
     e["actions"].to<JsonArray>();
     JsonArray pr = e["presses"].to<JsonArray>();
     for (uint8_t i = button::P_SINGLE; i <= button::P_LONG; i++) pr.add(button::pressName(i));
@@ -170,8 +170,8 @@ class Button : public Module {
     const board::Profile& bp = board::current();
     JsonObject p = f.add<JsonObject>();
     p["key"] = "pin"; p["label"] = "GPIO"; p["type"] = "number"; p["min"] = -1; p["max"] = 48;
-    p["help"] = bp.id == GW_BOARD_SLZB06MG26U
-                    ? "The SLZB-06Mg26U's button is GPIO 0. -1 = none."
+    p["help"] = board::isSlzbU(bp)
+                    ? "The SLZB's button is GPIO 0. -1 = none."
                     : "GPIO 0 is the BOOT button of the ESP32-S3-DevKitC (keep it released while the board powers up: held, "
                       "it starts the download mode). -1 = none.";
     JsonObject l = f.add<JsonObject>();

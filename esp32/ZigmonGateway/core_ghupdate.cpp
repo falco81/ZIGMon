@@ -36,6 +36,12 @@
 #  include "efr_update.h"
 #  include "mod_efr32radio.h"
 #endif
+#if GW_WITH_TI
+#  include "core_crypto.h"
+#  include "core_ti.h"
+#  include "mod_tiradio.h"
+static const char* const TI_TARGET = "cc2652p";
+#endif
 
 #ifndef GW_GH_STACK
 #  define GW_GH_STACK 12288      // TLS (~12 KB, as the network worker), in internal RAM: it writes the flash
@@ -86,6 +92,17 @@ struct State {
   uint32_t tpAt = 0;
   char tpError[200] = {0};
   uint32_t tpErrorAt = 0;
+#endif
+#if GW_WITH_TI
+  // (1.8.0) the TI radio's pinned Z-Stack images (firmware.json "radio_ti"): a look, or one fetched and installed
+  int8_t tiJob = -1;               // -1 none, ti::MODE_COUNT: just look, else the mode whose image is installed
+  char tiVariant[24] = {0};
+  bool tiKnown = false;
+  efr::ThirdParty ti[efr::MAX_THIRD_PARTY];
+  uint8_t tiCount = 0;
+  uint32_t tiAt = 0;
+  char tiError[200] = {0};
+  uint32_t tiErrorAt = 0;
 #endif
 };
 State& ghs() {   // (1.3.0, RAM) in PSRAM, made on first use (was a static in internal RAM)
@@ -329,6 +346,7 @@ bool fetchSigned(const char* base, uint8_t** man, size_t* manLen, uint8_t** sig,
   return true;
 }
 
+#if GW_WITH_RADIO_BRIDGE
 #if GW_WITH_EFR32
 // (1.3.0) firmware.json and its signature, then the radio build of this board (efr::checkSignedRadio).
 bool fetchRadioManifest(const char* base, gh::RadioManifest* m, String& err) {
@@ -397,6 +415,7 @@ bool downloadRadio(const char* base, const gh::RadioManifest& m, String& err) {
   LOGI("github", "ZIGMon radio %s from GitHub checked (%lu bytes): installing it", m.build.version, (unsigned long)off);
   return efr32::installFrom(buf, off, "github", err);   // takes buf over (freed when refused)
 }
+#endif  // GW_WITH_EFR32
 
 // (radio modes) A GET of an absolute https URL, following up to 4 redirects (a GitHub release asset answers 302 to its
 // storage host): the certificate of every host is checked; what is fetched is checked by its SHA-256 anyway.
@@ -448,6 +467,7 @@ bool openGetFollow(const char* url, Get& r, String& err) {
   }
 }
 
+#if GW_WITH_EFR32
 // (radio modes) firmware.json (signed), its third-party images for this target and board
 bool fetchThirdParty(const char* base, String& err) {
   uint8_t *man = nullptr, *sig = nullptr;
@@ -552,6 +572,115 @@ void modeJob(const char* base, int mode, const char* variant) {
   }
 }
 
+#endif  // GW_WITH_EFR32
+
+#if GW_WITH_TI
+// (1.8.0) firmware.json (signed), its radio_ti images for this board
+bool fetchTi(const char* base, String& err) {
+  uint8_t *man = nullptr, *sig = nullptr;
+  size_t manLen = 0, sigLen = 0;
+  if (!fetchSigned(base, &man, &manLen, &sig, &sigLen, err)) return false;
+  bool good = sigLen == gh::SIG_LEN && ed25519::verify(sig, gh::RELEASE_KEY, man, manLen);
+  efr::ThirdParty* tp = (efr::ThirdParty*)bigAlloc(sizeof(efr::ThirdParty) * efr::MAX_THIRD_PARTY);
+  char why[160] = {0};
+  int n = good && tp ? gh::parseRadioTi((const char*)man, manLen, TI_TARGET, GW_BOARD_KEY, tp, efr::MAX_THIRD_PARTY, why, sizeof why) : -1;
+  bigFree(man);
+  bigFree(sig);
+  if (!good) { bigFree(tp); err = "firmware.json is not signed by the ZIGMon release key: refused"; return false; }
+  if (!tp) { err = "out of memory for the pinned images"; return false; }
+  if (n < 0) { bigFree(tp); err = why; return false; }
+  Guard gd;
+  memcpy(ghs().ti, tp, sizeof(efr::ThirdParty) * n);
+  bigFree(tp);
+  ghs().tiCount = (uint8_t)n;
+  ghs().tiKnown = true;
+  ghs().tiAt = clockSet() ? nowUnix() : 0;
+  return true;
+}
+
+// (1.8.0) the pinned image of mode and variant: into PSRAM, its size and SHA-256 checked as it streams, then installed
+bool downloadTi(const char* base, int mode, const char* variant, String& err) {
+  efr::ThirdParty t;
+  bool have = false;
+  {
+    Guard gd;
+    for (uint8_t i = 0; i < ghs().tiCount; i++)
+      if (ti::modeFromId(ghs().ti[i].mode) == mode && !strcmp(ghs().ti[i].variant, variant)) { t = ghs().ti[i]; have = true; }
+  }
+  if (!have) {
+    err = String("the signed firmware.json pins no ") + ti::modeLabel(mode) + (*variant ? String(" (variant ") + variant + ")" : String("")) +
+          " image for this board: upload its .bin or .hex";
+    return false;
+  }
+  char url[gh::URL_MAX + 84];
+  if (t.url[0]) copyStr(url, sizeof url, t.url);
+  else if (!gh::joinUrl(base, t.file, url, sizeof url)) { err = "the source URL is not valid"; return false; }
+  Get r;
+  if (!openGetFollow(url, r, err)) { err = String(t.file) + ": " + err; return false; }
+  if (r.length >= 0 && r.length != (int64_t)t.size) {
+    err = String(t.file) + " is " + (long)r.length + " bytes, its pin says " + (unsigned long)t.size;
+    closeGet(r);
+    return false;
+  }
+  uint8_t* buf = (uint8_t*)bigAlloc(t.size);
+  if (!buf) { err = "out of memory for the radio image"; closeGet(r); return false; }
+  crypto::Sha256 h;
+  h.begin();
+  uint32_t off = 0;
+  {
+    Guard gd;
+    ghs().phase = Phase::Downloading;
+    ghs().received = 0;
+    ghs().total = t.size;
+  }
+  while (off < t.size) {
+    int k = esp_http_client_read(r.c, (char*)buf + off, (int)(t.size - off));
+    if (k <= 0) break;
+    h.update(buf + off, (size_t)k);
+    off += (uint32_t)k;
+    Guard gd;
+    ghs().received = off;
+  }
+  char extra;
+  bool longer = off == t.size && esp_http_client_read(r.c, &extra, 1) > 0;
+  closeGet(r);
+  uint8_t dig[32];
+  h.finish(dig);
+  char hex[65];
+  for (int i = 0; i < 32; i++) snprintf(hex + 2 * i, 3, "%02x", dig[i]);
+  const char* bad = longer ? "the image is longer than its pin says: refused"
+                    : off != t.size ? "the image is shorter than its pin says: refused"
+                    : strcmp(hex, t.sha256) ? "the image's SHA-256 is not the one its pin names: refused" : nullptr;
+  if (bad) { err = bad; bigFree(buf); return false; }
+  char full[160], label[48];
+  snprintf(full, sizeof full, "%s %s%s%s%s", t.product, t.version, t.variant[0] ? " (" : "", t.variant[0] ? t.label : "",
+           t.variant[0] ? ")" : "");
+  copyStr(label, sizeof label, full);
+  LOGI("github", "%s fetched and checked (%lu bytes): installing it on the radio", label, (unsigned long)off);
+  if (!tiradio::install(buf, off, mode, "github", label, err)) return false;   // takes buf over
+  {
+    Guard gd;
+    tiradioRecordSent(mode, t.product, t.version, t.file, t.variant, t.label, t.sha256);
+  }
+  return true;
+}
+
+void tiJob(const char* base, int mode, const char* variant) {
+  String err;
+  bool ok = fetchTi(base, err);
+  if (ok && mode >= 0 && mode < ti::MODE_COUNT) ok = downloadTi(base, mode, variant, err);
+  Guard gd;
+  if (ok) {
+    ghs().tiError[0] = 0;
+  } else {
+    copyStr(ghs().tiError, sizeof ghs().tiError, err.c_str());
+    ghs().tiErrorAt = clockSet() ? nowUnix() : 0;
+    LOGW("github", "radio image: %s", err.c_str());
+  }
+}
+#endif
+
+#if GW_WITH_EFR32
 void radioJob(const char* base, bool install, bool downgrade) {
   String err;
   gh::RadioManifest m;
@@ -595,7 +724,8 @@ void radioJob(const char* base, bool install, bool downgrade) {
     LOGW("github", "radio firmware: %s", buf);
   }
 }
-#endif
+#endif  // GW_WITH_EFR32
+#endif  // GW_WITH_RADIO_BRIDGE
 
 // firmware.json and its signature, verified, parsed for this chip.
 bool fetchManifest(const char* base, gh::Manifest* m, String& err) {
@@ -691,8 +821,30 @@ void task(void*) {
 #if GW_WITH_EFR32
     radioJob = radioJob || ghs().modeJob >= 0;
 #endif
+#if GW_WITH_TI
+    radioJob = radioJob || ghs().tiJob >= 0;
+#endif
     copyStr(base, sizeof base, radioJob ? gh::radioSource(ghs().url, ghs().rurl) : ghs().url);
   }
+#if GW_WITH_TI
+  int8_t tj;
+  char tv[sizeof ghs().tiVariant];
+  {
+    Guard gd;
+    tj = ghs().tiJob;
+    copyStr(tv, sizeof tv, ghs().tiVariant);
+  }
+  if (tj >= 0) {   // (1.8.0) the TI radio's image
+    tiJob(base, tj, tv);
+    {
+      Guard gd;
+      ghs().phase = Phase::Idle;
+      ghs().tiJob = -1;
+    }
+    vTaskDelete(nullptr);
+    return;
+  }
+#endif
 #if GW_WITH_EFR32
   int8_t mj;
   char mv[sizeof ghs().modeVariant];
@@ -771,7 +923,8 @@ void task(void*) {
   vTaskDelete(nullptr);
 }
 
-int start(bool install, bool downgrade, const char* who, String& err, bool radio = false, int mode = -1, const char* variant = "") {
+int start(bool install, bool downgrade, const char* who, String& err, bool radio = false, int mode = -1, const char* variant = "",
+          int tiMode = -1) {
   Guard gd;
   if (!ghs().on) {
     err = "updates from GitHub are off: switch them on first (Firmware, Updates from GitHub)";
@@ -807,6 +960,14 @@ int start(bool install, bool downgrade, const char* who, String& err, bool radio
   ghs().modeJob = (int8_t)mode;
   copyStr(ghs().modeVariant, sizeof ghs().modeVariant, variant ? variant : "");
 #endif
+#if GW_WITH_TI
+  if (tiMode >= 0) {   // (1.8.0)
+    if (tiMode < ti::MODE_COUNT && !tiradio::running()) { err = "the radio module is off: switch it on first"; return 409; }
+    if (tiMode < ti::MODE_COUNT && tiradio::state() == tiradio::S_FLASHING) { err = "the radio is installing already"; return 409; }
+  }
+  ghs().tiJob = (int8_t)tiMode;
+  copyStr(ghs().tiVariant, sizeof ghs().tiVariant, variant ? variant : "");
+#endif
   if (install && !radio && !partitionMax()) {
     err = "this partition scheme has no second app (OTA) partition";
     return 409;
@@ -828,7 +989,7 @@ int start(bool install, bool downgrade, const char* who, String& err, bool radio
   return 0;
 }
 #else
-int start(bool, bool, const char*, String& err, bool = false, int = -1, const char* = "") {
+int start(bool, bool, const char*, String& err, bool = false, int = -1, const char* = "", int = -1) {
   err = "this core has no certificate bundle (esp_crt_bundle.h): updates from GitHub are not built in";
   return 409;
 }
@@ -973,6 +1134,60 @@ int startRadioMode(int mode, const char* variant, const char* who, String& err) 
   (void)mode; (void)variant; (void)who;
   err = "this board has no second radio";
   return 409;
+#endif
+}
+
+int startRadioTi(int mode, const char* variant, const char* who, String& err) {
+#if GW_WITH_TI
+  if (!variant) variant = "";
+  if (!gh::variantOk(variant)) { err = "variant: a pinned variant's name (64children), or none for the standard build"; return 400; }
+  if (mode < -1 || mode == ti::MODE_OFF || mode > ti::MODE_COUNT) { err = "mode: coordinator or router (or none to just look)"; return 400; }
+  return start(false, false, who, err, false, -1, variant, mode < 0 ? (int)ti::MODE_COUNT : mode);
+#else
+  (void)mode; (void)variant; (void)who;
+  err = "this board has no TI radio";
+  return 409;
+#endif
+}
+
+void radioTiStatus(JsonObject o) {
+  Guard gd;
+  o["enabled"] = ghs().on;
+  o["url"] = gh::radioSource(ghs().url, ghs().rurl);
+  o["available"] = GW_HAVE_GH_UPDATE != 0;
+#if GW_WITH_TI
+  o["state"] = ghs().tiJob >= 0 ? phaseName(ghs().phase) : "idle";
+  if (ghs().tiJob >= 0 && ghs().tiJob < ti::MODE_COUNT) {
+    o["mode"] = ti::modeId(ghs().tiJob);
+    o["variant"] = ghs().tiVariant;
+  }
+  if (ghs().tiJob >= 0 && ghs().phase == Phase::Downloading) {
+    JsonObject p = o["progress"].to<JsonObject>();
+    p["received"] = ghs().received;
+    p["size"] = ghs().total;
+  }
+  o["known"] = ghs().tiKnown;
+  o["checked_at"] = ghs().tiAt;
+  JsonArray a = o["images"].to<JsonArray>();
+  for (uint8_t i = 0; i < ghs().tiCount && ghs().tiKnown; i++) {
+    const efr::ThirdParty& t = ghs().ti[i];
+    JsonObject e = a.add<JsonObject>();
+    e["mode"] = t.mode;
+    e["product"] = t.product;
+    e["version"] = t.version;
+    e["file"] = t.file;
+    e["kind"] = t.kind;
+    e["size"] = t.size;
+    e["sha256"] = t.sha256;
+    e["source"] = t.source;
+    e["license"] = t.license;
+    e["variant"] = t.variant;
+    if (t.variant[0]) e["variant_label"] = t.label;
+  }
+  if (ghs().tiError[0]) {
+    o["error"] = ghs().tiError;
+    o["error_at"] = ghs().tiErrorAt;
+  }
 #endif
 }
 

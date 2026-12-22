@@ -271,6 +271,10 @@ make -s -C "$here/../../efr32" test B="$out/efr32fw" HOSTCC="${CC:-gcc}"
 python3 "$here/locklint.py" --selftest
 python3 "$here/locklint.py" "$sketch"
 python3 "$here/../../test/mockefr32.py" --selftest "$out/efr32"
+# (1.8.0) the TI CC2652P: its ROM bootloader against a simulated one, images (esp32/dist's Z-Stack builds), Z-Stack MT, modes
+echo
+"$CXX" -std=gnu++17 -O1 $WARN -Werror -g $SAN "$here/test_ti.cpp" "$sketch/ti_proto.cpp" "$sketch/ti_bsl.cpp" -o "$out/ti"
+"$out/ti" $(ls "$here"/../dist/CC1352P2_CC2652P_*.bin 2>/dev/null)
 # (radio modes, PROTOCOL.md 14.8) the modes, the detection of a coordinator / RCP / router, the TCP bridge's pump
 "$CXX" -std=gnu++17 -O1 $WARN -Werror -g $SAN -DESP_TESTS_DIR="\"$here\"" \
   "$here/test_efr32modes.cpp" "$sketch/efr_modes.cpp" "$sketch/efr_router.cpp" "$sketch/efr_bridge.cpp" "$sketch/efr_boot.cpp" "$sketch/efr_update.cpp" \
@@ -426,6 +430,9 @@ check "ESP32S3, GW_BOARD_SLZB06MG26U, GW_WITH_ETH=0" $base -DCONFIG_IDF_TARGET_E
 check "ESP32S3, GW_BOARD_SLZB06MG26U, GW_WITH_EFR32=0" $base -DCONFIG_IDF_TARGET_ESP32S3=1 -DGW_BOARD=GW_BOARD_SLZB06MG26U -DGW_WITH_EFR32=0
 STUBS_FIRST="$here/stubs-nimble2" check "ESP32S3, GW_BOARD_SLZB06MG26U, NimBLE 2.x, without RF24" $base -DCONFIG_IDF_TARGET_ESP32S3=1 \
   -DGW_BOARD=GW_BOARD_SLZB06MG26U -DGW_WITH_RF24=0
+# (1.8.0) the SLZB-06U profile (the same board, a TI CC2652P: core_ti, the tiradio module), and without it
+check "ESP32S3, GW_BOARD_SLZB06U" $base -DCONFIG_IDF_TARGET_ESP32S3=1 -DGW_BOARD=GW_BOARD_SLZB06U
+check "ESP32S3, GW_BOARD_SLZB06U, GW_WITH_TI=0" $base -DCONFIG_IDF_TARGET_ESP32S3=1 -DGW_BOARD=GW_BOARD_SLZB06U -DGW_WITH_TI=0
 # (1.7.0) the Waveshare ESP32-C5-WIFI6-KIT profile (its WS2812B on 27, the battery on 6)
 check "ESP32C5, GW_BOARD_WS_C5KIT" $base -DCONFIG_IDF_TARGET_ESP32C5=1 -DSOC_GPIO_PIN_COUNT=29 -DPIN_RGB_LED=27 -DGW_BOARD=GW_BOARD_WS_C5KIT
 # ... and GW_WITH_EFR32 is refused on a board without an EFR32
@@ -434,6 +441,13 @@ if echo '#include "core_board.h"' | "$CXX" -std=gnu++17 -fsyntax-only $base -DCO
   echo "FAIL GW_WITH_EFR32 builds on the generic board"; fails=$((fails + 1))
 else
   echo "  GW_WITH_EFR32 refuses a board without an EFR32"
+fi
+# ... and GW_WITH_TI is refused on a board without a CC2652P (1.8.0)
+if echo '#include "core_board.h"' | "$CXX" -std=gnu++17 -fsyntax-only $base -DCONFIG_IDF_TARGET_ESP32S3=1 \
+    -DGW_BOARD=GW_BOARD_SLZB06MG26U -DGW_WITH_TI=1 -I"$here/stubs" -I"$sketch" -x c++ - 2>/dev/null; then
+  echo "FAIL GW_WITH_TI builds on the SLZB-06Mg26U"; fails=$((fails + 1))
+else
+  echo "  GW_WITH_TI refuses a board without a CC2652P"
 fi
 # ... and the SLZB-06Mg26U profile refuses another chip
 if echo '#include "core_board.h"' | "$CXX" -std=gnu++17 -fsyntax-only $base -DCONFIG_IDF_TARGET_ESP32=1 \

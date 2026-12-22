@@ -1685,3 +1685,22 @@ button.ident.on{background:rgba(88,166,255,.16);border-color:#58a6ff;color:#cfe5
 button.ident.on svg{color:#ffd866;animation:identPulse .25s steps(2,end) infinite}
 @keyframes identPulse{0%{opacity:1}100%{opacity:.25}}
 @media (prefers-reduced-motion:reduce){button.ident.on svg{animation:none}}
+
+/* (1.8.0) the TI radio page */
+.ti-mode { display: flex; flex-direction: column; gap: 10px; transition: border-color .2s var(--ease), box-shadow .2s var(--ease); }
+.ti-mode.cur { border-color: color-mix(in srgb, var(--ok) 55%, var(--line)); box-shadow: 0 0 0 1px color-mix(in srgb, var(--ok) 30%, transparent) inset; }
+.ti-mode-h { display: flex; align-items: flex-start; gap: 12px; }
+.ti-mode-h h2 { margin: 0 0 2px; }
+.ti-mode-h > div { flex: 1; min-width: 0; }
+.ti-mode-ic { display: grid; place-items: center; width: 38px; height: 38px; border-radius: 10px; flex: 0 0 auto;
+  background: color-mix(in srgb, var(--info) 14%, transparent); color: var(--info); }
+.ti-mode-sub { color: var(--dim); font-size: 13px; line-height: 1.45; min-height: 2.9em; }
+.ti-prog { display: grid; gap: 10px; align-content: start; }
+.ti-prog-t { font-weight: 600; }
+.ti-meter { height: 8px; border-radius: 99px; background: var(--bg); border: 1px solid var(--line); overflow: hidden; }
+.ti-meter i { display: block; height: 100%; width: 0; background: var(--info); border-radius: 99px; transition: width .4s var(--ease), background .25s; }
+.ti-meter i.ok { background: var(--ok); }
+.ti-meter i.crit { background: var(--crit); }
+.ti-bridge { margin-top: 16px; }
+.ti-cfg { margin: 6px 0 0; padding: 10px 12px; border-radius: 10px; background: var(--bg); border: 1px solid var(--line);
+  font: 12.5px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre; overflow-x: auto; user-select: all; }

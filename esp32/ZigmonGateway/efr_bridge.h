@@ -97,18 +97,25 @@ struct BridgeStats {
 // (1.3.6) What went over the wire, read as it passes and never changed: frames between 0x7E flags (ASH for the
 // Zigbee coordinator, Spinel/HDLC for the Thread RCP), byte stuffing (0x7D) undone; for ASH each frame by its control
 // byte - DATA, ACK, NAK, RST, RSTACK, ERROR - so a page can say how the coordinator and its host get on.
+// (1.8.0) a TI coordinator speaks Z-Stack MT (0xFE len cmd0 cmd1 data fcs): its frames counted by type - data the AREQs
+// (what the radio says by itself), ack the SRSPs (answers), other the SREQs (requests), error a bad FCS.
 struct FrameTally {
   uint32_t frames, data, ack, nak, rst, rstack, error, other, cancelled;
 };
+enum Framing : uint8_t { FR_ASH = 0, FR_HDLC = 1, FR_ZNP = 2 };
 class FrameScan {
  public:
-  void begin(bool ash) { ash_ = ash; t_ = FrameTally(); len_ = 0; esc_ = false; first_ = 0; }
+  void begin(bool ash) { begin(ash ? FR_ASH : FR_HDLC); }
+  void begin(Framing f) { fr_ = f; ash_ = f == FR_ASH; t_ = FrameTally(); len_ = 0; esc_ = false; first_ = 0; mt_ = 0; }
   void feed(const uint8_t* p, size_t n);
   const FrameTally& tally() const { return t_; }
 
  private:
   void end();
+  void feedMt(uint8_t b);
   FrameTally t_ = {};
+  Framing fr_ = FR_ASH;
+  uint8_t mt_ = 0, mtLen_ = 0, mtCmd0_ = 0, mtFcs_ = 0;   // the MT scanner: its step, the frame's length, cmd0, FCS
   bool ash_ = true, esc_ = false;
   size_t len_ = 0;
   uint8_t first_ = 0;
@@ -147,6 +154,8 @@ class Bridge {
   static const size_t CHUNK = 512;
 
   void begin(uint8_t* ring, size_t cap, bool swFlow);
+  // (1.8.0) the frames counted as fr (the TI coordinator: FR_ZNP); after begin
+  void framing(Framing fr) { fromRadio_.begin(fr); toRadio_.begin(fr); }
   void setSwFlow(bool on) { swFlow_ = on; xoff_ = false; }
   // A client in: the ring is cleared (a handover drops what was for the one before).
   void attach(uint32_t ip, uint32_t nowS, bool handover, uint16_t port = 0);

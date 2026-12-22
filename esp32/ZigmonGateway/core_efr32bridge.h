@@ -3,12 +3,13 @@
 // the EFR32's UART at the mode's speed. The rules (the ring, who is let in, backpressure, XON/XOFF) are efr_bridge.h's.
 //
 // Threading: open/service/close run in the efr32 task (core_efr32.cpp), which owns the UART; configure() and the status
-// calls are for everybody else (a mutex of this file's own). Built only where the board has an EFR32 (GW_WITH_EFR32).
+// calls are for everybody else (a mutex of this file's own). Built where the board has an EFR32 or (1.8.0) a TI CC2652P
+// (GW_WITH_RADIO_BRIDGE): the TI coordinator is bridged as MODE_TI_ZNP.
 #pragma once
 
 #include "core_board.h"
 
-#if GW_WITH_EFR32
+#if GW_WITH_RADIO_BRIDGE
 
 #include <Arduino.h>
 #include <ArduinoJson.h>
@@ -25,6 +26,9 @@ struct Config {
   bool ethOnly;          // only connections that came in over Ethernet
 };
 Config defaults();
+// (1.8.0) the TI CC2652P's Z-Stack coordinator (core_ti.cpp): bridged on the Zigbee port, 115200 8N1, no flow control,
+// its frames counted as Z-Stack MT. Not one of efr::Mode.
+static const int MODE_TI_ZNP = 0x40;
 // From the efr32radio module's settings (any task). A changed port takes effect at once (the socket is opened again).
 void configure(const Config& c);
 Config config();
@@ -50,4 +54,4 @@ efr::BridgeStats stats();
 }  // namespace efr32bridge
 }  // namespace gw
 
-#endif  // GW_WITH_EFR32
+#endif  // GW_WITH_RADIO_BRIDGE

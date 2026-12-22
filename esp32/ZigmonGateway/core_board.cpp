@@ -112,6 +112,43 @@ const Profile kSlzb = {
     "SMLIGHT slzb-esphome hw_defs/06xu/r1_73.yaml; ostaninkf/slzb-06mu-bridge main/board.h (read over JTAG)",
 };
 
+// (1.8.0) the SLZB-06U: the same board, a TI CC2652P on the same UART and lines (hw_defs/06xu/r1_73.yaml: one radio on
+// UART2, its FLASH line GPIO 16 and RESET GPIO 21, both active low)
+const Reserved kSlzbUFixed[] = {
+    {0, "button (BOOT)"},          {4, "USB-C CC1 sense"},  {5, "USB-C CC2 sense"},
+    {14, "CC2652P UART RTS"},      {15, "CC2652P UART CTS"}, {16, "CC2652P bootloader (FLASH)"},
+    {17, "CC2652P UART (ESP TX)"}, {18, "CC2652P UART (ESP RX)"},
+    {43, "I2C SCL"},               {44, "I2C SDA"},         {47, "USB host/device select"},
+    {48, "PoE to USB power"},
+};
+
+const Profile kSlzbU = {
+    GW_BOARD_SLZB06U,
+    "slzb-06u",
+    "SMLIGHT SLZB-06U",
+    true,
+    {42, 41, 39, 2, 38, 40},     // SCK, MISO, MOSI, CS, INT, RST
+    20,
+    1,                           // Ethernet first, Wi-Fi as the fallback
+    -1,                          // no WS2812
+    // (1.7.2) LED1 and LED2: lit while the pin is HIGH. SMLIGHT's sources disagree - slzb-esphome's hw_defs say
+    // inverted, slzb-os-scripts' blink_led example writes 1 for "on" - and on the gateways out there silent mode (which
+    // drove them HIGH as "dark") left both lit. Each one's polarity is a setting (board::ledPolarity*, the LEDs page).
+    46, false, 2,                // LED1: active high, status
+    45, false,                   // LED2: active high, the Ethernet link
+    1, true,                     // the RJ45 LEDs: enabled low
+    21, true, 16,                // CC2652P RESET (low = reset), its bootloader line (low at reset = the ROM bootloader)
+    0,
+    false,                       // no free GPIO header
+    2u * 1024u * 1024u,
+    false,                       // quad PSRAM: GPIO 33-37 are free (but not wired out)
+    true,
+    true,                        // the CLI on USB-C: GPIO 43/44 are the board's I2C
+    -1, 0, "",
+    kSlzbUFixed, sizeof kSlzbUFixed / sizeof kSlzbUFixed[0],
+    "SMLIGHT slzb-esphome hw_defs/06xu/r1_73.yaml; ostaninkf/slzb-06mu-bridge main/board.h (read over JTAG)",
+};
+
 bool validKeyChars(const char* s) {
   size_t n = s ? strlen(s) : 0;
   if (n < 3 || n > 16 || !(s[0] >= 'a' && s[0] <= 'z')) return false;
@@ -138,6 +175,8 @@ bool parseRadio(const char* s, uint8_t* out) {
 const Profile& current() {
 #if GW_BOARD == GW_BOARD_SLZB06MG26U
   return kSlzb;
+#elif GW_BOARD == GW_BOARD_SLZB06U
+  return kSlzbU;
 #elif GW_BOARD == GW_BOARD_WS_C5KIT
   return kWsC5;
 #else
@@ -145,13 +184,16 @@ const Profile& current() {
 #endif
 }
 
-const Profile& of(uint8_t id) { return id == GW_BOARD_SLZB06MG26U ? kSlzb : id == GW_BOARD_WS_C5KIT ? kWsC5 : kGeneric; }
+const Profile& of(uint8_t id) {
+  return id == GW_BOARD_SLZB06MG26U ? kSlzb : id == GW_BOARD_SLZB06U ? kSlzbU : id == GW_BOARD_WS_C5KIT ? kWsC5 : kGeneric;
+}
 
 const Profile* byKey(const char* key) {
   const char* k = normKey(key);
   if (!k) return nullptr;
   if (strcmp(k, kGeneric.key) == 0) return &kGeneric;
   if (strcmp(k, kSlzb.key) == 0) return &kSlzb;
+  if (strcmp(k, kSlzbU.key) == 0) return &kSlzbU;
   if (strcmp(k, kWsC5.key) == 0) return &kWsC5;
   return nullptr;
 }
@@ -169,11 +211,11 @@ bool sameBoard(const char* a, const char* b) {
 
 const char* statusLedName(const Profile& p) {
   if (p.statusLed < 0) return nullptr;
-  return p.id == GW_BOARD_SLZB06MG26U ? "LED1 (status)" : "Status LED";
+  return isSlzbU(p) ? "LED1 (status)" : "Status LED";
 }
 const char* linkLedName(const Profile& p) {
   if (p.linkLed < 0) return nullptr;
-  return p.id == GW_BOARD_SLZB06MG26U ? "LED2 (link)" : "Link LED";
+  return isSlzbU(p) ? "LED2 (link)" : "Link LED";
 }
 
 bool isBoardLed(const Profile& p, int pin) {
@@ -182,8 +224,8 @@ bool isBoardLed(const Profile& p, int pin) {
 
 const char* gpioProblem(const Profile& p, bool pinsSet) {
   if (p.gpioHeader || pinsSet) return nullptr;
-  return p.id == GW_BOARD_SLZB06MG26U
-             ? "the SLZB-06Mg26U has no free GPIO header: set the pins (to pads you soldered wires to) first"
+  return isSlzbU(p)
+             ? "the SLZB has no free GPIO header: set the pins (to pads you soldered wires to) first"
              : "this board has no free GPIO header: set the pins first";
 }
 
