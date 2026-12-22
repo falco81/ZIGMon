@@ -48478,6 +48478,7 @@ function espGwUpd(g) { return !!(((g.fw || {}).update && (g.fw || {}).api !== fa
 /* its radio in a line: {words, tag, cls} - the radio mode, else the second radio, else null */
 function espGwRadio(g) {
   var rm = g.radio_mode, r2 = g.radio2;
+  if (g.ti_radio) return espGwTiRadio(g);   // (5.84) the SLZB-06U's CC2652P: its mode first (ZIGMon radio included)
   if (rm) {
     var ok = rm.mode_state === 'running' || rm.mode_state === 'assumed';
     return {words: espRmodeNow(rm), tag: rm.switch ? 'switching ' + (rm.switch.progress || 0) + ' %' : ESP_RMODE_TAG[rm.mode_state] || rm.mode_state || '',
@@ -48487,13 +48488,15 @@ function espGwRadio(g) {
                   tag: r2.state === 'ready' ? 'ready' : r2.state === 'no_answer' ? 'not answering' : (r2.state || ''),
                   cls: r2.state === 'ready' ? 'ok' : r2.state === 'foreign' || r2.state === 'no_answer' || r2.state === 'bootloader' ? 'warn' : ''};
   if (g.radio_fw) return {words: 'Radio ' + (g.radio_fw.version || g.radio_fw.label || ''), tag: '', cls: ''};
-  var ti = g.ti_radio;   // (5.83) the SLZB-06U's CC2652P
-  if (ti) {
-    var run = ti.state === 'running';
-    return {words: 'CC2652P · ' + (ti.mode === 'router' ? 'Zigbee router' : ti.mode === 'thread_rcp' ? 'Thread RCP' : 'Zigbee coordinator') + (ti.firmware ? ' · ' + ti.firmware : ti.image ? ' · ' + ti.image : ''),
-            tag: ESP_TI_TAG[ti.state] || ti.state || '', cls: run ? 'ok' : ti.state === 'flashing' || ti.state === 'looking' ? 'busy' : 'warn'};
-  }
   return null;
+}
+var ESP_TI_MODE = {coordinator: 'Zigbee coordinator', router: 'Zigbee router', thread_rcp: 'Thread RCP', zigmon: 'ZIGMon radio'};
+function espGwTiRadio(g) {
+  var ti = g.ti_radio, r2 = g.radio2, run = ti.state === 'running';
+  var words = 'CC2652P · ' + (ESP_TI_MODE[ti.mode] || 'Zigbee coordinator');
+  if (ti.mode === 'zigmon' && r2 && r2.version) words += ' ' + r2.version;
+  else if (ti.firmware || ti.image) words += ' · ' + (ti.firmware || ti.image);
+  return {words: words, tag: ESP_TI_TAG[ti.state] || ti.state || '', cls: run ? 'ok' : ti.state === 'flashing' || ti.state === 'looking' ? 'busy' : 'warn'};
 }
 var ESP_TI_TAG = {running: 'runs', looking: 'looking', flashing: 'installing', needs_image: 'needs its image', empty: 'empty', no_answer: 'not answering', off: 'off'};
 function espGwMods(g) {
@@ -49109,8 +49112,11 @@ function espShRadio(sec, g) {
       ['Mode', ti.mode === 'router' ? 'Zigbee router' : ti.mode === 'thread_rcp' ? 'Thread RCP (TCP 6639)' : 'Zigbee coordinator (TCP 6638)'],
       ['State', ESP_TI_TAG[ti.state] || ti.state || '–', tiRun ? 'ok' : ti.state === 'looking' || ti.state === 'flashing' ? '' : 'warn'],
       ti.firmware || ti.image ? ['Runs', ti.firmware || ti.image] : null,
-      ti.mode !== 'router' && ti.client !== null && ti.client !== undefined ? ['Client', ti.client ? 'connected' : 'none'] : null
+      (ti.mode === 'coordinator' || ti.mode === 'thread_rcp') && ti.client !== null && ti.client !== undefined ? ['Client', ti.client ? 'connected' : 'none'] : null,
+      ti.mode === 'zigmon' && r2 ? ['ZIGMon radio', (ESP_R2_WORDS[r2.state] || r2.state || '–').split(' (')[0] + (r2.version ? ' ' + r2.version : ''), r2.state === 'ready' ? 'ok' : 'warn'] : null,
+      ti.mode === 'zigmon' && r2 && r2.best_zigbee ? ['Quietest Zigbee channel', String(r2.best_zigbee) + (r2.best_wifi ? ' · Wi-Fi ' + r2.best_wifi : '')] : null
     ]));
+    if (ti.mode === 'zigmon' && r2) espShNoise(sec, r2, 'CC2652P');
     return;
   }
   if (!r2 && !rrow && !rmode) {
@@ -49135,10 +49141,14 @@ function espShRadio(sec, g) {
   if (other && rmode) sec.appendChild(rmode);              // (5.62.2) the mode it runs first, ZIGMon radio's row after it
   if (rrow) sec.appendChild(rrow);                         // (5.62) its second radio's firmware
   if (rmode && !other) sec.appendChild(rmode);             // (esp32 PROTOCOL.md 14.8) its radio mode, the TCP bridge
+  if (r2) espShNoise(sec, r2, 'EFR32');
+}
+/* the noise of Zigbee channels 11-26, measured by the board's radio running ZIGMon radio (EFR32 or, 5.84, CC2652P) */
+function espShNoise(sec, r2, chip) {
   if (r2 && r2.noise && r2.noise.length === 16) {
-    espShHead(sec, 'Zigbee channels’ noise', 'Measured by the EFR32' + (r2.best_zigbee ? '; the quietest: ' + r2.best_zigbee : '') + '.');
+    espShHead(sec, 'Zigbee channels’ noise', 'Measured by the ' + chip + (r2.best_zigbee ? '; the quietest: ' + r2.best_zigbee : '') + '.');
     var nz = el('div', 'esp-r2-noise');
-    nz.title = 'The noise of Zigbee channels 11-26, measured by the EFR32';
+    nz.title = 'The noise of Zigbee channels 11-26, measured by the ' + chip;
     r2.noise.forEach(function (v, k) {
       var col = el('div', 'c');
       var q = v === null ? 0 : Math.max(0, Math.min(1, (v + 100) / 45));

@@ -136,6 +136,8 @@ check(d._esp_ti_radio({'described': {'modules': [{'id': 'tiradio', 'enabled': Fa
       and d._esp_ti_radio({'described': {'modules': []}}, rt) is None, 'a radio module off, or none: still drawn')
 rt['states']['tiradio.status']['attrs']['mode'] = 'thread_rcp'
 check(d._esp_ti_radio(row, rt)['mode'] == 'thread_rcp', 'the Thread RCP mode on the card')
+rt['states']['tiradio.status']['attrs']['mode'] = 'zigmon'
+check(d._esp_ti_radio(row, rt)['mode'] == 'zigmon', 'the ZIGMon radio mode on the card')
 rt['states']['tiradio.status']['attrs']['mode'] = '<script>'
 check(d._esp_ti_radio(row, rt)['mode'] is None, 'a mode not known taken')
 
@@ -145,8 +147,10 @@ fn = page[page.index('function espGwRadio(g) {'):page.index('function espGwMods(
 tag = page[page.index('var ESP_TI_TAG = '):]
 tag = tag[:tag.index('\n')]
 js = fn + tag + '\nvar ESP_RMODE_TAG = {}, ESP_R2_WORDS = {}; function espRmodeNow() { return ""; }\n' + \
-    'console.log(JSON.stringify([espGwRadio({ti_radio: %s}), espGwRadio({ti_radio: %s}), espGwRadio({})]));' % (
-        json.dumps(ti), json.dumps(dict(ti, mode='thread_rcp', state='needs_image', firmware=None, image=None)))
+    'console.log(JSON.stringify([espGwRadio({ti_radio: %s}), espGwRadio({ti_radio: %s}), espGwRadio({}),' \
+    ' espGwRadio({ti_radio: %s, radio2: {state: "ready", version: "1.1.4"}})]));' % (
+        json.dumps(ti), json.dumps(dict(ti, mode='thread_rcp', state='needs_image', firmware=None, image=None)),
+        json.dumps(dict(ti, mode='zigmon', firmware=None, image=None)))
 got = subprocess.run(['node', '-e', js], capture_output=True, text=True, timeout=60)
 try:
     lines = json.loads(got.stdout)
@@ -154,7 +158,9 @@ except ValueError:
     lines = None
 check(lines and lines[0]['words'] == 'CC2652P · Zigbee coordinator · Z-Stack 3.x.0 20250321' and lines[0]['cls'] == 'ok'
       and lines[0]['tag'] == 'runs' and lines[1]['words'] == 'CC2652P · Thread RCP' and lines[1]['cls'] == 'warn'
-      and lines[1]['tag'] == 'needs its image' and lines[2] is None, 'the card\'s radio line: %s' % (got.stdout + got.stderr)[-400:])
+      and lines[1]['tag'] == 'needs its image' and lines[2] is None
+      and lines[3]['words'] == 'CC2652P · ZIGMon radio 1.1.4' and lines[3]['cls'] == 'ok',
+      'the card\'s radio line: %s' % (got.stdout + got.stderr)[-400:])
 sh = page[page.index('function espShRadio(sec, g) {'):page.index('function espShModules(sec, g) {')]
 check('g.ti_radio' in sh and "'Zigbee radio'" in sh and 'This board has no second radio' in sh
       and sh.index('g.ti_radio') < sh.index('This board has no second radio'), 'the detail says an SLZB-06U has no radio')
