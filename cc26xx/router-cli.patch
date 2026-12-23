@@ -1,6 +1,6 @@
 --- a/source/ti/zstack/apps/genericapp/zcl_genericapp.c
 +++ b/source/ti/zstack/apps/genericapp/zcl_genericapp.c
-@@ -71,6 +71,36 @@
+@@ -71,6 +71,40 @@
  #include "zcl_genericapp.h"
  #include "zcl_port.h"
  
@@ -17,6 +17,8 @@
 +#include "addr_mgr.h"
 +#include "nwk_util.h"
 +#include "nwk_globals.h"
++#include "bdb.h"
++#include "zglobals.h"
 +#if defined(FEATURE_SYSTEM_STATS)
 +#include "zdiags.h"
 +#endif
@@ -32,12 +34,14 @@
 +static void zcli_init(void);
 +static void zcli_run(void);
 +static void zcli_printf(const char *fmt, ...);
++static uint8_t zcliBdb[8][3];   /* the last commissioning notifications: mode, status, modes left (zigmon bdb) */
++static uint8_t zcliBdbN;
 +#endif
 +
  #include <ti/drivers/apps/Button.h>
  #include "ti_drivers_config.h"
  #include "util_timer.h"
-@@ -305,6 +335,10 @@
+@@ -305,6 +339,10 @@
  
      appServiceTaskId = OsalPort_registerTask(Task_self(), appSemHandle, &appServiceTaskEvents);
  
@@ -48,7 +52,7 @@
      //Initialize stack
      zclGenericApp_Init();
  }
-@@ -626,6 +660,14 @@
+@@ -626,6 +664,14 @@
  
          /* GENERICAPP_TODO: handle app events here */
  
@@ -63,7 +67,7 @@
          if ( appServiceTaskEvents & GENERICAPP_EVT_1 )
          {
  
-@@ -885,5 +927,10 @@
+@@ -885,5 +931,17 @@
  {
  #ifdef IS_ROUTER
    zstack_bdbStartCommissioningReq_t zstack_bdbStartCommissioningReq;
@@ -72,9 +76,16 @@
 +  /* (ZIGMon) every commissioning step the stack reports: mode, status (0 success, 2 no network, ...), modes left */
 +  zcli_printf("zt bdb mode %u status %u remaining 0x%X\r\n", (unsigned)bdbCommissioningModeMsg->bdbCommissioningMode,
 +              (unsigned)bdbCommissioningModeMsg->bdbCommissioningStatus, (unsigned)bdbCommissioningModeMsg->bdbRemainingCommissioningModes);
++  {
++    uint8_t k = zcliBdbN % 8;
++    zcliBdb[k][0] = bdbCommissioningModeMsg->bdbCommissioningMode;
++    zcliBdb[k][1] = bdbCommissioningModeMsg->bdbCommissioningStatus;
++    zcliBdb[k][2] = bdbCommissioningModeMsg->bdbRemainingCommissioningModes;
++    zcliBdbN++;
++  }
 +#endif
    switch(bdbCommissioningModeMsg->bdbCommissioningMode)
-@@ -1265,5 +1312,652 @@
+@@ -1265,5 +1323,669 @@
  
  }
  
@@ -680,6 +691,23 @@
 +                (unsigned long)ms.totalFreeSize, (unsigned long)ms.largestFreeSize, (unsigned long)ts.stackSize,
 +                (unsigned long)ts.used, 80u, 352u);
 +  }
++  else if (!strcmp(line, "zigmon bdb"))
++  {
++    /* (1.10.5) why a router does not join: the commissioning notifications since start (the ones at boot too, which
++     * nobody may have been reading) and the stack's commissioning attributes and channel masks */
++    uint8_t n = zcliBdbN < 8 ? zcliBdbN : 8, i;
++    zcli_printf("zt bdb seen %u\r\n", (unsigned)zcliBdbN);
++    for (i = 0; i < n; i++)
++    {
++      uint8_t k = (uint8_t)((zcliBdbN - n + i) % 8);
++      zcli_printf("zt bdb #%u mode %u status %u remaining 0x%X\r\n", (unsigned)(zcliBdbN - n + i + 1),
++                  (unsigned)zcliBdb[k][0], (unsigned)zcliBdb[k][1], (unsigned)zcliBdb[k][2]);
++    }
++    zcli_printf("zt bdb attrs onnet %u mode 0x%X status %u primary 0x%lX secondary 0x%lX default 0x%lX\r\n> ",
++                (unsigned)bdbAttributes.bdbNodeIsOnANetwork, (unsigned)bdbAttributes.bdbCommissioningMode,
++                (unsigned)bdbAttributes.bdbCommissioningStatus, (unsigned long)bdbAttributes.bdbPrimaryChannelSet,
++                (unsigned long)bdbAttributes.bdbSecondaryChannelSet, (unsigned long)zgDefaultChannelList);
++  }
 +  else if (!strcmp(line, "plugin stack-diagnostics child-table"))
 +  {
 +    zcli_children();
@@ -719,7 +747,7 @@
 +  {
 +    zcli_out("version\r\ninfo\r\nplugin stack-diagnostics child-table\r\nplugin stack-diagnostics neighbor-table\r\n"
 +             "plugin counters simple-print\r\nplugin network-steering start 0\r\nnetwork leave\r\n"
-+             "write <ep> 0x0003 0x0000 1 0x21 {LLHH}\r\nreset\r\nzigmon trace on|off\r\nzigmon dump\r\nzigmon mem\r\n> ");
++             "write <ep> 0x0003 0x0000 1 0x21 {LLHH}\r\nreset\r\nzigmon trace on|off\r\nzigmon dump\r\nzigmon mem\r\nzigmon bdb\r\n> ");
 +  }
 +  else
 +  {
