@@ -219,6 +219,12 @@ int parseNeighbors(const char* t, RtNeighbor* out, int max, int* used, int* size
     for (;;) {
       q = skipWs(q);
       if (!strncmp(q, "0x", 2) || !strncmp(q, "(>)", 3) || !*q) break;
+      // (1.10.0) "-": not kept by that stack (the CC2652P router's age): told apart from any number
+      if (*q == '-' && (q[1] == ' ' || q[1] == '\t' || !q[1])) {
+        if (k < 6) v[k++] = -1000;
+        q++;
+        continue;
+      }
       char* e2 = nullptr;
       long x = strtol(q, &e2, 10);
       if (e2 == q) break;
@@ -235,9 +241,9 @@ int parseNeighbors(const char* t, RtNeighbor* out, int max, int* used, int* size
     auto u8 = [](long x) { return (uint8_t)(x < 0 ? 0 : x > 255 ? 255 : x); };
     r.index = (uint8_t)idx;
     r.lqi = u8(v[0]);
-    r.inCost = u8(v[1]);
-    r.outCost = u8(v[2]);
-    r.age = u8(v[3]);
+    r.inCost = v[1] == -1000 ? 0 : u8(v[1]);
+    r.outCost = v[2] == -1000 ? 0 : u8(v[2]);
+    r.age = v[3] == -1000 ? RT_AGE_UNKNOWN : u8(v[3]);
     if (n < max) out[n] = r;
     n++;
   }

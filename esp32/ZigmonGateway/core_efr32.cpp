@@ -885,7 +885,7 @@ void routerRefresh(char* t, size_t cap) {
   bigFree(nb);
   if (haveInfo) {
     Lock l;
-    if (info.stack[0]) snprintf(efrSt().detail, sizeof efrSt().detail, "EmberZNet %s", info.stack);
+    if (info.stack[0]) snprintf(efrSt().detail, sizeof efrSt().detail, "%s%s", strncmp(info.stack, "Z-Stack", 7) ? "EmberZNet " : "", info.stack);
   }
 }
 
@@ -1102,7 +1102,53 @@ void serviceRouter() {
 // (1.9.0) the SLZB-06U's CC2652P: the tiradio module installed ZIGMon radio, found it answering and handed the UART over.
 // No Gecko bootloader, no pin discovery (its UART is on fixed DIOs), no other mode: its RESET pulsed (the FLASH line high:
 // the application), ZIGMon radio asked at 460800.
+// (1.10.0) ZIGMon's Z-Stack router build on the CC2652P: the tiradio module found its console answering and handed the UART
+// over. Its console speaks the EmberZNet router's commands and formats (efr_router.h, cc26xx/README.md): the same S_ROUTER
+// work (serviceRouter) reads its network, children, neighbours and counters and runs its actions.
+void doBootTiRouter() {
+  setState(S_STARTING);
+  note("starting: the router's console on the CC2652P");
+  {
+    Lock l;
+    g_mode = efr::MODE_ZIGBEE_ROUTER;
+    efrSt().mode = efr::MODE_ZIGBEE_ROUTER;
+    efrSt().detail[0] = 0;
+    efrSt().cli = false;
+    efrSt().haveInfo = false;
+  }
+  uint8_t* rx = (uint8_t*)malloc(1024);
+  char stack[40] = {0};
+  bool cli = rx && probeRouter(rx, 1024, stack, sizeof stack);   // it runs already: no reset
+  free(rx);
+  {
+    Lock l;
+    efrSt().firmware = cli ? efr::FW_OTHER : efr::FW_NONE;
+    efrSt().cli = cli;
+    efrSt().modeState = cli ? efr::MS_RUNNING : efr::MS_NO_ANSWER;
+    if (cli) copyStr(efrSt().detail, sizeof efrSt().detail, stack[0] ? stack : "its console answers");
+    RouterState* r = routerState();
+    if (r) {
+      r->cli = cli;
+      r->job = cli ? (uint8_t)efr32::RT_REFRESH : (uint8_t)efr32::RT_NONE;
+      r->busy = false;
+      if (!cli) r->info.have = false;
+    }
+  }
+  if (!cli) {
+    uartClose();
+    setState(S_NO_ANSWER);
+    note("the router's console stopped answering: the Zigbee radio page looks at the CC2652P again");
+    tiradio::redetect();
+    return;
+  }
+  g_rtLastMs = 0;
+  setState(S_ROUTER);
+  note("the Zigbee router answers on its console%s%s", stack[0] ? ": " : "", stack);
+  LOGI(TAG, "the CC2652P's router answers on its console (%s)", stack[0] ? stack : "no version");
+}
+
 void doBootTi(uint32_t pingMs) {
+  if (tiradio::handedMode() == ti::MODE_ROUTER) { doBootTiRouter(); return; }
   setState(S_STARTING);
   note("starting: reset, looking for ZIGMon radio on the CC2652P");
   g_haveCfg = false;
@@ -1822,7 +1868,7 @@ void start(const Want& w) {
   if (!available() || g_run) { setWant(w); return; }
 #if GW_RADIO_TI
   // only once the tiradio module found ZIGMon radio running and let go of the UART (the efr32radio module tries again)
-  if (!tiradio::zigmonHanded()) { setWant(w); setState(S_OFF); note("waiting: the Zigbee radio (CC2652P) is not in the ZIGMon radio mode"); return; }
+  if (!tiradio::handed()) { setWant(w); setState(S_OFF); note("waiting: the Zigbee radio (CC2652P) is not in the ZIGMon radio mode"); return; }
 #endif
   // switched off a moment ago: the old task finishes first (an install it runs is never cut short)
   for (int i = 0; i < 300 && g_task; i++) vTaskDelay(pdMS_TO_TICKS(10));
@@ -1913,7 +1959,8 @@ bool installFrom(uint8_t* data, size_t n, const char* source, String& err) {
 
 void setMode(int m) {
 #if GW_RADIO_TI
-  m = efr::MODE_ZIGMON;   // the CC2652P's other modes are the tiradio module's
+  // the CC2652P's other modes are the tiradio module's; (1.10.0) its router is the client's while its console answers
+  m = tiradio::handedMode() == ti::MODE_ROUTER ? (int)efr::MODE_ZIGBEE_ROUTER : (int)efr::MODE_ZIGMON;
 #endif
   if (m < 0 || m >= efr::MODE_COUNT) return;
   ensureMutex();
@@ -1964,7 +2011,11 @@ bool routerRequest(int job, const char* line, String& err) {
   ensureMutex();
   Lock l;
   if (!g_run) { err = "the EFR32 radio module is off"; return false; }
-  if (g_mode != efr::MODE_ZIGBEE_ROUTER || efrSt().state != S_ROUTER) { err = "the EFR32 does not run the Zigbee router"; return false; }
+  if (g_mode != efr::MODE_ZIGBEE_ROUTER || efrSt().state != S_ROUTER) {
+    err = GW_RADIO_TI ? "the CC2652P runs no router with a console (ZIGMon's Z-Stack router build has one: install it under Images from GitHub)"
+                      : "the EFR32 does not run the Zigbee router";
+    return false;
+  }
   RouterState* r = routerState();
   if (!r) { err = "no memory"; return false; }
   if (!r->cli && job != RT_CONSOLE && job != RT_LISTEN) { err = "the router's console does not answer: Check again (it restarts the radio)"; return false; }
@@ -2052,7 +2103,7 @@ void routerJson(JsonObject o) {
       e["lqi"] = r->neigh[k].lqi;
       e["in_cost"] = r->neigh[k].inCost;
       e["out_cost"] = r->neigh[k].outCost;
-      e["age"] = r->neigh[k].age;
+      if (r->neigh[k].age != efr::RT_AGE_UNKNOWN) e["age"] = r->neigh[k].age;
     }
   }
   if (here && r->nCnt > 0) {

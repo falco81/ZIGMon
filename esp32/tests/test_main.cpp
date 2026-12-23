@@ -264,6 +264,40 @@ static void testYeelock() {
           zbnames::typeOf("end") == zbnames::T_END && zbnames::typeOf("x") == zbnames::T_UNKNOWN && zbnames::typeOf(nullptr) == 0);
     CHECK(strcmp(zbnames::typeName(zbnames::T_END), "end device") == 0 && !*zbnames::typeName(0));
   }
+  // (1.10.0) what ZIGMon's network map has around a coordinator: its children (end devices whose parent it is), its router
+  // neighbours, and nothing of the rest; a device's own parent; bounded lists
+  {
+    zbnames::Entry e[6] = {};
+    const char* eu[6] = {"00124B0000000A01", "00124B0000000B01", "A4C1380000000C01", "A4C1380000000C02", "A4C1380000000D01", "00124B0000000B02"};
+    uint8_t ty[6] = {zbnames::T_COORDINATOR, zbnames::T_ROUTER, zbnames::T_END, zbnames::T_END, zbnames::T_END, zbnames::T_ROUTER};
+    for (int i = 0; i < 6; i++) {
+      strcpy(e[i].eui, eu[i]);
+      e[i].ieee = zbnames::euiValue(e[i].eui);
+      e[i].type = ty[i];
+      e[i].lqi = -1;
+    }
+    const uint64_t co = e[0].ieee, r1 = e[1].ieee;
+    e[1].parent = co; e[1].lqi = 200; e[1].rel = zbnames::REL_NEIGHBOUR;   // a router reaching the coordinator best
+    e[2].parent = co; e[2].lqi = 120; e[2].rel = zbnames::REL_CHILD;       // two end devices: one the coordinator's child,
+    e[3].parent = r1; e[3].lqi = 90; e[3].rel = zbnames::REL_CHILD;        // ... one the router's
+    e[4].parent = co; e[4].rel = zbnames::relOf("child");                  // no LQI sent
+    e[5].parent = r1; e[5].lqi = 60; e[5].rel = zbnames::relOf("neighbour");
+    zbnames::Around a;
+    zbnames::around(e, 6, co, &a);
+    CHECK(a.nChild == 2 && a.child[0] == 2 && a.child[1] == 4 && a.nNeigh == 1 && a.neigh[0] == 1 && a.parent == -1);
+    zbnames::around(e, 6, r1, &a);
+    CHECK(a.nChild == 1 && a.child[0] == 3 && a.nNeigh == 1 && a.neigh[0] == 5 && a.parent == 0 && a.parentLqi == 200);
+    zbnames::around(e, 6, 0, &a);
+    CHECK(a.nChild == 0 && a.nNeigh == 0 && a.parent == -1);
+    CHECK(zbnames::relOf("neighbor") == zbnames::REL_NEIGHBOUR && zbnames::relOf("x") == zbnames::REL_NONE && zbnames::relOf(nullptr) == 0);
+    // bounded: 70 end devices under one parent, 64 listed
+    static zbnames::Entry many[71];
+    memset(many, 0, sizeof many);
+    many[0].ieee = 1;
+    for (int i = 1; i < 71; i++) { many[i].ieee = 100 + i; many[i].parent = 1; many[i].type = zbnames::T_END; }
+    zbnames::around(many, 71, 1, &a);
+    CHECK(a.nChild == 64 && a.nNeigh == 0);
+  }
   // (1.5.4) radio submodules that cannot run together
   {
     static const char* on[4];

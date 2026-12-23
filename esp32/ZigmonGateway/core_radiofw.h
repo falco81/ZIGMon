@@ -10,7 +10,7 @@
 
 #include "core_board.h"
 
-#if GW_WITH_GECKO
+#if GW_RADIO_FW
 
 #include <Arduino.h>
 #include <ArduinoJson.h>
@@ -20,7 +20,12 @@
 namespace gw {
 namespace radiofw {
 
+#if GW_RADIO_TI
+static const char* const TARGET = "cc2652p";      // (1.10.0) the SLZB-06U's radio chip, in the offers
+#else
 static const char* const TARGET = "efr32mg26";    // the radio chip of radio_builds and of the offers
+#endif
+bool available();   // (1.10.0) the board has the radio
 static const uint32_t MAX_SIZE = 1024 * 1024;     // a radio image, bytes
 static const uint32_t CHUNK = 16384;              // POST /zigmon/v1/radio-firmware/chunk: at most this, raw
 
@@ -43,4 +48,4 @@ int webCall(const char* nm, bool post, JsonObjectConst in, JsonObject out, Strin
 }  // namespace radiofw
 }  // namespace gw
 
-#endif  // GW_WITH_GECKO
+#endif  // GW_RADIO_FW

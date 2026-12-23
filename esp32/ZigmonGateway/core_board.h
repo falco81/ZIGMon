@@ -86,6 +86,9 @@
 #endif
 #define GW_RADIO_TI (GW_WITH_EFR32 && GW_BOARD == GW_BOARD_SLZB06U)
 #define GW_WITH_GECKO (GW_WITH_EFR32 && !GW_RADIO_TI)
+// (1.10.0) the second radio's images from ZIGMon (core_radiofw: offers, sends, install requests): the EFR32's and the
+// SLZB-06U's CC2652P alike
+#define GW_RADIO_FW (GW_WITH_GECKO || GW_RADIO_TI)
 // (1.9.0) the second radio's chip in words: the radio pages, the submodules' waits
 #define GW_RADIO_CHIP (GW_RADIO_TI ? "CC2652P" : "EFR32")
 // the TCP serial bridge (core_efr32bridge.h) serves either radio

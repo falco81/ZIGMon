@@ -856,6 +856,11 @@ static void testRouterConsole() {
   // RECORD_LQI_RSSI builds print two more numbers before the frame counter: still read
   const char* rssi = "#  id     lqi  in  out  age  lastRssi lastLqi framecounter eui\n0: 0x0000 250  1   1   3    -40      250     0x00000001  (>)8C65A3FFFE000001\n1 of 26 entries used.\n> ";
   CHECK(efr::parseNeighbors(rssi, nb, 4, &used, &size) == 1 && nb[0].lqi == 250 && nb[0].age == 3);
+  // (1.10.0) the CC2652P router's table: no age kept ("-"), its costs from the link's LQI - read, the age unknown
+  const char* tin = "#  id     lqi  in  out  age  framecounter eui\n0: 0x0000 208  1   1   -    0x00000000  (>)00124B0000000A01\n"
+                    "1: 0x5E6F 84   3   3   -    0x00000000  (>)00124B0000000B01\n2 of 50 entries used.\n> ";
+  CHECK(efr::parseNeighbors(tin, nb, 4, &used, &size) == 2 && used == 2 && size == 50 && nb[0].lqi == 208 && nb[0].inCost == 1 &&
+        nb[0].age == efr::RT_AGE_UNKNOWN && nb[1].id == 0x5E6F && nb[1].outCost == 3 && std::string(nb[1].eui) == "00124B0000000B01");
   efr::RtCounter cn[efr::RT_COUNTER_MAX];
   efr::cliText((const uint8_t*)RT_COUNTERS, strlen(RT_COUNTERS), t, sizeof t);
   n = efr::parseCounters(t, cn, efr::RT_COUNTER_MAX);

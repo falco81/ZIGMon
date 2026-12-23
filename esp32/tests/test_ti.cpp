@@ -415,6 +415,17 @@ static void testModes() {
   CHECK(d.state == ti::MS_RUNNING && d.run && d.handOver && !d.bridge);
   d = ti::decide(ti::MODE_ZIGMON, ti::FOUND_ZNP, false);
   CHECK(d.state == ti::MS_NEEDS_IMAGE && !d.run && !d.handOver);
+  // (1.10.0) ZIGMon's Z-Stack router build: its console answers - handed to the client (the router cards); Koenkk's plain
+  // router says nothing: run, not handed; in another mode the router build is another firmware
+  CHECK(!strcmp(ti::foundName(ti::FOUND_ROUTER_CLI), "router_cli"));
+  d = ti::decide(ti::MODE_ROUTER, ti::FOUND_ROUTER_CLI, false);
+  CHECK(d.state == ti::MS_RUNNING && d.run && d.handOver && !d.bridge);
+  d = ti::decide(ti::MODE_ROUTER, ti::FOUND_SILENT, true);
+  CHECK(d.state == ti::MS_RUNNING && d.run && !d.handOver);
+  d = ti::decide(ti::MODE_COORDINATOR, ti::FOUND_ROUTER_CLI, false);
+  CHECK(d.state == ti::MS_NEEDS_IMAGE && !d.run && !d.handOver);
+  d = ti::decide(ti::MODE_ZIGMON, ti::FOUND_ROUTER_CLI, false);
+  CHECK(d.state == ti::MS_NEEDS_IMAGE && !d.handOver);
   d = ti::decide(ti::MODE_COORDINATOR, ti::FOUND_ZIGMON, false);
   CHECK(d.state == ti::MS_NEEDS_IMAGE && !d.handOver);
   d = ti::decide(ti::MODE_ROUTER, ti::FOUND_ZIGMON, true);

@@ -130,6 +130,7 @@ enum Found : uint8_t {
   FOUND_EMPTY,          // the bootloader answers and the flash is empty
   FOUND_RCP,            // an OpenThread RCP answered Spinel (at 460800)
   FOUND_ZIGMON,         // (1.9.0) ZIGMon radio answered its PING (at 460800, esp32/PROTOCOL.md 14)
+  FOUND_ROUTER_CLI,     // (1.10.0) ZIGMon's Z-Stack router build answered "version" on its console (115200)
 };
 static const uint32_t BAUD_ZNP = 115200, BAUD_RCP = 460800;   // Z-Stack's ZNP and the bootloader; SMLIGHT's OpenThread RCP
 const char* foundName(int f);              // "nothing", "znp", "silent", "empty", "rcp", "zigmon"
@@ -149,7 +150,8 @@ struct Decision {
   uint8_t state;
   bool run;       // let the chip run (false: held in reset)
   bool bridge;    // the TCP bridge (the coordinator, the RCP)
-  bool handOver;  // (1.9.0) ZIGMon radio runs: its UART goes to the ZIGMon radio client (core_efr32)
+  bool handOver;  // (1.9.0) ZIGMon radio runs: its UART goes to the ZIGMon radio client (core_efr32); (1.10.0) so does a
+                  // router whose console answers (ZIGMon's Z-Stack router build): the router cards are the client's
 };
 // knownRouter: the silent image's fingerprint is a router the gateway knows (installed from its pins, or ZIGMon's)
 Decision decide(int mode, int found, bool knownRouter);

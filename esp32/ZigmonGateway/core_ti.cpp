@@ -16,6 +16,7 @@
 #include "core_util.h"
 #include "efr_link.h"
 #include "efr_modes.h"
+#include "efr_router.h"
 #if GW_RADIO_TI
 #  include "core_efr32.h"
 #endif
@@ -56,6 +57,7 @@ int g_imgMode = -1;
 bool g_imgPending = false;
 bool g_uartOpen = false;
 bool g_bridged = false;
+volatile uint8_t g_handedMode = 0;   // (1.10.0) what the client was handed: ti::MODE_ZIGMON or ti::MODE_ROUTER
 volatile bool g_handed = false;   // (1.9.0) ZIGMon radio runs and the ZIGMon radio client (core_efr32) has the UART
 
 void note(const char* fmt, ...) {
@@ -291,6 +293,32 @@ bool lookZigmon() {
   return false;
 }
 
+// (1.10.0) ZIGMon's Z-Stack router build: its console (115200 8N1) answers "version" as the EmberZNet router's does
+// (efr_router.h) - asked after a reset into the application, twice (the stack starts first). Koenkk's plain router says
+// nothing: false.
+bool lookRouterCli() {
+  if (!uartOpen(ti::BAUD_ZNP)) return false;
+  resetInto(false);
+  uint8_t rx[256];
+  for (int attempt = 0; attempt < 2; attempt++) {
+    delay(attempt ? 1200 : 1500);
+    uart_flush_input(PORT);
+    uart_write_bytes(PORT, efr::RT_PROBE, strlen(efr::RT_PROBE));
+    size_t got = 0;
+    uint32_t t0 = millis();
+    while (millis() - t0 < 700 && got < sizeof rx) {
+      int k = uart_read_bytes(PORT, rx + got, sizeof rx - got, pdMS_TO_TICKS(20));
+      if (k > 0) got += (size_t)k;
+    }
+    char stack[40];
+    if (efr::routerAnswer(rx, got, stack, sizeof stack)) {
+      LOGI(TAG, "the router's console answers%s%s", stack[0] ? ": " : "", stack);
+      return true;
+    }
+  }
+  return false;
+}
+
 // (1.9.0) Before the pins are touched again (a look, an install, a reset): the ZIGMon radio client lets go of the UART.
 void takeBack() {
   if (!g_handed) return;
@@ -341,6 +369,7 @@ void look() {
     if (zig) found = ti::FOUND_ZIGMON;
     else if (znp) found = ti::FOUND_ZNP;
     else if (lookRcp()) found = ti::FOUND_RCP;
+    else if (m0 == ti::MODE_ROUTER && lookRouterCli()) found = ti::FOUND_ROUTER_CLI;   // (1.10.0) ZIGMon's router build
     else if (m0 != ti::MODE_ZIGMON && lookZigmon()) found = ti::FOUND_ZIGMON;
     else if (bsl) found = ti::FOUND_SILENT;
   }
@@ -363,6 +392,7 @@ void look() {
   if (!d.run) holdReset();
   if (d.handOver) {   // (1.9.0) the UART goes to the ZIGMon radio client: closed here, the chip left running
     uartClose();
+    g_handedMode = (uint8_t)mode;   // (1.10.0) ZIGMon radio, or the router whose console answers
     g_handed = true;
   }
   if (d.bridge) {
@@ -390,6 +420,7 @@ void look() {
       if (mode == ti::MODE_COORDINATOR) note("a coordinator runs (%s): bridged on TCP %u", z, (unsigned)efr32bridge::config().portZigbee);
       else if (mode == ti::MODE_THREAD_RCP) note("an OpenThread RCP runs: bridged on TCP %u (460800 baud)", (unsigned)efr32bridge::config().portThread);
       else if (mode == ti::MODE_ZIGMON) note("ZIGMon radio runs: its features are the ZIGMon radio module's (BLE, the spectrum, Zigbee monitor...)");
+      else if (found == ti::FOUND_ROUTER_CLI) note("the router runs and its console answers: its network, children and neighbours are read from it");
       else note(known ? "the router runs" : "an image runs that says nothing over the UART: taken for the router");
       break;
     case S_NEEDS_IMAGE:
@@ -620,7 +651,9 @@ void redetect() {
   g_redetect = true;
 }
 
-bool zigmonHanded() { return g_run && g_handed; }
+bool zigmonHanded() { return g_run && g_handed && g_handedMode == ti::MODE_ZIGMON; }
+bool handed() { return g_run && g_handed; }
+int handedMode() { return g_run && g_handed ? (int)g_handedMode : ti::MODE_OFF; }
 
 bool resetRadio(String& err) {
   ensureMutex();

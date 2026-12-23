@@ -335,6 +335,7 @@ const char* foundName(int f) {
     case FOUND_EMPTY: return "empty";
     case FOUND_RCP: return "rcp";
     case FOUND_ZIGMON: return "zigmon";
+    case FOUND_ROUTER_CLI: return "router_cli";
     default: return "nothing";
   }
 }
@@ -411,7 +412,8 @@ Decision decide(int mode, int found, bool knownRouter) {
     d.state = MS_NEEDS_IMAGE;
     return d;
   }
-  // the router
+  // the router: ZIGMon's build answers on its console (the client talks to it); another router says nothing
+  if (found == FOUND_ROUTER_CLI) { d.state = MS_RUNNING; d.run = true; d.handOver = true; return d; }
   if (found == FOUND_ZNP || found == FOUND_RCP || found == FOUND_ZIGMON) { d.state = MS_NEEDS_IMAGE; return d; }   // another answers
   d.state = knownRouter ? MS_RUNNING : MS_ASSUMED;
   d.run = true;

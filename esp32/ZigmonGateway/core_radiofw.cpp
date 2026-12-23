@@ -1,7 +1,7 @@
 // ZIGMon ESP32 Gateway - the second radio's firmware (see core_radiofw.h, PROTOCOL.md 14.7).
 #include "core_radiofw.h"
 
-#if GW_WITH_GECKO
+#if GW_RADIO_FW
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -19,7 +19,13 @@
 #include "core_otalogic.h"
 #include "core_sys.h"
 #include "core_util.h"
-#include "efr32_fw.h"
+#if GW_RADIO_TI
+#  include "core_ti.h"
+#  include "mod_tiradio.h"
+#  include "ti_zigmon_fw.h"
+#else
+#  include "efr32_fw.h"
+#endif
 #include "efr_modes.h"
 #include "efr_update.h"
 #include "mod_efr32radio.h"
@@ -30,6 +36,31 @@ namespace radiofw {
 namespace {
 
 const char* const TAG = "radiofw";
+
+// ---- (1.10.0) the radio this runs for: the EFR32 (its XMODEM installs over the Gecko bootloader), or the SLZB-06U's
+// CC2652P (installs over its ROM bootloader, through the tiradio part); everything else is the same for both
+#if GW_RADIO_TI
+const char* const CHIP = "CC2652P";
+bool hwAvailable() { return tiradio::available(); }
+bool hwOn() { return tiradio::running(); }
+const char* hwBusy() {
+  tiradio::State st = tiradio::state();
+  return st == tiradio::S_FLASHING ? "installing" : nullptr;
+}
+void hwRunning(char* v, size_t cap) {
+  v[0] = 0;
+  if (tiradio::zigmonHanded()) efr32::runningVersion(v, cap);
+}
+#else
+const char* const CHIP = "EFR32";
+bool hwAvailable() { return efr32::available(); }
+bool hwOn() { return efr32::running(); }
+const char* hwBusy() {
+  efr32::Status s = efr32::status();
+  return s.state == efr32::S_FLASHING || s.state == efr32::S_STARTING ? efr32::stateName(s.state) : nullptr;
+}
+void hwRunning(char* v, size_t cap) { efr32::runningVersion(v, cap); }
+#endif
 const size_t OFFER_MAX = 20;
 const size_t NOTES_MAX = 600;
 const uint32_t IDLE_S = 60;          // an upload without a chunk this long is abandoned
@@ -128,7 +159,7 @@ int begin(JsonObjectConst in, String& err, bool* needDown) {
   // upload on the page, the kind of the image the mode's); it wants the typed confirm as every switch does
   const char* modeId = in["mode"] | (const char*)nullptr;
   int upMode = -1;
-  if (!efr32::available()) { err = "this board has no EFR32"; return 400; }
+  if (!hwAvailable()) { err = String("this board has no ") + CHIP; return 400; }
   // (variants) with "variant" ("64children"; "" or none the standard build) and "variant_label": which build of the mode
   const char* variant = in["variant"] | "";
   const char* vlabel = in["variant_label"] | "";
@@ -139,7 +170,7 @@ int begin(JsonObjectConst in, String& err, bool* needDown) {
     upMode = efr::modeFromId(modeId);
     if (upMode <= efr::MODE_ZIGMON) { err = "mode: zigbee_ncp, zigbee_router or thread_rcp (ZIGMon radio is sent without one)"; return 400; }
     if (strcmp(in["confirm"] | "", efr::CONFIRM_SWITCH) != 0) {
-      err = String("confirm: type ") + efr::CONFIRM_SWITCH + " (this replaces the EFR32's firmware)";
+      err = String("confirm: type ") + efr::CONFIRM_SWITCH + " (this replaces the " + CHIP + "'s firmware)";
       return 400;
     }
   }
@@ -153,11 +184,10 @@ int begin(JsonObjectConst in, String& err, bool* needDown) {
   if (!dg.isNull() && !dg.is<bool>()) { err = "downgrade: true or false"; return 400; }
   if (strcmp(tgt, TARGET) != 0) { err = String("the image is for the radio ") + tgt + ", this board's is " + TARGET; return 400; }
   if (!board::sameBoard(brd, GW_BOARD_KEY)) { err = String("the image is for the board ") + brd + ", this gateway is " + GW_BOARD_KEY; return 400; }
-  if (!efr32::running()) { err = "the EFR32 radio module is off: switch it on first (Modules, EFR32 radio)"; return 409; }
-  efr32::Status s = efr32::status();
-  if (s.state == efr32::S_FLASHING || s.state == efr32::S_STARTING) { err = String("the EFR32 is busy (") + efr32::stateName(s.state) + ")"; return 409; }
+  if (!hwOn()) { err = String("the ") + CHIP + " radio module is off: switch it on first (Modules, " + CHIP + " radio)"; return 409; }
+  if (const char* busy = hwBusy()) { err = String("the ") + CHIP + " is busy (" + busy + ")"; return 409; }
   char run[12];
-  efr32::runningVersion(run, sizeof run);
+  hwRunning(run, sizeof run);
   if (upMode < 0 && run[0] && efr::versionCmp(ver, run) < 0 && !(dg | false)) {
     *needDown = true;
     err = String("ZIGMon radio ") + ver + " is older than the running " + run + ": a downgrade must be confirmed";
@@ -214,6 +244,12 @@ int finish(String& err) {
       said(false, err.c_str());
       return 400;
     }
+#if GW_RADIO_TI
+    // (1.10.0) a CC2652P image: the whole flash (or less), checked as an upload is (never one that locks the ROM bootloader out)
+    char whyBuf[96];
+    ti::ImageInfo ii;
+    const char* why = ti::imageCheck(g_buf, g_size, ti::CC2652_FLASH, &ii, whyBuf, sizeof whyBuf);
+#else
     efr::Image im;
     const char* why = efr::describe(g_buf, g_size, "zigmon", &im);
     if (g_upMode >= 0) {   // (radio modes) a third-party mode's image: of the mode's kind (named, never "unknown")
@@ -222,6 +258,7 @@ int finish(String& err) {
       if (!why && im.kind != efr::GBL_ZIGMON) why = "it is not a ZIGMon radio image (ZIGMon sends only those)";
       if (!why && strcmp(im.version, g_version) != 0) why = "the image carries another version than announced";
     }
+#endif
     if (why) {
       err = why;
       dropUpload();
@@ -239,6 +276,25 @@ int finish(String& err) {
     dropUpload();
     g_lastMsg[0] = 0;   // what the EFR32 says next is the outcome
   }
+#if GW_RADIO_TI
+  {   // (1.10.0) the CC2652P: written over its ROM bootloader as its own page's installs are, its mode set once it runs
+    int tm = mode >= 0 ? ti::modeFromEfrId(efr::modeInfo(mode).id) : (int)ti::MODE_ZIGMON;
+    char label[96];   // cut to the status's 48 there
+    snprintf(label, sizeof label, "%s %s%s%s", mode >= 0 ? ti::modeProduct(tm) : "ZIGMon radio", version, *vlabel ? " " : "", vlabel);
+    label[47] = 0;
+    if (!tiradio::install(d, n, tm, "zigmon", label, err)) {   // takes d over
+      Lock l;
+      said(false, err.c_str());
+      return 409;
+    }
+    {
+      Guard gd;
+      tiradioRecordSent(tm, mode >= 0 ? ti::modeProduct(tm) : "ZIGMon radio", version, "", variant, vlabel, sha);
+    }
+    LOGW(TAG, "the CC2652P to %s%s%s: the image ZIGMon sent", ti::modeId(tm), *variant ? " " : "", variant);
+    return 0;
+  }
+#endif
   if (mode >= 0) {   // (radio modes) the switch: written, then checked as every switch (the NCP's ASH, the RCP's Spinel)
     if (!efr32::switchMode(mode, d, n, "zigmon", err)) {   // frees d when refused
       Lock l;
@@ -410,7 +466,7 @@ int requestMode(const char* mode, const char* variant, const char* confirm, Stri
     if (m <= efr::MODE_ZIGMON) { err = "mode: zigbee_ncp, zigbee_router or thread_rcp"; return 400; }
     if (!gh::variantOk(variant)) { err = "variant: a variant's name (64children), or none for the standard build"; return 400; }
     if (strcmp(confirm ? confirm : "", efr::CONFIRM_SWITCH) != 0) {
-      err = String("confirm: type ") + efr::CONFIRM_SWITCH + " (this replaces the EFR32's firmware)";
+      err = String("confirm: type ") + efr::CONFIRM_SWITCH + " (this replaces the " + CHIP + "'s firmware)";
       return 400;
     }
     const ModeOffer* hit = nullptr;
@@ -527,7 +583,72 @@ void loop() {
   if (g_mreq && now - g_mreqMono > reqans::keepFor(g_mreqAns, REQUEST_S)) g_mreq = false;
 }
 
+bool available() { return hwAvailable(); }
+
 void status(JsonObject o, bool withGithub) {
+#if GW_RADIO_TI
+  // (1.10.0) the CC2652P: what runs (ZIGMon radio's version once it answers), ZIGMon radio built into this firmware (its
+  // pages: ti_zigmon_fw.h), an install going on and its outcome (the tiradio part's)
+  tiradio::Status s = tiradio::status();
+  o["available"] = hwAvailable();
+  o["module_on"] = hwOn();
+  o["target"] = TARGET;
+  o["board"] = GW_BOARD_KEY;
+  JsonObject run = o["running"].to<JsonObject>();
+  char v[12];
+  hwRunning(v, sizeof v);
+  run["firmware"] = v[0] ? "zigmon" : s.haveZnp ? "zstack" : s.haveRcp ? "openthread_rcp" : s.image[0] ? "known" : "unknown";
+  run["label"] = v[0] ? "ZIGMon radio" : s.image[0] ? s.image : s.haveZnp ? s.znpText : s.haveRcp ? s.rcpText : "";
+  if (v[0]) run["version"] = v;
+  else run["version"] = nullptr;
+  JsonObject b = o["builtin"].to<JsonObject>();
+  b["version"] = TI_ZIGMON_FW_VERSION;
+  b["size"] = TI_ZIGMON_FW_SIZE;
+  b["sha256"] = TI_ZIGMON_FW_SHA256;
+  o["kept"] = nullptr;
+  o["chunk"] = CHUNK;
+  o["max_size"] = MAX_SIZE;
+  o["verify_s"] = 6;
+  Lock l;
+  bool flashing = s.state == tiradio::S_FLASHING;
+  o["state"] = g_buf ? "receiving" : flashing ? (!strcmp(s.flashPhase, "checking") || !strcmp(s.flashPhase, "looking") ? "verifying" : "flashing") : "idle";
+  o["efr32_state"] = tiradio::stateName(s.state);
+  int progress = 0;
+  if (g_buf) progress = g_size ? (int)((uint64_t)g_got * 99 / g_size) : 0;
+  else if (flashing) progress = s.flashTotal ? (int)((uint64_t)s.flashSent * 100 / s.flashTotal) : 0;
+  o["progress"] = progress;
+  if (g_buf) {
+    JsonObject u = o["update"].to<JsonObject>();
+    u["version"] = g_version;
+    u["size"] = g_size;
+    u["received"] = g_got;
+    u["by"] = "zigmon";
+    u["downgrade"] = g_downgrade;
+  } else if (flashing) {
+    JsonObject u = o["update"].to<JsonObject>();
+    u["version"] = s.flashLabel;
+    u["size"] = s.flashTotal;
+    u["sent"] = s.flashSent;
+    u["by"] = s.flashSource;
+    u["phase"] = s.flashPhase;
+  } else {
+    o["update"] = nullptr;
+  }
+  if (s.flashResult[0] || g_lastMsg[0]) {
+    JsonObject la = o["last"].to<JsonObject>();
+    bool mine = g_lastMsg[0] && (g_lastAt > s.flashAt || !s.flashResult[0]);
+    la["ok"] = mine ? g_lastOk : s.flashOk;
+    la["msg"] = mine ? g_lastMsg : s.flashResult;
+    la["at"] = mine ? g_lastAt : s.flashAt;
+    la["restored"] = false;
+    la["by"] = mine ? "zigmon" : s.flashSource;
+    la["version"] = mine ? g_version : s.flashLabel;
+    la["from"] = "";
+  } else {
+    o["last"] = nullptr;
+  }
+  (void)withGithub;   // the CC2652P's GitHub images are its mode's (the page's "mode": github)
+#else
   efr32::Status s = efr32::status();
   o["available"] = efr32::available();
   o["module_on"] = efr32::running();
@@ -596,6 +717,7 @@ void status(JsonObject o, bool withGithub) {
   } else {
     o["last"] = nullptr;
   }
+#endif
   JsonArray of = o["offer"].to<JsonArray>();
   for (size_t k = 0; k < g_offerN; k++) {
     JsonObject e = of.add<JsonObject>();
@@ -643,7 +765,9 @@ void status(JsonObject o, bool withGithub) {
   } else {
     o["mode_request"] = nullptr;
   }
+#if !GW_RADIO_TI
   if (withGithub) ghupdate::radioStatus(o["github"].to<JsonObject>());
+#endif
 }
 
 bool zigmonRoute(const char* sub, bool post, JsonObjectConst in, https::Response& r) {
@@ -741,7 +865,11 @@ int webCall(const char* nm, bool post, JsonObjectConst in, JsonObject out, Strin
   else if (!strcmp(nm, "fw_mode_request")) st = requestMode(in["mode"] | "", in["variant"] | "", in["confirm"] | "", err);
   else if (!strcmp(nm, "fw_mode_request_cancel")) cancel(false);
   else if (!strcmp(nm, "fw_mode_request_again")) st = askAgain(true, err);   // (1.3.3)
+#if GW_RADIO_TI
+  else if (!strcmp(nm, "fw_github_check")) st = ghupdate::startRadioTi(-1, "", "the web UI", err);   // the CC2652P's pins
+#else
   else if (!strcmp(nm, "fw_github_check")) st = ghupdate::startRadio(false, false, "the web UI", err);
+#endif
   else if (!strcmp(nm, "fw_github_install")) {
     JsonVariantConst dg = in["downgrade"];
     if (!dg.isNull() && !dg.is<bool>()) { err = "downgrade: true or false"; return 400; }
@@ -758,4 +886,4 @@ int webCall(const char* nm, bool post, JsonObjectConst in, JsonObject out, Strin
 }  // namespace radiofw
 }  // namespace gw
 
-#endif  // GW_WITH_GECKO
+#endif  // GW_RADIO_FW

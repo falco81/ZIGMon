@@ -5815,7 +5815,8 @@
     const on = !!(ctx.d.settings || {}).spectrum;
     if (mode === 'zigmon' && on && st.state === 'ready') ctx.efr.sp = await api('/m/efr32radio/x/spectrum').catch(() => ctx.efr.sp);
     // the router: what its console said (read from memory: cheap); a fresh read of the router asked every 45 s while the page is open
-    if (mode === 'zigbee_router' && !efrTI) {
+    if (mode === 'zigbee_ncp') ctx.efr.ar = await api('/m/efr32radio/x/around').catch(() => ctx.efr.ar);   // (1.10.0) ZIGMon's map
+    if (mode === 'zigbee_router') {
       const now = Date.now();
       if (st.state === 'router' && (!ctx.efr.rtAsk || now - ctx.efr.rtAsk > 45000)) {
         ctx.efr.rtAsk = now;
@@ -5847,24 +5848,30 @@
       ui.pZig = h('div.grid.g2.efr-top', efrStatusCard(ctx, ui), efrDiagCard(ctx, ui));
       ui.pRouter = h('div.efr-panel', { hidden: true }, efrRouterCards(ctx, ui));
       ui.pBridge = h('div.efr-panel', { hidden: true }, efrBridgeCard(ctx, ui), efrBridgeLookCard(ui));
-      // (1.9.0) the SLZB-06U's router (Z-Stack) has no console: its own card in the router's place
-      if (efrTI) ui.pRouter = h('div.efr-panel', { hidden: true }, efrTiRouterCard(ctx, ui));
-      add(ctx.efrTop, [efrModeCard(ctx, ui), ui.pZig, ui.pRouter, ui.pBridge, efrFwCard(ctx, ui)]);
+      ui.pAround = h('div.efr-panel', { hidden: true }, efrAroundCards(ctx, ui));   // (1.10.0) the coordinator's neighbourhood
+      // (1.10.0) the SLZB-06U's router: the same cards as the EFR32's when its console answers (ZIGMon's Z-Stack router
+      // build); an older image (Koenkk's plain router) says nothing over the UART: its own card then
+      ui.pTiRouter = efrTI ? h('div.efr-panel', { hidden: true }, efrTiRouterCard(ctx, ui)) : null;
+      add(ctx.efrTop, [efrModeCard(ctx, ui), ui.pZig, ui.pRouter, ui.pTiRouter, ui.pBridge, ui.pAround, efrFwCard(ctx, ui)]);
     }
     const ui = ctx.efrUi;
     // only what belongs to the mode
+    const tiQuiet = efrTI && mode === 'zigbee_router' && st.state !== 'router' && !(ctx.efr.md && ctx.efr.md.router_cli);
     showEl(ui.pZig, mode === 'zigmon');
-    showEl(ui.pRouter, mode === 'zigbee_router');
+    showEl(ui.pRouter, mode === 'zigbee_router' && !tiQuiet);
+    if (ui.pTiRouter) showEl(ui.pTiRouter, tiQuiet);
     showEl(ui.pBridge, mode === 'zigbee_ncp' || mode === 'thread_rcp');
+    showEl(ui.pAround, mode === 'zigbee_ncp');
     showEl(ctx.efrSpecSec, mode === 'zigmon');
     efrPatchMode(ctx, ctx.efr.md);
     if (mode === 'zigmon') {
       efrPatchStatus(ctx, st);
       efrPatchDiag(ctx, st);
     } else if (mode === 'zigbee_router') {
-      if (efrTI) efrPatchTiRouter(ctx, ctx.efr.md); else efrPatchRouter(ctx, st, ctx.efr.md, ctx.efr.rt);
+      if (tiQuiet) efrPatchTiRouter(ctx, ctx.efr.md); else efrPatchRouter(ctx, st, ctx.efr.md, ctx.efr.rt);
     } else {
       efrPatchBridge(ctx, ctx.efr.md);
+      if (mode === 'zigbee_ncp') efrPatchAround(ctx, ctx.efr.ar);
     }
     efrPatchFw(ctx, st, ctx.efr.fw);
     efrDrawSettings(ctx);
@@ -5889,7 +5896,7 @@
     const caps = (i.caps || []).map((x) => ({ ble_rx: 'BLE receive', ble_tx: 'BLE send', gfsk: 'GFSK', energy: 'energy scan', '250k': '250 kbps', '2m': '2 Mbps', flow: 'RTS/CTS', temp: 'temperature' })[x] || x);
     const r = i.radio, rx = i.rx;
     ui.kv.set('runs', st.firmware_label + (i.version ? ' ' + i.version : ''));
-    ui.kv.set('bl', st.bootloader ? 'Gecko bootloader ' + st.bootloader : '');
+    ui.kv.set('bl', efrTI ? 'TI ROM bootloader (in the chip: never written)' : st.bootloader ? 'Gecko bootloader ' + st.bootloader : '');
     // nothing as if valid before the first status: TX power, uptime and the BLE numbers only from an INFO answer
     ui.kv.set('temp', have && i.temperature !== undefined ? fmtNum(i.temperature, 1) + ' °C' : '');
     ui.kv.set('tx', have ? (i.tx_power !== undefined ? fmtNum(i.tx_power, 1) + ' dBm' : 'not set') : '');
@@ -6001,7 +6008,7 @@
   // what the mode's state means, in words
   function efrModeWords(md) {
     const ms = md.mode_state, mode = md.mode;
-    if (mode === 'zigbee_router' && efrTI) {   // (1.9.0) a Z-Stack router says nothing over the UART: told by its image
+    if (mode === 'zigbee_router' && efrTI && !md.router_cli) {   // (1.9.0) a Z-Stack router says nothing over the UART: told by its image
       if (ms === 'running') return 'runs · ' + (md.detail ? 'told by its image' : 'its image is known');
       if (ms === 'assumed') return 'is assumed to run: a router says nothing over the UART, and its image is not one the gateway knows';
     }
@@ -6064,7 +6071,8 @@
     const zp = md.zigmon_pins, ip = md.image_pins, ul = md.uart;
     // (1.3.2) the layout the gateway opens the UART with for the image: "image TX PA05 -> ESP GPIO 17 (swapped for this board)"
     ui.mKv.set('uart', third && ul && ul.layout ? ul.layout.replace(/->/g, '→').replace(/<-/g, '←') + (ul.image_swapped && !ul.swapped ? ' · in place once the image is started' : '') : '');
-    ui.mKv.set('zpins', zp ? 'ZIGMon radio found its UART on: RX ' + zp.rx + ' · TX ' + zp.tx + ' · RTS ' + zp.rts + ' · CTS ' + zp.cts + (zp.at ? ' (' + ago(zp.at) + ')' : '') : '');
+    ui.mKv.set('zpins', zp ? (zp.fixed ? 'ZIGMon radio\'s UART: RX ' + zp.rx + ' · TX ' + zp.tx + (zp.rts ? ' · RTS ' + zp.rts + ' · CTS ' + zp.cts : '') + ' (its build\'s own pins)'
+      : 'ZIGMon radio found its UART on: RX ' + zp.rx + ' · TX ' + zp.tx + ' · RTS ' + zp.rts + ' · CTS ' + zp.cts) + (zp.at ? ' (' + ago(zp.at) + ')' : '') : '');
     ui.mKv.set('ipins', third && ip ? 'TX ' + ip.tx + ' · RX ' + ip.rx + (ip.source ? ' · ' + ip.source : '') : '');
     const psig = third ? md.pins_hint || '' : '';
     if (ui.mPinsSig !== psig) {
@@ -6298,7 +6306,7 @@
     ui.rRefresh = h('button', { onclick: act('router_refresh', 'Reading the router') }, icon('refresh'), 'Refresh');
     ui.rRestart = h('button', { onclick: async (e) => {
       const btn = e.currentTarget;
-      if (!await confirmSheet('Restart the router?', 'The EFR32\'s RESET line is pulsed (the gateway keeps running). The router rejoins its network by itself within a few seconds; its children wait for it.', 'Restart router', 'primary')) return;
+      if (!await confirmSheet('Restart the router?', 'The ' + EC() + '\'s RESET line is pulsed (the gateway keeps running). The router rejoins its network by itself within a few seconds; its children wait for it.', 'Restart router', 'primary')) return;
       efrModePost(ctx, 'bridge_reset', {}, btn, 'Restarting the router');
     } }, icon('power'), 'Restart router');
     ui.rLeave = h('button.danger', { onclick: () => efrRouterLeave(ctx) }, icon('alert'), 'Leave network…');
@@ -6320,16 +6328,16 @@
     ui.rAns = h('pre.efr-snip.efr-rt-ans', { hidden: true });
     ui.rAnsT = h('div.dim.small');
     // (diagnostics) the raw UART listen: what the EFR32 sends for 5 s (after a RESET: its boot output), hex and text
-    ui.rRawReset = h('input', { type: 'checkbox', checked: true, 'aria-label': 'Reset the EFR32 first' });
+    ui.rRawReset = h('input', { type: 'checkbox', checked: true, 'aria-label': 'Reset the ' + EC() + ' first' });
     ui.rListen = h('button', { onclick: (e) => efrRouterPost(ctx, 'router_listen', { reset: ui.rRawReset.checked }, e.currentTarget, 'Listening to the UART for 5 s') }, icon('search'), 'Raw UART listen (5 s)');
     ui.rRawT = h('div.dim.small');
     ui.rRaw = h('pre.efr-snip.efr-rt-raw', { hidden: true });
     const cons = h('div.card.efr-rt-console', h('h2', icon('keyboard'), 'Router console'),
-      h('div.help', 'One line to the router image\'s CLI (EmberZNet: info, plugin stack-diagnostics child-table, plugin network-steering status, …). Administrators only; the answer is shown here and never written to the log (it may hold keys). Works with the console silent too, to see whether it answers at all.'),
+      h('div.help', 'One line to the router image\'s CLI (' + (efrTI ? 'ZIGMon\'s Z-Stack router: info, plugin stack-diagnostics child-table, help' : 'EmberZNet: info, plugin stack-diagnostics child-table, plugin network-steering status') + ', …). Administrators only; the answer is shown here and never written to the log (it may hold keys). Works with the console silent too, to see whether it answers at all.'),
       h('div.efr-addr-row', ui.rLine, ui.rSend), ui.rAnsT, ui.rAns,
       h('div.sub-h', 'Diagnostics'),
-      h('div.help', 'Everything the EFR32 sends over the UART (115200 8N1) for 5 s, as bytes: after a reset the router image prints its prompt "> ". Nothing heard: the image does not talk on these pins or at this speed.'),
-      h('div.row.efr-actions', h('label.efr-chk', ui.rRawReset, ' Reset the EFR32 first'), ui.rListen), ui.rRawT, ui.rRaw);
+      h('div.help', 'Everything the ' + EC() + ' sends over the UART (115200 8N1) for 5 s, as bytes: after a reset the router image prints its prompt "> ". Nothing heard: the image does not talk on these pins or at this speed.'),
+      h('div.row.efr-actions', h('label.efr-chk', ui.rRawReset, ' Reset the ' + EC() + ' first'), ui.rListen), ui.rRawT, ui.rRaw);
     // (1.3.5) the network around it, drawn: its parent above, its neighbours on the inner ring (the link coloured by LQI),
     // its children on the outer ring; named when ZIGMon sent the house's Zigbee names (PROTOCOL.md 21)
     ui.rMap = h('div.efr-map');
@@ -6338,6 +6346,49 @@
       h('div.efr-map-legend', h('span', h('i.lg.ok'), 'good link (LQI 150+)'), h('span', h('i.lg.warn'), 'fair (80-149)'),
         h('span', h('i.lg.crit'), 'weak (under 80)'), h('span', h('i.lg.child'), 'a child (end device)')));
     return [h('div.grid.g2.efr-top', net, tables), mapCard, cons];
+  }
+  // (1.10.0) the coordinator's neighbourhood: the chip belongs to Zigbee2MQTT / ZHA through the bridge, so it is ZIGMon's
+  // network map (Zigbee2MQTT's) that tells what is attached - drawn and listed as the router's are
+  function efrAroundCards(ctx, ui) {
+    ui.cMap = h('div.efr-map');
+    ui.cMapT = h('span.right.dim.small');
+    ui.cNote = h('div.help');
+    const mapCard = h('div.card.efr-mapcard', h('h2', icon('globe'), 'Around it', ui.cMapT), ui.cMap,
+      h('div.efr-map-legend', h('span', h('i.lg.ok'), 'good link (LQI 150+)'), h('span', h('i.lg.warn'), 'fair (80-149)'),
+        h('span', h('i.lg.crit'), 'weak (under 80)'), h('span', h('i.lg.child'), 'a child (end device)')), ui.cNote);
+    ui.cChildT = h('span');
+    ui.cChild = h('div.efr-rt-list');
+    ui.cNeighT = h('span');
+    ui.cNeigh = h('div.efr-rt-list');
+    const tables = h('div.card.efr-rt-tables', h('h2', icon('box'), 'Children and neighbors'), h('div.sub-h', ui.cChildT), ui.cChild,
+      h('div.sub-h', ui.cNeighT), ui.cNeigh);
+    return [mapCard, tables];
+  }
+  function efrPatchAround(ctx, ar) {
+    const ui = ctx.efrUi;
+    if (!ui || !ui.cMap) return;
+    ar = ar || {};
+    const known = !!ar.known, ce = ar.center || {};
+    const c = ar.children || { used: 0, list: [] }, nb = ar.neighbors || { used: 0, list: [] };
+    const sig = JSON.stringify([known, ce, c, nb, ar.names]);
+    if (ui.cMapSig === sig) return;
+    ui.cMapSig = sig;
+    clear(ui.cMap);
+    ui.cMap.appendChild(efrRouterMap({ node_id: '0x0000', eui64: ce.eui64 }, c, nb, known, 'coordinator'));
+    const all = c.list.length + nb.list.length;
+    setText(ui.cMapT, all ? all + ' of ' + all + ' named by ZIGMon' : '');
+    setText(ui.cNote, !ar.names ? 'From ZIGMon\'s network map (Zigbee2MQTT\'s): ZIGMon has sent no names to this gateway yet.'
+      : !known ? 'From ZIGMon\'s network map (Zigbee2MQTT\'s): its coordinator is not this ' + EC() + ', or ZIGMon has more than one.'
+      : 'From ZIGMon\'s network map (Zigbee2MQTT\'s), sent with the names: Zigbee2MQTT owns the ' + EC() + ' through the bridge, so the gateway does not ask it.');
+    setText(ui.cChildT, 'Children · ' + c.used);
+    clear(ui.cChild);
+    if (!c.list.length) add(ui.cChild, h('div.help', known ? 'No end devices have the coordinator as their parent in the last map.' : 'Not known yet.'));
+    else for (const x of c.list) add(ui.cChild, h('div.efr-rt-row', h('span.mono', x.node_id), h('span.mono.efr-rt-eui', x.eui64), badge(x.name || 'End device', 'plain')));
+    setText(ui.cNeighT, 'Neighbors · ' + nb.used);
+    clear(ui.cNeigh);
+    if (!nb.list.length) add(ui.cNeigh, h('div.help', known ? 'No routers reach it best in the last map.' : 'Not known yet.'));
+    else for (const x of nb.list) add(ui.cNeigh, h('div.efr-rt-row', h('span.mono', x.node_id + (x.name ? ' · ' + x.name : '')), h('span.mono.efr-rt-eui', x.eui64),
+      h('span.efr-rt-lqi', h('i', { style: 'width:' + Math.round(100 * (x.lqi || 0) / 255) + '%' })), h('span.dim.small', 'LQI ' + (x.lqi || 0))));
   }
   // (1.3.5) the map of what is around the router: SVG, drawn from its tables (no address but the IEEE ones it lists)
   function efrSvg(tag, attrs, kids) {
@@ -6351,7 +6402,8 @@
     const n = x.name || x.node_id || '?';
     return n.length > 18 ? n.slice(0, 17) + '\u2026' : n;
   }
-  function efrRouterMap(n, c, nb, joined) {
+  function efrRouterMap(n, c, nb, joined, role) {
+    const coordMe = role === 'coordinator';   // (1.10.0) the coordinator in the middle (ZIGMon's map), no parent
     const W = 760, H = 460, cx = W / 2, cy = H / 2 + 26;
     const svg = efrSvg('svg', { viewBox: '0 0 ' + W + ' ' + H, class: 'efr-map-svg', role: 'img', 'aria-label': 'The router and what is around it' });
     const links = efrSvg('g', { class: 'links' }), nodes = efrSvg('g', { class: 'nodes' });
@@ -6401,10 +6453,10 @@
       node(x2, y2, 7, 'child' + (x.type === 'Sleepy' ? ' sleepy' : ''), cs.length > 14 ? '' : efrShortName(x), '',
         (x.name ? x.name + ' · ' : '') + x.node_id + ' · ' + x.eui64 + ' · ' + (x.type === 'Sleepy' ? 'sleepy end device' : 'end device'));
     });
-    node(cx, cy, 22, 'me' + (joined ? '' : ' alone'), 'This router', n && n.node_id ? n.node_id : joined ? '' : 'not joined',
-      'This gateway\'s EFR32 as a Zigbee router' + (n && n.eui64 ? ' · ' + n.eui64 : ''));
+    node(cx, cy, 22, 'me' + (joined ? '' : ' alone'), coordMe ? 'This coordinator' : 'This router', n && n.node_id ? n.node_id : joined ? '' : 'not joined',
+      'This gateway\'s ' + EC() + ' as a Zigbee ' + (coordMe ? 'coordinator' : 'router') + (n && n.eui64 ? ' · ' + n.eui64 : ''));
     if (!joined) svg.appendChild(efrSvg('text', { x: cx, y: cy - 52, 'text-anchor': 'middle', class: 'empty' },
-      ['In no network yet - Join a network, then permit joining in Zigbee2MQTT / ZHA']));
+      [coordMe ? 'ZIGMon has sent no network map for this coordinator yet' : 'In no network yet - Join a network, then permit joining in Zigbee2MQTT / ZHA']));
     else if (!ns.length && !cs.length) svg.appendChild(efrSvg('text', { x: cx, y: cy + 74, 'text-anchor': 'middle', class: 'empty' },
       ['No neighbours or children heard yet - it fills in as the network talks through it']));
     return svg;
@@ -6432,7 +6484,7 @@
     const c = rt.children, nb = rt.neighbors;
     ui.rKv.set('children', c ? c.used + (c.size !== undefined ? ' of ' + c.size : '') : '');
     ui.rKv.set('neigh', nb ? nb.used + (nb.size !== undefined ? ' of ' + nb.size : '') : '');
-    ui.rKv.set('stack', n && n.stack ? 'EmberZNet ' + n.stack : '');
+    ui.rKv.set('stack', n && n.stack ? (/^Z-Stack/.test(n.stack) ? '' : 'EmberZNet ') + n.stack : '');
     ui.rKv.set('upd', rt.refreshed_ago !== undefined ? (rt.refreshed_at ? ago(rt.refreshed_at) : dur(rt.refreshed_ago) + ' ago') + (rt.busy ? ' · reading…' : '') : rt.busy ? 'reading…' : '');
     const la = rt.last_action, lsig = la ? [la.action, la.ok, la.msg, la.at].join('|') : '';
     if (ui.rLastSig !== lsig) {
@@ -6472,7 +6524,7 @@
       if (!nb) add(ui.rNeigh, h('div.help', cons ? 'Not read yet.' : 'Its console does not answer.'));
       else if (!nb.list.length) add(ui.rNeigh, h('div.help', 'No neighbors heard yet.'));
       else for (const x of nb.list) add(ui.rNeigh, h('div.efr-rt-row', h('span.mono', x.node_id + (x.node_id === '0x0000' ? ' · coordinator' : '')), h('span.mono.efr-rt-eui', x.eui64),
-        h('span.efr-rt-lqi', h('i', { style: 'width:' + Math.round(100 * x.lqi / 255) + '%' })), h('span.dim.small', 'LQI ' + x.lqi + ' · cost ' + x.in_cost + '/' + x.out_cost + ' · age ' + x.age)));
+        h('span.efr-rt-lqi', h('i', { style: 'width:' + Math.round(100 * x.lqi / 255) + '%' })), h('span.dim.small', 'LQI ' + x.lqi + ' · cost ' + x.in_cost + '/' + x.out_cost + (x.age !== undefined ? ' · age ' + x.age : ''))));
       clear(ui.rCnt);
       for (const x of (rt.counters || []).slice(0, 12)) add(ui.rCnt, [h('dt', x.name), h('dd', Number(x.value).toLocaleString())]);
       if (!(rt.counters || []).length) add(ui.rCnt, [h('dt', ''), h('dd.dim', 'Not read yet.')]);
@@ -6494,7 +6546,7 @@
       setText(ui.rRawT, rw ? (rw.bytes ? rw.bytes + ' bytes heard' + (rw.bytes > rw.shown ? ' (the first ' + rw.shown + ' shown)' : '') : 'Nothing heard')
         + ' in ' + Math.round(rw.ms / 1000) + ' s' + (rw.reset ? ' after a reset' : '') + (rw.at ? ' · ' + ago(rw.at) : '') : '');
       // (1.3.1) the lines' levels, and what a silent UART means
-      const ln = rw && rw.lines, lines = ln ? '\n\nLines: the EFR32\'s TX ' + ln.efr_tx_before + (rw.reset ? ' before the reset, ' + ln.efr_tx_after + ' after' : '')
+      const ln = rw && rw.lines, lines = ln ? '\n\nLines: the ' + EC() + '\'s TX ' + ln.efr_tx_before + (rw.reset ? ' before the reset, ' + ln.efr_tx_after + ' after' : '')
         + ' · RESET ' + ln.reset_before + (rw.reset ? ' / ' + ln.reset_after : '') + ' · BOOT ' + ln.boot_after : '';
       // (1.3.2) the ESP32's other lines, let go of during the same listen: level, changes, bytes decoded there
       const wa = rw && rw.watch, watch = wa ? Object.keys(wa).map((k) => {
@@ -6889,12 +6941,12 @@
     ui.upZone.addEventListener('dragleave', () => ui.upZone.classList.remove('over'));
     ui.upZone.addEventListener('drop', (e) => { e.preventDefault(); ui.upZone.classList.remove('over'); if (!ui.upInp.disabled && e.dataTransfer.files[0]) pick(e.dataTransfer.files[0]); });
     const up = h('div.card.efr-fw-up', h('h2', icon('upload'), 'Install from a file'), ui.upZone,
-      h('div.help', { style: 'margin-top:14px' }, efrTI ? ['ZIGMon radio, a Z-Stack image (Koenkk\'s CC1352P2_CC2652P_launchpad builds: installed as the coordinator or the router) or a Thread RCP (OpenThread) for the CC2652P of the SLZB-06U, as Intel hex or a whole-flash .bin - ',
-        'you choose what it is installed as. The gateway checks it before anything is erased (an image that would lock the ROM bootloader out is refused), writes it and has the ROM check its CRC.']
+      h('div.help', { style: 'margin-top:14px' }, efrTI ? ['ZIGMon radio, a Zigbee image (Z-Stack: installed as the coordinator or the router) or a Thread RCP (OpenThread) for the CC2652P of the SLZB-06U - ',
+        'Koenkk\'s Z-Stack firmware too (github.com/Koenkk/Z-Stack-firmware, CC1352P2_CC2652P_launchpad), as Intel hex or a whole-flash .bin. Its records and size are checked here, again by the gateway; an image that turns the ROM bootloader off is refused.']
         : ['ZIGMon radio, a Zigbee image (EmberZNet: installed as the coordinator or the router) or a Thread RCP (OpenThread) for the EFR32MG26 of the SLZB-06Mg26 - ',
         'SMLIGHT\'s Zigbee firmware too (smlight.tech, Flasher / firmware). Its tags and CRC are checked here, again by the gateway; a bootloader upgrade is refused.']));
-    // (1.9.0) the CC2652P: ZIGMon offers no image for it (its ZIGMon radio is one of the GitHub pins)
-    return h('div.efr-fw-area', run, efrTI ? null : [section('Images from ZIGMon', ui.zCheck), zig], section('Images from GitHub', ui.ghCheck), gh, section('Upload a ' + EIMG()), up);
+    // (1.10.0) the CC2652P as the EFR32: ZIGMon radio built in, the modes' images ZIGMon offers (its repository's)
+    return h('div.efr-fw-area', run, section('Images from ZIGMon', ui.zCheck), zig, section('Images from GitHub', ui.ghCheck), gh, section('Upload a ' + EIMG()), up);
   }
   function efrInstallBuiltin(ctx, btn) {
     const st = ctx.efr.st || {}, fw = ctx.efr.fw || {}, b = fw.builtin || st.builtin || {}, run = (fw.running || {}).version;
@@ -6929,7 +6981,7 @@
       setText(ui.fwBadge, busy ? 'Installing' : !st.on ? 'Module off' : ms === 'running' ? 'Running' : ms === 'assumed' ? 'Assumed running' : 'Not running');
       setText(ui.fwRun, efrImageLabel(md) || cur.label || '');
       ui.fwRun.className = 'fw-ver efr-fw-other';
-      setText(ui.fwRunSub, !st.on ? 'the module is off: the ' + EC() + ' is held in reset' : (md.label || '') + ' · on the ' + EC() + (efrTI ? ' · a Z-Stack or OpenThread build, not ZIGMon\'s own' : ' · a Silicon Labs stack, not built by ZIGMon'));
+      setText(ui.fwRunSub, !st.on ? 'the module is off: the ' + EC() + ' is held in reset' : (md.label || '') + ' · on the ' + EC() + (efrTI ? ' · a Texas Instruments stack, not ZIGMon radio' : ' · a Silicon Labs stack, not built by ZIGMon'));
       showEl(ui.fwWarn, false);
       setText(ui.keptT, '');
     } else {
@@ -7063,6 +7115,17 @@
         const v = x.variant || '', { name, btn, rel } = efrModeImgRow(ctx, md, m, x, 'zigmon', busy || !!fw.mode_request);
         list.appendChild(efrImgRow({ 'data-src': 'zigmon-mode', 'data-mode': m.id, 'data-variant': v }, name, [rel, badge('From ZIGMon', 'plain')], x.size,
           [m.label + (v ? ' · ' + efrVariantWords(m.id, x) : ''), 'in ZIGMon\'s repository (fetched from the signed release); ZIGMon sends it when asked'], x.sha256, btn));
+      }
+    }
+    // (1.10.0) the CC2652P: an image ZIGMon may not hold (SMLIGHT's RCP: no redistribution) - the same row, fetched by the
+    // gateway from its maker when installed
+    if (efrTI) {
+      for (const m of (md.modes || []).filter((y) => y.id !== 'zigmon')) {
+        for (const x of ((md.github || {}).images || []).filter((y) => y.mode === m.id && y.maker && !zimgs.some((z) => z.mode === y.mode && (z.variant || '') === (y.variant || '')))) {
+          const v = x.variant || '', { name, btn, rel } = efrModeImgRow(ctx, md, m, x, 'github', busy);
+          list.appendChild(efrImgRow({ 'data-src': 'maker', 'data-mode': m.id, 'data-variant': v }, name, [rel, badge('From ' + x.maker, 'plain')], x.size,
+            [m.label, 'its maker\'s licence allows no redistribution: ZIGMon never keeps it; the gateway fetches it from ' + x.maker + ' when installed'], x.sha256, btn));
+        }
       }
     }
     add(ui.zList, list);

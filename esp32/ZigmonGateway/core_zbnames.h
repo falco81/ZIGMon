@@ -12,6 +12,7 @@
 
 #include "core_https.h"
 #include "core_zbnames_eui.h"
+#include <ArduinoJson.h>
 
 namespace gw {
 namespace zbnames {
@@ -29,6 +30,9 @@ size_t count();
 bool lookup(uint64_t ieee, char* name, size_t cap, uint8_t* type);
 bool lookupNwk(uint16_t nwk, char* name, size_t cap, uint64_t* ieee, uint8_t* type);
 bool has(uint64_t ieee);
+// (1.10.0) What ZIGMon's network map has around the device center (0: ZIGMon's coordinator, when it sent exactly one): its
+// parent, its children (end devices) and its router neighbours, in the router table's shape; "known" false when none.
+void aroundJson(uint64_t center, ArduinoJson::JsonObject o);
 uint32_t gen();   // grows with each list ZIGMon sends
 // Unpaired: the list goes.
 void forget();

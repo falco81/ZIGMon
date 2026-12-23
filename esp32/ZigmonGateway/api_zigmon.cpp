@@ -100,9 +100,10 @@ static void hello(https::Response& r) {
   d["fw_build"] = ota::buildUnix();
   d["nettest"] = true;
   d["request_answers"] = true;      // (1.3.3) PROTOCOL.md 10.2: the offers' "request_answer" (ZIGMon answers a request)
-#if GW_WITH_GECKO
-  // (1.3.0) PROTOCOL.md 14.7: the second radio's firmware, /zigmon/v1/radio-firmware*
-  if (efr32::available()) {
+#if GW_RADIO_FW
+  // (1.3.0) PROTOCOL.md 14.7: the second radio's firmware, /zigmon/v1/radio-firmware*; (1.10.0) the SLZB-06U's CC2652P too
+  // (radio_target "cc2652p": its modes' images, /radio-mode and /radio-router as the EFR32's)
+  if (radiofw::available()) {
     d["radio_fw"] = true;
     d["radio_target"] = radiofw::TARGET;
     d["radio_modes"] = true;        // (radio modes) PROTOCOL.md 14.8: /zigmon/v1/radio-mode*
@@ -263,8 +264,8 @@ static const struct {
 // its EUI64, network, parent, children, neighbours and counters (the page's GET router) - and a refresh asked for, so the
 // next read is fresh (at most every 15 s: more often is a no-op). Read only: nothing is sent to the radio but the reads.
 void radioRouter(https::Response& r) {
-#if GW_WITH_GECKO
-  if (efr32::available()) {
+#if GW_WITH_GECKO || GW_RADIO_TI
+  if (GW_RADIO_TI || efr32::available()) {   // (1.10.0) the CC2652P's router answers through the same client
     String err;
     efr32::routerRequest(efr32::RT_REFRESH, "", err);   // refused while it is busy or not a router: the last read stands
     JsonDocument d(jsonAlloc());
@@ -314,6 +315,21 @@ void tiRadio(const char* sub, bool post, JsonObjectConst in, https::Response& r)
 
 // (radio modes, PROTOCOL.md 14.8) GET/POST /zigmon/v1/radio-mode, POST .../reset, POST .../check. With the lock held.
 void radioMode(const char* sub, bool post, JsonObjectConst in, https::Response& r) {
+#if GW_RADIO_TI
+  {   // (1.10.0) the SLZB-06U's CC2652P in the EFR32's shape (its ids zigbee_ncp, zigbee_router, ...): the tiradio part's
+    JsonDocument d(jsonAlloc());
+    String err;
+    const char* nm = !*sub ? (post ? "mode_set" : "mode") : !strcmp(sub, "/reset") ? "reset" : !strcmp(sub, "/check") ? "mode_check" : nullptr;
+    if (!nm || (*sub && !post)) { https::error(r, 404, "not found"); return; }
+    int st = tiradioEfrCall(nm, post, in, d.to<JsonObject>(), err);
+    if (st >= 300 || st < 0) { https::error(r, st < 0 ? 404 : st, err.c_str()); return; }
+    if (d.isNull() || !d.size()) tiradioEfrCall("mode", false, in, d.to<JsonObject>(), err);
+    d["ok"] = true;
+    r.status = st;
+    serializeJson(d, r.body);
+    return;
+  }
+#endif
 #if GW_WITH_GECKO
   if (efr32::available()) {
     JsonDocument d(jsonAlloc());
@@ -562,7 +578,7 @@ esp_err_t zigmon(httpd_req_t* req) {
   }
   if (radioFw) {
     bool done = false;
-#if GW_WITH_GECKO
+#if GW_RADIO_FW
     if (isRadioChunk) {
       uint32_t off = 0;
       if (!queryU32(req, "offset", &off)) https::error(r, 400, "offset: the chunk's byte offset (?offset=N)");
@@ -575,7 +591,7 @@ esp_err_t zigmon(httpd_req_t* req) {
     if (!done) {
       bool known = false;
       for (const auto& k : kRoutes) known = known || strcmp(route, k.path) == 0;
-#if GW_WITH_GECKO
+#if GW_RADIO_FW
       https::error(r, known ? 405 : 404, known ? "method not allowed" : "not found");
 #else
       https::error(r, 404, "this board has no second radio");

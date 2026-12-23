@@ -12314,7 +12314,7 @@ def esp_gh_manifest(data):
         src = {'file': src['file'], 'size': src['size'], 'sha256': src['sha256'].lower()}
     bw = m.get('built_with') if isinstance(m.get('built_with'), dict) else {}
     return {'version': m['version'], 'proto': m.get('proto') if isinstance(m.get('proto'), int) else None,
-            'builds': builds, 'source': src, 'radios': esp_gh_radios(m), 'rimages': esp_gh_rimages(m),
+            'builds': builds, 'source': src, 'radios': esp_gh_radios(m), 'rimages': esp_gh_rimages(m) + esp_gh_ti_images(m),
             'core': esp_words(bw.get('core'), 40),
             'libs': {esp_words(k, 40): esp_words(v, 20) for k, v in list((bw.get('libs') or {}).items())[:16]}
             if isinstance(bw.get('libs'), dict) else {}}
@@ -12325,8 +12325,14 @@ def esp_gh_manifest(data):
 # radio_builds of the signed firmware.json) or uploaded; they go only to a gateway whose board has that radio and that
 # says so in its hello ("radio_fw"), over /zigmon/v1/radio-firmware*, with the same locks, permissions, batches, the
 # automatic window (its own switch) and install requests as the gateway firmware.
-ESP_RADIO_TARGETS = {'slzb-06mg26u': 'efr32mg26'}      # board -> its radio chip
-ESP_RADIO_NAMES = {'efr32mg26': 'EFR32MG26'}
+ESP_RADIO_TARGETS = {'slzb-06mg26u': 'efr32mg26', 'slzb-06u': 'cc2652p'}      # board -> its radio chip
+ESP_RADIO_NAMES = {'efr32mg26': 'EFR32MG26', 'cc2652p': 'CC2652P'}
+# (5.85, gateway 1.10.0) the SLZB-06U's CC2652P: its modes' images are firmware.json's "radio_ti" pins (whole-flash .bin,
+# esp32/ti_images.json) under the EFR32's mode names; ZIGMon radio for it is built into the gateway firmware. A pin with
+# a "url" (SMLIGHT's OpenThread RCP: its licence allows no redistribution) is never fetched, kept or sent by ZIGMon - the
+# gateway fetches it from its maker.
+ESP_TI_FLASH = 360448
+ESP_TI_MODES = {'coordinator': 'zigbee_ncp', 'router': 'zigbee_router', 'thread_rcp': 'thread_rcp'}
 ESP_RADIO_MOST = 1024 * 1024
 ESP_RADIO_PRODUCT = 'ZIGMon radio'
 ESP_RADIO_TARGET_RE = re.compile(r'^[a-z0-9]{3,16}$')
@@ -12398,8 +12404,8 @@ def _esp_gbl_walk(data):
 # never offered as a radio update), and ZIGMon sends one to an SLZB gateway when its radio mode is switched from here.
 ESP_RIMG_KINDS = {'zigbee_ncp': 'zigbee_ncp', 'zigbee_router': 'zigbee_router', 'thread_rcp': 'openthread_rcp'}
 ESP_RIMG_APPTYPE = {'zigbee_ncp': 1, 'zigbee_router': 1, 'thread_rcp': 2}   # the GBL application type bit of each
-ESP_RIMG_VERSION_RE = re.compile(r'^[0-9]{1,4}(?:\.[0-9]{1,4}){1,3}$')
-ESP_RIMG_FILE_RE = re.compile(r'^zgr-[a-z0-9]+-(?:zigbee_ncp|zigbee_router|thread_rcp)-[0-9.]+-[0-9a-f]{12}\.gbl$')
+ESP_RIMG_VERSION_RE = re.compile(r'^(?:[0-9]{1,4}(?:\.[0-9]{1,4}){1,3}|20[0-9]{6})$')   # (5.85) a Z-Stack build: its date
+ESP_RIMG_FILE_RE = re.compile(r'^zgr-[a-z0-9]+-(?:zigbee_ncp|zigbee_router|thread_rcp)-[0-9.]+-[0-9a-f]{12}\.(?:gbl|bin)$')
 # (variants) ZIGMon's own build of a mode ("64children": radio_third_party's "variant", the gateway's gh::variantOk); "" the
 # standard one. A variant's image keeps the same stored name (its SHA-256 tells the two apart); its entry says the variant.
 ESP_RIMG_VARIANT_RE = re.compile(r'^[a-z0-9][a-z0-9_-]{0,22}$')
@@ -12412,12 +12418,64 @@ def esp_rimg_check(data, img):
     data = bytes(data or b'')
     if len(data) != img['size'] or hashlib.sha256(data).hexdigest() != img['sha256']:
         raise ValueError('%s is not the file firmware.json describes (its size or SHA-256 differs) - refused' % img['name'])
+    if img.get('target') == 'cc2652p':
+        esp_ti_check(data, img['name'])
+        return
     app = _esp_gbl_walk(data)
     if app and app[1].startswith(ESP_RADIO_PRODUCT):
         raise ValueError('%s is ZIGMon radio, not a %s image - refused' % (img['name'], img['kind']))
     if not app or not app[2] & ESP_RIMG_APPTYPE[img['mode']]:
         raise ValueError('%s is not a %s image (its application type is %s) - refused'
                          % (img['name'], img['kind'], '0x%x' % app[2] if app else 'not named'))
+
+
+def esp_ti_check(data, name):
+    """(5.85) A CC2652P image as the gateway takes it (esp32/ZigmonGateway ti::imageCheck): the whole 352 KB flash, a
+    Cortex-M program (its stack in RAM, its reset vector in the flash), its CCFG keeping the ROM bootloader and its
+    backdoor on (BL_CONFIG 0xC5....C5) - an image that locks the bootloader out could never be replaced. ValueError."""
+    if len(data) != ESP_TI_FLASH:
+        raise ValueError('%s is not a whole CC2652P flash (%d bytes, not %d) - refused' % (name, len(data), ESP_TI_FLASH))
+    sp, rv = struct.unpack('<II', data[:8])
+    if not (0x20000000 <= sp <= 0x20014000) or not (0 < rv < ESP_TI_FLASH):
+        raise ValueError('%s is not a CC2652P program - refused' % name)
+    bl = struct.unpack('<I', data[ESP_TI_FLASH - 88 + 0x30:ESP_TI_FLASH - 88 + 0x34])[0]
+    if bl >> 24 != 0xC5 or bl & 0xFF != 0xC5:
+        raise ValueError('%s turns the CC2652P\'s ROM bootloader off (BL_CONFIG %08x) - refused' % (name, bl))
+
+
+def esp_gh_ti_images(m):
+    """(5.85) radio_ti of a (signed) firmware.json as radio mode images (esp_gh_rimages' shape): the CC2652P's coordinator,
+    routers and - never - SMLIGHT's RCP (a pin with a url is its maker's to serve) or ZIGMon radio (built into the
+    gateway firmware). ValueError when one is malformed or listed twice."""
+    out, seen = [], set()
+    rows = m.get('radio_ti') if isinstance(m.get('radio_ti'), list) else []
+    for e in rows:
+        if not isinstance(e, dict) or e.get('target') != 'cc2652p' or e.get('mode') not in ESP_TI_MODES or e.get('url'):
+            continue
+        board = esp_board(e.get('board'))
+        if ESP_RADIO_TARGETS.get(board) != 'cc2652p':
+            continue
+        mode = ESP_TI_MODES[e['mode']]
+        size = e.get('size')
+        ver = str(e.get('version') or '')
+        if not (isinstance(e.get('file'), str) and ESP_GH_FILE_RE.match(e['file']) and e['file'].endswith('.bin')
+                and size == ESP_TI_FLASH and isinstance(e.get('sha256'), str) and re.match(r'^[0-9a-fA-F]{64}$', e['sha256'])
+                and ESP_RIMG_VERSION_RE.match(ver)):
+            raise ValueError('firmware.json: the CC2652P image for %s is not well formed' % e['mode'])
+        variant = e.get('variant') or ''
+        if not isinstance(variant, str) or (variant and not ESP_RIMG_VARIANT_RE.match(variant)):
+            raise ValueError('firmware.json: the CC2652P image for %s names a variant that is not valid' % e['mode'])
+        if (mode, variant, board) in seen:
+            raise ValueError('firmware.json lists two CC2652P images for %s%s' % (e['mode'], ' (variant %s)' % variant if variant else ''))
+        seen.add((mode, variant, board))
+        out.append({'mode': mode, 'variant': variant,
+                    'variant_label': (esp_words(e.get('variant_label'), 31) or variant) if variant else '',
+                    'kind': ESP_RIMG_KINDS[mode], 'target': 'cc2652p', 'board': board,
+                    'product': esp_words(e.get('product'), 40) or ESP_RMODE_LABELS[mode],
+                    'version': ver,
+                    'name': e['file'], 'size': size, 'sha256': e['sha256'].lower(), 'source': esp_words(e.get('source'), 80),
+                    'license': esp_words(e.get('license'), 80)})
+    return out
 
 
 def esp_gh_rimages(m):
@@ -15225,6 +15283,10 @@ class EspGateways(object):
     def esp_zbnames_payload(self):
         """[{ieee, name, type}] of every Zigbee device ZIGMon knows, by name (at most ESP_ZBNAMES_MOST)."""
         out = []
+        # (5.85) each device's parent (or strongest router neighbour) and the link's LQI from the last network map: the
+        # gateway's map of a coordinator (whose chip it cannot ask while Zigbee2MQTT owns it) is drawn from them
+        parents = getattr(self, 'parents', None) or {}
+        coord = str((getattr(self, 'bridge', None) or {}).get('coordinator_ieee') or '').lower()
         for dev in self.store.devices():
             did = str(dev.get('id') or '')
             if dev.get('source') != 'zigbee' or not re.match(r'^0x[0-9a-fA-F]{16}$', did):
@@ -15238,9 +15300,9 @@ class EspGateways(object):
             nwk = (getattr(self, '_zb_nwk', None) or {}).get(did.lower())
             if nwk is not None:
                 one['nwk'] = nwk          # (5.77, PROTOCOL.md 21) its short address
+            self._esp_zbnames_parent(one, parents.get(did) or parents.get(did.lower()), coord)
             out.append(one)
         # (5.77) the coordinator too (no device row of its own here): the monitor hears it most, as 0x0000
-        coord = str((getattr(self, 'bridge', None) or {}).get('coordinator_ieee') or '').lower()
         if re.match(r'^0x[0-9a-f]{16}$', coord) and not any(x['ieee'] == coord for x in out):
             gw = self.store.device('gw:coordinator') or {}
             out.append({'ieee': coord, 'type': 'coordinator', 'nwk': 0,
@@ -15248,6 +15310,27 @@ class EspGateways(object):
                                           (self.bridge.get('coordinator_name') or 'Coordinator'), 39)})
         out.sort(key=lambda x: (x['name'].lower(), x['ieee']))
         return out[:self.ESP_ZBNAMES_MOST]
+
+    @staticmethod
+    def _esp_zbnames_parent(one, info, coord):
+        """(5.85, PROTOCOL.md 21) one's "parent" (its IEEE: the coordinator's own for gw:coordinator), "lqi" and "rel"
+        ("child": the parent's child; "neighbour": a router's strongest neighbour) from the network map, when it has one."""
+        if not isinstance(info, dict):
+            return
+        par = str(info.get('parent') or '')
+        if par == 'gw:coordinator':
+            par = coord
+        par = par.lower()
+        if not re.match(r'^0x[0-9a-f]{16}$', par) or par == one.get('ieee'):
+            return
+        one['parent'] = par
+        try:
+            lqi = int(info.get('lqi'))
+            if 0 <= lqi <= 255:
+                one['lqi'] = lqi
+        except (TypeError, ValueError):
+            pass
+        one['rel'] = 'neighbour' if info.get('relation') == 'neighbour' else 'child'
 
     def _esp_zbnames_push(self, row, rt, now=None):
         now = time.time() if now is None else now
@@ -17312,7 +17395,8 @@ class EspGateways(object):
                'built_by': e.get('source') or '', 'license': e.get('license') or '', 'notes': '', 'uploaded_at': int(time.time()),
                'uploaded_by': esp_words(by, 60), 'origin': 'github', 'signed_by': esp_words(signed_by, 60),
                'source': esp_words(source, 200),
-               'file': 'zgr-%s-%s-%s-%s.gbl' % (e['target'], e['mode'], e['version'], e['sha256'][:12])}
+               'file': 'zgr-%s-%s-%s-%s.%s' % (e['target'], e['mode'], e['version'], e['sha256'][:12],
+                                                'bin' if e['target'] == 'cc2652p' else 'gbl')}
         directory = self.esp_fw_dir()
         directory.mkdir(parents=True, exist_ok=True)
         part_file = directory / ('.%s.new' % fid)

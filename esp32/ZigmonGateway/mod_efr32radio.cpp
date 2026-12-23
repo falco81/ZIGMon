@@ -29,7 +29,7 @@
 #include "core_util.h"
 #include "efr32_fw.h"
 #include "irrf_common.h"
-#if GW_WITH_GECKO
+#if GW_RADIO_FW
 #  include "core_radiofw.h"
 #endif
 #if GW_RADIO_TI
@@ -37,6 +37,7 @@
 #  include "mod_tiradio.h"
 #endif
 #include "efr_router.h"
+#include "core_zbnames.h"
 
 namespace gw {
 namespace {
@@ -197,7 +198,7 @@ class Efr32Radio : public Module {
     uint32_t now = (uint32_t)millis();
     if ((uint32_t)(now - tickAt_) < 1000) return;
     tickAt_ = now;
-#if GW_WITH_GECKO
+#if GW_RADIO_FW
     radiofw::loop();   // (1.3.0) an abandoned upload from ZIGMon, an old install request
 #endif
 #if GW_RADIO_TI
@@ -207,7 +208,7 @@ class Efr32Radio : public Module {
     if (!enabled()) return;
 #if GW_RADIO_TI
     // (1.9.0) the CC2652P: the client runs while the tiradio module has handed ZIGMon radio over; started again once it has
-    if (!efr32::running() && tiradio::zigmonHanded()) efr32::start(want());
+    if (!efr32::running() && tiradio::handed()) efr32::start(want());   // (1.10.0) ZIGMon radio, or the router's console
 #endif
     efr32::Status s = efr32::status();
     // (radio modes) a switch ended in another mode (or the one before came back): kept for the next start
@@ -339,7 +340,7 @@ class Efr32Radio : public Module {
 
   void overview(JsonObject out) override {
 #if GW_RADIO_TI
-    if (!tiradio::zigmonHanded()) { tiradioOverview(out); return; }   // a coordinator, a router, an RCP, an install
+    if (!tiradio::handed()) { tiradioOverview(out); return; }   // a coordinator, a router, an RCP, an install
 #endif
     efr32::Status s = efr32::status();
     char t[96];
@@ -579,22 +580,39 @@ class Efr32Radio : public Module {
   // ---- the page's calls ---------------------------------------------------------------------------------
   int webCall(const char* nm, bool post, JsonObjectConst in, JsonObject out, String& err) override {
     if (!strcmp(nm, "status")) { statusJson(out); return 200; }
+    // (1.10.0) what ZIGMon's network map has around the coordinator (Zigbee2MQTT owns the chip through the bridge, so the
+    // gateway cannot ask it): its children and its router neighbours, named; the page's "Around it" in the coordinator mode
+    if (!strcmp(nm, "around")) {
+      uint64_t center = 0;
+#if GW_RADIO_TI
+      tiradio::Status ts = tiradio::status();
+      for (int i = 0; i < 8; i++) center = center << 8 | ts.ieee[i];
+#endif
+      zbnames::aroundJson(center, out);
+      return 200;
+    }
     // (1.3.0) the radio firmware card: the offers from ZIGMon, install requests, GitHub (core_radiofw.h)
 #if GW_WITH_GECKO
     if (!strncmp(nm, "fw", 2) && (!nm[2] || nm[2] == '_')) return radiofw::webCall(nm, post, in, out, err);
 #else
-    // (1.9.0) the SLZB-06U: the CC2652P on this same page - its modes, images and uploads through its own part (mod_tiradio)
-    if (!strcmp(nm, "fw")) { tiFwJson(out); return 200; }
-    if (!strcmp(nm, "fw_github_check")) {
-      if (!post) { err = "POST"; return 405; }
-      int st = ghupdate::startRadioTi(-1, "", "web UI", err);
-      if (st) return st;
-      tiFwJson(out);
-      return 202;
+    // (1.9.0) the SLZB-06U: the CC2652P on this same page - its modes, images and uploads through its own part (mod_tiradio);
+    // (1.10.0) Images from ZIGMon as on the EFR32 (core_radiofw: ZIGMon's offers, requests, sends) and its GitHub state
+    if (!strncmp(nm, "fw", 2) && (!nm[2] || nm[2] == '_')) {
+      int st = radiofw::webCall(nm, post, in, out, err);
+      if (st < 300) tiFwGithub(out);
+      return st;
     }
-    if (!strncmp(nm, "fw_", 3)) { err = "ZIGMon radio for the CC2652P comes from GitHub (Images from GitHub) or an upload"; return 409; }
-    if (!strcmp(nm, "install") || !strcmp(nm, "bootloader")) { err = "the CC2652P: Switch… ZIGMon radio (Radio mode) installs it"; return 409; }
-    if (!strncmp(nm, "router", 6)) { err = "a Z-Stack router has no console"; return 409; }
+    if (!strcmp(nm, "bootloader")) { err = "the CC2652P's bootloader is in its ROM: there is no version to read"; return 409; }
+    if (!strcmp(nm, "install")) {   // (1.10.0) ZIGMon radio built into this firmware, as the EFR32's "install"
+      if (!post) { err = "POST"; return 405; }
+      JsonDocument q(jsonAlloc());
+      q["mode"] = "zigmon";
+      q["source"] = in["source"] | "builtin";
+      q["confirm"] = in["confirm"] | "";
+      return tiradioEfrCall("mode_set", true, q.as<JsonObjectConst>(), out, err);
+    }
+    // (1.10.0) the router's console: ZIGMon's Z-Stack router build answers on it (the client's, as on the EFR32); Koenkk's
+    // plain router says nothing - its calls answer "not running" then (below)
     {
       int r = tiradioEfrCall(nm, post, in, out, err);
       if (r >= 0) return r;
@@ -1314,19 +1332,15 @@ class Efr32Radio : public Module {
 #if GW_RADIO_TI
   // (1.9.0) the Radio firmware card's JSON for the CC2652P: ZIGMon radio is one of its pinned images (Images from GitHub);
   // nothing built in, nothing offered by ZIGMon
-  void tiFwJson(JsonObject o) {
-    o["target"] = "cc2652p";
-    o["board"] = GW_BOARD_KEY;
-    o["state"] = "idle";
+  // (1.10.0) the CC2652P's GitHub state on the fw answer (its images are its mode's pins: "mode".github lists them)
+  void tiFwGithub(JsonObject o) {
     JsonDocument t(jsonAlloc());
     ghupdate::radioTiStatus(t.to<JsonObject>());
     JsonObject g = o["github"].to<JsonObject>();
     g["enabled"] = t["enabled"];
     g["url"] = t["url"];
     g["available"] = t["available"];
-    g["state"] = "idle";
-    o["offer"].to<JsonArray>();
-    o["offer_images"].to<JsonArray>();
+    g["state"] = t["state"] | "idle";
   }
 #endif
 

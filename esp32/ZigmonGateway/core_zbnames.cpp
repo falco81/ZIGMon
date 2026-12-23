@@ -52,6 +52,13 @@ void push(const uint8_t* body, size_t len, https::Response& r) {
     long nwk = o["nwk"].is<long>() ? o["nwk"].as<long>() : -1;
     e[n].nwk = nwk >= 0 && nwk < 0xFFF8 ? (uint16_t)nwk : NO_NWK;
     e[n].type = typeOf(o["type"].as<const char*>());
+    // (1.10.0) the network map's parent and link
+    char pk[17];
+    e[n].parent = normEui(o["parent"].as<const char*>(), pk) ? euiValue(pk) : 0;
+    long lq = o["lqi"].is<long>() ? o["lqi"].as<long>() : -1;
+    e[n].lqi = (int16_t)(lq >= 0 && lq <= 255 ? lq : -1);
+    e[n].rel = e[n].parent ? relOf(o["rel"].as<const char*>()) : (uint8_t)REL_NONE;
+    if (e[n].parent && !e[n].rel) e[n].rel = REL_CHILD;
     n++;
   }
   lock();
@@ -110,6 +117,75 @@ bool lookupNwk(uint16_t nwk, char* name, size_t cap, uint64_t* ieee, uint8_t* ty
 }
 
 bool has(uint64_t ieee) { return lookup(ieee, nullptr, 0, nullptr); }
+
+// (1.10.0) What ZIGMon's map has around a device, in the router table's shape (the page draws both the same way)
+void aroundJson(uint64_t center, JsonObject o) {
+  lock();
+  if (!center)   // not known (an EFR32 coordinator): ZIGMon's one coordinator
+    for (size_t i = 0; i < g_n; i++)
+      if (g_e[i].type == T_COORDINATOR) {
+        if (center) { center = 0; break; }   // two: not told which
+        center = g_e[i].ieee;
+      }
+  Around a;
+  around(g_e, g_n, center, &a);
+  o["from"] = "zigmon";
+  o["names"] = (uint32_t)g_n;
+  o["gen"] = g_gen;
+  bool any = false;
+  auto nodeId = [](uint16_t nwk, char* b) { if (nwk == NO_NWK) b[0] = 0; else snprintf(b, 8, "0x%04X", nwk); };
+  char id[8];
+  if (center) {
+    const Entry* me = findIeee(g_e, g_n, center);
+    JsonObject c = o["center"].to<JsonObject>();
+    char k[17];
+    snprintf(k, sizeof k, "%016llX", (unsigned long long)center);
+    c["eui64"] = k;
+    if (me) {
+      c["name"] = me->name;
+      c["type"] = typeName(me->type);
+      nodeId(me->nwk, id);
+      if (id[0]) c["node_id"] = id;
+    }
+    if (a.parent >= 0) {
+      const Entry& p = g_e[a.parent];
+      JsonObject pj = c["parent"].to<JsonObject>();
+      pj["eui64"] = p.eui;
+      pj["name"] = p.name;
+      nodeId(p.nwk, id);
+      if (id[0]) pj["node_id"] = id;
+      if (a.parentLqi >= 0) pj["lqi"] = a.parentLqi;
+    }
+    any = true;
+  }
+  JsonObject ch = o["children"].to<JsonObject>();
+  ch["used"] = a.nChild;
+  JsonArray cl = ch["list"].to<JsonArray>();
+  for (int i = 0; i < a.nChild; i++) {
+    const Entry& x = g_e[a.child[i]];
+    JsonObject j = cl.add<JsonObject>();
+    nodeId(x.nwk, id);
+    j["node_id"] = id[0] ? id : "?";
+    j["eui64"] = x.eui;
+    j["type"] = "End device";
+    j["name"] = x.name;
+    if (x.lqi >= 0) j["lqi"] = x.lqi;
+  }
+  JsonObject nb = o["neighbors"].to<JsonObject>();
+  nb["used"] = a.nNeigh;
+  JsonArray nl = nb["list"].to<JsonArray>();
+  for (int i = 0; i < a.nNeigh; i++) {
+    const Entry& x = g_e[a.neigh[i]];
+    JsonObject j = nl.add<JsonObject>();
+    nodeId(x.nwk, id);
+    j["node_id"] = id[0] ? id : "?";
+    j["eui64"] = x.eui;
+    j["lqi"] = x.lqi >= 0 ? x.lqi : 0;
+    j["name"] = x.name;
+  }
+  o["known"] = any;
+  unlock();
+}
 
 uint32_t gen() {
   lock();

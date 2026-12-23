@@ -17,10 +17,13 @@
 #include "core_mem.h"
 #include "core_sys.h"
 #include "core_ti.h"
+#include "core_efr32.h"
 #include "core_util.h"
 #include "efr_bridge.h"
 #include "efr_modes.h"
 #include "irrf_common.h"
+#define TI_ZIGMON_FW_WANT_DATA   // (1.10.0) the built-in ZIGMon radio image: in flash once, here
+#include "ti_zigmon_fw.h"
 
 namespace gw {
 
@@ -399,6 +402,22 @@ class TiRadio : public Module {
       modeJson(out);
       return 202;
     }
+    if (!strcmp(src, "builtin")) {   // (1.10.0) ZIGMon radio built into this firmware (ti_zigmon_fw.h), as the EFR32's
+      if (m != ti::MODE_ZIGMON) { err = "built in: only ZIGMon radio"; return 400; }
+      uint8_t* d = (uint8_t*)bigAlloc(TI_ZIGMON_FW_SIZE);
+      if (!d) { err = "no memory for the image"; return 503; }
+      memset(d, 0xFF, TI_ZIGMON_FW_SIZE);
+      for (size_t i = 0; i < TI_ZIGMON_FW_PAGES; i++)
+        memcpy(d + (size_t)TI_ZIGMON_FW_INDEX[i] * TI_ZIGMON_FW_PAGE, TI_ZIGMON_FW_DATA + i * TI_ZIGMON_FW_PAGE, TI_ZIGMON_FW_PAGE);
+      char label[48];
+      snprintf(label, sizeof label, "ZIGMon radio %s (built in)", TI_ZIGMON_FW_VERSION);
+      if (!tiradio::install(d, TI_ZIGMON_FW_SIZE, m, "builtin", label, err)) return 400;   // takes d over
+      recordImage(m, "ZIGMon radio", TI_ZIGMON_FW_VERSION, TI_ZIGMON_FW_FILE, "", "", TI_ZIGMON_FW_SHA256);
+      save();
+      LOGW(MOD, "the radio to ZIGMon radio %s: the one built into this firmware (%s)", TI_ZIGMON_FW_VERSION, who);
+      modeJson(out);
+      return 202;
+    }
     if (!strcmp(src, "github")) {
       int st = ghupdate::startRadioTi(m, variant, who, err);
       if (st) return st;
@@ -428,7 +447,7 @@ class TiRadio : public Module {
       modeJson(out);
       return 202;
     }
-    err = "source: github (a pinned image), upload or none";
+    err = "source: builtin (ZIGMon radio), github (a pinned image), upload or none";
     return 400;
   }
 
@@ -483,6 +502,34 @@ class TiRadio : public Module {
     o["note"] = s.note;
     o["radio_resets"] = s.resets;
     o["zigmon_features"] = mode_ == ti::MODE_ZIGMON;
+    // (1.10.0) the router whose console answers (ZIGMon's Z-Stack router build): the client reads it - the EFR32's cards
+    bool rcli = tiradio::handedMode() == ti::MODE_ROUTER;
+    o["router_cli"] = rcli;
+    if (rcli) {
+      efr32::Status es = efr32::status();
+      if (es.detail[0]) o["detail"] = es.detail;
+    }
+    // (1.10.0) the UART as the EFR32's rows say it: the CC2652P's pins (its images' SysConfig: Koenkk's launchpad build,
+    // CONFIG_DISPLAY_UART) to the ESP32's GPIOs
+    {
+      const tiradio::Wiring& w = tiradio::wiring();
+      char lw[96];
+      snprintf(lw, sizeof lw, "image TX DIO13 -> ESP GPIO %d, image RX DIO12 <- ESP GPIO %d", w.rx, w.tx);
+      JsonObject u = o["uart"].to<JsonObject>();
+      u["tx"] = w.tx;
+      u["rx"] = w.rx;
+      u["swapped"] = false;
+      u["image_swapped"] = false;
+      u["layout"] = lw;
+      JsonObject zp = o["zigmon_pins"].to<JsonObject>();   // ZIGMon radio's CC2652P build: the same pins (cc26xx/zigmon-radio)
+      zp["rx"] = "DIO12";
+      zp["tx"] = "DIO13";
+      zp["fixed"] = true;
+      JsonObject ip = o["image_pins"].to<JsonObject>();
+      ip["tx"] = "DIO13";
+      ip["rx"] = "DIO12";
+      ip["source"] = "the image's SysConfig (CC1352P2_CC2652P_launchpad)";
+    }
     o["chip"] = "CC2652P";
     o["bootloader"] = "";
     o["bootloader_kind"] = "ti_rom";   // (1.9.0) the page says "TI ROM bootloader" for it
@@ -563,7 +610,7 @@ class TiRadio : public Module {
       bool pinned = false;
       for (JsonObject im : ghImgs)
         if (!strcmp(im["mode"] | "", ti::efrModeId(m))) pinned = true;
-      e["image"] = pinned ? "pinned" : "upload";
+      e["image"] = m == ti::MODE_ZIGMON ? "builtin" : pinned ? "pinned" : "upload";   // (1.10.0) as the EFR32's
       e["warning"] = mode_ == ti::MODE_COORDINATOR && m != ti::MODE_COORDINATOR
                          ? "the coordinator's network is in the radio: Zigbee2MQTT loses its adapter until it is a coordinator "
                            "again (Zigbee2MQTT puts the network back from its coordinator backup)"

@@ -1186,6 +1186,14 @@ void radioTiStatus(JsonObject o) {
     e["license"] = t.license;
     e["variant"] = t.variant;
     if (t.variant[0]) e["variant_label"] = t.label;
+    // (1.10.0) fetched from its maker (SMLIGHT's RCP: its licence allows no redistribution - ZIGMon never holds it)
+    if (t.url[0]) {
+      const char* h = strstr(t.url, "://");
+      char host[64];
+      copyStr(host, sizeof host, h ? h + 3 : t.url);
+      if (char* sl = strchr(host, '/')) *sl = 0;
+      e["maker"] = host;
+    }
   }
   if (ghs().tiError[0]) {
     o["error"] = ghs().tiError;

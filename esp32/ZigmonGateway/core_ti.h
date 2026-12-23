@@ -103,6 +103,11 @@ bool resetRadio(String& err);   // the RESET line pulsed (the coordinator restar
 // (1.9.0) ZIGMon radio runs and its UART is the ZIGMon radio client's (core_efr32, the efr32radio module): it may start.
 // Anything that needs the pins again (a look, an install, a reset, the module off) stops that client first.
 bool zigmonHanded();
+// (1.10.0) the UART is the client's: ZIGMon radio, or ZIGMon's Z-Stack router build whose console answers (the client reads
+// its network, children and neighbours and drives its actions: the same router cards as the EFR32's). handedMode: the
+// ti::Mode handed (ti::MODE_OFF: none).
+bool handed();
+int handedMode();
 
 // An install: data (bigAlloc, taken over and freed here) of n bytes - a whole-flash binary, or Intel hex (converted here).
 // Checked first; false with err when refused or busy. mode: what it is (ti::Mode; the mode is set to it once it is in).
