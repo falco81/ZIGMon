@@ -1375,6 +1375,14 @@ class Efr32Radio : public Module {
       snprintf(part, sizeof part, "0x%06lX", (unsigned long)i.part);
       f["part"] = part;
       f["flash_kb"] = i.flashKb;
+      if (i.hasMem) {   // (ZIGMon radio 1.1.5) its memory
+        JsonObject m = f["memory"].to<JsonObject>();
+        m["ram_kb"] = i.ramKb;
+        m["ram_used"] = i.ramUsed;
+        m["stack_size"] = i.stackSize;
+        m["stack_free"] = i.stackFree;
+        if (i.imageBytes) m["image_bytes"] = i.imageBytes;
+      }
       JsonArray caps = f["caps"].to<JsonArray>();
       static const struct { uint16_t bit; const char* name; } C[] = {
           {efr::CAP_BLE_RX, "ble_rx"}, {efr::CAP_BLE_TX, "ble_tx"}, {efr::CAP_GFSK, "gfsk"}, {efr::CAP_ENERGY, "energy"},

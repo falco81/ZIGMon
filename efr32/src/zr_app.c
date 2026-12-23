@@ -491,6 +491,13 @@ static void info(uint8_t seq) {
   /* (1.1.1) the third: what ended the run before this one */
   *p++ = 3;
   p = crashBytes(p, &hw);
+  /* (1.1.5) the fourth: the memory */
+  *p++ = 4;
+  zr_put16(p, hw.ramKb); p += 2;
+  zr_put32(p, hw.ramUsed); p += 4;
+  zr_put32(p, hw.stackSize); p += 4;
+  zr_put32(p, hw.stackFree); p += 4;
+  zr_put32(p, hw.imageBytes); p += 4;
   answer(ZR_INFO, seq, a, (size_t)(p - a));
 }
 

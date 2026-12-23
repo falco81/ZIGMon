@@ -30,6 +30,7 @@
 #include "zr_app.h"
 #include "zr_proto.h"
 #include "zr_radio_ti.h"
+#include "zr_mem.h"
 
 #define CPU_HZ 48000000u
 #define PIN_RX 12u                 /* DIO12: the ESP32's TX */
@@ -127,6 +128,21 @@ void zh_info(zr_hwinfo_t* o) {
   o->cpuMhz = (uint8_t)(CPU_HZ / 1000000u);
   o->bootBasepri = g_bootBasepri;
   o->bootPrimask = g_bootPrimask;
+  /* (1.1.5) the memory, from the linker's symbols (cc13x2_cc26x2_zigmon.cmd): data, bss and the heap from the RAM's
+     start, the stack at its top; the program to the end of its code, constants and initialisation tables */
+  {
+    extern uint8_t __STACK_END, __STACK_SIZE, zr_bss_end, zr_sysmem_end, zr_text_end, zr_const_end, zr_cinit_end;
+    uint32_t top = (uint32_t)&__STACK_END, sz = (uint32_t)&__STACK_SIZE;
+    uint32_t ram = (uint32_t)&zr_bss_end > (uint32_t)&zr_sysmem_end ? (uint32_t)&zr_bss_end : (uint32_t)&zr_sysmem_end;
+    uint32_t img = (uint32_t)&zr_text_end;
+    if ((uint32_t)&zr_const_end > img) img = (uint32_t)&zr_const_end;
+    if ((uint32_t)&zr_cinit_end > img) img = (uint32_t)&zr_cinit_end;
+    o->ramKb = 80;
+    o->ramUsed = ram - 0x20000000u + sz;
+    o->stackSize = sz;
+    o->stackFree = zr_stack_untouched(top - sz, top);
+    o->imageBytes = img;
+  }
   crashInfo(o);
 }
 
@@ -240,6 +256,7 @@ static uint32_t basepri(void) {
 int main(void) {
   g_bootBasepri = (uint8_t)basepri();
   g_bootPrimask = (uint8_t)primask();
+  { extern uint8_t __STACK_END, __STACK_SIZE; zr_stack_paint((uint32_t)&__STACK_END - (uint32_t)&__STACK_SIZE, (uint32_t)&__STACK_END); }
   uint32_t rst = SysCtrlResetSourceGet();
   g_resetCause = (uint8_t)rst;
   crashTake(rst);

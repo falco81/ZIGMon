@@ -305,6 +305,15 @@ bool parseInfo(const uint8_t* p, size_t n, Info* o) {
   if (n < 1 + INFO_LEN + INFO_EXT2_LEN + INFO_EXT3_LEN || q[0] < 3) return true;   // (1.1.1) the third
   q++;
   o->hasCrash = readCrash(q, &o->crash);
+  q += INFO_EXT3_LEN - 1;
+  if (n < 1 + INFO_LEN + INFO_EXT2_LEN + INFO_EXT3_LEN + INFO_EXT4_LEN || q[0] < 4) return true;   // (1.1.5) the fourth
+  q++;
+  o->hasMem = true;
+  o->ramKb = le16(q); q += 2;
+  o->ramUsed = le32(q); q += 4;
+  o->stackSize = le32(q); q += 4;
+  o->stackFree = le32(q); q += 4;
+  o->imageBytes = le32(q);
   return true;
 }
 

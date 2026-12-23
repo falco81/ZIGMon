@@ -19,6 +19,7 @@
 #include "zr_pins.h"
 #include "zr_proto.h"
 #include "zr_radio.h"
+#include "zr_mem.h"
 
 #define CTUNE_TOKEN (*(volatile const uint16_t*)0x0FE00100UL)   /* MFG_CTUNE in the user data page */
 #define CTUNE_DEFAULT 140
@@ -213,6 +214,17 @@ void zh_info(zr_hwinfo_t* o) {
   o->cpuMhz = (uint8_t)(g_cpuHz / 1000000u);
   o->bootBasepri = g_bootBasepri;
   o->bootPrimask = g_bootPrimask;
+  /* (1.1.5) the memory, from the linker script's symbols (efr32mg26_app.ld): the stack at the RAM's start, then bss,
+     data and the heap; the program from its vectors to the end of its initialised data */
+  {
+    extern uint32_t __StackLimit, __StackTop, __HeapBase, __image_end__;
+    extern const uint32_t __Vectors[];
+    o->ramKb = (uint16_t)(DEVINFO->MSIZE >> 16);
+    o->ramUsed = (uint32_t)&__HeapBase - SRAM_BASE;   /* no malloc: the heap the script gives the rest of the RAM stays free */
+    o->stackSize = (uint32_t)&__StackTop - (uint32_t)&__StackLimit;
+    o->stackFree = zr_stack_untouched((uint32_t)&__StackLimit, (uint32_t)&__StackTop);
+    o->imageBytes = (uint32_t)&__image_end__ - (uint32_t)__Vectors;
+  }
   crashInfo(o);
 }
 
@@ -352,6 +364,7 @@ int main(void) {
   __set_BASEPRI(0);
   __enable_irq();
   CHIP_Init();
+  { extern uint32_t __StackLimit, __StackTop; zr_stack_paint((uint32_t)&__StackLimit, (uint32_t)&__StackTop); }
   uint32_t rst = EMU->RSTCAUSE;
   g_resetCause = (uint8_t)(rst & 0xFF);
   EMU->CMD = EMU_CMD_RSTCAUSECLR;

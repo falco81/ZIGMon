@@ -185,6 +185,12 @@ static void testBootPingInfo(void) {
     CHECK(zr_le32(x + 13 + 4 * 4) == 1234 && zr_le32(x + 13 + 4 * 5) == 77 && zr_le32(x + 13 + 4 * 9) == 0x05000003u);
     CHECK((int16_t)zr_le16(x + 13 + 40) == 100);
   }
+  /* (1.1.5) the fourth extension, last: the memory */
+  {
+    const uint8_t* x = a->payload + 1 + ZR_INFO_LEN - ZR_INFO_EXT4_LEN;
+    CHECK(x[0] == 4 && zr_le16(x + 1) == 512 && zr_le32(x + 3) == 61234 && zr_le32(x + 7) == 4096 && zr_le32(x + 11) == 3000 &&
+          zr_le32(x + 15) == 98765);
+  }
   /* the same seq again (our answer was lost): the kept answer, not a second run */
   g_seq--;
   H.outN = 0;

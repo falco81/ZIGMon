@@ -57,6 +57,7 @@ static const size_t INFO_EXT_LEN = 13 + 4 * 10 + 2;
 static const size_t INFO_LEN = INFO_BASE_LEN + INFO_EXT_LEN;
 static const size_t INFO_EXT2_LEN = 1 + 4 * 7 + 1;   // (ZIGMon radio 1.1.0) the second extension
 static const size_t INFO_EXT3_LEN = 1 + 1 + 4 * 7;   // (ZIGMon radio 1.1.1) the third: what ended the run before
+static const size_t INFO_EXT4_LEN = 1 + 2 + 4 * 4;   // (ZIGMon radio 1.1.5) the fourth: the memory
 // (1.1.1) what ended the radio's run before this one (efr32/src/zr_proto.h ZR_CRASH_*)
 enum { CRASH_NONE = 0, CRASH_HARD = 1, CRASH_MEM = 2, CRASH_BUS = 3, CRASH_USAGE = 4, CRASH_SECURE = 5, CRASH_WATCHDOG = 6 };
 static const int16_t TX_UNSET = 0x7FFF;           // tx_ddbm: no power set (or one the radio did not take)
@@ -181,6 +182,11 @@ struct Info {
   // (ZIGMon radio 1.1.1) the third: what ended the run before (CRASH_*), where, and what the main loop was doing
   bool hasCrash;
   struct Crash { uint8_t kind; uint32_t pc, lr, cfsr, hfsr, addr, crumb, count; } crash;
+  // (ZIGMon radio 1.1.5) the fourth: the chip's RAM, what the program keeps, its stack and how much of it was never
+  // touched, the program's bytes in the flash (0 unknown)
+  bool hasMem;
+  uint16_t ramKb;
+  uint32_t ramUsed, stackSize, stackFree, imageBytes;
 };
 bool parseInfo(const uint8_t* p, size_t n, Info* out);
 // (ZIGMon radio 1.1.1) EV_BUSY into an Energy's busy part (start, step, n, busy; hasBusy): the bins of the EV_ENERGY before

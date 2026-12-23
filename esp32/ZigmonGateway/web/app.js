@@ -1692,6 +1692,7 @@
         h('div.help', { style: 'margin-top:12px' }, 'SHA-256 of the HTTPS certificate this gateway made for itself. Browsers and ZIGMon show the same when they ask; the CLI command ', h('code', 'fingerprint'), ' too.'),
         h('div.gap'), kv([['Address', h('span.mono', 'https://' + s.hostname + '.local/')]]))),
       s.storage ? storageCard(s.storage, s) : null,
+      radioMemSlot(),
       coredumpCard(s.coredump),
       s.board ? [section('Board'), boardCard(s.board)] : null,
       section('Settings'), h('div.grid.g2', names, pwForm),
@@ -1852,6 +1853,52 @@
       h('div.field', h('span.lbl', 'W5500 pins (from the next start; -1 = none)'), h('div.bp-grid', keys.map(([k, l]) => fld(l, pins[k])))))),
       h('div.card-foot', save));
     return c;
+  }
+  // (1.10.4) The second radio (EFR32MG26 or CC2652P) on the System page: its chip, what runs on it and, from ZIGMon radio
+  // 1.1.5, its memory (the program in the flash, the RAM it keeps, its stack's high-water mark). Filled once the radio's
+  // status is in; nothing on a board without the radio module.
+  const RADIO_CHIPS = {efr32mg26: {name: 'EFR32MG26', flashKb: 3200, ramKb: 512}, cc2652p: {name: 'CC2652P', flashKb: 352, ramKb: 80}};
+  function radioMemSlot() {
+    const slot = h('div');
+    (async () => {
+      const [st, md] = await Promise.all([api('/m/efr32radio/x/status').catch(() => null), api('/m/efr32radio/x/mode').catch(() => null)]);
+      if (!st || !slot.isConnected) return;
+      add(slot, radioMemCard(st, md || {}));
+    })();
+    return slot;
+  }
+  function radioMemCard(st, md) {
+    const KB = (n) => (n >= 10240 ? Math.round(n / 1024) : Math.round(n / 102.4) / 10) + ' KB';
+    const chip = RADIO_CHIPS[String(st.chip || '').toLowerCase()] || {name: String(st.chip || 'radio').toUpperCase(), flashKb: 0, ramKb: 0};
+    const info = st.info || {};
+    const mem = info.memory || null;
+    const flashKb = info.flash_kb || chip.flashKb;
+    const ramKb = (mem && mem.ram_kb) || chip.ramKb;
+    const bar = (used, total, warnAt) => {
+      const pct = total ? Math.max(2, Math.min(100, Math.round(used / total * 100))) : 0;
+      return h('div.mem-bar' + (total && used / total > warnAt ? '.low' : ''), h('i', { style: 'width:' + pct + '%' }));
+    };
+    const runs = md.firmware_label || st.firmware_label || '';
+    const zigmon = st.firmware === 'zigmon' || !!info.version;
+    const c = h('div.card', h('h2', icon('radio'), chip.name + ' radio', h('span.right', badge(runs ? (zigmon ? 'ZIGMon radio ' + (info.version || '') : runs) : 'Not running', runs ? 'ok' : 'plain'))));
+    if (mem) {
+      const free = Math.max(0, ramKb * 1024 - mem.ram_used);
+      const stackUsed = Math.max(0, mem.stack_size - mem.stack_free);
+      add(c, [
+        mem.image_bytes ? [h('div.mem-row', h('span', 'Flash: the program'), h('b', KB(mem.image_bytes) + ' of ' + flashKb + ' KB')), bar(mem.image_bytes, flashKb * 1024, 0.9)] : null,
+        h('div.mem-row', h('span', 'RAM kept by the program'), h('b', KB(mem.ram_used) + ' of ' + ramKb + ' KB')), bar(mem.ram_used, ramKb * 1024, 0.9),
+        h('div.mem-row', h('span', 'Stack, deepest use since its start'), h('b', KB(stackUsed) + ' of ' + KB(mem.stack_size))), bar(stackUsed, mem.stack_size, 0.75),
+        h('div', { style: 'height:4px' }),
+        kv([['Free RAM', KB(free)], ['Stack never touched', KB(mem.stack_free)], info.uptime != null ? ['Up', dur(info.uptime)] : null,
+          info.part ? ['Part', h('span.mono', info.part)] : null].filter(Boolean)),
+        h('div.help', { style: 'margin-top:10px' }, 'ZIGMon radio keeps all its memory from the start (no allocation while it runs): the RAM it keeps does not grow. The stack\'s deepest use counts since the radio last started.')]);
+    } else {
+      add(c, [kv([['Chip', chip.name], ['Flash', flashKb ? flashKb + ' KB' : '-'], ['RAM', ramKb ? ramKb + ' KB' : '-'], ['Runs', runs || 'nothing answers']]),
+        h('div.help', { style: 'margin-top:10px' }, zigmon ? 'This ZIGMon radio is older than 1.1.5: it does not report its memory yet (an update on the radio page brings it).'
+          : 'The image running on it (' + (runs || 'none') + ') does not report its memory; ZIGMon radio does (from 1.1.5).')]);
+    }
+    add(c, h('div.card-foot', h('a', { href: '#/m/efr32radio' }, 'The radio page \u203a')));
+    return h('div.grid.g2', c);
   }
   // (1.0.2) Where the RAM goes: TLS sessions need internal RAM unless mbedTLS uses PSRAM.
   function memCard(m) {

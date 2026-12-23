@@ -41,7 +41,7 @@ static int g_fail = 0, g_pass = 0;
 static void testConstants() {
   printf("efr_link.h and efr32/src/zr_proto.h agree\n");
   CHECK(efr::BAUD == ZR_BAUD && efr::MAX_PAYLOAD == ZR_MAX_PAYLOAD && efr::MAX_WIRE == ZR_MAX_WIRE);
-  CHECK(efr::PROTO_VERSION == ZR_PROTO_VERSION && efr::INFO_LEN + efr::INFO_EXT2_LEN + efr::INFO_EXT3_LEN == ZR_INFO_LEN && efr::TIMEOUT_MS == ZR_TIMEOUT_MS);
+  CHECK(efr::PROTO_VERSION == ZR_PROTO_VERSION && efr::INFO_LEN + efr::INFO_EXT2_LEN + efr::INFO_EXT3_LEN + efr::INFO_EXT4_LEN == ZR_INFO_LEN && efr::TIMEOUT_MS == ZR_TIMEOUT_MS);
   CHECK(efr::INFO_BASE_LEN == ZR_INFO_BASE_LEN && efr::SELFTEST == ZR_SELFTEST && efr::SELFTEST_LEN == ZR_SELFTEST_LEN &&
         efr::TX_UNSET == ZR_TX_UNSET);
   CHECK(efr::PING == ZR_PING && efr::INFO == ZR_INFO && efr::SET_RADIO == ZR_SET_RADIO && efr::STOP == ZR_STOP && efr::UART == ZR_UART);
@@ -134,6 +134,14 @@ static void testEndToEnd() {
   CHECK(info.hasExt && info.cpuMhz == 39 && info.hfxo == 3 && info.bootBasepri == 0x60 && info.rssiValid == 1234 &&
         info.railEvents == 77 && info.txActual == 100 && info.lastError == 0x05000003u);
   CHECK(std::string(efr::railStep((uint8_t)(info.lastError >> 24))) == "RAIL_ConfigChannels");
+  // (ZIGMon radio 1.1.5) the fourth extension: the memory; a 1.1.4 radio (no fourth) has none
+  CHECK(info.hasMem && info.ramKb == 512 && info.ramUsed == 61234 && info.stackSize == 4096 && info.stackFree == 3000 &&
+        info.imageBytes == 98765);
+  {
+    std::vector<uint8_t> v114(a->payload, a->payload + a->len - efr::INFO_EXT4_LEN);
+    efr::Info i4;
+    CHECK(efr::parseInfo(v114.data(), v114.size(), &i4) && i4.hasExt2 && !i4.hasMem);
+  }
   // a 1.0.0 radio: the base only, RAIL's minimum (0x8000, "-3276.8 dBm") for its power
   {
     std::vector<uint8_t> old(a->payload, a->payload + 1 + efr::INFO_BASE_LEN);

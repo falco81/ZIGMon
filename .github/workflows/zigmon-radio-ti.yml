@@ -24,6 +24,7 @@ on:
       - 'efr32/src/zr_frame.*'
       - 'efr32/src/zr_ext.*'
       - 'efr32/src/zr_hal.h'
+      - 'efr32/src/zr_mem.h'
       - 'efr32/src/zr_proto.h'
       - 'tools/ti-image.py'
       - '.github/workflows/zigmon-radio-ti.yml'

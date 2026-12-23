@@ -40,7 +40,11 @@ typedef struct {
   /* (1.1.1) what ended the run before this one, when it was a fault or the watchdog (zr_proto.h ZR_CRASH_*) */
   uint8_t crashKind;
   uint32_t crashPc, crashLr, crashCfsr, crashHfsr, crashAddr, crashCrumb, crashCount;
+  /* (1.1.5) the memory (INFO's ext4) */
+  uint16_t ramKb;
+  uint32_t ramUsed, stackSize, stackFree, imageBytes;
 } zr_hwinfo_t;
+
 
 typedef struct {
   uint8_t rxStatus, radioState, txStatus, txDone, rfPath;

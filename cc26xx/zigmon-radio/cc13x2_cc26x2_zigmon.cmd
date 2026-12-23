@@ -26,12 +26,12 @@ MEMORY
 SECTIONS
 {
     .resetVecs      :   > FLASH_BASE
-    .text           :   > FLASH
-    .const          :   > FLASH
+    .text           :   > FLASH, END(zr_text_end)
+    .const          :   > FLASH, END(zr_const_end)
     .constdata      :   > FLASH
     .rodata         :   > FLASH
     .binit          :   > FLASH
-    .cinit          :   > FLASH
+    .cinit          :   > FLASH, END(zr_cinit_end)
     .pinit          :   > FLASH
     .init_array     :   > FLASH
     .emb_text       :   > FLASH
@@ -39,8 +39,8 @@ SECTIONS
 
     .ramVecs        :   > SRAM, type = NOLOAD, ALIGN(256)
     .data           :   > SRAM
-    .bss            :   > SRAM
-    .sysmem         :   > SRAM
+    .bss            :   > SRAM, END(zr_bss_end)
+    .sysmem         :   > SRAM, END(zr_sysmem_end)
     .nonretenvar    :   > SRAM
     .TI.noinit      :   > SRAM
     .stack          :   > SRAM (HIGH)

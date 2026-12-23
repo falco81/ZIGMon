@@ -33,6 +33,7 @@ void zh_info(zr_hwinfo_t* o) {
   o->railInit = 0; o->calStatus = 0; o->paStatus = H.noPa ? 2 : 0; o->powerStatus = 0; o->antStatus = 0;
   o->rfPath = H.rfPath; o->rxStatus = 0; o->radioState = 2; o->hfxo = 3; o->cpuMhz = 39;
   o->bootBasepri = 0x60; o->bootPrimask = 0;
+  o->ramKb = 512; o->ramUsed = 61234; o->stackSize = 4096; o->stackFree = 3000; o->imageBytes = 98765;
   o->rxStarts = (uint32_t)H.nLog; o->rxPackets = H.rxPackets; o->rxCrc = H.rxCrc; o->rxLost = 0; o->rssiValid = 1234;
   o->railEvents = 77; o->lastError = 0x05000003u;
   o->txActual = H.noPa ? (int16_t)ZR_TX_UNSET : 100;

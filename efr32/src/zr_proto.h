@@ -208,7 +208,11 @@
 #define ZR_CRUMB_SCHEDULE 0x0015u
 #define ZR_CRUMB_INIT 0x0020u
 #define ZR_CRUMB_REQUEST 0x0100u
-#define ZR_INFO_LEN (ZR_INFO_BASE_LEN + ZR_INFO_EXT_LEN + ZR_INFO_EXT2_LEN + ZR_INFO_EXT3_LEN)
+/* (1.1.5) then, additive: u8 ext4 (4), u16 ram_kb (the chip's RAM), u32 ram_used (bytes the program keeps: its data, its
+ * bss, its heap and its stack), u32 stack_size, u32 stack_free (the stack's bytes never touched since the start: painted at
+ * boot), u32 image_bytes (the program in the flash, 0 when not known) */
+#define ZR_INFO_EXT4_LEN (1 + 2 + 4 * 4)
+#define ZR_INFO_LEN (ZR_INFO_BASE_LEN + ZR_INFO_EXT_LEN + ZR_INFO_EXT2_LEN + ZR_INFO_EXT3_LEN + ZR_INFO_EXT4_LEN)
 #define ZR_TX_UNSET 0x7FFF
 /* SELFTEST answer after the status byte: u8 rx_status, u8 radio_state, u16 rssi_valid, u16 rssi_invalid,
  * i8 rssi_min, i8 rssi_max, i8 rssi_avg (dBm; -128 none), u8 tx_status, u8 tx_done (0 no event, 1 sent,
