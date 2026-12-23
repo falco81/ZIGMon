@@ -79,9 +79,12 @@ const FAKE_SERIAL = (cfg0) => {
       if (!C.consoleOk) throw new Error('NetworkError: the device has been lost');
       if (C.failOpens > 0) { C.failOpens--; throw new Error('InvalidStateError: the port is busy'); }
       port.readable = new ReadableStream({start(ctrl) { push = (u8) => ctrl.enqueue(u8); }});
+      S.openedAt = Date.now();
       port.writable = new WritableStream({write(chunk) {
         const t = dec.decode(chunk);
         S.sent += t;
+        // (5.86.0) just started: its prompt is out, but its console does not read yet (a board that restarts on open)
+        if (C.deafMs && Date.now() - S.openedAt < C.deafMs) { S.deafLost = (S.deafLost || 0) + 1; return; }
         for (const ch of t) { if (ch === '\n' || ch === '\r') { if (line || ch === '\n') answer(line); line = ''; } else line += ch; }
       }});
       // its banner long gone by the time the port opens: only Enter brings the prompt
@@ -400,6 +403,15 @@ export class ESPLoader {
       ok(keep === 'hall-gw' && JSON.stringify(un.lines) === JSON.stringify(['hostname hall-gw2', 'name "hall-gw"']) && un.name === 'hall-gw' && un.host === 'hall-gw2',
         W + 'the hostname in lower case, the name as typed: ' + JSON.stringify(un));
       await p.evaluate(() => closeZModal());
+      // (5.86.0) a gateway that restarts when the port opens: its banner and prompt come at once, the first question is lost
+      await p.evaluate(() => { const C = window.__fl.C; C.banner = true; C.deafMs = 2500; window.__fl.deafLost = 0; });
+      await p.evaluate(() => flUsbSetup());
+      await p.click('#zmodal-foot .btn.primary');
+      await p.waitForSelector('#zmodal .fl-issues, #zmodal .fl-said', {timeout: 40000});
+      const deaf = await p.evaluate(() => ({issues: !!document.querySelector('#zmodal .fl-issues'), lost: window.__fl.deafLost,
+        said: (document.querySelector('#zmodal .fl-said') || {}).textContent || ''}));
+      ok(deaf.issues && deaf.lost > 0, W + 'asked again after a lost question: ' + JSON.stringify(deaf));
+      await p.evaluate(() => { const C = window.__fl.C; C.banner = false; C.deafMs = 0; closeZModal(); });
       // an older gateway (no status json, no name command)
       await p.evaluate(() => { window.__fl.C.json = false; });
       await p.evaluate(() => flUsbSetup());

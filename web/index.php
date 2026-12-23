@@ -52822,7 +52822,16 @@ function flRun(line, ms) {
 function flLastLine(t) { var l = String(t || '').split('\n').filter(function (x) { return x.trim(); }); return (l[l.length - 1] || '').trim(); }
 function flIp(s) { return /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.test(s || '') && String(s).split('.').every(function (x) { return +x <= 255; }); }
 function flStatus() {
-  return flCmd('status json', /STATUS-JSON [^\n]*\n|ZIGMon\s+(?:paired|not paired)[^\n]*\n/, 9000).then(function (t) {
+  // (5.86.0) asked again if it does not answer: a gateway that has just started (opening the port restarts some boards)
+  // shows its prompt before its console reads what is typed, so the first question can be lost
+  var ask = function (n) {
+    return flCmd('status json', /STATUS-JSON [^\n]*\n|ZIGMon\s+(?:paired|not paired)[^\n]*\n/, n ? 4000 : 9000).catch(function (e) {
+      if (n <= 0 || FL === null) throw e;
+      flLog('no answer yet; asking again');
+      return flSend('\r\n').catch(function () {}).then(function () { return flDelay(600); }).then(function () { return ask(n - 1); });
+    });
+  };
+  return ask(3).then(function (t) {
     var m = /STATUS-JSON ([^\n]*)/.exec(t);
     if (m) {
       try { var d = JSON.parse(m[1].trim()); d.json = true; d.wifi = d.wifi || {}; d.eth = d.eth || {}; return d; } catch (e) { /* below */ }
