@@ -23,8 +23,8 @@
    "version": "20250403",
    "file": "CC1352P2_CC2652P_launchpad_router_zigmon_20261223.bin",
    "size": 360448,
-   "sha256": "6193b7c43fd94bdcd3252230bd4a403b2f625378e95049881a6304dfbca8093c",
-   "fingerprint": "d2e2ae79",
+   "sha256": "d56f7cba28d893d48a585d61ada6043a5ddc8c63eedb00e30be2abe8a0937254",
+   "fingerprint": "3e0c4925",
    "source": "ZIGMon build (cc26xx/) of Koenkk router 20250403 with its console (50 children)",
    "license": "TI Z-Stack (BSD-3-Clause TI); Koenkk's patch MIT; ZIGMon's console"
   },
@@ -38,8 +38,8 @@
    "version": "20250403",
    "file": "CC1352P2_CC2652P_launchpad_router_64children_20261223.bin",
    "size": 360448,
-   "sha256": "8751adf0ef7b8fc3e778d1141d499b1bf3d69569efb75de6cf6f11c2d72d73ef",
-   "fingerprint": "34efab94",
+   "sha256": "e5002721558dcd28d9300abec2e885d9c5b68c66ad057b8846092dfd80ac9699",
+   "fingerprint": "3a619bb5",
    "source": "ZIGMon build (cc26xx/) of Koenkk router 20250403 with its console, 64 children",
    "license": "TI Z-Stack (BSD-3-Clause TI); Koenkk's patch MIT; ZIGMon's console"
   },
@@ -62,11 +62,11 @@
    "target": "cc2652p",
    "board": "slzb-06u",
    "product": "ZIGMon radio",
-   "version": "1.1.4",
-   "file": "zigmon-radio-cc2652p-1.1.4.bin",
+   "version": "1.1.5",
+   "file": "zigmon-radio-cc2652p-1.1.5.bin",
    "size": 360448,
-   "sha256": "a992210dcb0ff7af2b67bd77bd3483ccba543586d4fdcaf2371211ca11555f4f",
-   "fingerprint": "bc8d6189",
+   "sha256": "70afdfa72b0faa6c695f980565cf7d732a157b135e7997ddbb34f77b19dc9d30",
+   "fingerprint": "9273bec8",
    "source": "ZIGMon (cc26xx/zigmon-radio, efr32/src), built with TI SDK 8.30.01.01",
    "license": "ZIGMon's licence; TI SimpleLink SDK parts: TI BSD-3-Clause"
   }

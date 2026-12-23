@@ -187,7 +187,7 @@ print('the TI images of the release')
 pins = esp32_fw_dist.ti_pins()
 check([(e['mode'], e['version'], e.get('variant', '')) for e in pins] == [('coordinator', '20250321', ''), ('router', '20250403', ''),
                                                                          ('router', '20250403', '64children'), ('thread_rcp', '20250325', ''),
-                                                                         ('zigmon', '1.1.4', '')],
+                                                                         ('zigmon', '1.1.5', '')],
       'the pins: %r' % pins)
 rcp = [e for e in pins if e['mode'] == 'thread_rcp'][0]
 check(rcp['url'].startswith('https://updates.smlight.tech/') and rcp['file'].endswith('.hex')
