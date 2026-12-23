@@ -861,6 +861,18 @@ static void testRouterConsole() {
   // RECORD_LQI_RSSI builds print two more numbers before the frame counter: still read
   const char* rssi = "#  id     lqi  in  out  age  lastRssi lastLqi framecounter eui\n0: 0x0000 250  1   1   3    -40      250     0x00000001  (>)8C65A3FFFE000001\n1 of 26 entries used.\n> ";
   CHECK(efr::parseNeighbors(rssi, nb, 4, &used, &size) == 1 && nb[0].lqi == 250 && nb[0].age == 3);
+  // (1.10.0) the CC2652P router's child table as cc26xx/router-cli.patch prints it (nothing after the EUI64)
+  {
+    efr::RtChild tc[4];
+    int tu = 0, ts = 0;
+    const char* tch = "\r\n#  type    id     eui64\r\n0: Sleepy  0x1A2B (>)A4C1380000000C01\r\n1: RxOn    0x3C4D (>)A4C1380000000C02\r\n"
+                      "\r\n2 of 50 entries used.\r\n> ";
+    CHECK(efr::parseChildren(tch, tc, 4, &tu, &ts) == 2 && tu == 2 && ts == 50 && std::string(tc[0].type) == "Sleepy" && tc[0].id == 0x1A2B &&
+          std::string(tc[1].type) == "RxOn" && std::string(tc[1].eui) == "A4C1380000000C02");
+    char tv[40];
+    const char* tver = "stack ver. [Z-Stack 3.x.0 20250403 + ZIGMon CLI]\r\n> ";
+    CHECK(efr::routerAnswer((const uint8_t*)tver, strlen(tver), tv, sizeof tv) && std::string(tv) == "Z-Stack 3.x.0 20250403 + ZIGMon CLI");
+  }
   // (1.10.0) the CC2652P router's table: no age kept ("-"), its costs from the link's LQI - read, the age unknown
   const char* tin = "#  id     lqi  in  out  age  framecounter eui\n0: 0x0000 208  1   1   -    0x00000000  (>)00124B0000000A01\n"
                     "1: 0x5E6F 84   3   3   -    0x00000000  (>)00124B0000000B01\n2 of 50 entries used.\n> ";
