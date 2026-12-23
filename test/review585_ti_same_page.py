@@ -70,6 +70,8 @@ try:
             res = json.loads((got.stdout.strip().splitlines() or ['{}'])[-1])
         except ValueError:
             res = {'bad': ['the page script: ' + (got.stdout + got.stderr)[-2500:]]}
+        if 'checked' not in res and not res.get('bad'):
+            res = {'bad': ['the page script said nothing: ' + (got.stdout + got.stderr)[-2500:]]}
         for b_ in res.get('bad') or []:
             check(False, 'page: ' + b_)
         for s_ in res.get('said') or []:

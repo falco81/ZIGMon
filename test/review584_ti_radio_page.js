@@ -49,20 +49,26 @@ const FW = {target: 'cc2652p', board: 'slzb-06u', state: 'idle', github: {enable
 async function routes(ctx) {
   const json = (route, o) => route.fulfill({status: 200, contentType: 'application/json', body: JSON.stringify(o)});
   await ctx.route('**/api/modules', async (route) => {
-    const r = await route.fetch(); const o = await r.json();
+    const r = await route.fetch().catch(() => null); if (!r) return; const o = await r.json();
     for (const m of o.modules || []) if (m.id === 'efr32radio') m.name = 'CC2652P radio';
     json(route, o);
   });
   await ctx.route(/\/api\/m\/efr32radio$/, async (route) => {
     if (route.request().method() !== 'GET') return route.continue();
-    const r = await route.fetch(); const o = await r.json(); if (o.module) o.module.name = 'CC2652P radio'; json(route, o);
+    const r = await route.fetch().catch(() => null); if (!r) return; const o = await r.json(); if (o.module) o.module.name = 'CC2652P radio'; json(route, o);
   });
   await ctx.route('**/api/m/efr32radio/x/status', async (route) => {
-    const r = await route.fetch(); const o = await r.json(); o.chip = 'cc2652p'; json(route, o);
+    const r = await route.fetch().catch(() => null); if (!r) return; const o = await r.json(); o.chip = 'cc2652p';
+    // (5.85.1) after the switch the gateway runs the CC2652P's router: what its status then says
+    if (cur === 'router') { o.state = 'router'; o.running = true; o.note = 'a router: told by its fingerprint'; o.detail = ''; o.firmware = 'other'; delete o.bootloader; }
+    json(route, o);
   });
   await ctx.route('**/api/m/efr32radio/x/fw', (route) => json(route, FW));
+  // (5.85.1) the CC2652P's router answers as the gateway answers a Z-Stack router whose console is silent
+  await ctx.route('**/api/m/efr32radio/x/router', (route) => json(route, {ok: true, running: true, console: false, busy: false, confirm_leave: 'LEAVE', events: [], network: null}));
+  await ctx.route('**/api/m/efr32radio/x/around', (route) => json(route, {ok: true, from: 'zigmon', names: 0, gen: 0, known: false, children: {used: 0, list: []}, neighbors: {used: 0, list: []}}));
   await ctx.route('**/api/m/efr32radio/x/mode', async (route) => {
-    const r = await route.fetch(); const o = await r.json(); json(route, modeJson(o.bridge));
+    const r = await route.fetch().catch(() => null); if (!r) return; const o = await r.json(); json(route, modeJson(o.bridge));
   });
   for (const call of ['upload_begin', 'upload_chunk', 'upload_cancel', 'mode_set']) {
     await ctx.route('**/api/m/efr32radio/x/' + call, (route) => {
@@ -156,10 +162,10 @@ function look() {
       await p.waitForTimeout(1500);
       const r = await p.evaluate(look);
       if (vw[2] === 'desktop') await p.screenshot({path: cfg.shots + '/router-' + vw[2] + '.png', fullPage: true});
-      ok(r.router && !r.console && !r.bridge, W + 'the router: its card, no console, no bridge');
-      ok(/Zigbee router \(Z-Stack\)/.test(r.routerT) && /Running/.test(r.routerT) && /398582f2/.test(r.routerT) && /00:12:4B:00:01:02:03:04/.test(r.routerT),
-         W + 'the router card: ' + r.routerT.slice(0, 400));
-      ok(/Image\s*Z-Stack router 20250403 \(64 children\)/.test(r.routerT) && /Restart router/.test(r.routerT), W + 'its image and Restart router');
+      // (5.85.1) the EFR32's router page: the same cards, its console said silent
+      ok(r.router && r.console && !r.bridge, W + 'the router: the EFR32\'s router page with its console, no bridge');
+      ok(/Zigbee router/.test(r.routerT) && /Its console does not answer/.test(r.routerT), W + 'the router card: ' + r.routerT.slice(0, 400));
+      ok(/Restart router/.test(r.routerT) && /Join a network/.test(r.routerT) && /Identify/.test(r.routerT), W + 'its buttons as on the EFR32');
       ok(/Router · running/.test(r.mode) && /runs · told by its image/i.test(r.mode), W + 'the router\'s mode: ' + r.mode.slice(0, 300));
       ok(/Z-Stack router 20250403 \(64 children\)\s*Installed/.test(r.area), W + 'the 64-children pin Installed');
       ok(!/EFR32|Gecko|EmberZNet|\.gbl/.test(r.top + r.area), W + 'the router\'s page in the EFR32\'s words');

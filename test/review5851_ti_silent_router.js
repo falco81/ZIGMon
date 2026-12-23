@@ -16,7 +16,8 @@ const AROUND = {from: 'zigmon', names: 6, gen: 3, known: true,
     const W = dev + ': ';
     const ctx = await b.newContext({viewport: {width: w, height: hg}, colorScheme: 'dark'});
     const json = (route, o) => route.fulfill({status: 200, contentType: 'application/json', body: JSON.stringify(o)});
-    const via = async (route, f) => { const r = await route.fetch(); let o = {}; try { o = await r.json(); } catch (e) { return route.fulfill({response: r}); } json(route, f(o)); };
+    // (5.85.1) a call still on its way when the page closes is dropped, not a crash of the whole script
+  const via = async (route, f) => { try { const r = await route.fetch(); let o = {}; try { o = await r.json(); } catch (e) { return await route.fulfill({response: r}); } await json(route, f(o)); } catch (e) { /* the page closed */ } };
     let refreshes = 0;
     await ctx.route('**/api/m/efr32radio/x/around', (route) => json(route, AROUND));
     await ctx.route('**/api/modules', (route) => via(route, (o) => { for (const m of o.modules || []) if (m.id === 'efr32radio') m.name = 'CC2652P radio'; return o; }));
