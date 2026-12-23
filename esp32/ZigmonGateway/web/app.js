@@ -1862,14 +1862,15 @@
     const slot = h('div');
     (async () => {
       const [st, md] = await Promise.all([api('/m/efr32radio/x/status').catch(() => null), api('/m/efr32radio/x/mode').catch(() => null)]);
-      if (!st || !slot.isConnected) return;
+      if (!st) return;   // (the page may still be built off-screen: the slot is filled wherever it is)
       add(slot, radioMemCard(st, md || {}));
     })();
     return slot;
   }
   function radioMemCard(st, md) {
     const KB = (n) => (n >= 10240 ? Math.round(n / 1024) : Math.round(n / 102.4) / 10) + ' KB';
-    const chip = RADIO_CHIPS[String(st.chip || '').toLowerCase()] || {name: String(st.chip || 'radio').toUpperCase(), flashKb: 0, ramKb: 0};
+    const chipId = String((typeof st.chip === 'string' && st.chip) || (typeof md.chip === 'string' && md.chip) || '').toLowerCase();
+    const chip = RADIO_CHIPS[chipId] || {name: chipId ? chipId.toUpperCase() : 'Second', flashKb: 0, ramKb: 0};
     const info = st.info || {};
     const mem = info.memory || null;
     const flashKb = info.flash_kb || chip.flashKb;
@@ -1880,7 +1881,7 @@
     };
     const runs = md.firmware_label || st.firmware_label || '';
     const zigmon = st.firmware === 'zigmon' || !!info.version;
-    const c = h('div.card', h('h2', icon('radio'), chip.name + ' radio', h('span.right', badge(runs ? (zigmon ? 'ZIGMon radio ' + (info.version || '') : runs) : 'Not running', runs ? 'ok' : 'plain'))));
+    const c = h('div.card', h('h2', icon('radio'), chip.name + ' radio', h('span.right', badge(runs ? (zigmon && info.version ? 'v' + info.version : 'Running') : 'Not running', runs ? 'ok' : 'plain'))));
     if (mem) {
       const free = Math.max(0, ramKb * 1024 - mem.ram_used);
       const stackUsed = Math.max(0, mem.stack_size - mem.stack_free);
@@ -1889,7 +1890,7 @@
         h('div.mem-row', h('span', 'RAM kept by the program'), h('b', KB(mem.ram_used) + ' of ' + ramKb + ' KB')), bar(mem.ram_used, ramKb * 1024, 0.9),
         h('div.mem-row', h('span', 'Stack, deepest use since its start'), h('b', KB(stackUsed) + ' of ' + KB(mem.stack_size))), bar(stackUsed, mem.stack_size, 0.75),
         h('div', { style: 'height:4px' }),
-        kv([['Free RAM', KB(free)], ['Stack never touched', KB(mem.stack_free)], info.uptime != null ? ['Up', dur(info.uptime)] : null,
+        kv([['Runs', runs], ['Free RAM', KB(free)], ['Stack never touched', KB(mem.stack_free)], info.uptime != null ? ['Up', dur(info.uptime)] : null,
           info.part ? ['Part', h('span.mono', info.part)] : null].filter(Boolean)),
         h('div.help', { style: 'margin-top:10px' }, 'ZIGMon radio keeps all its memory from the start (no allocation while it runs): the RAM it keeps does not grow. The stack\'s deepest use counts since the radio last started.')]);
     } else {
