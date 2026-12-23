@@ -1,4 +1,4 @@
-# Temporary (claude/ti-same): prints the Z-Stack router project's sources into the job log, to write the router CLI.
+# Temporary (claude/ti-same): prints the Z-Stack router project sources into the job log (to write the router CLI).
 name: TI router sources peek
 on:
   push:
