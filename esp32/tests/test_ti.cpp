@@ -275,11 +275,19 @@ static void testInstall() {
     uint8_t ieee[8];
     CHECK(bsl.ieee(ieee) && ieee[0] == 0x55 && ieee[3] == 0x88 && ieee[4] == 0x11 && ieee[7] == 0x44);
     char why[120] = "";
-    uint32_t lastDone = 0;
-    auto prog = [](void* ctx, uint32_t done, uint32_t) { *(uint32_t*)ctx = done; return true; };
-    CHECK(bsl.install(img.data(), img.size(), ti::CC2652_FLASH, prog, &lastDone, why, sizeof why));
+    // (1.10.2) the progress counts the bytes written, not the flash: the blank stretch is no part of it, it never goes
+    // back, and it ends at its total (counting the flash, a router's half-blank image stopped the bar at ~53 %)
+    struct P { uint32_t done = 0, total = 0, calls = 0; bool back = false; } pr;
+    auto prog = [](void* ctx, uint32_t done, uint32_t total) {
+      P* q = (P*)ctx;
+      q->back = q->back || done < q->done || (q->total && total != q->total);
+      q->done = done; q->total = total; q->calls++;
+      return true;
+    };
+    CHECK(bsl.install(img.data(), img.size(), ti::CC2652_FLASH, prog, &pr, why, sizeof why));
     if (why[0]) printf("  %s\n", why);
-    CHECK(rom.flash == img && lastDone == img.size() && rom.erases == 1);
+    CHECK(rom.flash == img && rom.erases == 1);
+    CHECK(pr.calls > 2 && !pr.back && pr.done == pr.total && pr.total <= img.size() - 0x10000);
     // the blank stretch (0x30000..0x40000) skipped: a new DOWNLOAD after it, and no SEND_DATA of all-0xFF
     CHECK(rom.downloads >= 3);
     bool blankSent = false;

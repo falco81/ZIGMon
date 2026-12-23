@@ -177,6 +177,15 @@ bool Bsl::install(const uint8_t* img, size_t n, uint32_t flashBytes, Progress pr
   }
   // Written in rising order: the CCFG (the last bytes) last. Cut short before it, the flash has no valid image and
   // the ROM runs its bootloader by itself - another install always gets in.
+  // (1.10.2) the progress counts the bytes really written: a router fills half the flash, the rest is blank and
+  // skipped in no time, so counting the flash itself stopped the bar at ~53 % and then jumped to the end
+  uint32_t data = 0, written = 0;
+  for (uint32_t o = 0; o < n; o += SEND_CHUNK) {
+    size_t len = n - o < SEND_CHUNK ? n - o : SEND_CHUNK;
+    for (size_t i = 0; i < len; i++)
+      if (img[o + i] != 0xFF) { data += (uint32_t)len; break; }
+  }
+  if (!data) data = 1;
   uint32_t off = 0;
   bool started = false;
   while (off < n) {
@@ -193,9 +202,10 @@ bool Bsl::install(const uint8_t* img, size_t n, uint32_t flashBytes, Progress pr
         started = true;
       }
       if (!sendData(img + off, len)) return out(err_);
+      written += (uint32_t)len;
+      if (progress && !progress(ctx, written, data)) return out("stopped");
     }
     off += (uint32_t)len;
-    if (progress && !progress(ctx, off, (uint32_t)n)) return out("stopped");
   }
   uint32_t got = 0;
   if (!crc(0, (uint32_t)n, &got)) return out(err_);

@@ -572,12 +572,15 @@ class TiRadio : public Module {
       x["product"] = s.image;
       x["build_known"] = false;
     }
-    if (s.state == tiradio::S_FLASHING) {
+    // (1.10.2) to its very end: the check and the start (when the radio is looked at again) included, so the bar no
+    // longer vanishes while the new image starts
+    if (s.state == tiradio::S_FLASHING || s.flashPhase[0]) {
       JsonObject sw = o["switch"].to<JsonObject>();
       sw["to"] = ti::efrModeId(flashTo_ > ti::MODE_OFF ? flashTo_ : mode_);
       sw["from"] = ti::efrModeId(mode_);
       sw["phase"] = s.flashPhase;
-      sw["progress"] = s.flashTotal ? (unsigned)(100ull * s.flashSent / s.flashTotal) : 0;
+      const bool after = !strcmp(s.flashPhase, "checking") || !strcmp(s.flashPhase, "starting");
+      sw["progress"] = after ? 100u : s.flashTotal ? (unsigned)(100ull * s.flashSent / s.flashTotal) : 0;
     } else {
       o["switch"] = nullptr;
     }

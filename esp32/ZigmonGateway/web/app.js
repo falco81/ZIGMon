@@ -6086,7 +6086,7 @@
     const sw = md.switch;
     showEl(ui.mProg, !!sw);
     if (sw) {
-      setText(ui.mProgT, 'Switching to ' + ((md.modes || []).find((m) => m.id === sw.to) || {}).label + ' · ' + (sw.phase || 'writing'));
+      setText(ui.mProgT, 'Switching to ' + ((md.modes || []).find((m) => m.id === sw.to) || {}).label + ' · ' + efrPhaseWord(sw.phase));
       setText(ui.mProgB, sw.progress + ' %');
       ui.mProgI.style.width = Math.max(2, sw.progress) + '%';
     }
@@ -6461,6 +6461,12 @@
   }
   // (1.10.1) the CC2652P router with its console silent: its network, children and neighbours as ZIGMon's map has them
   // (Zigbee2MQTT's), in the console's shape - the same cards; marked as from ZIGMon
+  // (1.10.2) an install's steps in words: the bar fills while it writes, then it is checked and started
+  function efrPhaseWord(p) {
+    return {erasing: 'erasing the flash', writing: 'writing', checking: 'checking it', restoring: 'it did not answer: putting back the one before',
+      starting: 'starting it and asking what runs', looking: 'starting it and asking what runs'}[p] || p || 'writing';
+  }
+
   function efrRouterFromMap(rt, ar, md) {
     rt = rt || {};
     if (rt.console || !ar || !ar.known) return rt;
@@ -6996,7 +7002,7 @@
       const upd = fw.update;
       if (third || sw) {
         const pct = sw ? sw.progress : ins.total ? Math.round(100 * ins.sent / ins.total) : 0;
-        setText(ui.fwProgT, 'Installing ' + (MODE_NAME[(sw && sw.to) || md.mode] || 'the image') + ' · ' + ((sw && sw.phase) || ins.phase || 'writing'));
+        setText(ui.fwProgT, 'Installing ' + (MODE_NAME[(sw && sw.to) || md.mode] || 'the image') + ' · ' + efrPhaseWord((sw && sw.phase) || ins.phase));
         setText(ui.fwProgB, pct + '%');
         ui.fwProgI.style.width = Math.max(2, pct) + '%';
       } else {

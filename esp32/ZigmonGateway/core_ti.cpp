@@ -446,6 +446,8 @@ bool progressCb(void*, uint32_t done, uint32_t total) {
   Lock l;
   st().flashSent = done;
   st().flashTotal = total;
+  // (1.10.2) all written: the bootloader now reads it back for its CRC-32
+  if (total && done >= total) copyStr(st().flashPhase, sizeof st().flashPhase, "checking");
   return g_run;
 }
 
@@ -497,7 +499,8 @@ void doInstall() {
   }
   {
     Lock l;
-    copyStr(st().flashPhase, sizeof st().flashPhase, "looking");
+    copyStr(st().flashPhase, sizeof st().flashPhase, "starting");   // (1.10.2) started, and asked what it runs
+    if (ok) st().flashSent = st().flashTotal;
   }
   look();
   // the image must now be what the mode wants
