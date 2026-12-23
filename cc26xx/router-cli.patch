@@ -1,0 +1,440 @@
+--- a/source/ti/zstack/apps/genericapp/zcl_genericapp.c
++++ b/source/ti/zstack/apps/genericapp/zcl_genericapp.c
+@@ -71,6 +71,35 @@
+ #include "zcl_genericapp.h"
+ #include "zcl_port.h"
+ 
++#ifdef ZIGMON_CLI
++/* (ZIGMon, cc26xx/README.md "The router's console") A console on the UART the ZNP uses on this board (CONFIG_DISPLAY_UART:
++ * DIO12 RX, DIO13 TX, 115200 8N1): the ZIGMon gateway reads the router's network, children, neighbours and counters
++ * and runs its actions with the commands and answer formats of an EmberZNet router's CLI (esp32/ZigmonGateway/efr_router.h),
++ * so its page is the EFR32 router's. Read-only but for join, leave, identify and reset. */
++#include <stdarg.h>
++#include <stdio.h>
++#include <ti/drivers/UART2.h>
++#include "nl_mede.h"
++#include "assoc_list.h"
++#include "addr_mgr.h"
++#include "nwk_util.h"
++#include "nwk_globals.h"
++#if defined(FEATURE_SYSTEM_STATS)
++#include "zdiags.h"
++#endif
++#define ZIGMON_CLI_EVT 0x0800
++#define ZCLI_LINE 128
++#define ZCLI_STACK "Z-Stack 3.x.0 20250403 + ZIGMon CLI"
++static UART2_Handle zcliUart;
++static uint8_t zcliRxBuf[32];
++static char zcliAcc[ZCLI_LINE];
++static uint8_t zcliAccN;
++static char zcliCmd[ZCLI_LINE];
++static volatile uint8_t zcliHave;
++static void zcli_init(void);
++static void zcli_run(void);
++#endif
++
+ #include <ti/drivers/apps/Button.h>
+ #include "ti_drivers_config.h"
+ #include "util_timer.h"
+@@ -305,6 +334,10 @@
+ 
+     appServiceTaskId = OsalPort_registerTask(Task_self(), appSemHandle, &appServiceTaskEvents);
+ 
++#ifdef ZIGMON_CLI
++    zcli_init();
++#endif
++
+     //Initialize stack
+     zclGenericApp_Init();
+ }
+@@ -626,6 +659,14 @@
+ 
+         /* GENERICAPP_TODO: handle app events here */
+ 
++#ifdef ZIGMON_CLI
++        if ( appServiceTaskEvents & ZIGMON_CLI_EVT )
++        {
++          appServiceTaskEvents &= ~ZIGMON_CLI_EVT;
++          zcli_run();
++        }
++#endif
++
+         if ( appServiceTaskEvents & GENERICAPP_EVT_1 )
+         {
+ 
+@@ -1265,5 +1306,375 @@
+ 
+ }
+ 
++#ifdef ZIGMON_CLI
++/*********************************************************************
++ * ZIGMon: the router's console (see the top of this file)
++ */
++static void zcli_out(const char *s)
++{
++  size_t n = strlen(s);
++  if (zcliUart && n)
++  {
++    UART2_write(zcliUart, s, n, NULL);
++  }
++}
+ 
++static void zcli_printf(const char *fmt, ...)
++{
++  char b[160];
++  va_list ap;
++  int n;
++  va_start(ap, fmt);
++  n = vsnprintf(b, sizeof(b), fmt, ap);
++  va_end(ap);
++  if (n > 0)
++  {
++    zcli_out(b);
++  }
++}
++
++/* an EUI64 (stored least significant byte first) as EmberZNet prints it: 16 upper-case hex digits, most significant first */
++static void zcli_eui(char *o, const uint8_t *le)
++{
++  static const char hx[] = "0123456789ABCDEF";
++  int i;
++  for (i = 0; i < 8; i++)
++  {
++    o[2 * i] = hx[le[7 - i] >> 4];
++    o[2 * i + 1] = hx[le[7 - i] & 0x0F];
++  }
++  o[16] = 0;
++}
++
++static void zcli_readCb(UART2_Handle h, void *buf, size_t count, void *userArg, int_fast16_t status)
++{
++  size_t i;
++  (void)userArg;
++  (void)status;
++  for (i = 0; i < count; i++)
++  {
++    char c = ((char *)buf)[i];
++    if (c == '\r' || c == '\n')
++    {
++      if (zcliAccN && !zcliHave)
++      {
++        memcpy(zcliCmd, zcliAcc, zcliAccN);
++        zcliCmd[zcliAccN] = 0;
++        zcliHave = 1;
++        appServiceTaskEvents |= ZIGMON_CLI_EVT;
++        Semaphore_post(appSemHandle);
++      }
++      zcliAccN = 0;
++    }
++    else if (c >= 0x20 && c < 0x7F && zcliAccN < ZCLI_LINE - 1)
++    {
++      zcliAcc[zcliAccN++] = c;
++    }
++  }
++  UART2_read(h, zcliRxBuf, sizeof(zcliRxBuf), NULL);
++}
+ 
++static void zcli_init(void)
++{
++  UART2_Params p;
++  UART2_Params_init(&p);
++  p.baudRate = 115200;
++  p.readMode = UART2_Mode_CALLBACK;
++  p.readCallback = zcli_readCb;
++  p.readReturnMode = UART2_ReadReturnMode_PARTIAL;
++  p.writeMode = UART2_Mode_BLOCKING;
++  zcliUart = UART2_open(CONFIG_DISPLAY_UART, &p);
++  if (zcliUart)
++  {
++    UART2_read(zcliUart, zcliRxBuf, sizeof(zcliRxBuf), NULL);
++    zcli_out("\r\n> ");
++  }
++}
++
++/* EmberZNet's network state: 0 none, 1 joining, 2 joined, 3 joined without a parent */
++static uint8_t zcli_state(zstack_DevState s)
++{
++  if (s == zstack_DevState_DEV_ROUTER) return 2;
++  if (s == zstack_DevState_NWK_ORPHAN) return 3;
++  if (s == zstack_DevState_HOLD || s == zstack_DevState_INIT) return 0;
++  return 1;
++}
++
++static void zcli_info(void)
++{
++  zstack_sysNwkInfoReadRsp_t r;
++  char e[17], x[17];
++  int8_t pwr = 0;
++  uint8_t st;
++  memset(&r, 0, sizeof(r));
++  Zstackapi_sysNwkInfoReadReq(appServiceTaskId, &r);
++  osal_nv_read(ZCD_NV_TRANSMIT_POWER, 0, sizeof(pwr), &pwr);
++  st = zcli_state(r.devState);
++  zcli_eui(e, r.ieeeAddr);
++  zcli_eui(x, r.extendedPanId);
++  zcli_out("MFG String: Texas Instruments\r\n");
++  zcli_printf("node [(>)%s] chan [%u] pwr [%d]\r\n", e, (unsigned)r.logicalChannel, (int)pwr);
++  zcli_printf("panID [0x%04X] nodeID [0x%04X] xpan [0x(>)%s]\r\n", (unsigned)r.panId, (unsigned)(st ? r.nwkAddr : 0xFFFE), x);
++  if (st == 2 || st == 3)
++  {
++    /* Z-Stack keeps no RSSI of the parent: "-" (its LQI is in the neighbour table) */
++    zcli_printf("parentID [0x%04X] parentRssi [-]\r\n", (unsigned)r.parentNwkAddr);
++  }
++  zcli_out("stack ver. [" ZCLI_STACK "]\r\n");
++  zcli_out("nodeType [0x02]\r\n");
++  zcli_printf("network state [%02X]\r\n> ", (unsigned)st);
++}
++
++static int zcli_eui_of(uint16_t addrIdx, char *e)
++{
++  AddrMgrEntry_t a;
++  a.user = ADDRMGR_USER_DEFAULT;
++  a.index = addrIdx;
++  if (AddrMgrEntryGet(&a))
++  {
++    zcli_eui(e, a.extAddr);
++    return 1;
++  }
++  strcpy(e, "0000000000000000");
++  return 0;
++}
++
++static void zcli_children(void)
++{
++  uint16_t i, used = 0;
++  char e[17];
++  zcli_out("\r\n#  type    id     eui64\r\n");
++  for (i = 0; i < gNWK_MAX_DEVICE_LIST; i++)
++  {
++    associated_devices_t *d = &AssociatedDevList[i];
++    if (d->shortAddr == 0xFFFE || d->shortAddr == 0xFFFF || d->nodeRelation < CHILD_RFD || d->nodeRelation > CHILD_FFD_RX_IDLE)
++    {
++      continue;
++    }
++    zcli_eui_of(d->addrIdx, e);
++    zcli_printf("%u: %-7s 0x%04X (>)%s\r\n", (unsigned)used,
++                (d->nodeRelation == CHILD_RFD_RX_IDLE || d->nodeRelation == CHILD_FFD_RX_IDLE) ? "RxOn" : "Sleepy",
++                (unsigned)d->shortAddr, e);
++    used++;
++  }
++  zcli_printf("\r\n%u of %u entries used.\r\n> ", (unsigned)used, (unsigned)gNWK_MAX_DEVICE_LIST);
++}
++
++static void zcli_neighbors(void)
++{
++  uint16_t i, used = 0;
++  char e[17];
++  zcli_out("\r\n#  id     lqi  in  out  age  framecounter eui\r\n");
++  /* the parent and the router neighbours the association table keeps */
++  for (i = 0; i < gNWK_MAX_DEVICE_LIST; i++)
++  {
++    associated_devices_t *d = &AssociatedDevList[i];
++    if (d->shortAddr == 0xFFFE || d->shortAddr == 0xFFFF || (d->nodeRelation != PARENT && d->nodeRelation != NEIGHBOR))
++    {
++      continue;
++    }
++    zcli_eui_of(d->addrIdx, e);
++    zcli_printf("%u: 0x%04X %-4u %-3u %-3u %-4u 0x%08lX  (>)%s\r\n", (unsigned)used, (unsigned)d->shortAddr,
++                (unsigned)d->linkInfo.rxLqi, (unsigned)nwkConvertLqiToCost(d->linkInfo.rxLqi), (unsigned)d->linkInfo.txCost,
++                (unsigned)d->age, (unsigned long)d->linkInfo.inFrmCntr, e);
++    used++;
++  }
++  /* and the neighbour table's */
++  for (i = 0; i < gMAX_NEIGHBOR_ENTRIES; i++)
++  {
++    neighborEntry_t *n = &neighborTable[i];
++    if (n->neighborAddress == 0xFFFE || n->neighborAddress == 0xFFFF)
++    {
++      continue;
++    }
++    zcli_eui(e, n->neighborExtAddr);
++    zcli_printf("%u: 0x%04X %-4u %-3u %-3u %-4u 0x%08lX  (>)%s\r\n", (unsigned)used, (unsigned)n->neighborAddress,
++                (unsigned)n->linkInfo.rxLqi, (unsigned)nwkConvertLqiToCost(n->linkInfo.rxLqi), (unsigned)n->linkInfo.txCost,
++                (unsigned)n->age, (unsigned long)n->linkInfo.inFrmCntr, e);
++    used++;
++  }
++  zcli_printf("\r\n%u of %u entries used.\r\n> ", (unsigned)used, (unsigned)(gNWK_MAX_DEVICE_LIST + gMAX_NEIGHBOR_ENTRIES));
++}
++
++/* the stack's diagnostic counters under EmberZNet's names, each once it has counted (one the stack does not keep is never
++   printed as a 0) */
++static void zcli_counters(void)
++{
++#if defined(FEATURE_SYSTEM_STATS)
++  static const struct { uint16_t id; const char *name; } c[] = {
++#ifdef ZDIAGS_MAC_RX_BCAST
++    { ZDIAGS_MAC_RX_BCAST, "Mac Rx Bcast" },
++#endif
++#ifdef ZDIAGS_MAC_TX_BCAST
++    { ZDIAGS_MAC_TX_BCAST, "Mac Tx Bcast" },
++#endif
++#ifdef ZDIAGS_MAC_RX_UCAST
++    { ZDIAGS_MAC_RX_UCAST, "Mac Rx Ucast" },
++#endif
++#ifdef ZDIAGS_MAC_TX_UCAST
++    { ZDIAGS_MAC_TX_UCAST, "Mac Tx Ucast" },
++#endif
++#ifdef ZDIAGS_MAC_TX_UCAST_RETRY
++    { ZDIAGS_MAC_TX_UCAST_RETRY, "Mac Tx Ucast Retry" },
++#endif
++#ifdef ZDIAGS_MAC_TX_UCAST_FAIL
++    { ZDIAGS_MAC_TX_UCAST_FAIL, "Mac Tx Ucast Fail" },
++#endif
++#ifdef ZDIAGS_APS_RX_BCAST
++    { ZDIAGS_APS_RX_BCAST, "APS Rx Bcast" },
++#endif
++#ifdef ZDIAGS_APS_TX_BCAST
++    { ZDIAGS_APS_TX_BCAST, "APS Tx Bcast" },
++#endif
++#ifdef ZDIAGS_APS_RX_UCAST
++    { ZDIAGS_APS_RX_UCAST, "APS Rx Ucast" },
++#endif
++#ifdef ZDIAGS_APS_TX_UCAST_SUCCESS
++    { ZDIAGS_APS_TX_UCAST_SUCCESS, "APS Tx Ucast Success" },
++#endif
++#ifdef ZDIAGS_APS_TX_UCAST_RETRY
++    { ZDIAGS_APS_TX_UCAST_RETRY, "APS Tx Ucast Retry" },
++#endif
++#ifdef ZDIAGS_APS_TX_UCAST_FAIL
++    { ZDIAGS_APS_TX_UCAST_FAIL, "APS Tx Ucast Fail" },
++#endif
++#ifdef ZDIAGS_ROUTE_DISC_INITIATED
++    { ZDIAGS_ROUTE_DISC_INITIATED, "Route Disc Initiated" },
++#endif
++#ifdef ZDIAGS_NEIGHBOR_ADDED
++    { ZDIAGS_NEIGHBOR_ADDED, "Neighbor Added" },
++#endif
++#ifdef ZDIAGS_NEIGHBOR_REMOVED
++    { ZDIAGS_NEIGHBOR_REMOVED, "Neighbor Removed" },
++#endif
++#ifdef ZDIAGS_NEIGHBOR_STALE
++    { ZDIAGS_NEIGHBOR_STALE, "Neighbor Stale" },
++#endif
++#ifdef ZDIAGS_JOIN_INDICATION
++    { ZDIAGS_JOIN_INDICATION, "Join Indication" },
++#endif
++#ifdef ZDIAGS_CHILD_MOVED
++    { ZDIAGS_CHILD_MOVED, "Child Moved" },
++#endif
++#ifdef ZDIAGS_NWK_FC_FAILURE
++    { ZDIAGS_NWK_FC_FAILURE, "NWK FC Failure" },
++#endif
++#ifdef ZDIAGS_APS_FC_FAILURE
++    { ZDIAGS_APS_FC_FAILURE, "APS FC Failure" },
++#endif
++#ifdef ZDIAGS_NWK_DECRYPT_FAILURES
++    { ZDIAGS_NWK_DECRYPT_FAILURES, "NWK Decrypt Failure" },
++#endif
++#ifdef ZDIAGS_APS_DECRYPT_FAILURES
++    { ZDIAGS_APS_DECRYPT_FAILURES, "APS Decrypt Failure" },
++#endif
++#ifdef ZDIAGS_PACKET_BUFFER_ALLOCATE_FAILURES
++    { ZDIAGS_PACKET_BUFFER_ALLOCATE_FAILURES, "Allocate Packet Buffer Failure" },
++#endif
++#ifdef ZDIAGS_RELAYED_UCAST
++    { ZDIAGS_RELAYED_UCAST, "Relayed Ucast" },
++#endif
++    { 0, NULL }
++  };
++  static uint32_t seen;
++  unsigned i, k = 0;
++  for (i = 0; c[i].name && i < 32; i++)
++  {
++    uint32_t v = ZDiagsGetStatsAttr(c[i].id);
++    if (v)
++    {
++      seen |= (uint32_t)1 << i;
++    }
++    if (seen & ((uint32_t)1 << i))
++    {
++      zcli_printf("%u) %s: %lu\r\n", k++, c[i].name, (unsigned long)v);
++    }
++  }
++#endif
++  zcli_out("> ");
++}
++
++/* "write <ep> 0x0003 0x0000 1 0x21 {LLHH}": the Identify time, as the EmberZNet router's page asks for it */
++static void zcli_identify(const char *line)
++{
++  zstack_bdbZCLIdentifyCmdIndReq_t q;
++  const char *b = strchr(line, '{');
++  unsigned t = 10;
++  if (b && strlen(b) >= 5)
++  {
++    unsigned lo = 0, hi = 0;
++    if (sscanf(b + 1, "%2x%2x", &lo, &hi) == 2)
++    {
++      t = lo | (hi << 8);
++    }
++  }
++  if (t > 3600) t = 3600;
++  q.identifyTime = (uint16_t)t;
++  q.endpoint = GENERICAPP_ENDPOINT;
++  Zstackapi_bdbZclIdentifyCmdIndReq(appServiceTaskId, &q);
++  zcli_printf("Identify on endpoint %u for %u s\r\n> ", (unsigned)GENERICAPP_ENDPOINT, t);
++}
++
++static void zcli_run(void)
++{
++  char line[ZCLI_LINE];
++  if (!zcliHave)
++  {
++    return;
++  }
++  memcpy(line, zcliCmd, sizeof(line));
++  line[ZCLI_LINE - 1] = 0;
++  zcliHave = 0;
++  if (!strcmp(line, "version"))
++  {
++    zcli_out("stack ver. [" ZCLI_STACK "]\r\n> ");
++  }
++  else if (!strcmp(line, "info"))
++  {
++    zcli_info();
++  }
++  else if (!strcmp(line, "plugin stack-diagnostics child-table"))
++  {
++    zcli_children();
++  }
++  else if (!strcmp(line, "plugin stack-diagnostics neighbor-table"))
++  {
++    zcli_neighbors();
++  }
++  else if (!strcmp(line, "plugin counters simple-print"))
++  {
++    zcli_counters();
++  }
++  else if (!strncmp(line, "plugin network-steering start", 29))
++  {
++    zstack_bdbStartCommissioningReq_t q;
++    q.commissioning_mode = BDB_COMMISSIONING_MODE_NWK_STEERING;
++    Zstackapi_bdbStartCommissioningReq(appServiceTaskId, &q);
++    zcli_out("NWK Steering: start\r\n> ");
++  }
++  else if (!strcmp(line, "network leave"))
++  {
++    zcli_out("leave: the router leaves its network and looks for one to join\r\n> ");
++    Zstackapi_bdbResetLocalActionReq(appServiceTaskId);
++  }
++  else if (!strncmp(line, "write ", 6) && strstr(line, "0x0003"))
++  {
++    zcli_identify(line);
++  }
++  else if (!strcmp(line, "reset"))
++  {
++    zcli_out("reset\r\n");
++    SysCtrlSystemReset();
++  }
++  else if (!strcmp(line, "help"))
++  {
++    zcli_out("version\r\ninfo\r\nplugin stack-diagnostics child-table\r\nplugin stack-diagnostics neighbor-table\r\n"
++             "plugin counters simple-print\r\nplugin network-steering start 0\r\nnetwork leave\r\n"
++             "write <ep> 0x0003 0x0000 1 0x21 {LLHH}\r\nreset\r\n> ");
++  }
++  else
++  {
++    zcli_out("No command found\r\n> ");
++  }
++}
++#endif

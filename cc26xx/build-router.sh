@@ -153,9 +153,10 @@ zstack.rf.primaryChannels = [11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26];
 JS
 diff -u /tmp/zr_genericapp.syscfg.orig "$SYSCFG" || true
 
-log "Apply ZIGMon's change: router-64children.patch"
-git apply --verbose "$HERE/router-64children.patch"
-grep -n 'NWK_MAX_DEVICE_LIST' source/preinclude.h
+log "Apply ZIGMon's console: router-cli.patch, router-cli-preinclude.patch"
+git apply --ignore-space-change --ignore-whitespace --verbose "$HERE/router-cli.patch"
+git apply --verbose "$HERE/router-cli-preinclude.patch"
+grep -n 'ZIGMON_CLI\|FEATURE_SYSTEM_STATS' source/preinclude.h
 
 log "NWK_MAX_DEVICE_LIST as the router's compile sees it (-DIS_ROUTER -include source/preinclude.h, then nwk_globals.h)"
 printf '#include "nwk_globals.h"\nNWK_MAX_DEVICE_LIST_IS NWK_MAX_DEVICE_LIST\n' > /tmp/nwkchk.c
@@ -166,44 +167,33 @@ printf '#include "nwk_globals.h"\nNWK_MAX_DEVICE_LIST_IS NWK_MAX_DEVICE_LIST\n' 
     -I "workspace/$PROJ" -I "workspace/$PROJ/Stack/Config" /tmp/nwkchk.c 2>/dev/null | grep NWK_MAX_DEVICE_LIST_IS \
     || "$TICLANG/bin/tiarmclang" -E -dM -DIS_ROUTER -include source/preinclude.h -x c /dev/null | grep NWK_MAX_DEVICE_LIST
 
-if [ -n "${PEEK_FILES:-}" ]; then
-    log "Peek (PEEK_FILES): the sources the router CLI is written against"
+# build_one <name>: Project -> Build, the hex copied out as <name>.hex
+build_one() {
+    log "Build $PROJ (Project -> Build): $1"
+    cd "$WS"
+    "$CLI" -noSplash -workspace "$WS" -application com.ti.ccs.apps.buildProject \
+        -ccs.projects "$PROJ" -ccs.buildType full 2>&1 | tee "$OUT/build-$1.log" | tail -n 200
+    HEX=$(find "$WS/$PROJ" -name "$PROJ.hex" | head -n1)
+    [ -n "$HEX" ] || { echo "::error::no $PROJ.hex built ($1)"; grep -nE 'error|Error' "$OUT/build-$1.log" | head -n 80; exit 1; }
+    MAP=$(find "$WS/$PROJ" -name "$PROJ.map" | head -n1)
+    if [ -n "$MAP" ]; then
+        grep -nE 'AssociatedDevList|gNWK_MAX_DEVICE_LIST|zcli_' "$MAP" | head -n 20 || true
+        cp "$MAP" "$OUT/$1.map"
+    fi
+    cp "$HEX" "$OUT/$1.hex"
+    rm -f "$HEX"
+    sha256sum "$OUT/$1.hex"
     cd "$SDK"
-    set +e +o pipefail
-    timeout 60 find "workspace/$PROJ/Application" "workspace/$PROJ/Common" -maxdepth 3 | sort | head -n 80
-    grep -o '<locationURI>[^<]*</locationURI>' "workspace/$PROJ/.project" | sed 's/.*INSTALL_DIR//; s/<.*//' | grep -iE 'zdiag|diag|uart|nwk|zd_|assoc|mt_|zcl_port|zcl_sampleapps|stats' | head -n 80
-    grep -o '<listOptionValue[^>]*value="[^"]*"' "workspace/$PROJ/.cproject" | sed 's/.*value="//; s/"$//' | grep -E '^[A-Z_][A-Z0-9_]*(=.*)?$' | sort -u | head -n 120
-    for f in $PEEK_FILES; do
-        for g in $(timeout 120 find source/ti/zstack source/ti/common examples/rtos/CC1352P_2_LAUNCHXL/zstack/zr_genericapp -name "$f" 2>/dev/null | sort -u | head -n 3); do
-            echo "##### FILE $g"; cat -n "$g"
-        done
-    done
-    for pat in $PEEK_GREP; do echo "##### GREP $pat"; timeout 60 grep -rn --include='*.h' --include='*.c' "$pat" source/ti/zstack source/ti/drivers/UART2.h 2>/dev/null | head -n 30; done
-    echo "##### ZSTACK.H STRUCTS"
-    Z=$(find source/ti/zstack -name zstack.h | head -n1)
-    awk '/typedef struct/{buf=""; on=1} on{buf=buf"\n"$0} on && /^} *zstack_(sysNwkInfoReadRsp|ZdoMgmtLqiReq|zdoMgmtLqiRspInd|ZdoMgmtLqiRsp|zdoNeighborLqiItem|devZDOCBReq|bdbZclIdentifyCmdIndReq|bdbStartCommissioningReq|ZdoMgmtLeaveReq|sysResetReq|DevState|LongAddr|zdoNeighborLqiList|bdbResetLocalActionReq)[A-Za-z_]*;/{print buf; on=0} on && /^} *[a-z_A-Z]*;/{on=0}' "$Z"
-    grep -n "zstack_DevState\|DevState_\|zstack_ZStatusValues_ZSuccess" "$Z" | head -n 30
-    exit 0
-fi
+}
 
-
-log "Build $PROJ (Project -> Build)"
-cd "$WS"
-"$CLI" -noSplash -workspace "$WS" -application com.ti.ccs.apps.buildProject \
-    -ccs.projects "$PROJ" -ccs.buildType full 2>&1 | tee "$OUT/build.log" | tail -n 200
-HEX=$(find "$WS/$PROJ" -name "$PROJ.hex" | head -n1)
-[ -n "$HEX" ] || { echo "::error::no $PROJ.hex built"; grep -nE 'error|Error' "$OUT/build.log" | head -n 80; exit 1; }
-MAP=$(find "$WS/$PROJ" -name "$PROJ.map" | head -n1)
-
-log "Built"
-grep -c 'preinclude.h' "$OUT/build.log" | sed 's/^/compile lines using preinclude.h: /' || true
-if [ -n "$MAP" ]; then
-    grep -nE 'AssociatedDevList|gNWK_MAX_DEVICE_LIST' "$MAP" | head -n 20 || true
-    cp "$MAP" "$OUT/"
-fi
-NAME=CC1352P2_CC2652P_launchpad_router_64children_$(date -u +%Y%m%d)
-cp "$HEX" "$OUT/$NAME.hex"
+DATE=$(date -u +%Y%m%d)
+# 1. the standard router (Koenkk's 50 children) with the console
+build_one "CC1352P2_CC2652P_launchpad_router_zigmon_$DATE"
+# 2. the same with 64 children
+log "Apply ZIGMon's change: router-64children.patch"
+git apply --verbose "$HERE/router-64children.patch"
+grep -n 'NWK_MAX_DEVICE_LIST' source/preinclude.h
+build_one "CC1352P2_CC2652P_launchpad_router_64children_$DATE"
 ls -l "$OUT"
-sha256sum "$OUT/$NAME.hex"
-echo "hex=$OUT/$NAME.hex" >> "${GITHUB_OUTPUT:-/dev/null}"
-echo "name=$NAME" >> "${GITHUB_OUTPUT:-/dev/null}"
+echo "names=CC1352P2_CC2652P_launchpad_router_zigmon_$DATE CC1352P2_CC2652P_launchpad_router_64children_$DATE" >> "${GITHUB_OUTPUT:-/dev/null}"
+echo "name=CC1352P2_CC2652P_launchpad_router_64children_$DATE" >> "${GITHUB_OUTPUT:-/dev/null}"

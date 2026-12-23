@@ -37,6 +37,7 @@ jobs:
       contents: read
     outputs:
       name: ${{ steps.build.outputs.name }}
+      names: ${{ steps.build.outputs.names }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -94,18 +95,20 @@ jobs:
 
       - name: Commit cc26xx/out/<name>.hex
         env:
-          NAME: ${{ needs.build.outputs.name }}
+          NAMES: ${{ needs.build.outputs.names }}
           BRANCH: ${{ github.ref_name }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           mkdir -p cc26xx/out
-          cp "$RUNNER_TEMP/out/$NAME.hex" cc26xx/out/
-          (cd cc26xx/out && sha256sum "$NAME.hex" > "$NAME.hex.sha256" && cat "$NAME.hex.sha256")
+          for NAME in $NAMES; do
+            cp "$RUNNER_TEMP/out/$NAME.hex" cc26xx/out/
+            (cd cc26xx/out && sha256sum "$NAME.hex" > "$NAME.hex.sha256" && cat "$NAME.hex.sha256")
+            git add "cc26xx/out/$NAME.hex" "cc26xx/out/$NAME.hex.sha256"
+          done
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add "cc26xx/out/$NAME.hex" "cc26xx/out/$NAME.hex.sha256"
-          if git diff --cached --quiet; then echo "the same image is committed already"; exit 0; fi
-          git commit -m "cc26xx: built $NAME.hex [skip ci]" -m "Built by .github/workflows/ti-router.yml: $RUN_URL"
+          if git diff --cached --quiet; then echo "the same images are committed already"; exit 0; fi
+          git commit -m "cc26xx: built $NAMES [skip ci]" -m "Built by .github/workflows/ti-router.yml: $RUN_URL"
           for i in 1 2 3 4 5; do
             if git push origin "HEAD:$BRANCH"; then exit 0; fi
             git fetch origin "$BRANCH" && git merge --no-edit FETCH_HEAD -m "Merge $BRANCH [skip ci]"

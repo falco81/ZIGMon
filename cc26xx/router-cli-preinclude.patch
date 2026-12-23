@@ -1,0 +1,11 @@
+diff --git a/source/preinclude.h b/source/preinclude.h
+--- a/source/preinclude.h
++++ b/source/preinclude.h
+@@ -100,4 +100,7 @@
+     // Respond to routing table requests (Mgmt_Rtg_req)
+     #define ZDO_MGMT_RTG_RESPONSE
+     #define ATTRID_BASIC_TRANSMIT_POWER 0x1337
++    // ZIGMon: the router's console (cc26xx/router-cli.patch) and the stack's diagnostic counters it prints
++    #define ZIGMON_CLI
++    #define FEATURE_SYSTEM_STATS
+ #endif
