@@ -1,0 +1,37 @@
+# Temporary (claude/ti-same): prints the Z-Stack router project's sources into the job log, to write the router CLI.
+name: TI router sources peek
+on:
+  push:
+    branches: [claude/ti-same]
+    paths: ['.github/workflows/ti-sdk-peek.yml']
+permissions: {}
+jobs:
+  peek:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Packages
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libc6-i386 libusb-0.1-4 libncurses5 libtinfo5 libgtk-3-0 unzip file > /dev/null
+      - uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ~/ti-downloads
+          key: ti-downloads-ccs20.1.0.00006-sdk8.30.01.01-v1
+      - name: Peek
+        env:
+          PEEK_FILES: >-
+            workspace/zr_genericapp_CC1352P_2_LAUNCHXL_tirtos7_ticlang/Application/*.c
+            workspace/zr_genericapp_CC1352P_2_LAUNCHXL_tirtos7_ticlang/Application/*.h
+            workspace/znp_CC1352P_2_LAUNCHXL_tirtos7_ticlang/ti_drivers_config.h
+            source/ti/zstack/stack/zstackapi/zstackapi.h
+            source/preinclude.h
+          PEEK_GREP: >-
+            zstack_ZdoMgmtLqiRsp_t zstack_sysNwkInfoReadRsp_t zstack_sysChildListRsp_t CONFIG_UART2_0 CONFIG_DISPLAY_UART
+            NLME_GetCoordShortAddr AssociatedDevList_t nwkDiagnostics zstack_bdbResetLocalActionReq_t
+        run: cc26xx/build-router.sh "$RUNNER_TEMP/out"

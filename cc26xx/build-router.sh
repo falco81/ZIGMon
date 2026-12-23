@@ -166,6 +166,17 @@ printf '#include "nwk_globals.h"\nNWK_MAX_DEVICE_LIST_IS NWK_MAX_DEVICE_LIST\n' 
     -I "workspace/$PROJ" -I "workspace/$PROJ/Stack/Config" /tmp/nwkchk.c 2>/dev/null | grep NWK_MAX_DEVICE_LIST_IS \
     || "$TICLANG/bin/tiarmclang" -E -dM -DIS_ROUTER -include source/preinclude.h -x c /dev/null | grep NWK_MAX_DEVICE_LIST
 
+if [ -n "${PEEK_FILES:-}" ]; then
+    log "Peek (PEEK_FILES): the sources the router CLI is written against"
+    cd "$SDK"
+    find "workspace/$PROJ" -maxdepth 3 \( -name '*.c' -o -name '*.h' -o -name '*.syscfg' \) | sort
+    for f in $PEEK_FILES; do
+        for g in $(ls -d $f 2>/dev/null); do echo "##### FILE $g"; cat -n "$g"; done
+    done
+    for pat in $PEEK_GREP; do echo "##### GREP $pat"; grep -rn --include='*.h' "$pat" source/ti/zstack | head -n 60; done
+    exit 0
+fi
+
 log "Build $PROJ (Project -> Build)"
 cd "$WS"
 "$CLI" -noSplash -workspace "$WS" -application com.ti.ccs.apps.buildProject \
