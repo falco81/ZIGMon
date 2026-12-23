@@ -33,6 +33,7 @@ Leave and Join. It takes the EmberZNet router CLI's commands and prints their an
 |---|---|
 | `version` | `stack ver. [Z-Stack 3.x.0 20250403 + ZIGMon CLI]` |
 | `zigmon trace on` / `zigmon trace off` | (pre-release) once a second, a `zt ...` line for each change of the association and neighbour tables (a child added, heard, sent to, a failed send, gone; the node's state); the gateway writes every `zt` line into its log as `router trace:`. Off at start, RAM only |
+| `zigmon mem` | `zt mem heap <total> <free> <largest> stack <size> <used> ram 80 flash 352`: TI-RTOS7's default heap (`Memory_getStats`) and the application task's stack (`Task_stat`); the gateway reads it with each refresh and the System page draws it |
 | `zigmon dump` | every entry of the association and neighbour tables with all its fields (`zt ...` lines) |
 | `info` | `node [(>)EUI64] chan [N] pwr [N]`, `panID [..] nodeID [..] xpan [0x(>)..]`, `parentID [..] parentRssi [-]` (Z-Stack keeps no RSSI of the parent), `stack ver.`, `nodeType [0x02]`, `network state [NN]` (0 none, 1 joining, 2 joined, 3 orphaned) |
 | `plugin stack-diagnostics child-table` | `N: Sleepy|RxOn 0x<id> (>)<EUI64>` from the association table, `U of S entries used.` |

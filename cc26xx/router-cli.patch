@@ -62,7 +62,7 @@
          if ( appServiceTaskEvents & GENERICAPP_EVT_1 )
          {
  
-@@ -1265,5 +1306,635 @@
+@@ -1265,5 +1306,650 @@
  
  }
  
@@ -456,6 +456,8 @@
 +   before, and every change is printed as a "zt ..." line, so the gateway's log shows when a child joins, polls, is sent
 +   to (and fails), ages and goes. "zigmon dump" prints every entry with all its fields. Off at start; RAM only. */
 +#include <ti/sysbios/knl/Clock.h>
++#include <ti/sysbios/knl/Task.h>
++#include <ti/sysbios/runtime/Memory.h>
 +#define ZT_MAX 80
 +typedef struct
 +{
@@ -653,6 +655,19 @@
 +  {
 +    zt_dump();
 +  }
++  else if (!strcmp(line, "zigmon mem"))
++  {
++    /* (1.10.4) the memory: the default heap (TI-RTOS7, what malloc gives) and this task's stack (its deepest use) */
++    Memory_Stats ms;
++    Task_Stat ts;
++    memset(&ms, 0, sizeof(ms));
++    memset(&ts, 0, sizeof(ts));
++    Memory_getStats(NULL, &ms);
++    Task_stat(Task_self(), &ts);
++    zcli_printf("zt mem heap %lu %lu %lu stack %lu %lu ram %u flash %u\r\n> ", (unsigned long)ms.totalSize,
++                (unsigned long)ms.totalFreeSize, (unsigned long)ms.largestFreeSize, (unsigned long)ts.stackSize,
++                (unsigned long)ts.used, 80u, 352u);
++  }
 +  else if (!strcmp(line, "plugin stack-diagnostics child-table"))
 +  {
 +    zcli_children();
@@ -690,7 +705,7 @@
 +  {
 +    zcli_out("version\r\ninfo\r\nplugin stack-diagnostics child-table\r\nplugin stack-diagnostics neighbor-table\r\n"
 +             "plugin counters simple-print\r\nplugin network-steering start 0\r\nnetwork leave\r\n"
-+             "write <ep> 0x0003 0x0000 1 0x21 {LLHH}\r\nreset\r\nzigmon trace on|off\r\nzigmon dump\r\n> ");
++             "write <ep> 0x0003 0x0000 1 0x21 {LLHH}\r\nreset\r\nzigmon trace on|off\r\nzigmon dump\r\nzigmon mem\r\n> ");
 +  }
 +  else
 +  {
