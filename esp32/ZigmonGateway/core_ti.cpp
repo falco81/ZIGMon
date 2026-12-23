@@ -315,6 +315,14 @@ bool lookRouterCli() {
       LOGI(TAG, "the router's console answers%s%s", stack[0] ? ": " : "", stack);
       return true;
     }
+    if (attempt) {   // (1.10.1) what was heard instead, in the log: the count and its printable start
+      char t[72];
+      size_t k = 0;
+      for (size_t i = 0; i < got && k < sizeof t - 1; i++) t[k++] = rx[i] >= 0x20 && rx[i] < 0x7f ? (char)rx[i] : '.';
+      t[k] = 0;
+      if (!got) LOGI(TAG, "router console: nothing heard after a reset and \"version\" (115200 8N1)");
+      else LOGI(TAG, "router console: %u bytes heard after \"version\", no answer in them: \"%s\"", (unsigned)got, t);
+    }
   }
   return false;
 }

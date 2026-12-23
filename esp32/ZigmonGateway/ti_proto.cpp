@@ -415,8 +415,11 @@ Decision decide(int mode, int found, bool knownRouter) {
   // the router: ZIGMon's build answers on its console (the client talks to it); another router says nothing
   if (found == FOUND_ROUTER_CLI) { d.state = MS_RUNNING; d.run = true; d.handOver = true; return d; }
   if (found == FOUND_ZNP || found == FOUND_RCP || found == FOUND_ZIGMON) { d.state = MS_NEEDS_IMAGE; return d; }   // another answers
+  // (1.10.1) a router whose console is silent: the client gets the UART all the same - the page is the EFR32 router's
+  // (its console and raw listen for a look at the line, the neighbourhood from ZIGMon's map), its console asked again
   d.state = knownRouter ? MS_RUNNING : MS_ASSUMED;
   d.run = true;
+  d.handOver = true;
   return d;
 }
 

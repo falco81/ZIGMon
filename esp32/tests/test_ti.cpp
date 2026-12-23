@@ -420,8 +420,11 @@ static void testModes() {
   CHECK(!strcmp(ti::foundName(ti::FOUND_ROUTER_CLI), "router_cli"));
   d = ti::decide(ti::MODE_ROUTER, ti::FOUND_ROUTER_CLI, false);
   CHECK(d.state == ti::MS_RUNNING && d.run && d.handOver && !d.bridge);
+  // (1.10.1) a silent router is handed over too: the page is the EFR32 router's, its console asked again
   d = ti::decide(ti::MODE_ROUTER, ti::FOUND_SILENT, true);
-  CHECK(d.state == ti::MS_RUNNING && d.run && !d.handOver);
+  CHECK(d.state == ti::MS_RUNNING && d.run && d.handOver && !d.bridge);
+  d = ti::decide(ti::MODE_ROUTER, ti::FOUND_SILENT, false);
+  CHECK(d.state == ti::MS_ASSUMED && d.run && d.handOver);
   d = ti::decide(ti::MODE_COORDINATOR, ti::FOUND_ROUTER_CLI, false);
   CHECK(d.state == ti::MS_NEEDS_IMAGE && !d.run && !d.handOver);
   d = ti::decide(ti::MODE_ZIGMON, ti::FOUND_ROUTER_CLI, false);

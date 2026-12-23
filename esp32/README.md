@@ -2546,8 +2546,12 @@ heads and buttons; only the chip's words differ (CC2652P, the TI ROM bootloader,
   *Zigbee router* card (network, node ID, EUI64, PAN, channel, TX power, parent, children, neighbours, stack), *Children
   and neighbors* with the counters, *Around it*, the *Router console* and the raw UART listen, and Refresh, Identify,
   Restart router, Leave network and Join a network - `/m/efr32radio/x/router*` and ZIGMon's `/zigmon/v1/radio-router` as
-  on the EFR32. Z-Stack keeps no RSSI of the parent: the page shows its LQI there. Koenkk's plain router (silent on the
-  UART) keeps 1.9.0's card, told by its fingerprint.
+  on the EFR32. Z-Stack keeps no RSSI of the parent: the page shows its LQI there. (1.10.1) A router whose console does
+  not answer (Koenkk's plain router, or ours when its console stays silent) is handed to the same router service all the
+  same (`ti::decide`): the same cards, *Console silent*, filled from ZIGMon's network map (`/m/efr32radio/x/around`,
+  centred on the CC2652P's IEEE address); Refresh, and the gateway every minute, ask its console again, and the log says
+  what was heard instead of an answer (its count and printable start). The console line and the raw UART listen work
+  with it silent, as on the EFR32.
 - **Images from ZIGMon.** `core_radiofw` serves the CC2652P too (`GW_RADIO_FW`, target `cc2652p`): ZIGMon's offers of the
   modes' images, an install asked on the page (`fw_mode_request`), the image sent (`/zigmon/v1/radio-firmware/begin
   {mode}`, checked as an upload: `ti::imageCheck`) and installed over the ROM bootloader. ZIGMon keeps the CC2652P's images

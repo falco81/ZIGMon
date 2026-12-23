@@ -815,15 +815,61 @@ size_t routerCmd(const char* line, char* out, size_t cap, uint32_t maxMs) {
 
 // The console's first answer: the router image is there (its stack version into stack). Asked after a reset; it starts within
 // a second or two (the Zigbee stack and NVM3 first), so twice.
+size_t g_lastListenN = 0;   // (1.10.1) what the last probe heard (the log's)
+
 bool probeRouter(uint8_t* rx, size_t cap, char* stack, size_t scap) {
   if (!uartOpen(BOOT_BAUD)) return false;
   for (int attempt = 0; attempt < 2; attempt++) {
     delay(attempt ? 1200 : 900);
     size_t n = listen115((const uint8_t*)efr::RT_PROBE, strlen(efr::RT_PROBE), rx, cap, 700);
+    g_lastListenN = n;
     if (efr::routerAnswer(rx, n, stack, scap)) return true;
   }
   return false;
 }
+
+#if GW_RADIO_TI
+uint32_t g_tiAskMs = 0;
+const uint32_t TI_ASK_MS = 60000;   // (1.10.1) a silent router's console asked again this often
+uint32_t g_tiHeard = 0;             // what the last ask heard (bytes): logged when it changes
+
+// (1.10.1) what a silent console's ask heard, in the log: the count and its printable start (no secret is ever printed there)
+void tiHeardLog(const uint8_t* rx) {
+  size_t n = g_lastListenN;
+  if (n == g_tiHeard && n) return;
+  g_tiHeard = (uint32_t)n;
+  char t[72];
+  size_t k = 0;
+  for (size_t i = 0; i < n && k < sizeof t - 1; i++) t[k++] = rx[i] >= 0x20 && rx[i] < 0x7f ? (char)rx[i] : '.';
+  t[k] = 0;
+  if (!n) LOGI(TAG, "the router's console: nothing heard after \"version\" (the line silent at 115200)");
+  else LOGI(TAG, "the router's console: %u bytes heard after \"version\", no answer in them: \"%s\"", (unsigned)n, t);
+}
+
+// (1.10.1) a silent router's console asked again (Refresh, every minute): it answers - its cards are read from it
+bool tiAskAgain() {
+  uint8_t* rx = (uint8_t*)malloc(1024);
+  if (!rx) return false;
+  char stack[40] = {0};
+  bool cli = probeRouter(rx, 1024, stack, sizeof stack);
+  if (!cli) tiHeardLog(rx);
+  free(rx);
+  g_tiAskMs = (uint32_t)millis();
+  if (!cli) return false;
+  Lock l;
+  efrSt().cli = true;
+  efrSt().firmware = efr::FW_OTHER;
+  efrSt().modeState = efr::MS_RUNNING;
+  copyStr(efrSt().detail, sizeof efrSt().detail, stack[0] ? stack : "its console answers");
+  RouterState* r = routerState();
+  if (r) {
+    r->cli = true;
+    r->job = (uint8_t)efr32::RT_REFRESH;
+  }
+  LOGI(TAG, "the CC2652P's router answers on its console now (%s)", stack[0] ? stack : "no version");
+  return true;
+}
+#endif
 
 void routerAction(const char* what, bool ok, const char* msg) {
   Lock l;
@@ -1025,6 +1071,24 @@ void serviceRouter() {
       if (job == efr32::RT_CONSOLE || job == efr32::RT_LISTEN) copyStr(line, sizeof line, r->line);
     }
   }
+#if GW_RADIO_TI
+  if (!cli) {   // (1.10.1) a silent router: Refresh or a minute asks its console again
+    bool ask;
+    {
+      Lock l;
+      RouterState* r = routerState();
+      ask = r && !r->cli && (r->job == efr32::RT_REFRESH || (uint32_t)millis() - g_tiAskMs > TI_ASK_MS);
+      if (ask && r->job == efr32::RT_REFRESH) { r->job = efr32::RT_NONE; r->busy = true; }
+    }
+    if (ask) {
+      bool ok = tiAskAgain();
+      if (!ok) routerAction("refresh", false, "its console does not answer (115200 8N1): try Raw UART listen with the reset");
+      Lock l;
+      if (g_rt) g_rt->busy = false;
+      return;
+    }
+  }
+#endif
   if (!cli) { vTaskDelay(pdMS_TO_TICKS(100)); return; }
   if (job == efr32::RT_NONE) { routerDrain(50); return; }
   bool silent;
@@ -1119,6 +1183,7 @@ void doBootTiRouter() {
   uint8_t* rx = (uint8_t*)malloc(1024);
   char stack[40] = {0};
   bool cli = rx && probeRouter(rx, 1024, stack, sizeof stack);   // it runs already: no reset
+  if (!cli && rx) tiHeardLog(rx);
   free(rx);
   {
     Lock l;
@@ -1134,14 +1199,14 @@ void doBootTiRouter() {
       if (!cli) r->info.have = false;
     }
   }
-  if (!cli) {
-    uartClose();
-    setState(S_NO_ANSWER);
-    note("the router's console stopped answering: the Zigbee radio page looks at the CC2652P again");
-    tiradio::redetect();
+  g_rtLastMs = 0;
+  g_tiAskMs = (uint32_t)millis();
+  if (!cli) {   // (1.10.1) the router runs all the same: the same page (ZIGMon's map, the console line, the raw listen)
+    setState(S_ROUTER);
+    note("the router runs; its console does not answer (asked again every minute and on Refresh): its neighbourhood is ZIGMon's map");
+    LOGW(TAG, "the CC2652P's router: its console does not answer (115200 8N1, \"version\"); asked again every minute");
     return;
   }
-  g_rtLastMs = 0;
   setState(S_ROUTER);
   note("the Zigbee router answers on its console%s%s", stack[0] ? ": " : "", stack);
   LOGI(TAG, "the CC2652P's router answers on its console (%s)", stack[0] ? stack : "no version");
@@ -2018,7 +2083,10 @@ bool routerRequest(int job, const char* line, String& err) {
   }
   RouterState* r = routerState();
   if (!r) { err = "no memory"; return false; }
-  if (!r->cli && job != RT_CONSOLE && job != RT_LISTEN) { err = "the router's console does not answer: Check again (it restarts the radio)"; return false; }
+  if (!r->cli && job != RT_CONSOLE && job != RT_LISTEN && !(GW_RADIO_TI && job == RT_REFRESH)) {
+    err = GW_RADIO_TI ? "the router's console does not answer: Refresh asks it again" : "the router's console does not answer: Check again (it restarts the radio)";
+    return false;
+  }
   if (job == RT_REFRESH && (r->busy || r->job || (g_rtLastMs && (uint32_t)millis() - g_rtLastMs < RT_REFRESH_MIN_MS))) return true;
   if (r->busy || r->job) { err = "the router is still busy with the last request"; return false; }
   if (job == RT_CONSOLE) {
