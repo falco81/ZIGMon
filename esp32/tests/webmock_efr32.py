@@ -258,6 +258,8 @@ class Efr:
             return 200, self.rm.view(self.on)
         if p.startswith('/m/efr32radio/x/') and p[16:] in ('mode_set', 'mode_check', 'bridge_reset') and body is not None:
             return self.rm.post(p[16:], body, self.on)
+        if p == '/m/efr32radio/x/around':        # (1.10.0) ZIGMon's map around the coordinator: none told here
+            return 200, {'ok': True, 'from': 'zigmon', 'names': 0, 'gen': 0, 'children': {'used': 0, 'list': []}, 'neighbors': {'used': 0, 'list': []}, 'known': False}
         if p == '/m/efr32radio/x/router':        # (radio modes) the Zigbee router's console
             return 200, self.rm.router_view()
         if p.startswith('/m/efr32radio/x/router_') and body is not None:

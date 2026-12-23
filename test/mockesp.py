@@ -381,11 +381,21 @@ class FakeGateway(object):
             def log_message(self, *a):
                 pass
 
+            # (ZIGMon 5.85.0) the subclasses swap rfile for the body they read (io.BytesIO); on a kept connection
+            # the next request must be read from the socket again, so it is put back after every request
             def do_GET(self):
-                gw.handle(self, 'GET')
+                rf = self.rfile
+                try:
+                    gw.handle(self, 'GET')
+                finally:
+                    self.rfile = rf
 
             def do_POST(self):
-                gw.handle(self, 'POST')
+                rf = self.rfile
+                try:
+                    gw.handle(self, 'POST')
+                finally:
+                    self.rfile = rf
 
         class Server(ThreadingHTTPServer):
             def handle_error(self, request, client_address):
