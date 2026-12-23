@@ -170,14 +170,14 @@ if [ -n "${PEEK_FILES:-}" ]; then
     log "Peek (PEEK_FILES): the sources the router CLI is written against"
     cd "$SDK"
     set +e +o pipefail
-    find -L "workspace/$PROJ/Application" "workspace/$PROJ/Common" -maxdepth 3 | sort | head -n 80
+    timeout 60 find "workspace/$PROJ/Application" "workspace/$PROJ/Common" -maxdepth 3 | sort | head -n 80
     grep -o '<locationURI>[^<]*</locationURI>' "workspace/$PROJ/.project" | grep -iE 'Application|zcl_|zstackapi|util|main' | head -n 60
     for f in $PEEK_FILES; do
-        for g in $(find -L source examples/rtos/CC1352P_2_LAUNCHXL/zstack/zr_genericapp "workspace/$PROJ" -name "$f" 2>/dev/null | sort -u | head -n 3); do
+        for g in $(timeout 120 find source/ti/zstack source/ti/common examples/rtos/CC1352P_2_LAUNCHXL/zstack/zr_genericapp -name "$f" 2>/dev/null | sort -u | head -n 3); do
             echo "##### FILE $g"; cat -n "$g"
         done
     done
-    for pat in $PEEK_GREP; do echo "##### GREP $pat"; grep -rn --include='*.h' --include='*.c' "$pat" source/ti/zstack | head -n 40; done
+    for pat in $PEEK_GREP; do echo "##### GREP $pat"; timeout 60 grep -rn --include='*.h' "$pat" source/ti/zstack | head -n 30; done
     exit 0
 fi
 
