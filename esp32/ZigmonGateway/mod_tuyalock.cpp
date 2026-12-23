@@ -975,6 +975,13 @@ class TuyaLock : public Module {
       copyStr(l.addr, sizeof l.addr, r.addr);
       l.addrType = r.addrType;
       l.battery = -1;
+      // (1.10.5) the battery it last reported, kept across restarts: a lock that locks itself reports it only after
+      // it opens, so after a restart it read "unknown" until the next Open
+      char bk[4] = {'b', (char)('0' + i), 0};
+      if (p.isKey(bk)) {
+        int8_t b = p.getChar(bk, -1);
+        if (b >= 0 && b <= 100) l.battery = b;
+      }
       l.available = true;
       secureZero(&r, sizeof r);
       char ck[4] = {'c', (char)('0' + i), 0};
@@ -1023,6 +1030,9 @@ class TuyaLock : public Module {
       char k[4] = {'l', (char)('0' + n), 0};
       p.putBytes(k, &r, sizeof r);
       secureZero(&r, sizeof r);
+      char bk[4] = {'b', (char)('0' + n), 0};
+      if (l.battery >= 0) { if (p.getChar(bk, -2) != l.battery) p.putChar(bk, (int8_t)l.battery); }
+      else if (p.isKey(bk)) p.remove(bk);
       char ck[4] = {'c', (char)('0' + n), 0};
       if (l.u71 || l.haveCheck || l.sec[0]) {
         Extra x;
@@ -1044,7 +1054,26 @@ class TuyaLock : public Module {
       if (p.isKey(k)) p.remove(k);
       char ck[4] = {'c', (char)('0' + i), 0};
       if (p.isKey(ck)) p.remove(ck);
+      char bk[4] = {'b', (char)('0' + i), 0};
+      if (p.isKey(bk)) p.remove(bk);
     }
+    p.end();
+  }
+
+  // (1.10.5) one lock's battery into NVS when it changed (its slot: its place among the locks in use, as save() writes)
+  void saveBattery(const Lock& one) {
+    size_t n = 0;
+    for (auto& l : locks_) {
+      if (!l.used) continue;
+      if (&l == &one) break;
+      n++;
+    }
+    if (one.battery < 0 || n >= MAX_LOCKS) return;
+    Preferences p;
+    String ns = nvsNamespace();
+    if (!p.begin(ns.c_str(), false)) return;
+    char bk[4] = {'b', (char)('0' + n), 0};
+    if (p.getChar(bk, -2) != one.battery) p.putChar(bk, (int8_t)one.battery);
     p.end();
   }
 };
@@ -1578,8 +1607,10 @@ void TuyaLock::runAction(const char* lockId, Act act, const char* job) {
       if (!l) return;
       if (late) {
         if (battery >= 0) {
+          bool changed = l->battery != battery;
           l->battery = battery;
           l->lastBatteryMs = millis() ? millis() : 1;
+          if (changed) saveBattery(*l);
         }
         if (state >= 0) l->value = state ? V_LOCKED : V_UNLOCKED;
         else if (!lc.map.lockDp) l->value = V_LOCKED;   // it has locked itself again by now
@@ -1605,8 +1636,10 @@ void TuyaLock::runAction(const char* lockId, Act act, const char* job) {
       }
       if (rssi) l->rssi = rssi;
       if (battery >= 0) {
+        bool changed = l->battery != battery;
         l->battery = battery;
         l->lastBatteryMs = millis() ? millis() : 1;
+        if (changed) saveBattery(*l);
       }
       if (state >= 0) l->value = state ? V_LOCKED : V_UNLOCKED;
       else if (listenAfter && !lc.map.lockDp) l->value = V_UNLOCKED;   // (1.6.2) open now; locked again after (late)

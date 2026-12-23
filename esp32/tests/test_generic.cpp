@@ -733,6 +733,8 @@ static void testBackup() {
   // (1.4.0) a Tuya lock's record (its local_key, its device id) only in the sealed part, never in the open one
   CHECK(backup::classify("m_tuyalock", "l0") == backup::C_SECRET && backup::classify("m_tuyalock", "l9") == backup::C_SECRET);
   CHECK(backup::classify("m_tuyalock", "cfg") == backup::C_NORMAL);
+  // (1.10.5) a lock's last battery reading: state, kept across restarts
+  CHECK(backup::classify("m_tuyalock", "b0") == backup::C_STATE && backup::classify("m_tuyalock", "b7") == backup::C_STATE);
   // (1.5.8) a lock's cloud unlock check ("c<n>") is sealed as its key
   CHECK(backup::classify("m_tuyalock", "c0") == backup::C_SECRET && backup::classify("m_tuyalock", "c9") == backup::C_SECRET);
   CHECK(backup::applyAction("m_tuyalock", "c3", true, false) == backup::A_SKIP_NO_SECRET);
