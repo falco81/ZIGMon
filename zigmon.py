@@ -14123,6 +14123,20 @@ class EspGateways(object):
     # itself; this covers the older ones)
     ESP_RADIO_LISTENERS = ('zbmon', 'blelr', 'rfguard', 'radiohist')
 
+    def _esp_gw_off(self, dev_id):
+        """(5.86.0) True when esp:<gw> (the gateway itself) or esp:<gw>:<entity> belongs to a gateway switched off in
+        ZIGMon."""
+        got = self.esp_split(dev_id)
+        if got:
+            gw = got[0]
+        else:
+            m = re.match(r'^esp:([0-9a-f]{12})$', str(dev_id or ''))
+            if not m:
+                return False
+            gw = next((new for new, old in ESP_DEV_ALIAS.items() if old == m.group(1)), m.group(1))
+        row = self.esp_row(gw)
+        return bool(row is not None and row.get('enabled', True) is False)
+
     def _esp_module_off(self, dev_id):
         """(5.77.1) True when esp:<gw>:<entity> is offline on purpose, not a problem: its module is switched off on
         its gateway, or it is one of the EFR32 radio's listeners waiting for the radio."""
@@ -27655,7 +27669,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
             if dev.get('source') in self.NOTIFIER_OVERVIEW_SKIP or did.startswith('name:') \
                     or dev.get('enabled') is False:
                 continue
-            if did.startswith('esp:') and self._esp_module_off(did):   # (5.78.0) off on purpose, not offline
+            if did.startswith('esp:') and (self._esp_module_off(did) or self._esp_gw_off(did)):   # (5.78.0) off on purpose, not offline
                 continue
             try:
                 seen = self.describe(dev, self.live.get(did))
@@ -29565,7 +29579,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
             if dev.get('source') in self.NOTIFIER_OVERVIEW_SKIP or did.startswith('name:') or dev.get('enabled') is False:
                 continue
             # (5.78.0) a gateway's thing kept while its module is switched off there: off on purpose, not offline
-            if did.startswith('esp:') and self._esp_module_off(did):
+            if did.startswith('esp:') and (self._esp_module_off(did) or self._esp_gw_off(did)):
                 continue
             try:
                 seen = self.describe(dev, self.live.get(did))
@@ -67504,8 +67518,12 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
         # (5.77.1) a gateway's entity whose module is switched off there: kept (its history, its settings) but
         # switched off on purpose - not a device that went offline
         module_off = availability == 'offline' and str(dev['id']).startswith('esp:') and self._esp_module_off(dev['id'])
+        # (5.86.0) a gateway switched off in ZIGMon: nothing is asked of it, so it being offline is what was asked for
+        gw_off = availability == 'offline' and str(dev['id']).startswith('esp:') and self._esp_gw_off(dev['id'])
         if unplugged:
             reasons.append('unplugged (optional device)')       # expected: level stays as it is
+        elif gw_off:
+            reasons.append('its gateway is switched off in ZIGMon')   # expected: level stays as it is
         elif module_off:
             reasons.append('waiting for its radio, or its module is switched off')   # expected: level stays as it is
         elif availability == 'offline':
