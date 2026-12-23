@@ -1861,6 +1861,8 @@
   function radioMemSlot() {
     const slot = h('div');
     slot.hidden = true;   // (a board without the radio: no empty cell in the grid)
+    // (1.10.5) asked only where the radio module is (a board without one answered 404 to each, errors in the page)
+    if (!(S.modules || []).some((m) => m && m.id === 'efr32radio')) return slot;
     (async () => {
       const [st, md] = await Promise.all([api('/m/efr32radio/x/status').catch(() => null), api('/m/efr32radio/x/mode').catch(() => null)]);
       if (!st) return;   // (the page may still be built off-screen: the slot is filled wherever it is)

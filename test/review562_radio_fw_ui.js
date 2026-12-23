@@ -50,7 +50,7 @@ fs.mkdirSync(cfg.shots, {recursive: true});
     const radio = await p.$('#esp-fw-host .espfw-radio');
     await radio.screenshot({path: cfg.shots + '/zigmon-radio-table-' + vw[2] + '.png'});
     // Update radios…: only the gateways with the radio; an older version asks for the confirmation
-    await p.click('#esp-fw-host .espfw-radio-h button');
+    await p.click('#esp-fw-host .espfw-radio-h button.primary');   // (5.86) Update all radios… sits before it
     await p.waitForSelector('#zmodal .espfw-pick');
     const dlg = await p.evaluate(() => ({title: document.querySelector('#zmodal').textContent.slice(0, 80),
       gws: Array.from(document.querySelectorAll('#zmodal .espfw-gw')).map(g => g.textContent.replace(/\s+/g, ' ').trim())}));
