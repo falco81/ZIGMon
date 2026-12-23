@@ -42,7 +42,7 @@ const N = cfg.names, I = cfg.ids;
           const t = document.querySelector('#esp-host .esp-gwt[data-gw="' + id + '"]');
           const r = t.getBoundingClientRect();
           return {h: Math.round(r.height), top: Math.round(r.top), left: Math.round(r.left), w: Math.round(r.width), text: t.textContent,
-                  cls: t.className, status: t.querySelector('.esp-status').textContent, sub: t.querySelector('.esp-gwt-n .esp-mono').textContent,
+                  cls: t.className, status: t.querySelector('.esp-status').textContent, sub: t.querySelector('.esp-gwt-n .esp-mono').textContent, model: (t.querySelector('.esp-gwt-model') || {}).textContent || '',
                   fw: t.querySelector('.esp-gwt-c.fw .v').textContent, up: !!t.querySelector('.esp-gwt-c.fw .esp-gwt-up'),
                   link: t.querySelector('.esp-gwt-c.link').textContent, use: t.querySelector('.esp-gwt-c.use .v').textContent,
                   radio: t.querySelector('.esp-gwt-r').textContent, mods: t.querySelectorAll('.esp-gwt-mod').length,
@@ -70,7 +70,7 @@ const N = cfg.names, I = cfg.ids;
         ok(k === 'gone' || t.ident, W + k + ': (5.82.0) no Identify next to its web page');
         ok(/^\d+ of \d+$/.test(t.use), W + k + ': in use: ' + t.use);
       }
-      ok(ov.slzb.status === 'Online' && /SMLIGHT|SLZB/.test(ov.slzb.sub) && /Ethernet/.test(ov.slzb.link) && /ZIGMon radio/.test(ov.slzb.radio) && /runs/.test(ov.slzb.radio),
+      ok(ov.slzb.status === 'Online' && /SMLIGHT|SLZB/.test(ov.slzb.model)   /* (5.86) the whole model on its own line */ && /Ethernet/.test(ov.slzb.link) && /ZIGMon radio/.test(ov.slzb.radio) && /runs/.test(ov.slzb.radio),
          W + 'the SLZB tile: ' + JSON.stringify(ov.slzb));
       ok(ov.slzb.mods >= 3 && ov.slzb.mods <= 8 && /^\d+ on · \d+ off$/.test(ov.slzb.modsWords), W + 'the SLZB tile\'s modules: ' + ov.slzb.mods + ' ' + ov.slzb.modsWords);
       ok(ov.esp.status === 'Online' && /^1\.2\.0/.test(ov.esp.fw) && ov.esp.up && ov.esp.badges.indexOf('info:Update 1.3.0') >= 0 && /dBm/.test(ov.esp.link)
