@@ -426,6 +426,23 @@ try:
           and not any('/firmware/begin' in p for _m, p in hall.requests[nh:]), 'the bulk cancelled: %r' % b)
     d.ESP_FW_RATE_BPS = 0
 
+    # (5.86) Update all: each gateway the newest firmware for its own hardware - the plan, an administrator's only
+    print('update all: each its own newest')
+    for who in (SO, SV):
+        code, _ = esp({'action': 'fw_update_all_plan'}, who)
+        check(code == 403, 'the plan by %s: %s' % (who[:4], code))
+    code, plan = esp({'action': 'fw_update_all_plan'})
+    rows = {g['id']: g for g in (plan or {}).get('plan') or []}
+    check(code == 200 and rows.get(HALL_ID, {}).get('to') == '1.0.6' and rows[HALL_ID].get('from') == '1.0.4'
+          and rows.get(GAR_ID, {}).get('to') == '1.0.6' and rows[GAR_ID].get('from') == '1.0.5'
+          and not rows.get(ATT_ID, {}).get('fw') and 'remotely' in rows.get(ATT_ID, {}).get('why', '')
+          and plan.get('count') == 2, 'the plan: %s %r' % (code, plan))
+    check(not d.esp_fw_busy(), 'the plan started something')
+    code, plan = esp({'action': 'fw_update_all_plan', 'radio': True})
+    check(code == 200 and plan.get('count') == 0, 'no radio to update: %s %r' % (code, plan))
+    code, out = esp({'action': 'fw_update_all', 'radio': True})
+    check(code == 409 and 'nothing to update' in json.dumps(out), 'update all with nothing to do: %s %r' % (code, out))
+
     print('install requests from the gateway')
     since = len(events())
     hall.fw_request_install('1.0.5')

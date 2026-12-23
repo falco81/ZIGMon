@@ -15960,6 +15960,9 @@ class EspGateways(object):
         if act == 'fw_update':
             return self.esp_fw_start(ids() or [gwid], str(body.get('fw') or ''), by or 'the dashboard',
                                      downgrade=body.get('downgrade') is True)
+        if act in ('fw_update_all', 'fw_update_all_plan'):
+            # (5.86) every gateway (or its radio) to the newest firmware for its own hardware, one click
+            return self.esp_fw_update_all(body.get('radio') is True, by or 'the dashboard', start=act == 'fw_update_all')
         if act == 'rmode_switch':
             # (esp32 PROTOCOL.md 14.8) gateways switched to a radio mode image of the repository, one at a time; the typed
             # REPLACE first (it replaces what the EFR32 runs: ZIGMon's radio features stop in another mode)
@@ -16884,6 +16887,63 @@ class EspGateways(object):
         return {'ok': True, 'batch': self._esp_fw_batch_view(batch),
                 'message': '%s for %s - %s' % (what, ', '.join(i['name'] for i in items),
                                                'one at a time' if len(items) > 1 else 'started')}
+
+    def esp_fw_update_all(self, radio, origin, start=True):
+        """(5.86) Update all: each gateway (radio=False) or its second radio (radio=True) gets the repository's newest
+        firmware for its own hardware - its chip and board, or its radio chip and board - when that is newer than what it
+        runs. Never a downgrade, never another board's image, never a radio running another mode (that is a switch, chosen
+        on its own). The plan (start=False) or the batches started, one per firmware, run in turn."""
+        busy = {it['gw'] for b in self._esp_fwq()['batches'] if not b['done'] for it in b['items']
+                if it['state'] in ('queued', 'waiting', 'starting', 'sending', 'finishing', 'rebooting', 'installing')}
+        plan, rows = {}, []
+        for r in self.esp_rows():
+            name = r.get('name') or r['id']
+            rt = self._esp_rt_of(r['id'])
+            hello = dict(r.get('hello') or {}, **(rt.get('hello') or {}))
+            board = self._esp_board(r)
+            item = {'id': r['id'], 'name': name, 'board': board, 'from': '', 'to': '', 'fw': None, 'why': ''}
+            if radio:
+                target = self._esp_rfw_target(r)
+                if not target:
+                    continue                                   # no second radio it updates: not in the list at all
+                item['from'] = (((rt.get('rfw_state') or {}).get('running') or {}).get('version')) or ''
+                other = self._esp_rmode_other(r, rt)
+                fw = None if other else self._esp_rfw_newest(target, board, item['from'] or None)
+                if other:
+                    item['why'] = 'runs ' + other['words'] + ' (switching it is chosen on its own)'
+            else:
+                chip = self._esp_chip(r)
+                item['from'] = ((rt.get('fw_state') or {}).get('running') or {}).get('version') or hello.get('fw') or ''
+                fw = self._esp_fw_newest(chip, item['from'] or None, board) if chip in ESP_FW_CHIPS else None
+                if chip not in ESP_FW_CHIPS:
+                    item['why'] = 'its chip is not known yet'
+                elif rt.get('fw_api') is False:
+                    item['why'] = 'its firmware cannot be updated remotely'
+                    fw = None
+            if r.get('enabled', True) is False:
+                item['why'] = 'switched off'
+            elif rt.get('online') is False:
+                item['why'] = 'offline'
+            elif r['id'] in busy:
+                item['why'] = 'being updated'
+            elif not item['why'] and fw is None:
+                item['why'] = 'up to date'
+            if fw is not None and not item['why']:
+                item['to'], item['fw'] = fw['version'], fw['id']
+                plan.setdefault(fw['id'], []).append(r['id'])
+            rows.append(item)
+        out = {'ok': True, 'radio': bool(radio), 'plan': rows, 'count': sum(len(v) for v in plan.values())}
+        if not start:
+            return out
+        if not plan:
+            raise EspRefusal('nothing to update: every %s runs the newest firmware for its hardware, or cannot take one now' % (
+                'radio' if radio else 'gateway'), 409)
+        batches = []
+        for fid, gwids in plan.items():
+            batches.append(self.esp_fw_start(gwids, fid, origin, kind='radio' if radio else 'update')['batch'])
+        out.update(batches=batches, message='%d %s queued, each with the firmware of its own hardware' % (
+            out['count'], ('radio' if radio else 'gateway') + ('' if out['count'] == 1 else 's')))
+        return out
 
     ESP_FW_DISMISSED_MOST = 64
 

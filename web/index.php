@@ -6973,6 +6973,8 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .esp-gwt-n{display:flex;flex-direction:column;gap:1px;min-width:0;flex:1 1 auto}
   .esp-gwt-n b{font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .esp-gwt-n span{font-size:12px;color:var(--tx-dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  /* (5.86) the hardware model, whole: its own line, wrapped rather than cut */
+  .esp-gwt-n span.esp-gwt-model{white-space:normal;overflow:visible;overflow-wrap:anywhere;color:var(--tx);opacity:.78;font-size:12px;line-height:1.3}
   .esp-gwt .esp-status{font-size:11.5px;padding:3px 9px;gap:6px}
   .esp-gwt-m{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
   .esp-gwt-c{display:flex;flex-direction:column;gap:3px;padding:7px 9px;border-radius:10px;background:var(--panel2);border:1px solid var(--line);min-width:0}
@@ -48533,6 +48535,13 @@ function espGwWebLink(g, cls, words) {
   a.addEventListener('keydown', function (ev) { if (ev.key === 'Enter' || ev.key === ' ') ev.stopPropagation(); });
   return a;
 }
+/* (5.86) the hardware, as a tile shows it whole: the board's name, else the chip ("ESP32-S3") */
+function espGwModel(g) {
+  if (g.board && g.board !== 'generic') return g.board_name || espBoardName(g.board);
+  var chip = String((g.fw && g.fw.chip) || '').toLowerCase();
+  var names = {esp32: 'ESP32', esp32s3: 'ESP32-S3', esp32c3: 'ESP32-C3', esp32c5: 'ESP32-C5'};
+  return names[chip] ? names[chip] + ' (generic board)' : 'ESP32 gateway';
+}
 function espGwSub(g) {
   return [g.address, g.board && g.board !== 'generic' ? g.board_name || espBoardName(g.board) : '', g.room || ''].filter(Boolean).join(' · ');
 }
@@ -48695,7 +48704,9 @@ function espGwTile(g) {
   var art = el('span', 'esp-gwt-art'); art.innerHTML = espSvg('chip', 22); h.appendChild(art);
   var n = el('div', 'esp-gwt-n');
   var nb = el('b', '', g.name); nb.title = g.name; n.appendChild(nb);
-  var sub = el('span', 'esp-mono', espGwSub(g)); sub.title = espGwSub(g); n.appendChild(sub);
+  var subw = [g.address, g.room || ''].filter(Boolean).join(' · ');
+  var sub = el('span', 'esp-mono', subw); sub.title = espGwSub(g); n.appendChild(sub);
+  n.appendChild(el('span', 'esp-gwt-model', espGwModel(g)));   // (5.86) the whole model, never cut
   h.appendChild(n);
   var pill = el('span', 'esp-status ' + stt[0]); pill.appendChild(el('i')); pill.appendChild(el('span', '', stt[1]));
   if (g.since) pill.title = 'since ' + stamp(g.since);
@@ -50000,6 +50011,12 @@ function drawEspFw() {
   var up = espBtn('Update…', 'update', 'primary');
   up.disabled = !(fw.repo || []).length || !gws.length;
   up.onclick = function () { espFwUpdateDialog({}); };
+  // (5.86) every gateway to the newest firmware for its own hardware, one click (Update… stays: one firmware, chosen gateways)
+  var upAll = espBtn('Update all…', 'update', '');
+  upAll.disabled = up.disabled;
+  upAll.title = 'Each gateway gets the newest firmware for its own board';
+  upAll.onclick = function () { espFwUpdateAllDialog(false); };
+  h.appendChild(upAll);
   h.appendChild(up);
   box.appendChild(h);
   // (5.63) the gateways' install requests waiting for an administrator, first
@@ -50358,6 +50375,11 @@ function espRfwTable(fw) {
   up.disabled = !repo.length || !(ESP.d.gateways || []).some(function (g) { return g.radio_fw; });
   up.title = repo.length ? 'Choose a radio firmware and the gateways' : 'Get latest from GitHub, or upload a .gbl';
   up.onclick = function () { espFwUpdateDialog({radio: true}); };
+  var upAll = espBtn('Update all radios…', 'update', '');   // (5.86) each radio its own chip's newest ZIGMon radio
+  upAll.disabled = up.disabled;
+  upAll.title = 'Each gateway\'s radio gets the newest ZIGMon radio for its chip';
+  upAll.onclick = function () { espFwUpdateAllDialog(true); };
+  h.appendChild(upAll);
   h.appendChild(up);
   wrap.appendChild(h);
   if (!repo.length) {
@@ -50955,6 +50977,51 @@ function espFwUpdateDialog(pre) {
     });
   }}], 'medium');
   gen = ZM.gen;
+}
+/* (5.86) Update all: what each gateway (or its radio) would get - the newest firmware for its own hardware - then one click */
+function espFwUpdateAllDialog(radio) {
+  var gen, plan = null;
+  var paint = function (body) {
+    body.innerHTML = '';
+    body.classList.add('espfw-dlg');
+    body.appendChild(el('p', 'note', radio
+      ? 'Each gateway\'s radio gets the newest ZIGMon radio of the repository for its own chip (EFR32MG26, CC2652P) and board. A radio running another mode (a coordinator, a router, Thread) is left as it is: switching it is chosen on its own.'
+      : 'Each gateway gets the newest firmware of the repository for its own chip and board (ESP32-S3, ESP32-C5, SLZB-06U, SLZB-06Mg26U…). Never another board\'s image, never a downgrade.'));
+    if (!plan) { body.appendChild(el('p', 'note', 'Looking at the gateways…')); return; }
+    var list = el('div', 'espfw-pick');
+    (plan.plan || []).forEach(function (g) {
+      var row = el('div', 'espfw-gw' + (g.fw ? ' on' : ' off'));
+      var n = el('span', 'espfw-gw-n'); n.appendChild(el('b', '', g.name));
+      n.appendChild(el('span', '', espBoardName(g.board) + (g.from ? ' · runs ' + g.from : '')));
+      row.appendChild(n);
+      row.appendChild(el('span', 'esp-gap'));
+      row.appendChild(el('span', 'esp-tag ' + (g.fw ? 'ok' : ''), g.fw ? (g.from || '?') + ' → ' + g.to : g.why));
+      list.appendChild(row);
+    });
+    if (!(plan.plan || []).length) list.appendChild(el('p', 'note', radio ? 'No gateway has a radio it updates.' : 'No gateways.'));
+    body.appendChild(list);
+    body.appendChild(el('p', 'note espfw-seq', plan.count ? plan.count + (plan.count === 1 ? ' will be updated' : ' will be updated, one at a time') + (radio
+      ? '. The gateway stays up; only its radio restarts, and a radio that does not answer gets the one it ran back.'
+      : '. Each restarts into its new firmware and goes back to the one it ran if that does not start.') : 'Nothing to update.'));
+  };
+  zmodal(radio ? 'Update all radios' : 'Update all gateways', function (body) { paint(body); }, [{words: 'Cancel', close: true},
+    {words: 'Update all', cls: 'primary', icon: 'check', go: function (b) {
+      if (!plan || !plan.count) { zmodalSaid(new Error('nothing to update'), gen); return; }
+      espGo('Update ' + plan.count + (radio ? ' radio' : ' gateway') + (plan.count === 1 ? '' : 's'), '', function () {
+        zbusy(b, true);
+        return post('esp-admin', {action: 'fw_update_all', radio: radio}).then(function (r) {
+          zbusy(b, false);
+          if (r.batches && r.batches[0]) espFwProgressDialog(r.batches[0].id);
+          api('esp-admin').then(function (d) { ESP.d = d; drawEsp(); }, function () {});
+          return r.message;
+        }, function (e) { zbusy(b, false); zmodalSaid(e, gen); throw {stopped: true, message: ''}; });
+      });
+    }}], 'medium');
+  gen = ZM.gen;
+  post('esp-admin', {action: 'fw_update_all_plan', radio: radio}).then(function (r) {
+    if (ZM.gen !== gen) return;
+    plan = r; paint($('zmodal-body'));
+  }, function (e) { if (ZM.gen === gen) zmodalSaid(e, gen); });
 }
 /* the live progress of one update, in the dialog it was started from */
 function espFwProgressDialog(bid) {
