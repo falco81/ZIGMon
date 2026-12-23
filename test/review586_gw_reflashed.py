@@ -43,6 +43,13 @@ try:
     check(d._gateway_esp_row('10.9.8.6') is None, 'one switched off in ZIGMon: not ours there')
     check(d._gateway_esp_row('10.9.8.7', 'slzb') is None and d._gateway_esp_row('10.9.8.7', 'shelly') is None,
           'Detect found an SLZB or a Shelly there: not ours')
+    # older rows say slzb whatever they are: a gateway of ours that answers stays ours (its router polled as before)
+    d._esp_rt_of('a1b2c3d4e5f6')['online'] = True
+    check(d._gateway_esp_row('10.9.8.7', 'slzb') is not None, 'ours answering: ours, whatever an older row says')
+    d._esp_rt_of('a1b2c3d4e5f6')['online'] = False
+    d.save_managed_gateways([{'name': 'New', 'host': '10.9.8.7', 'target': 'x', 'username': '', 'password': ''}])
+    check(next(g for g in d.gateway_configs() if g['name'] == 'New').get('kind') == '', 'a row saved without Detect: kind unknown')
+    check(d._gateway_esp_row('10.9.8.7', '') is not None, '...so ours at its address')
 
     def esp_silent(row):
         raise ValueError('10.9.8.7 is ZIGMon\'s ESP32 gateway Shed, and its radio could not be asked: nothing listens')

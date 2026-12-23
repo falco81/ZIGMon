@@ -49300,10 +49300,13 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
         """(5.69) The ESP32 gateway of ours at this address. (5.86.0) Not one switched off in ZIGMon, and not when Detect
         found something else there (kind slzb or shelly): a gateway put back on SLZB-OS keeps its address."""
         host = str(host or '').strip().lower()
-        if not host or kind in ('slzb', 'shelly'):
+        if not host:
             return None
         for r in self.esp_rows():
             if r.get('enabled', True) is False:
+                continue
+            # a row Detect found to be something else (older rows say slzb whatever they are): ours only while ours answers
+            if kind in ('slzb', 'shelly') and not self._esp_rt_of(r['id']).get('online'):
                 continue
             try:
                 h, port, canon = esp_address(r.get('address'))
@@ -49452,7 +49455,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                           'username': username[:80], 'password': str(password)[:200],
                           'model': str(g.get('model') or old.get(name, {}).get('model') or '')[:60],
                           'fw': str(g.get('fw') or old.get(name, {}).get('fw') or '')[:40],
-                          'kind': str(g.get('kind') or old.get(name, {}).get('kind') or 'slzb')[:20]})
+                          'kind': str(g.get('kind') or old.get(name, {}).get('kind') or '')[:20]})   # (5.86.0) '' unknown
         self.snapshot('gateways', 'saved from the dashboard')
         self.store.set_meta('gateways', json.dumps(clean))
         self.store.add_event('control', '%d Zigbee gateway(s) saved' % len(clean))
