@@ -127,7 +127,7 @@ bool parseRouterInfo(const char* t, RtInfo* o) {
   RtInfo r = {};
   r.channel = r.power = -1;
   r.nodeType = r.netState = -1;
-  r.parentRssi = 0;
+  r.parentRssi = RT_RSSI_UNKNOWN;   // (1.10.0) a stack that keeps none prints "-"
   bool any = false;
   long x = 0;
   if (eui(after(t, "node ["), r.eui)) any = true;

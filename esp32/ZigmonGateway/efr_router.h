@@ -62,7 +62,8 @@ struct RtChild {
   uint16_t id;
   char eui[17];
 };
-static const uint8_t RT_AGE_UNKNOWN = 0xFF;   // (1.10.0) "-" in the table: the stack keeps no age (the CC2652P router)
+static const uint8_t RT_AGE_UNKNOWN = 0xFF;
+static const int16_t RT_RSSI_UNKNOWN = -32768;   // (1.10.0) the parent's RSSI not printed ("-": the CC2652P router)   // (1.10.0) "-" in the table: the stack keeps no age (the CC2652P router)
 struct RtNeighbor {
   uint8_t index;
   uint16_t id;

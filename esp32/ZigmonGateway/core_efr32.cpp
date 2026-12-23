@@ -2061,7 +2061,7 @@ void routerJson(JsonObject o) {
       if (i.haveParent && i.parentId != 0xFFFF) {
         snprintf(h, sizeof h, "0x%04X", i.parentId);
         n["parent_id"] = h;
-        n["parent_rssi"] = i.parentRssi;
+        if (i.parentRssi != efr::RT_RSSI_UNKNOWN) n["parent_rssi"] = i.parentRssi;
       }
     }
     if (i.power >= -128 && i.channel >= 0) n["tx_power"] = i.power;

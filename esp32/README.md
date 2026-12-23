@@ -2511,8 +2511,9 @@ Zigbee coordinator (Z-Stack ZNP), Zigbee router (Z-Stack), Thread RCP (OpenThrea
 (Zigbee2MQTT `adapter: zstack`, ZHA radio type ZNP), *Radio firmware*, *Images from GitHub* (ZIGMon radio's CC2652P image
 and every pinned Z-Stack / RCP build: Switch…, Install…, Install again…), *Upload a .hex* (Intel hex or a whole-flash
 `.bin`; you choose the mode it is the image of) and the settings. The words follow the chip (CC2652P, the TI ROM
-bootloader, `.hex`); *Images from ZIGMon* is not shown (ZIGMon offers nothing for the CC2652P). The Z-Stack router has no
-console: its card says what runs, its image and fingerprint, the IEEE address, and restarts it. Behind it the CC2652P's own
+bootloader, `.hex`); (1.10.0) *Images from ZIGMon*, the router's cards and the coordinator's map as on the EFR32 - section
+26. Koenkk's plain Z-Stack router has no console: its card says what runs, its image and fingerprint, the IEEE address,
+and restarts it. Behind it the CC2652P's own
 part (`mod_tiradio.cpp`, no longer registered as a module there) answers the page's mode calls in the EFR32's shape
 (`/m/efr32radio/x/mode`, `mode_set` with the EFR32 page's mode ids `zigbee_ncp` / `zigbee_router` / `thread_rcp` /
 `zigmon`, `mode_check`, `check`, `reset`, `bridge_reset`, `upload_*`; `ti::efrModeId` / `ti::modeFromEfrId`), keeps its
@@ -2524,7 +2525,39 @@ How the chip is handed over: the mode **ZIGMon radio** installs the image (pinne
 `radio_ti` as mode `zigmon`, kind `zigmon_radio`), finds it by its `PING` at 460800 and then **hands the UART over** to the
 ZIGMon radio client - `core_efr32` and the efr32radio module, built with
 `GW_RADIO_TI`: no Gecko bootloader, no pin discovery (the CC2652P's UART is on fixed DIOs), no `.gbl` images or EFR32 radio
-modes (`GW_WITH_GECKO` is off: `core_radiofw`, the EFR32 jobs of `core_ghupdate`, `/zigmon/v1/radio-firmware*` and
-`/zigmon/v1/radio-mode*` are left out). The client starts only while the radio is handed over; whatever needs the pins
+modes (`GW_WITH_GECKO` is off: the EFR32 jobs of `core_ghupdate` are left out; (1.10.0) `core_radiofw`,
+`/zigmon/v1/radio-firmware*`, `/zigmon/v1/radio-mode*` and `/zigmon/v1/radio-router` serve the CC2652P - section 26). The client starts only while the radio is handed over; whatever needs the pins
 again - a look, an install, a reset, another mode, the module off - stops the client first, and the CC2652P is left running
 when the client stops (the CC2652P's part decides what happens to it).
+
+## 26. The SLZB-06U's CC2652P page is the EFR32's (1.10.0, ZIGMon 5.85)
+
+The CC2652P radio page shows the same cards as the SLZB-06Mg26U's EFR32 page, in every mode, with the same rows, section
+heads and buttons; only the chip's words differ (CC2652P, the TI ROM bootloader, `.hex` or `.bin`, Z-Stack).
+`test/review585_ti_same_page.py` draws both pages in each mode and compares them card by card.
+
+- **ZIGMon radio built in.** The CC2652P's ZIGMon radio image is built into the gateway firmware as the EFR32's is
+  (`ti_zigmon_fw.h`, made by `tools/embed-ti-radio.py` from the pinned `esp32/dist/zigmon-radio-cc2652p-*.bin`: only its
+  flash pages that are not blank, about 44 KB): its tile says *built in*, and *Install again* / *Switch...* install it
+  without a download (`mode_set` with `source: builtin`, the page's `install`).
+- **The router's console.** ZIGMon's Z-Stack router builds (both: 50 and 64 children) answer a console in the EmberZNet
+  router's commands and formats (`cc26xx/README.md`). The CC2652P's part finds it by its `version` answer
+  (`ti::FOUND_ROUTER_CLI`) and hands the UART to the same client the EFR32 router uses (`core_efr32`, state `router`): the
+  *Zigbee router* card (network, node ID, EUI64, PAN, channel, TX power, parent, children, neighbours, stack), *Children
+  and neighbors* with the counters, *Around it*, the *Router console* and the raw UART listen, and Refresh, Identify,
+  Restart router, Leave network and Join a network - `/m/efr32radio/x/router*` and ZIGMon's `/zigmon/v1/radio-router` as
+  on the EFR32. Z-Stack keeps no RSSI of the parent: the page shows its LQI there. Koenkk's plain router (silent on the
+  UART) keeps 1.9.0's card, told by its fingerprint.
+- **Images from ZIGMon.** `core_radiofw` serves the CC2652P too (`GW_RADIO_FW`, target `cc2652p`): ZIGMon's offers of the
+  modes' images, an install asked on the page (`fw_mode_request`), the image sent (`/zigmon/v1/radio-firmware/begin
+  {mode}`, checked as an upload: `ti::imageCheck`) and installed over the ROM bootloader. ZIGMon keeps the CC2652P's images
+  from the signed release's `radio_ti` (5.85) - never SMLIGHT's OpenThread RCP, whose licence allows no redistribution: its
+  row says *From updates.smlight.tech* and the gateway fetches it from there by its pinned URL and SHA-256.
+- **The same rows.** The mode card's UART row (`image TX DIO13 -> ESP GPIO 18, image RX DIO12 <- ESP GPIO 17`), the
+  image's pins and ZIGMon radio's (DIO12 / DIO13, its build's own) and the bootloader; the firmware card's words.
+- **The coordinator's map.** *Around it* and *Children and neighbors* also in the coordinator's mode, on both chips: the
+  chip belongs to Zigbee2MQTT through the bridge, so the gateway takes what is attached to it from ZIGMon's network map
+  (Zigbee2MQTT's), sent with the Zigbee names (PROTOCOL.md 21: each device's `parent`, `lqi` and `rel`): the coordinator's
+  children (end devices) and its router neighbours, named. `GET /m/efr32radio/x/around`; on the SLZB-06U the coordinator
+  is told by the chip's IEEE address, on the EFR32 by ZIGMon's one coordinator. Thread RCP and ZIGMon radio: no map.
+

@@ -6426,9 +6426,10 @@
     if (joined && n && n.parent_id) {
       const px = cx, py = 50, coord = n.parent_id === '0x0000';
       link(cx, cy, px, py, 'parent' + (par ? ' nb ' + efrLqiTone(par.lqi || 0) : ''), 3);
+      const prs = n.parent_rssi !== undefined ? 'RSSI ' + n.parent_rssi + ' dBm' : '';
       node(px, py, 16, coord ? 'coord' : 'router', coord ? 'Coordinator' : (par && par.name) || 'Parent ' + n.parent_id,
-        'RSSI ' + n.parent_rssi + ' dBm' + (par ? ' · LQI ' + par.lqi : ''),
-        (coord ? 'The coordinator' : 'Its parent ' + n.parent_id) + ' - RSSI ' + n.parent_rssi + ' dBm' + (par ? ', LQI ' + par.lqi : ''));
+        [prs, par ? 'LQI ' + par.lqi : ''].filter((x) => x).join(' · '),
+        (coord ? 'The coordinator' : 'Its parent ' + n.parent_id) + (prs ? ' - ' + prs : '') + (par ? ', LQI ' + par.lqi : ''));
     }
     // the neighbours (routers it hears) on the inner ring, the children on the outer one - all round it but the top,
     // where its parent is
@@ -6480,7 +6481,8 @@
     ui.rKv.set('xpan', joined ? n.ext_pan_id : '');
     ui.rKv.set('chan', joined && n.channel !== undefined ? n.channel + ' (' + (2405 + 5 * (n.channel - 11)) + ' MHz)' : '');
     ui.rKv.set('tx', n && n.tx_power !== undefined ? n.tx_power + ' dBm (set by the router image)' : '');
-    ui.rKv.set('parent', joined && n.parent_id ? n.parent_id + (n.parent_id === '0x0000' ? ' (the coordinator)' : '') + ' · RSSI ' + n.parent_rssi + ' dBm' : '');
+    const pnb = joined && n.parent_id && rt.neighbors ? (rt.neighbors.list || []).find((x) => x.node_id === n.parent_id) : null;   // (1.10.0) a stack without its RSSI: its LQI
+    ui.rKv.set('parent', joined && n.parent_id ? n.parent_id + (n.parent_id === '0x0000' ? ' (the coordinator)' : '') + (n.parent_rssi !== undefined ? ' · RSSI ' + n.parent_rssi + ' dBm' : pnb ? ' · LQI ' + pnb.lqi : '') : '');
     const c = rt.children, nb = rt.neighbors;
     ui.rKv.set('children', c ? c.used + (c.size !== undefined ? ' of ' + c.size : '') : '');
     ui.rKv.set('neigh', nb ? nb.used + (nb.size !== undefined ? ' of ' + nb.size : '') : '');

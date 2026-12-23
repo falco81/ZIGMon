@@ -2387,7 +2387,9 @@ H&T Gen3 and a Plug M Gen3 over `shellies/`:
 * a polled sensor, GET and POST webhook pushes, and a push carrying nothing usable
 * the installer's dry run
 
-Current version: **5.84.1**
+Current version: **5.85.0**
+
+5.85.0 — **The SLZB-06U's CC2652P page is the SLZB-06Mg26U's EFR32 page** (gateway firmware 1.10.0), in every radio mode: the same cards, rows, heads and buttons, only the chip's words differ (test/review585_ti_same_page draws both and compares them). ZIGMon radio is built into the gateway firmware for the CC2652P too; ZIGMon's Z-Stack router builds (50 and 64 children, cc26xx/) answer a console in the EmberZNet router's formats, so the CC2652P router has the EFR32 router's cards - network, children, neighbours, counters, the map, the console, Identify, Restart, Leave, Join; *Images from ZIGMon* on the CC2652P: ZIGMon keeps the release's radio_ti images (never SMLIGHT's RCP, which the gateway fetches from its maker) and sends them when a gateway asks. The coordinator's mode has the *Around it* map and the children and neighbours on both chips, from ZIGMon's network map: the Zigbee names ZIGMon sends a gateway now carry each device's parent and link (test/review585_ti_same). Not yet tried on a real SLZB-06U.
 
 5.84.1 — **Settings → Devices keeps itself fresh again.** The section polls two things, the ESP32 gateways and the Samsung TVs, but a section could keep only one timer: the TVs' replaced the gateways', so the gateway tiles were drawn once and a change - a gateway coming online, a module switched, an update done - showed only after F5. Each poll of a section now has a timer of its own (test/review5841_devices_refresh).
 

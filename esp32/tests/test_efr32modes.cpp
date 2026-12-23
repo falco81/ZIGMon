@@ -827,6 +827,11 @@ static void testRouterConsole() {
   const char* none = "node [(>)8C65A3FFFE0A1B2C] chan [11] pwr [3]\r\npanID [0x0000] nodeID [0xFFFE] xpan [0x(>)0000000000000000]\r\n"
                      "network state [00] Buffer bytes: 4096 / 4096\r\n> ";
   CHECK(efr::parseRouterInfo(none, &in) && in.netState == 0 && in.nodeId == 0xFFFE && in.nodeType == -1 && !in.stack[0]);
+  // (1.10.0) the CC2652P router: no RSSI kept for its parent ("-"): unknown, never 0
+  const char* tir = "node [(>)00124B0000000F01] chan [25] pwr [9]\r\npanID [0x1A62] nodeID [0x4F21] xpan [0x(>)DD11223344556677]\r\n"
+                    "parentID [0x0000] parentRssi [-]\r\nstack ver. [Z-Stack 3.x.0 20250403 + ZIGMon CLI]\r\nnodeType [0x02]\r\nnetwork state [02]\r\n> ";
+  CHECK(efr::parseRouterInfo(tir, &in) && in.haveParent && in.parentId == 0 && in.parentRssi == efr::RT_RSSI_UNKNOWN &&
+        std::string(in.stack) == "Z-Stack 3.x.0 20250403 + ZIGMon CLI" && in.channel == 25 && in.power == 9 && in.netState == 2);
   CHECK(!efr::parseRouterInfo("garbage\n> ", &in) && !in.have);
   // tables
   efr::RtChild ch[efr::RT_CHILD_MAX];

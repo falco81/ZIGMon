@@ -1,4 +1,4 @@
-# TI CC2652P Zigbee router with 64 children
+# TI CC2652P Zigbee router (50 or 64 children) with ZIGMon's console
 
 The SMLIGHT SLZB-06U (and the other CC2652P / CC1352P-2 boards) can run as a Zigbee router with
 Koenkk's Z-Stack router firmware. Koenkk's router keeps up to 50 children; ZIGMon's build keeps 64.
@@ -14,8 +14,37 @@ Everything else is Koenkk's router 20250403, built the way his
 - Koenkk's `coordinator/Z-Stack_3.x.0/firmware.patch` from
   Koenkk/Z-Stack-firmware@4636f78b8827f7a8d924e814a7480c7aa1d1563d (sha256 checked), the parts for the SDK
   sources, the router project and the CC1352P-2 SysConfig outputs it shares with the coordinator.
-- ZIGMon's one change, [router-64children.patch](router-64children.patch): in the `IS_ROUTER` block of
-  `source/preinclude.h`, `NWK_MAX_DEVICE_LIST` is 64 instead of 50.
+- ZIGMon's changes: [router-cli.patch](router-cli.patch) and [router-cli-preinclude.patch](router-cli-preinclude.patch)
+  (1.10.0, both builds): the router's console, below; [router-64children.patch](router-64children.patch) (the 64-children
+  build only): in the `IS_ROUTER` block of `source/preinclude.h`, `NWK_MAX_DEVICE_LIST` is 64 instead of 50.
+
+Two images come out of one run: `CC1352P2_CC2652P_launchpad_router_zigmon_<date>.hex` (Koenkk's 50 children) and
+`CC1352P2_CC2652P_launchpad_router_64children_<date>.hex`, both with the console.
+
+## The router's console (gateway firmware 1.10.0)
+
+Koenkk's router says nothing over the UART; ZIGMon's builds answer a small console on the UART the ZNP uses on these boards
+(`CONFIG_DISPLAY_UART`: DIO12 RX, DIO13 TX, 115200 8N1, no flow control), so the SLZB-06U's gateway shows the same router
+cards as the SLZB-06Mg26U's EFR32 router: its network, children, neighbours, counters, the map, and Identify, Restart,
+Leave and Join. It takes the EmberZNet router CLI's commands and prints their answers in the same formats
+(`esp32/ZigmonGateway/efr_router.h` reads both), every answer ending with the prompt `> `:
+
+| command | answer |
+|---|---|
+| `version` | `stack ver. [Z-Stack 3.x.0 20250403 + ZIGMon CLI]` |
+| `info` | `node [(>)EUI64] chan [N] pwr [N]`, `panID [..] nodeID [..] xpan [0x(>)..]`, `parentID [..] parentRssi [-]` (Z-Stack keeps no RSSI of the parent), `stack ver.`, `nodeType [0x02]`, `network state [NN]` (0 none, 1 joining, 2 joined, 3 orphaned) |
+| `plugin stack-diagnostics child-table` | `N: Sleepy|RxOn 0x<id> (>)<EUI64>` from the association table, `U of S entries used.` |
+| `plugin stack-diagnostics neighbor-table` | `N: 0x<id> <lqi> <in> <out> <age> 0x<frame counter> (>)<EUI64>`: the parent and router neighbours (association table and neighbour table); `in` is the stack's cost of the received LQI (`nwkConvertLqiToCost`), `out` the link status's tx cost, `age` its age |
+| `plugin counters simple-print` | `N) <name>: <value>`: the stack's diagnostic counters (`FEATURE_SYSTEM_STATS`, `ZDiagsGetStatsAttr`) under EmberZNet's names, each only once it has counted - a counter the stack does not keep is never printed as 0 |
+| `plugin network-steering start 0` | network steering (join an open network) |
+| `network leave` | the BDB's reset of local action: it leaves, forgets the network and looks for one to join |
+| `write <ep> 0x0003 0x0000 1 0x21 {LLHH}` | Identify for that time on the app's endpoint (8) |
+| `reset`, `help` | a restart; the commands |
+
+Anything else answers `No command found`. The console reads the stack's tables and asks it through `zstackapi`; it changes
+nothing but by the four actions above. The gateway finds the router by its `version` answer (`ti::FOUND_ROUTER_CLI`) and
+hands its UART to the same client the EFR32 router uses (`core_efr32`); Koenkk's plain router (silent) keeps the card that
+tells it by its image's fingerprint.
 
 The bootloader stays as Koenkk has it (ROM bootloader, backdoor on DIO15 active low), so the image is
 flashed and recovered the same way as Koenkk's.
@@ -23,8 +52,9 @@ flashed and recovered the same way as Koenkk's.
 ## How
 
 [build-router.sh](build-router.sh) does every step; [.github/workflows/ti-router.yml](../.github/workflows/ti-router.yml)
-runs it on a GitHub runner (TI's download servers have to be reachable) and commits the image here as
-`out/CC1352P2_CC2652P_launchpad_router_64children_<date>.hex` with its `.sha256`. The workflow runs when
+runs it on a GitHub runner (TI's download servers have to be reachable) and commits the images here as
+`out/CC1352P2_CC2652P_launchpad_router_zigmon_<date>.hex` and `out/CC1352P2_CC2652P_launchpad_router_64children_<date>.hex`
+with their `.sha256`. The workflow runs when
 `cc26xx/` (outside `out/`) or the workflow changes on the working branch, or by hand.
 
 ## Licence
@@ -32,4 +62,4 @@ runs it on a GitHub runner (TI's download servers have to be reachable) and comm
 The firmware is Texas Instruments' Z-Stack (SimpleLink CC13xx/CC26xx SDK), under TI's BSD-style licence
 (the SDK's `license_simplelink_cc13xx_cc26xx_sdk_8_30_01_01.txt`: redistribution in binary form is allowed
 when the copyright notice and the licence come with it, and only for use on TI devices), with Koenkk's
-patch (Z-Stack-firmware, MIT) and ZIGMon's one-line change.
+patch (Z-Stack-firmware, MIT) and ZIGMon's changes (the console and the 64-children line).

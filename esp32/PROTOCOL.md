@@ -2502,6 +2502,12 @@ says `"zigbee_names": 1` (and `radio_modes`) gets them:
 - The router's `GET router` (14.8) adds `"name"` to a child or neighbour ZIGMon named; the page's "Around it"
   map (the router, its parent above, its neighbours by link quality, its children below) shows them by name and says
   how many ZIGMon named.
+- (ZIGMon 5.85, firmware 1.10.0) each device may carry its place in ZIGMon's network map (Zigbee2MQTT's): `"parent"`
+  (the IEEE of its parent, the coordinator's own for the coordinator), `"lqi"` (0-255) and `"rel"` (`"child"`: that
+  parent's child; `"neighbour"`: a router's strongest router neighbour). The page's `GET around` draws from them what is
+  attached to the coordinator - which Zigbee2MQTT owns through the bridge, so the gateway does not ask the chip: its
+  children (end devices) and router neighbours, named; the "Around it" map of the coordinator's mode. Older firmware
+  ignores the keys.
 
 ## 22. Tuya locks (module `tuyalock`, firmware 1.4.0, imports 1.4.1, additive)
 

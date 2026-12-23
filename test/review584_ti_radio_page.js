@@ -76,7 +76,7 @@ async function routes(ctx) {
 
 function look() {
   const vis = (e) => !!e && (e.checkVisibility ? e.checkVisibility() : e.getClientRects().length > 0);
-  const q = (s) => document.querySelector(s);
+  const q = (s) => Array.from(document.querySelectorAll(s)).find(vis) || document.querySelector(s);   // (1.10.0) the shown one
   const txt = (s) => { const e = q(s); return vis(e) ? e.innerText : ''; };
   return {
     title: (q('h1') || {}).innerText || document.title, top: txt('.efr-top-w'), mode: txt('.efr-mode'), bridge: vis(q('.efr-bridge')), bridgeT: txt('.efr-bridge'),
@@ -120,7 +120,7 @@ function look() {
       ok(!t.status && !t.router && !t.console, W + 'ZIGMon radio\'s and the router\'s cards hidden for the coordinator');
       // the firmware card and the image lists
       ok(/Z-Stack coordinator 20250321/.test(t.fw) && /on the CC2652P/.test(t.fw), W + 'the firmware card: ' + t.fw.slice(0, 300));
-      ok(!/Images from ZIGMon/i.test(t.all), W + 'Images from ZIGMon shown (ZIGMon offers nothing for the CC2652P)');
+      ok(/Images from ZIGMon/i.test(t.all) && /ZIGMon radio 1\.1\.4/.test(t.area), W + '(1.10.0) Images from ZIGMon as on the EFR32: ' + t.area.slice(0, 300));
       ok(/Images from GitHub/i.test(t.all) && /Upload a \.hex/i.test(t.all), W + 'the sections: Images from GitHub, Upload a .hex');
       ok(/ZIGMon radio 1\.1\.4[\s\S]*Switch…/.test(t.area), W + 'ZIGMon radio\'s CC2652P image among the pins: ' + t.area.slice(0, 600));
       ok(/Z-Stack coordinator 20250321\s*Installed\s*Signed/.test(t.area), W + 'the installed pin');
@@ -152,7 +152,7 @@ function look() {
       ok(chunks.length >= 2 && chunks.reduce((a, c) => a + c[1].n, 0) === hex.length, W + 'the chunks: ' + chunks.length);
       ok(set && set[1].mode === 'zigbee_router' && set[1].source === 'upload' && set[1].confirm === 'REPLACE', W + 'mode_set: ' + JSON.stringify(set));
       // the router: its own card, no console
-      await p.waitForSelector('.efr-router', {state: 'visible', timeout: 15000});
+      await p.waitForSelector('.efr-panel:not([hidden]) .efr-router', {state: 'visible', timeout: 15000});
       await p.waitForTimeout(1500);
       const r = await p.evaluate(look);
       if (vw[2] === 'desktop') await p.screenshot({path: cfg.shots + '/router-' + vw[2] + '.png', fullPage: true});

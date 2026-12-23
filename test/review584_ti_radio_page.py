@@ -9,10 +9,11 @@ firmware card's JSON of mod_efr32radio.cpp's tiFwJson. On a desktop and a phone:
     Thread RCP), the coordinator's bridge, the Radio firmware card, Images from GitHub (ZIGMon radio's CC2652P image and the
     pinned Z-Stack images, every build), Upload a .hex - and no separate "Zigbee radio" page or note;
   * the chip's own words: CC2652P, the TI ROM bootloader, adapter zstack, ZHA's ZNP - never EFR32, Gecko, EmberZNet or .gbl;
-  * no Images from ZIGMon (ZIGMon offers nothing for the CC2652P);
+  * (1.10.0) Images from ZIGMon as on the EFR32 (ZIGMon radio built in; the modes' images ZIGMon offers);
   * a switch with an upload: the sheet takes a .hex, uploads it (begin with its name, chunks) and switches with mode_set
     {mode: zigbee_router, source: upload};
-  * the router (Z-Stack, no console): its own card - what runs, its image and fingerprint, Restart router; no console.
+  * the router without a console (Koenkk's plain build): its own card - what runs, its image and fingerprint, Restart
+    router; ZIGMon's builds with the console have the EFR32's router cards (test/review585_ti_same_page.py).
 
 Fails on the UI before 1.9.0 (its CC2652P only on a "Zigbee radio" page, a note on this one).
 
