@@ -32,6 +32,8 @@ Leave and Join. It takes the EmberZNet router CLI's commands and prints their an
 | command | answer |
 |---|---|
 | `version` | `stack ver. [Z-Stack 3.x.0 20250403 + ZIGMon CLI]` |
+| `zigmon trace on` / `zigmon trace off` | (pre-release) once a second, a `zt ...` line for each change of the association and neighbour tables (a child added, heard, sent to, a failed send, gone; the node's state); the gateway writes every `zt` line into its log as `router trace:`. Off at start, RAM only |
+| `zigmon dump` | every entry of the association and neighbour tables with all its fields (`zt ...` lines) |
 | `info` | `node [(>)EUI64] chan [N] pwr [N]`, `panID [..] nodeID [..] xpan [0x(>)..]`, `parentID [..] parentRssi [-]` (Z-Stack keeps no RSSI of the parent), `stack ver.`, `nodeType [0x02]`, `network state [NN]` (0 none, 1 joining, 2 joined, 3 orphaned) |
 | `plugin stack-diagnostics child-table` | `N: Sleepy|RxOn 0x<id> (>)<EUI64>` from the association table, `U of S entries used.` |
 | `plugin stack-diagnostics neighbor-table` | `N: 0x<id> <lqi> <in> <out> <age> 0x<frame counter> (>)<EUI64>`: the parent and router neighbours (association table and neighbour table); `in` is the stack's cost of the received LQI (`nwkConvertLqiToCost`), `out` the link status's tx cost, `age` its age |

@@ -737,9 +737,9 @@ struct RouterState {
   bool actionOk;
   char actionMsg[96];
   uint32_t actionAt;
-  char events[8][96];             // what the image printed of its own (its debug lines: "Join network complete: 0x00")
+  char events[8][160];            // what the image printed of its own (its debug lines: "Join network complete: 0x00")
   uint8_t evHead, evCount;
-  char evPart[96];
+  char evPart[160];
   uint8_t evPartN;
   // (diagnostics) the last raw listen (RT_LISTEN): the first RT_RAW_MAX bytes heard, hex and text; how many in all
   bool haveRaw, rawReset;
@@ -783,10 +783,23 @@ void routerDrain(uint32_t waitMs) {
   if (n <= 0) return;
   char t[130];
   size_t k = efr::cliText(b, (size_t)n, t, sizeof t);
-  Lock l;
-  RouterState* r = routerState();
-  if (!r) return;
-  for (size_t i = 0; i < k; i++) routerEventByte(r, t[i]);
+  // (1.10.4) the router's own trace ("zigmon trace on": lines "zt ..."), every line into the gateway's log
+  static char tr[4][170];
+  int nt = 0;
+  {
+    Lock l;
+    RouterState* r = routerState();
+    if (!r) return;
+    for (size_t i = 0; i < k; i++) {
+      uint8_t before = r->evHead;
+      routerEventByte(r, t[i]);
+      if (r->evHead != before && nt < 4) {
+        const char* line = r->events[(r->evHead + 7) % 8];
+        if (!strncmp(line, "zt ", 3)) copyStr(tr[nt++], sizeof tr[0], line);
+      }
+    }
+  }
+  for (int i = 0; i < nt; i++) LOGI(TAG, "router trace: %s", tr[i] + 3);
 }
 
 // One command, its answer (printable text, NUL-terminated) into out: until the prompt and a short quiet, at most maxMs and

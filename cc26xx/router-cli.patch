@@ -62,7 +62,7 @@
          if ( appServiceTaskEvents & GENERICAPP_EVT_1 )
          {
  
-@@ -1265,5 +1306,452 @@
+@@ -1265,5 +1306,635 @@
  
  }
  
@@ -452,9 +452,163 @@
 +  zcli_printf("Identify on endpoint %u for %u s\r\n> ", (unsigned)GENERICAPP_ENDPOINT, t);
 +}
 +
++/* (pre-release) "zigmon trace on": once a second the association and neighbour tables are compared with the second
++   before, and every change is printed as a "zt ..." line, so the gateway's log shows when a child joins, polls, is sent
++   to (and fails), ages and goes. "zigmon dump" prints every entry with all its fields. Off at start; RAM only. */
++#include <ti/sysbios/knl/Clock.h>
++#define ZT_MAX 80
++typedef struct
++{
++  uint16_t addr;
++  uint8_t valid, rel, status, rxLqi, txCost, txFail, keep;
++  uint8_t txCnt;
++  uint16_t age;
++  uint32_t tmo;
++} zt_ent;
++static zt_ent ztPrev[ZT_MAX], ztNbPrev[ZT_MAX];
++static uint8_t ztOn, ztFirst;
++static volatile uint8_t zcliTick;
++static uint32_t ztSec;
++static uint16_t ztNwk = 0xFFFE, ztParent = 0xFFFE;
++static uint8_t ztState = 0xFF;
++static Clock_Struct ztClk;
++
++static void zt_tickCb(UArg a)
++{
++  (void)a;
++  zcliTick = 1;
++  appServiceTaskEvents |= ZIGMON_CLI_EVT;
++  Semaphore_post(appSemHandle);
++}
++
++static const char *zt_rel(uint8_t r)
++{
++  switch (r)
++  {
++    case PARENT: return "parent";
++    case CHILD_RFD: return "child-sleepy";
++    case CHILD_RFD_RX_IDLE: return "child-rxon";
++    case CHILD_FFD: return "child-ffd";
++    case CHILD_FFD_RX_IDLE: return "child-ffd-rxon";
++    case NEIGHBOR: return "neighbor";
++    case OTHER: return "other";
++    default: return "?";
++  }
++}
++
++static void zt_take(zt_ent *e, associated_devices_t *d)
++{
++  e->valid = 1;
++  e->addr = d->shortAddr;
++  e->rel = d->nodeRelation;
++  e->status = d->devStatus;
++  e->rxLqi = d->linkInfo.rxLqi;
++  e->txCost = d->linkInfo.txCost;
++  e->txFail = d->linkInfo.txFailure;
++  e->txCnt = d->linkInfo.txCounter;
++  e->keep = d->keepaliveRcv;
++  e->age = d->age;
++  e->tmo = d->timeoutCounter;
++}
++
++static void zt_line(const char *what, uint16_t i, const zt_ent *e)
++{
++  zcli_printf("zt %lu %s #%u 0x%04X %s st %u lqi %u cost %u txcnt %u txfail %u age %u keep %u tmo %lu\r\n",
++              (unsigned long)ztSec, what, (unsigned)i, (unsigned)e->addr, zt_rel(e->rel), (unsigned)e->status,
++              (unsigned)e->rxLqi, (unsigned)e->txCost, (unsigned)e->txCnt, (unsigned)e->txFail, (unsigned)e->age,
++              (unsigned)e->keep, (unsigned long)e->tmo);
++}
++
++static void zt_dump(void)
++{
++  uint16_t i, n = gNWK_MAX_DEVICE_LIST < ZT_MAX ? gNWK_MAX_DEVICE_LIST : ZT_MAX;
++  zt_ent e;
++  char eu[17];
++  zcli_printf("zt dump: association table %u entries, neighbour table %u\r\n", (unsigned)gNWK_MAX_DEVICE_LIST,
++              (unsigned)gMAX_NEIGHBOR_ENTRIES);
++  for (i = 0; i < n; i++)
++  {
++    associated_devices_t *d = &AssociatedDevList[i];
++    if (d->shortAddr == 0xFFFE || d->shortAddr == 0xFFFF) continue;
++    zt_take(&e, d);
++    zcli_eui_of(d->addrIdx, eu);
++    zt_line("assoc", i, &e);
++    zcli_printf("zt   eui %s addrIdx %u assocCnt %u endDevCfg %u devTimeout %u\r\n", eu, (unsigned)d->addrIdx,
++                (unsigned)d->assocCnt, (unsigned)d->endDev.endDevCfg, (unsigned)d->endDev.deviceTimeout);
++  }
++  for (i = 0; i < gMAX_NEIGHBOR_ENTRIES && i < ZT_MAX; i++)
++  {
++    neighborEntry_t *nb = &neighborTable[i];
++    if (nb->neighborAddress == 0xFFFE || nb->neighborAddress == 0xFFFF) continue;
++    zcli_eui(eu, nb->neighborExtAddr);
++    zcli_printf("zt nb #%u 0x%04X eui %s lqi %u cost %u txfail %u age %u\r\n", (unsigned)i, (unsigned)nb->neighborAddress,
++                eu, (unsigned)nb->linkInfo.rxLqi, (unsigned)nb->linkInfo.txCost, (unsigned)nb->linkInfo.txFailure,
++                (unsigned)nb->age);
++  }
++  zcli_out("> ");
++}
++
++static void zt_tick(void)
++{
++  uint16_t i, n = gNWK_MAX_DEVICE_LIST < ZT_MAX ? gNWK_MAX_DEVICE_LIST : ZT_MAX;
++  zstack_sysNwkInfoReadRsp_t r;
++  ztSec++;
++  memset(&r, 0, sizeof(r));
++  Zstackapi_sysNwkInfoReadReq(appServiceTaskId, &r);
++  if (ztFirst || zcli_state(r.devState) != ztState || r.nwkAddr != ztNwk || r.parentNwkAddr != ztParent)
++  {
++    ztState = zcli_state(r.devState);
++    ztNwk = r.nwkAddr;
++    ztParent = r.parentNwkAddr;
++    zcli_printf("zt %lu node state %u devState %u nwk 0x%04X parent 0x%04X chan %u\r\n", (unsigned long)ztSec,
++                (unsigned)ztState, (unsigned)r.devState, (unsigned)ztNwk, (unsigned)ztParent, (unsigned)r.logicalChannel);
++  }
++  for (i = 0; i < n; i++)
++  {
++    associated_devices_t *d = &AssociatedDevList[i];
++    zt_ent e, *o = &ztPrev[i];
++    int had = o->valid;
++    int has = d->shortAddr != 0xFFFE && d->shortAddr != 0xFFFF;
++    if (has) zt_take(&e, d);
++    else memset(&e, 0, sizeof(e));
++    if (!has && !had) continue;
++    if (!had || ztFirst) zt_line("add", i, &e);
++    else if (!has) zt_line("gone", i, o);
++    else if (e.addr != o->addr || e.rel != o->rel || e.status != o->status) zt_line("changed", i, &e);
++    else if (e.txFail != o->txFail) zt_line("txfail", i, &e);
++    else if (e.keep != o->keep || e.tmo > o->tmo) zt_line("heard", i, &e);
++    else if (e.txCnt != o->txCnt) zt_line("sent", i, &e);
++    *o = e;
++  }
++  for (i = 0; i < gMAX_NEIGHBOR_ENTRIES && i < ZT_MAX; i++)
++  {
++    neighborEntry_t *nb = &neighborTable[i];
++    zt_ent *o = &ztNbPrev[i];
++    uint16_t a = nb->neighborAddress;
++    int has = a != 0xFFFE && a != 0xFFFF;
++    int had = o->valid;
++    if (has && (!had || ztFirst || o->addr != a))
++      zcli_printf("zt %lu nb-add #%u 0x%04X lqi %u\r\n", (unsigned long)ztSec, (unsigned)i, (unsigned)a, (unsigned)nb->linkInfo.rxLqi);
++    else if (!has && had)
++      zcli_printf("zt %lu nb-gone #%u 0x%04X\r\n", (unsigned long)ztSec, (unsigned)i, (unsigned)o->addr);
++    else if (has && nb->linkInfo.txFailure != o->txFail)
++      zcli_printf("zt %lu nb-txfail #%u 0x%04X txfail %u lqi %u\r\n", (unsigned long)ztSec, (unsigned)i, (unsigned)a,
++                  (unsigned)nb->linkInfo.txFailure, (unsigned)nb->linkInfo.rxLqi);
++    o->valid = (uint8_t)has;
++    o->addr = has ? a : 0;
++    o->txFail = has ? nb->linkInfo.txFailure : 0;
++  }
++  ztFirst = 0;
++}
++
 +static void zcli_run(void)
 +{
 +  char line[ZCLI_LINE];
++  if (zcliTick)
++  {
++    zcliTick = 0;
++    if (ztOn) zt_tick();
++  }
 +  if (!zcliHave)
 +  {
 +    return;
@@ -469,6 +623,35 @@
 +  else if (!strcmp(line, "info"))
 +  {
 +    zcli_info();
++  }
++  else if (!strcmp(line, "zigmon trace on"))
++  {
++    static uint8_t made;
++    if (!made)
++    {
++      Clock_Params cp;
++      Clock_Params_init(&cp);
++      cp.period = 1000000 / Clock_tickPeriod;
++      cp.startFlag = 0;
++      Clock_construct(&ztClk, zt_tickCb, 1000000 / Clock_tickPeriod, &cp);
++      made = 1;
++    }
++    memset(ztPrev, 0, sizeof(ztPrev));
++    memset(ztNbPrev, 0, sizeof(ztNbPrev));
++    ztOn = 1;
++    ztFirst = 1;
++    Clock_start(Clock_handle(&ztClk));
++    zcli_out("zt trace on: a line per change of the association and neighbour tables, once a second\r\n> ");
++  }
++  else if (!strcmp(line, "zigmon trace off"))
++  {
++    ztOn = 0;
++    Clock_stop(Clock_handle(&ztClk));
++    zcli_out("zt trace off\r\n> ");
++  }
++  else if (!strcmp(line, "zigmon dump"))
++  {
++    zt_dump();
 +  }
 +  else if (!strcmp(line, "plugin stack-diagnostics child-table"))
 +  {
@@ -507,7 +690,7 @@
 +  {
 +    zcli_out("version\r\ninfo\r\nplugin stack-diagnostics child-table\r\nplugin stack-diagnostics neighbor-table\r\n"
 +             "plugin counters simple-print\r\nplugin network-steering start 0\r\nnetwork leave\r\n"
-+             "write <ep> 0x0003 0x0000 1 0x21 {LLHH}\r\nreset\r\n> ");
++             "write <ep> 0x0003 0x0000 1 0x21 {LLHH}\r\nreset\r\nzigmon trace on|off\r\nzigmon dump\r\n> ");
 +  }
 +  else
 +  {
