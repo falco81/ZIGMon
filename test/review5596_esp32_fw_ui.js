@@ -102,7 +102,7 @@ fs.mkdirSync(cfg.shots, {recursive: true});
     await p.evaluate(() => Array.from(document.querySelectorAll('#esp-fw-host .espfw-h .btn')).find(b => /Update all/.test(b.textContent)).click());
     await p.waitForSelector('#zmodal .espfw-pick .espfw-gw');
     const all = await p.evaluate(() => Array.from(document.querySelectorAll('#zmodal .espfw-gw')).map(r => r.className + ' ' + r.textContent));
-    if (vw[2] === 'desktop') ok(all.some(r => / on/.test(r) && /Hall/.test(r) && /1\.0\.7 → 1\.0\.8/.test(r)), W + 'Hall in Update all: ' + all.join(' | '));
+    if (vw[2] === 'desktop') ok(all.some(r => / on/.test(r) && /Hall/.test(r) && /1\.0\.7 → 1\.0\.9/.test(r)), W + 'Hall in Update all: ' + all.join(' | '));
     ok(all.some(r => /Attic/.test(r) && / off/.test(r) && /remotely/.test(r)), W + 'the attic left out, said why: ' + all.join(' | '));
     await modalShot('update-all-dialog');
     await p.evaluate(() => Array.from(document.querySelectorAll('#zmodal button')).find(b => /Cancel/.test(b.textContent)).click());
