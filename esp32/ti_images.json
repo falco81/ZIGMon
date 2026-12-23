@@ -23,8 +23,8 @@
    "version": "20250403",
    "file": "CC1352P2_CC2652P_launchpad_router_zigmon_20261223.bin",
    "size": 360448,
-   "sha256": "fabd5be0426ba518cf540e8d65f249318d696de446ee76d78f6a6a6a9a0b92c5",
-   "fingerprint": "c6b0f51b",
+   "sha256": "9682d1f9105f3d04bbd7d7d6a21cb40fec02cb5b603a156617ea8303e162975f",
+   "fingerprint": "af5f0f6e",
    "source": "ZIGMon build (cc26xx/) of Koenkk router 20250403 with its console (50 children)",
    "license": "TI Z-Stack (BSD-3-Clause TI); Koenkk's patch MIT; ZIGMon's console"
   },
@@ -38,8 +38,8 @@
    "version": "20250403",
    "file": "CC1352P2_CC2652P_launchpad_router_64children_20261223.bin",
    "size": 360448,
-   "sha256": "5cca6f94cad021744f31dbbda507661b2a2ef012b207a367d6ec78e82a5b5a44",
-   "fingerprint": "2a4177ce",
+   "sha256": "8e07d8e9e05151465869d3cc10ac9ef66e0c9d061a6d8785447c1fb2512b6262",
+   "fingerprint": "0d7d9f08",
    "source": "ZIGMon build (cc26xx/) of Koenkk router 20250403 with its console, 64 children",
    "license": "TI Z-Stack (BSD-3-Clause TI); Koenkk's patch MIT; ZIGMon's console"
   },

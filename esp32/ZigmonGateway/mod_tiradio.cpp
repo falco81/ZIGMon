@@ -60,6 +60,8 @@ const Builtin BUILTIN_KNOWN[] = {
     {0x3e0c4925u, ti::MODE_ROUTER, "Z-Stack router 20250403 (ZIGMon)", 207220u},
     {0xc6b0f51bu, ti::MODE_ROUTER, "Z-Stack router 20250403 (ZIGMon)", 207504u},
     {0x2a4177ceu, ti::MODE_ROUTER, "Z-Stack router 20250403 (64 children)", 207504u},
+    {0xaf5f0f6eu, ti::MODE_ROUTER, "Z-Stack router 20250403 (ZIGMon)", 208016u},
+    {0x0d7d9f08u, ti::MODE_ROUTER, "Z-Stack router 20250403 (64 children)", 208020u},
 };
 
 int b64v(char c) {
