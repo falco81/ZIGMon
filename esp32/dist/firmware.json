@@ -6,11 +6,11 @@
  "builds": [
   {
    "file": "ZigmonGateway-1.10.5-esp32s3.bin",
-   "size": 3101376,
-   "sha256": "7c4341586b8927e433e0c8b45750ce6a2e70ab0719e99a00aa481d35b08f0734",
+   "size": 3102016,
+   "sha256": "973dea9ab25303edb0b2371981253c50855e14d2a9e5df77c27f7f1ce2d6c22c",
    "chip": "esp32s3",
    "board": "generic",
-   "build": 1798059252,
+   "build": 1798066750,
    "fqbn": "esp32:esp32:esp32s3:FlashMode=qio,FlashSize=16M,PartitionScheme=custom,PSRAM=opi,CDCOnBoot=default",
    "ide": {
     "board": "ESP32S3 Dev Module",
@@ -25,18 +25,18 @@
    },
    "factory": {
     "file": "ZigmonGateway-1.10.5-esp32s3-factory.bin",
-    "size": 3166912,
-    "sha256": "42c004658975f715c0de48baad90e25c6e6ef4d78d4134affdce359af30cee6f",
+    "size": 3167552,
+    "sha256": "a5c6582efd0e60137a71d0ff08c836674ee619d89e760cc61795207d1a41c730",
     "offset": 0
    }
   },
   {
    "file": "ZigmonGateway-1.10.5-esp32c5.bin",
-   "size": 3740416,
-   "sha256": "d100616e9cfb340f30aa2e84fd21faedf81b9341218a10dd942d3929342ec50c",
+   "size": 3741040,
+   "sha256": "26371f88903b530218cbdbc8dcf99a494e8f68842ec9f088a214d8c8b78d6788",
    "chip": "esp32c5",
    "board": "generic",
-   "build": 1798059525,
+   "build": 1798066980,
    "fqbn": "esp32:esp32:esp32c5:FlashMode=qio,FlashSize=16M,PartitionScheme=custom,PSRAM=enabled,CDCOnBoot=default",
    "ide": {
     "board": "ESP32C5 Dev Module",
@@ -51,8 +51,8 @@
    },
    "factory": {
     "file": "ZigmonGateway-1.10.5-esp32c5-factory.bin",
-    "size": 3805952,
-    "sha256": "41e1f698fc27fbc89110ad9aa1528c79e36941da31ff127d9f56640cbe3ea1c6",
+    "size": 3806576,
+    "sha256": "42b26caee540a2b11568a49418f903900ee091c75736c1cab8c058419afea716",
     "offset": 0
    }
   }
@@ -60,11 +60,11 @@
  "board_builds": [
   {
    "file": "ZigmonGateway-1.10.5-esp32c5-ws-c5-wifi6-kit.bin",
-   "size": 3740400,
-   "sha256": "8d44746e7570ae555807436aab11ea9f098e7a9b930ef6e763229ecd73c0c2bf",
+   "size": 3741024,
+   "sha256": "f41812a12d46265413719ddeca4c3bfb909c6fe3e2b283bc97d1dd8d28588c77",
    "chip": "esp32c5",
    "board": "ws-c5-wifi6-kit",
-   "build": 1798059733,
+   "build": 1798067174,
    "fqbn": "esp32:esp32:esp32c5:FlashMode=qio,FlashSize=16M,PartitionScheme=custom,PSRAM=enabled,CDCOnBoot=default",
    "ide": {
     "board": "ESP32C5 Dev Module",
@@ -80,18 +80,18 @@
    },
    "factory": {
     "file": "ZigmonGateway-1.10.5-esp32c5-ws-c5-wifi6-kit-factory.bin",
-    "size": 3805936,
-    "sha256": "57d945e22db1beb990b53c0d1965e4b4ada2b99c1519ed86cbb0d508119791a4",
+    "size": 3806560,
+    "sha256": "c1a21a34d4fd0def14c519d86567b826fd03115e7ad842fa344ab571d7ba5202",
     "offset": 0
    }
   },
   {
    "file": "ZigmonGateway-1.10.5-esp32s3-slzb-06mg26u.bin",
-   "size": 3447696,
-   "sha256": "f55456e5827eeb170a04a3f6e627581693b66e3f4f2eb742784d1360d111e6b4",
+   "size": 3448304,
+   "sha256": "4fcbb206d73a3cdd3a3671fe81d222d05515876ac46929b12d74ef4aa4414267",
    "chip": "esp32s3",
    "board": "slzb-06mg26u",
-   "build": 1798059939,
+   "build": 1798067385,
    "fqbn": "esp32:esp32:esp32s3:FlashMode=dio,FlashSize=16M,PartitionScheme=custom,PSRAM=enabled,CDCOnBoot=cdc,USBMode=hwcdc",
    "ide": {
     "board": "ESP32S3 Dev Module",
@@ -107,18 +107,18 @@
    },
    "factory": {
     "file": "ZigmonGateway-1.10.5-esp32s3-slzb-06mg26u-factory.bin",
-    "size": 3513232,
-    "sha256": "e68347848e332b907c61e2d88dd3b21cfc1b96c59f0958f38dd784e2e4eefd67",
+    "size": 3513840,
+    "sha256": "8daabd394b545e372fa7728e71b8c6b955feeb568b8e5f1bff1dbe72ef62d992",
     "offset": 0
    }
   },
   {
    "file": "ZigmonGateway-1.10.5-esp32s3-slzb-06u.bin",
-   "size": 3522816,
-   "sha256": "6dfb4da238134545b61c5e2c9cc14a36ce3a564b81fe91a9c583018574469df9",
+   "size": 3523312,
+   "sha256": "a7ce58ab3cac4bea15f54a400a529c4ab63b5fad99d5957e2dad6cf39ac50890",
    "chip": "esp32s3",
    "board": "slzb-06u",
-   "build": 1798060193,
+   "build": 1798067637,
    "fqbn": "esp32:esp32:esp32s3:FlashMode=dio,FlashSize=16M,PartitionScheme=custom,PSRAM=enabled,CDCOnBoot=cdc,USBMode=hwcdc",
    "ide": {
     "board": "ESP32S3 Dev Module",
@@ -134,8 +134,8 @@
    },
    "factory": {
     "file": "ZigmonGateway-1.10.5-esp32s3-slzb-06u-factory.bin",
-    "size": 3588352,
-    "sha256": "a3ef794411ddd48ad13a1405a67913bc2053baf779d78c5527c8a2b3e03e238a",
+    "size": 3588848,
+    "sha256": "c799184ea2cde0d5f01bbe63aa9144e05c7b1931d315269e5e3dd2610db40257",
     "offset": 0
    }
   }
@@ -284,8 +284,8 @@
  ],
  "source": {
   "file": "ZigmonGateway-1.10.5.zip",
-  "size": 8185189,
-  "sha256": "677c9be0e4781d106471a12565d811ca6b268150e2c3800753cf5028f5c818fe",
+  "size": 8187284,
+  "sha256": "31952671ac9efb2092e36453ef1f22ededabf48531b71abcd5138464495627b1",
   "download_as": "ZigmonGateway.zip"
  },
  "built_with": {
@@ -300,6 +300,6 @@
    "rc-switch": "2.6.4"
   }
  },
- "sources_sha256": "83d96d1b72fcbb5916f98035fb34ac746263ac492991ad4642481bf81570c7bc",
- "built_at": 1798060382
+ "sources_sha256": "68042f9976ddefb10d93ecde7c8df79cf1123195b7ad2b47969efb4ad652060c",
+ "built_at": 1798067804
 }
