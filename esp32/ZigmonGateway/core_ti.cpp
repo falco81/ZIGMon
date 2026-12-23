@@ -300,8 +300,9 @@ bool lookRouterCli() {
   if (!uartOpen(ti::BAUD_ZNP)) return false;
   resetInto(false);
   uint8_t rx[256];
-  for (int attempt = 0; attempt < 2; attempt++) {
-    delay(attempt ? 1200 : 1500);
+  // (1.10.2) three tries over about 6 s: Z-Stack can take a few seconds after a reset before its console prints "> "
+  for (int attempt = 0; attempt < 3; attempt++) {
+    delay(attempt ? 1500 : 1500);
     uart_flush_input(PORT);
     uart_write_bytes(PORT, efr::RT_PROBE, strlen(efr::RT_PROBE));
     size_t got = 0;
@@ -315,7 +316,7 @@ bool lookRouterCli() {
       LOGI(TAG, "the router's console answers%s%s", stack[0] ? ": " : "", stack);
       return true;
     }
-    if (attempt) {   // (1.10.1) what was heard instead, in the log: the count and its printable start
+    if (attempt == 2) {   // (1.10.1) what was heard instead, in the log: the count and its printable start
       char t[72];
       size_t k = 0;
       for (size_t i = 0; i < got && k < sizeof t - 1; i++) t[k++] = rx[i] >= 0x20 && rx[i] < 0x7f ? (char)rx[i] : '.';

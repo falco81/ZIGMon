@@ -42,7 +42,8 @@ bool hex16(const char* p, uint16_t* v) {
   if (!p) return false;
   char* e = nullptr;
   unsigned long x = strtoul(p, &e, 16);
-  if (e == p || x > 0xFFFF) return false;
+  // (1.10.2) the number must end its field: "4X]" (a stack's broken printf) is no value, not 0x0004
+  if (e == p || x > 0xFFFF || (*e && *e != ']' && *e != ' ' && *e != '\r' && *e != '\n' && *e != ',')) return false;
   *v = (uint16_t)x;
   return true;
 }
@@ -51,7 +52,7 @@ bool dec(const char* p, long* v) {
   if (!p) return false;
   char* e = nullptr;
   long x = strtol(p, &e, 10);
-  if (e == p) return false;
+  if (e == p || (*e && *e != ']' && *e != ' ' && *e != '\r' && *e != '\n' && *e != ',' && *e != ')' && *e != ':')) return false;
   *v = x;
   return true;
 }

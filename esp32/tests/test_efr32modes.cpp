@@ -833,6 +833,12 @@ static void testRouterConsole() {
   CHECK(efr::parseRouterInfo(tir, &in) && in.haveParent && in.parentId == 0 && in.parentRssi == efr::RT_RSSI_UNKNOWN &&
         std::string(in.stack) == "Z-Stack 3.x.0 20250403 + ZIGMon CLI" && in.channel == 25 && in.power == 9 && in.netState == 2);
   CHECK(!efr::parseRouterInfo("garbage\n> ", &in) && !in.have);
+  // (1.10.2) a router build whose printf left its format in ("0x4X", "[2X]", "chan []"): no value, never "joined" or 0x0004
+  const char* broken = "MFG String: Texas Instruments\r\nnode [(>)00124B0000000F01] chan [] pwr [0]\r\n"
+                       "panID [0x4X] nodeID [0x4X] xpan [0x(>)bph!F]\r\nstack ver. [Z-Stack 3.x.0 20250403 + ZIGMon CLI]\r\n"
+                       "nodeType [0x02]\r\nnetwork state [2X]\r\n> ";
+  CHECK(efr::parseRouterInfo(broken, &in) && in.netState == -1 && in.channel == -1);
+  CHECK(in.panId == 0 && in.nodeId == 0 && std::string(efr::netStateName(in.netState)) != "joined");
   // tables
   efr::RtChild ch[efr::RT_CHILD_MAX];
   int used = 0, size = 0;

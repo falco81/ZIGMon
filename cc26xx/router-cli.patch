@@ -62,7 +62,7 @@
          if ( appServiceTaskEvents & GENERICAPP_EVT_1 )
          {
  
-@@ -1265,5 +1306,375 @@
+@@ -1265,5 +1306,452 @@
  
  }
  
@@ -79,18 +79,92 @@
 +  }
 +}
  
++/* The image's C library formats only %s and %d: widths, %u, %x and %X come out as bits of the format ("0x4X").
++   So the console formats its numbers itself: flags '-' and '0', a width, 'l', and d u x X s c. */
 +static void zcli_printf(const char *fmt, ...)
 +{
-+  char b[160];
++  static const char hx[] = "0123456789abcdef", HX[] = "0123456789ABCDEF";
++  char b[192], num[24];
++  size_t o = 0;
 +  va_list ap;
-+  int n;
 +  va_start(ap, fmt);
-+  n = vsnprintf(b, sizeof(b), fmt, ap);
-+  va_end(ap);
-+  if (n > 0)
++  while (*fmt && o < sizeof(b) - 1)
 +  {
-+    zcli_out(b);
++    char c = *fmt++;
++    int left = 0, zero = 0, lng = 0, w = 0, n = 0, neg = 0;
++    const char *str = num;
++    unsigned long v;
++    if (c != '%')
++    {
++      b[o++] = c;
++      continue;
++    }
++    for (;; fmt++)
++    {
++      if (*fmt == '-') left = 1;
++      else if (*fmt == '0') zero = 1;
++      else break;
++    }
++    while (*fmt >= '0' && *fmt <= '9') w = w * 10 + (*fmt++ - '0');
++    while (*fmt == 'l') { lng = 1; fmt++; }
++    c = *fmt ? *fmt++ : 0;
++    switch (c)
++    {
++      case 'd':
++      {
++        long d = lng ? va_arg(ap, long) : (long)va_arg(ap, int);
++        neg = d < 0;
++        v = neg ? (unsigned long)(-(d + 1)) + 1 : (unsigned long)d;
++        goto dec;
++      }
++      case 'u':
++        v = lng ? va_arg(ap, unsigned long) : (unsigned long)va_arg(ap, unsigned);
++      dec:
++        do { num[n++] = (char)('0' + v % 10); v /= 10; } while (v && n < 22);
++        if (neg) num[n++] = '-';
++        break;
++      case 'x':
++      case 'X':
++        v = lng ? va_arg(ap, unsigned long) : (unsigned long)va_arg(ap, unsigned);
++        do { num[n++] = (c == 'x' ? hx : HX)[v & 15]; v >>= 4; } while (v && n < 22);
++        break;
++      case 's':
++        str = va_arg(ap, const char *);
++        if (!str) str = "";
++        n = (int)strlen(str);
++        break;
++      case 'c':
++        num[0] = (char)va_arg(ap, int);
++        n = 1;
++        break;
++      case '%':
++        num[0] = '%';
++        n = 1;
++        break;
++      default:
++        n = 0;
++        break;
++    }
++    if (c == 'd' || c == 'u' || c == 'x' || c == 'X')
++    {
++      /* the digits were made least significant first: turn them round */
++      int i;
++      for (i = 0; i < n / 2; i++) { char t = num[i]; num[i] = num[n - 1 - i]; num[n - 1 - i] = t; }
++    }
++    if (!left)
++    {
++      if (zero && neg && o < sizeof(b) - 1) { b[o++] = '-'; str++; n--; w--; }
++      for (; w > n && o < sizeof(b) - 1; w--) b[o++] = zero ? '0' : ' ';
++    }
++    for (int i = 0; i < n && o < sizeof(b) - 1; i++) b[o++] = str[i];
++    if (left)
++    {
++      for (; w > n && o < sizeof(b) - 1; w--) b[o++] = ' ';
++    }
 +  }
++  va_end(ap);
++  b[o] = 0;
++  zcli_out(b);
 +}
 +
 +/* an EUI64 (stored least significant byte first) as EmberZNet prints it: 16 upper-case hex digits, most significant first */
@@ -362,11 +436,14 @@
 +  unsigned t = 10;
 +  if (b && strlen(b) >= 5)
 +  {
-+    unsigned lo = 0, hi = 0;
-+    if (sscanf(b + 1, "%2x%2x", &lo, &hi) == 2)
++    /* four hex digits, low byte first (no sscanf: the image's C library would not read %2x) */
++    unsigned v = 0, k;
++    for (k = 1; k <= 4; k++)
 +    {
-+      t = lo | (hi << 8);
++      char h = b[k];
++      v = (v << 4) | (unsigned)(h >= '0' && h <= '9' ? h - '0' : h >= 'a' && h <= 'f' ? h - 'a' + 10 : h >= 'A' && h <= 'F' ? h - 'A' + 10 : 0);
 +    }
++    t = ((v >> 8) & 0xFF) | ((v & 0xFF) << 8);
 +  }
 +  if (t > 3600) t = 3600;
 +  q.identifyTime = (uint16_t)t;
