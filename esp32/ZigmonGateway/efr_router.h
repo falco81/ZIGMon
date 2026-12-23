@@ -30,6 +30,14 @@ static const char* const RT_CMD_INFO = "info";
 static const char* const RT_CMD_CHILDREN = "plugin stack-diagnostics child-table";
 static const char* const RT_CMD_NEIGHBORS = "plugin stack-diagnostics neighbor-table";
 static const char* const RT_CMD_COUNTERS = "plugin counters simple-print";
+// (1.10.4) ZIGMon's Z-Stack router build only: "zt mem heap <total> <free> <largest> stack <size> <used> ram <kb> flash <kb>"
+static const char* const RT_CMD_MEM = "zigmon mem";
+struct RtMem {
+  bool have;
+  uint32_t heapTotal, heapFree, heapLargest, stackSize, stackUsed;
+  uint16_t ramKb, flashKb;
+};
+bool parseRouterMem(const char* t, RtMem* o);
 static const char* const RT_CMD_JOIN = "plugin network-steering start 0";
 static const char* const RT_CMD_LEAVE = "network leave";
 static const char* const RT_CMD_IDENTIFY = "write 1 0x0003 0x0000 1 0x21 {0A00}";

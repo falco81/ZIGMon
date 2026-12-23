@@ -505,5 +505,20 @@ size_t layoutWords(const UartLayout& l, int mode, const char* board, char* out, 
   return (size_t)m < cap ? (size_t)m : cap - 1;
 }
 
+bool parseRouterMem(const char* t, RtMem* o) {
+  *o = RtMem{};
+  const char* p = t ? strstr(t, "zt mem heap ") : nullptr;
+  if (!p) return false;
+  unsigned long v[5] = {0};
+  unsigned ram = 0, fl = 0;
+  if (sscanf(p, "zt mem heap %lu %lu %lu stack %lu %lu ram %u flash %u", &v[0], &v[1], &v[2], &v[3], &v[4], &ram, &fl) < 5) return false;
+  if (v[1] > v[0] || v[2] > v[1] || v[4] > v[3] || v[0] > 1024ul * 1024ul || v[3] > 1024ul * 1024ul) return false;
+  o->heapTotal = (uint32_t)v[0]; o->heapFree = (uint32_t)v[1]; o->heapLargest = (uint32_t)v[2];
+  o->stackSize = (uint32_t)v[3]; o->stackUsed = (uint32_t)v[4];
+  o->ramKb = (uint16_t)ram; o->flashKb = (uint16_t)fl;
+  o->have = true;
+  return true;
+}
+
 }  // namespace efr
 }  // namespace gw

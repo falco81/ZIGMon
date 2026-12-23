@@ -839,6 +839,16 @@ static void testRouterConsole() {
                        "nodeType [0x02]\r\nnetwork state [2X]\r\n> ";
   CHECK(efr::parseRouterInfo(broken, &in) && in.netState == -1 && in.channel == -1);
   CHECK(in.panId == 0 && in.nodeId == 0 && std::string(efr::netStateName(in.netState)) != "joined");
+  // (1.10.4) "zigmon mem": the heap and the stack of ZIGMon's TI router build; nonsense and an older build's answer: nothing
+  {
+    efr::RtMem m;
+    CHECK(efr::parseRouterMem("zigmon mem\r\nzt mem heap 16384 4096 2048 stack 2048 1700 ram 80 flash 352\r\n> ", &m) && m.have &&
+          m.heapTotal == 16384 && m.heapFree == 4096 && m.heapLargest == 2048 && m.stackSize == 2048 && m.stackUsed == 1700 &&
+          m.ramKb == 80 && m.flashKb == 352);
+    CHECK(!efr::parseRouterMem("No command found\r\n> ", &m) && !m.have);
+    CHECK(!efr::parseRouterMem("zt mem heap 100 200 50 stack 10 5", &m));   // more free than there is
+    CHECK(!efr::parseRouterMem("zt mem heap 4X 2X", &m));
+  }
   // tables
   efr::RtChild ch[efr::RT_CHILD_MAX];
   int used = 0, size = 0;

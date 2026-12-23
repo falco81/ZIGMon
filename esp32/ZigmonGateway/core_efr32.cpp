@@ -727,6 +727,7 @@ struct RouterState {
   efr::RtCounter cnt[efr::RT_COUNTER_MAX];
   int8_t nCnt;
   uint32_t refreshedAt, refreshedMono;
+  efr::RtMem mem;                 // (1.10.4) ZIGMon's TI router build: its heap and stack
   uint8_t job;                    // RT_* waiting (RT_NONE: none)
   bool busy;                      // a job runs
   char line[efr::RT_LINE_MAX + 1];   // the console box's line
@@ -919,6 +920,11 @@ void routerRefresh(char* t, size_t cap) {
   int nn = efr::parseNeighbors(t, nb, efr::RT_NEIGHBOR_MAX, &nu, &ns);
   routerCmd(efr::RT_CMD_COUNTERS, t, cap, 2500);
   int nk = efr::parseCounters(t, cn, efr::RT_COUNTER_MAX);
+  efr::RtMem mem{};
+#if GW_RADIO_TI
+  routerCmd(efr::RT_CMD_MEM, t, cap, 1500);   // (1.10.4) its memory (an older build answers "No command found")
+  efr::parseRouterMem(t, &mem);
+#endif
   {
     Lock l;
     RouterState* r = routerState();
@@ -937,6 +943,7 @@ void routerRefresh(char* t, size_t cap) {
       if (nk > 0) memcpy(r->cnt, cn, sizeof(efr::RtCounter) * (size_t)nk);
       r->refreshedAt = clockSet() ? nowUnix() : 0;
       r->refreshedMono = monoS();
+      r->mem = mem;
     }
   }
   bigFree(ch);
@@ -2254,6 +2261,16 @@ void routerJson(JsonObject o) {
   JsonArray ev = o["events"].to<JsonArray>();
   for (int k = 0; k < r->evCount; k++) ev.add(r->events[(r->evHead + 8 - r->evCount + k) % 8]);
   o["confirm_leave"] = efr::RT_CONFIRM_LEAVE;
+  if (r->mem.have) {   // (1.10.4) ZIGMon's TI router build: its memory (the System page)
+    JsonObject m = o["memory"].to<JsonObject>();
+    m["heap_total"] = r->mem.heapTotal;
+    m["heap_free"] = r->mem.heapFree;
+    m["heap_largest"] = r->mem.heapLargest;
+    m["stack_size"] = r->mem.stackSize;
+    m["stack_used"] = r->mem.stackUsed;
+    if (r->mem.ramKb) m["ram_kb"] = r->mem.ramKb;
+    if (r->mem.flashKb) m["flash_kb"] = r->mem.flashKb;
+  }
 }
 
 void runningVersion(char* out, size_t cap) {

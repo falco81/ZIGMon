@@ -45,18 +45,19 @@ struct Builtin {
   uint32_t fp;
   uint8_t mode;
   const char* label;
+  uint32_t used;   // (1.10.4) the program's bytes in the flash (0: not known) - the System page's flash bar
 };
 const Builtin BUILTIN_KNOWN[] = {
-    {0x28eee284u, ti::MODE_COORDINATOR, "Z-Stack coordinator 20250321"},
-    {0x9e85e556u, ti::MODE_ROUTER, "Z-Stack router 20250403"},
-    {0xb37217bbu, ti::MODE_THREAD_RCP, "OpenThread RCP (SMLIGHT 20250325)"},
-    {0x9273bec8u, ti::MODE_ZIGMON, "ZIGMon radio 1.1.5 (CC2652P)"},
-    {0x398582f2u, ti::MODE_ROUTER, "Z-Stack router 20250403 (64 children)"},
+    {0x28eee284u, ti::MODE_COORDINATOR, "Z-Stack coordinator 20250321", 180780u},
+    {0x9e85e556u, ti::MODE_ROUTER, "Z-Stack router 20250403", 0u},
+    {0xb37217bbu, ti::MODE_THREAD_RCP, "OpenThread RCP (SMLIGHT 20250325)", 0u},
+    {0x9273bec8u, ti::MODE_ZIGMON, "ZIGMon radio 1.1.5 (CC2652P)", 40488u},
+    {0x398582f2u, ti::MODE_ROUTER, "Z-Stack router 20250403 (64 children)", 0u},
     // (1.10.0) ZIGMon's router builds with the console (cc26xx/router-cli.patch): they answer "version" as well
-    {0xd2e2ae79u, ti::MODE_ROUTER, "Z-Stack router 20250403 (ZIGMon console)"},
-    {0x34efab94u, ti::MODE_ROUTER, "Z-Stack router 20250403 (64 children, console)"},
-    {0x3a619bb5u, ti::MODE_ROUTER, "Z-Stack router 20250403 (64 children, console, 1.10.4)"},
-    {0x3e0c4925u, ti::MODE_ROUTER, "Z-Stack router 20250403 (ZIGMon console, 1.10.4)"},
+    {0xd2e2ae79u, ti::MODE_ROUTER, "Z-Stack router 20250403 (ZIGMon console)", 0u},
+    {0x34efab94u, ti::MODE_ROUTER, "Z-Stack router 20250403 (64 children, console)", 0u},
+    {0x3a619bb5u, ti::MODE_ROUTER, "Z-Stack router 20250403 (64 children)", 207220u},
+    {0x3e0c4925u, ti::MODE_ROUTER, "Z-Stack router 20250403 (ZIGMon)", 207220u},
 };
 
 int b64v(char c) {
@@ -535,6 +536,9 @@ class TiRadio : public Module {
       ip["rx"] = "DIO12";
       ip["source"] = "the image's SysConfig (CC1352P2_CC2652P_launchpad)";
     }
+    // (1.10.4) the program's bytes in the flash, when the image running is one this gateway knows (the System page)
+    for (const Builtin& b : BUILTIN_KNOWN)
+      if (b.fp == s.fingerprint && b.used) { o["image_bytes"] = b.used; break; }
     o["chip"] = "CC2652P";
     o["bootloader"] = "";
     o["bootloader_kind"] = "ti_rom";   // (1.9.0) the page says "TI ROM bootloader" for it

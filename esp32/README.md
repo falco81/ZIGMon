@@ -2552,6 +2552,13 @@ heads and buttons; only the chip's words differ (CC2652P, the TI ROM bootloader,
   centred on the CC2652P's IEEE address); Refresh, and the gateway every minute, ask its console again, and the log says
   what was heard instead of an answer (its count and printable start). The console line and the raw UART listen work
   with it silent, as on the EFR32.
+  (1.10.5) The console formats its numbers itself (the image's C library prints only %s and %d; `0x%04X` came out as
+  `0x4X`) and `efr::parseRouterInfo` refuses a number its field does not end on. `zigmon trace on|off`: a `zt` line per
+  change of the association and neighbour tables, once a second, each one logged as `router trace:`; `zigmon dump`: both
+  tables, every field; `zigmon mem`: TI-RTOS's default heap and the task's stack, read with each refresh (`router.memory`)
+  for the System page's radio card, which also shows ZIGMon radio 1.1.5's memory (INFO's fourth extension) and, for an
+  image the gateway knows by its fingerprint, the program's bytes in the flash. An install's progress counts the bytes
+  written, then *checking* (the bootloader's CRC-32) and *starting* until the radio is looked at again.
 - **Images from ZIGMon.** `core_radiofw` serves the CC2652P too (`GW_RADIO_FW`, target `cc2652p`): ZIGMon's offers of the
   modes' images, an install asked on the page (`fw_mode_request`), the image sent (`/zigmon/v1/radio-firmware/begin
   {mode}`, checked as an upload: `ti::imageCheck`) and installed over the ROM bootloader. ZIGMon keeps the CC2652P's images
