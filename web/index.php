@@ -36259,12 +36259,15 @@ var ZROOT = {timers: {}};
 function rootPaneLive(sec) {
   return STATE.tab === 'control' && CONTROL_SEC === sec && !document.hidden;
 }
-function rootTimer(sec, fn, ms) {
-  clearInterval(ZROOT.timers[sec]);
-  ZROOT.timers[sec] = setInterval(function () {
+/* (5.84.1) A timer per section AND per name: Devices polls the ESP32 gateways and the TVs, and with one timer a
+   section the TVs' replaced the gateways' - a gateway's change showed only after F5. */
+function rootTimer(sec, fn, ms, name) {
+  var key = name ? sec + ':' + name : sec;
+  clearInterval(ZROOT.timers[key]);
+  ZROOT.timers[key] = setInterval(function () {
     // another section or tab: stopped; the browser tab hidden: only skipped,
     // so coming back to it carries on (an upgrade's progress above all)
-    if (STATE.tab !== 'control' || CONTROL_SEC !== sec) { clearInterval(ZROOT.timers[sec]); return; }
+    if (STATE.tab !== 'control' || CONTROL_SEC !== sec) { clearInterval(ZROOT.timers[key]); return; }
     if (document.hidden) return;
     if ($('zmodal') && !$('zmodal').hidden) return;
     fn(true);
@@ -47673,7 +47676,7 @@ function tvRemote(dev) {
 function loadTvs(quiet) {
   var host = $('tv-host');
   if (!host) return;
-  rootTimer('dev-devices', function () { loadTvs(true); }, 6000);
+  rootTimer('dev-devices', function () { loadTvs(true); }, 6000, 'tvs');
   if (!isUnlocked()) {
     $('tv-add').hidden = true;
     rootLocked(host, 'An administrator’s to see: a paired TV can be switched and watched from here.', loadTvs);
@@ -48326,7 +48329,7 @@ function tvPairApple(t) {
 function loadEsp(quiet) {
   var host = $('esp-host');
   if (!host) return;
-  rootTimer('dev-devices', function () { loadEsp(true); }, 6000);
+  rootTimer('dev-devices', function () { loadEsp(true); }, 6000, 'esp');
   if (!isUnlocked()) {
     $('esp-add').hidden = true;
     if ($('esp-flash')) $('esp-flash').hidden = true;

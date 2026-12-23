@@ -2387,7 +2387,9 @@ H&T Gen3 and a Plug M Gen3 over `shellies/`:
 * a polled sensor, GET and POST webhook pushes, and a push carrying nothing usable
 * the installer's dry run
 
-Current version: **5.84.0**
+Current version: **5.84.1**
+
+5.84.1 — **Settings → Devices keeps itself fresh again.** The section polls two things, the ESP32 gateways and the Samsung TVs, but a section could keep only one timer: the TVs' replaced the gateways', so the gateway tiles were drawn once and a change - a gateway coming online, a module switched, an update done - showed only after F5. Each poll of a section now has a timer of its own (test/review5841_devices_refresh).
 
 5.84.0 — **ZIGMon radio on the SLZB-06U's CC2652P** (gateway firmware 1.9.0). ZIGMon's own radio firmware, built for the CC2652P with TI's tools (cc26xx/zigmon-radio, the same protocol as the EFR32's), is the Zigbee radio's fourth mode: installed over the chip's bootloader, found by its PING, and then the ZIGMon radio page and its submodules - BLE receive and send, the 2.4 GHz remotes, the spectrum, Zigbee monitor, Interference guard, Green Power, BLE Long Range, Radio history, Range test - work on the SLZB-06U as on the SLZB-06Mg26U. The gateway's card shows the CC2652P running ZIGMon radio and its channels' noise. Not yet tried on a real SLZB-06U.
 
