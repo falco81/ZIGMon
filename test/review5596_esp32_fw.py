@@ -291,9 +291,15 @@ try:
     for who in (SO, SV):
         code, _ = esp({'action': 'fw_update', 'ids': [HALL_ID], 'fw': fw_id('1.0.4')}, who)
         check(code == 403, 'an update by %s: %s' % (who[:4], code))
+    conns0, reqs0 = hall.conns, len(hall.requests)
     code, out = esp({'action': 'fw_update', 'ids': [HALL_ID], 'fw': fw_id('1.0.4')}, SJ)
     check(code == 200 and out.get('batch', {}).get('items', [{}])[0].get('state') == 'queued', 'started: %s %r' % (code, out))
     b = batch_done(out['batch']['id'])
+    # (5.85.0) the chunks on one kept connection: every other request (hello, begin, finish, the restart's) its own
+    sent = hall.requests[reqs0:]
+    nchunk = len([1 for _m, p_ in sent if '/firmware/chunk' in p_])
+    check(nchunk >= 3 and hall.conns - conns0 <= len(sent) - nchunk + 1,
+          'the chunks not on one connection: %d chunks, %d requests, %d connections' % (nchunk, len(sent), hall.conns - conns0))
     it = (b or {}).get('items', [{}])[0]
     check(it.get('state') == 'done' and it.get('from') == '1.0.3' and it.get('to') == '1.0.4', 'the outcome: %r' % b)
     check(hall.fw == '1.0.4' and hall.reboots == 1 and hall.fw_other == {'version': '1.0.3', 'build': 1764300000, 'valid': True},
@@ -326,7 +332,9 @@ try:
     check(it.get('state') == 'done' and it.get('to') == '1.0.5', 'two dropped connections, still done: %r' % it)
     check([o for o, _n in hall.chunks] == list(range(0, size5, 16384)) and len(hall.fw_drop) == 0,
           'each piece written once, in order: %r' % hall.chunks)
-    hall.fw_drop = {16384: 'before', 32768: 'before', 49152: 'before', 65536: 'before'}
+    # (5.85.0) a drop on the kept connection is sent again at once on a new one, so single drops no longer fail an
+    # update: a piece that keeps being dropped does, after the retries, the old firmware kept
+    hall.fw_drop = {16384: ('before', 12)}
     code, out = esp({'action': 'fw_update', 'ids': [HALL_ID], 'fw': fw_id('1.0.4'), 'downgrade': True}, SJ)
     b = batch_done(out['batch']['id'])
     it = (b or {}).get('items', [{}])[0]

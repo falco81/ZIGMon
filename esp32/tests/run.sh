@@ -472,6 +472,10 @@ if echo '#include "core_board.h"' | "$CXX" -std=gnu++17 -fsyntax-only $base -DCO
 else
   echo "  GW_BOARD_SLZB06MG26U refuses a chip other than the ESP32-S3"
 fi
+# (1.10.0) a GitHub update hands the OTA writer 16 KB at a time (GW_OTA_CHUNK), not 4 KB
+if ! grep -qE '^#define GW_GH_PIECE GW_OTA_CHUNK' "$sketch/core_ghupdate.cpp"; then
+  echo "FAIL a GitHub update writes the flash in pieces smaller than GW_OTA_CHUNK"; fails=$((fails + 1))
+fi
 # NimBLE-Arduino 2.x (what the Library Manager installs today) as well as 1.4
 STUBS_FIRST="$here/stubs-nimble2" check "ESP32S3, NimBLE-Arduino 2.x" $base -DCONFIG_IDF_TARGET_ESP32S3=1
 STUBS_FIRST="$here/stubs-nimble2" check "ESP32, NimBLE-Arduino 2.x" $base -DCONFIG_IDF_TARGET_ESP32=1

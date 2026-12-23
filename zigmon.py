@@ -11640,17 +11640,84 @@ class _EspHTTPS(http.client.HTTPSConnection):
                                    'only if you know why it changed)')
 
 
-def esp_https(host, port, method, path, body=b'', headers=None, pin=None, timeout=10.0):
-    """(status, headers in lower case, body) of one request - or EspError."""
-    conn = _EspHTTPS(host, port, pin, timeout)
+class EspKeep:
+    """(5.85.0) One HTTPS connection to a gateway kept for a run of requests - a firmware's or a radio image's chunks -
+    instead of a TLS handshake per chunk (on the ESP32 the handshake took longer than sending the 16 KB). The gateway's
+    web server keeps a connection open (HTTP/1.1); when it closes it (its few sessions wanted by a browser, a restart),
+    the next request goes on a new one. Closed by its owner when the run ends."""
+
+    def __init__(self):
+        self.conn, self.key, self.made = None, None, 0
+
+    def close(self):
+        c, self.conn, self.key = self.conn, None, None
+        if c is not None:
+            try:
+                c.close()
+            except Exception:                            # noqa: BLE001 - it is being dropped anyway
+                pass
+
+
+class _EspKeepStale(Exception):
+    """(5.85.0) A kept connection the gateway had closed: esp_signed signs the request again (a new nonce - the gateway
+    refuses one it has seen) and sends it once on a new connection."""
+
+
+# (5.85.0) a kept connection the gateway closed meanwhile: these are what the next request on it meets - it is signed
+# and sent again once on a new connection (a chunk that did arrive is then answered 409 with where the gateway is)
+_ESP_KEEP_GONE = (http.client.RemoteDisconnected, http.client.CannotSendRequest, http.client.ResponseNotReady,
+                  BrokenPipeError, ConnectionResetError, ConnectionAbortedError, ssl.SSLEOFError, ssl.SSLZeroReturnError)
+
+
+def _esp_https_kept(keep, host, port, method, path, body, headers, pin, timeout):
+    k = (host, port, pin)
+    reused = keep.conn is not None and keep.key == k
+    if not reused:
+        keep.close()
+        keep.conn, keep.key = _EspHTTPS(host, port, pin, timeout), k
+        keep.made += 1
+    conn = keep.conn
     try:
+        conn.timeout = timeout
+        if conn.sock is not None:
+            conn.sock.settimeout(timeout)
+        conn.request(method, path, body=body or None, headers=dict(headers or {}))
+        r = conn.getresponse()
+        raw = r.read(ESP_BODY_MOST + 1)
+        heads = {kk.lower(): v for kk, v in r.getheaders()}
+        if len(raw) > ESP_BODY_MOST:
+            keep.close()
+            raise EspError('bad', 'the gateway answered with more than %d kB' % (ESP_BODY_MOST // 1024))
+        if r.will_close:
+            keep.close()
+        return r.status, heads, raw
+    except EspError:
+        keep.close()
+        raise
+    except _ESP_KEEP_GONE:
+        keep.close()
+        if reused:
+            raise _EspKeepStale()
+        raise
+    except BaseException:
+        keep.close()
+        raise
+
+
+def esp_https(host, port, method, path, body=b'', headers=None, pin=None, timeout=10.0, keep=None):
+    """(status, headers in lower case, body) of one request - or EspError. (5.85.0) keep: an EspKeep whose connection
+    is used (and kept open) instead of a new one."""
+    conn = None if keep is not None else _EspHTTPS(host, port, pin, timeout)
+    try:
+        if keep is not None:
+            return _esp_https_kept(keep, host, port, method, path, body, headers, pin, timeout)
         conn.request(method, path, body=body or None, headers=dict(headers or {}))
         r = conn.getresponse()
         raw = r.read(ESP_BODY_MOST + 1)
         if len(raw) > ESP_BODY_MOST:
             raise EspError('bad', 'the gateway answered with more than %d kB' % (ESP_BODY_MOST // 1024))
         return r.status, {k.lower(): v for k, v in r.getheaders()}, raw
-    except EspError:
+    except (EspError, _EspKeepStale):
         raise
     except ssl.SSLError as e:
         raise EspError('tls', 'TLS failed (%s)' % esp_words(getattr(e, 'reason', None) or e, 80))
@@ -11663,7 +11730,8 @@ def esp_https(host, port, method, path, body=b'', headers=None, pin=None, timeou
     except OSError as e:
         raise EspError('net', 'not reachable (%s)' % esp_words(getattr(e, 'strerror', None) or e, 80))
     finally:
-        conn.close()
+        if conn is not None:
+            conn.close()
 
 
 def esp_fingerprint(host, port, timeout=8.0):
@@ -11686,19 +11754,25 @@ def esp_fingerprint(host, port, timeout=8.0):
         conn.close()
 
 
-def esp_signed(host, port, pin, key_hex, method, path, obj=None, timeout=10.0, raw=None):
+def esp_signed(host, port, pin, key_hex, method, path, obj=None, timeout=10.0, raw=None, keep=None):
     """One signed request, its answer's signature checked: (status, the answer's JSON object).
     (5.59.6) raw: bytes sent as they are (a firmware chunk), signed like any body."""
     octets = raw is not None
     if not octets:
         raw = b'' if obj is None else json.dumps(obj, separators=(',', ':'), sort_keys=True).encode('utf-8')
     key = bytes.fromhex(key_hex)
-    ts, nonce = str(int(time.time())), secrets.token_hex(16)
-    headers = {'X-Zigmon-Ts': ts, 'X-Zigmon-Nonce': nonce, 'X-Zigmon-Sig': esp_sign(key, method, path, ts, nonce, raw),
-               'Accept': 'application/json'}
-    if raw:
-        headers['Content-Type'] = 'application/octet-stream' if octets else 'application/json'
-    status, heads, body = esp_https(host, port, method, path, raw, headers, pin=pin, timeout=timeout)
+    for attempt in (0, 1):
+        ts, nonce = str(int(time.time())), secrets.token_hex(16)
+        headers = {'X-Zigmon-Ts': ts, 'X-Zigmon-Nonce': nonce, 'X-Zigmon-Sig': esp_sign(key, method, path, ts, nonce, raw),
+                   'Accept': 'application/json'}
+        if raw:
+            headers['Content-Type'] = 'application/octet-stream' if octets else 'application/json'
+        try:
+            status, heads, body = esp_https(host, port, method, path, raw, headers, pin=pin, timeout=timeout, keep=keep)
+            break
+        except _EspKeepStale:                            # (5.85.0) signed again, on a new connection
+            if attempt:
+                raise EspError('net', 'the connection was closed')
     got = str(heads.get('x-gw-sig') or '').strip().lower()
     signed = bool(got) and hmac.compare_digest(esp_answer_sig(key, nonce, status, body), got)
     if not signed:
@@ -12860,10 +12934,10 @@ class EspGateways(object):
                     if ESP_ACTION_RE.match(a) and a not in BINDING_ACTIONS:
                         ESP_ACTION_WORDS.add(a)
 
-    def _esp_call(self, row, method, path, obj=None, timeout=None, raw=None):
+    def _esp_call(self, row, method, path, obj=None, timeout=None, raw=None, keep=None):
         host, port, _ = esp_address(row['address'])
         return esp_signed(host, port, row['fingerprint'], row['key'], method, ESP_BASE + path, obj,
-                          timeout or self.ESP_TIMEOUT_S, raw=raw)
+                          timeout or self.ESP_TIMEOUT_S, raw=raw, keep=keep)
 
     def _esp_name_of(self, row, ent):
         dev = self.store.device(self.esp_device_id(row['id'], ent['id'])) or {}
@@ -16037,6 +16111,24 @@ class EspGateways(object):
     ESP_FW_NET_PAUSE_S = 2.0        # (5.82.0) the first pause before that; it doubles
     ESP_FW_NET_RETRIES = 6          # (5.82.0) a firmware piece sent again after a dropped connection, at most
     ESP_FW_RATE_BPS = 1048576 / 60.0  # the contract's most: 1 MB a minute (0: as fast as it takes them)
+    # (5.85.0) every released gateway firmware since 1.1.0 takes 4 MB a minute (GW_OTA_RATE_PER_MIN, after 1 MB at
+    # once): those are sent 3.5 times the contract's pace - 3.5 MB a minute, a 3.4 MB image in about a minute instead
+    # of three and a half. Older firmware, or one whose version is not known, keeps the contract's 1 MB a minute.
+    ESP_FW_RATE_FAST_X = 3.5
+    ESP_FW_RATE_FAST_FROM = (1, 1, 0)
+
+    def _esp_fw_rate(self, row):
+        """(5.85.0) The pace of a firmware's or a radio image's chunks to this gateway, in bytes a second: 0 (no pause)
+        when the pace is switched off, ESP_FW_RATE_FAST_X times it from firmware 1.1.0 on."""
+        base = self.ESP_FW_RATE_BPS
+        if not base or base <= 0:
+            return 0
+        rt = self._esp_rt_of(row['id'])
+        hello = dict(row.get('hello') or {}, **(rt.get('hello') or {}))
+        k = esp_version_key(esp_words(hello.get('fw'), 20))
+        if k is not None and k >= self.ESP_FW_RATE_FAST_FROM and self.ESP_FW_RATE_FAST_X > 1:
+            return base * self.ESP_FW_RATE_FAST_X
+        return base
     ESP_FW_REBOOT_S = 200           # its reboot and the rollback window (120 s), awaited this long
     ESP_RFW_INSTALL_S = 300         # (5.62) a radio install: XMODEM (~30 s), its check, perhaps the one before again
     ESP_FW_POLL_S = 2.0             # asked this often while it reboots
@@ -16843,6 +16935,9 @@ class EspGateways(object):
             self.bump()
 
     def _esp_fw_end(self, batch, it, state, error=''):
+        keep = it.pop('_keep', None)                     # (5.85.0) the chunks' kept connection, closed however it ends
+        if keep is not None:
+            keep.close()
         it['state'], it['error'], it['ended'] = state, esp_words(error, 200), int(time.time())
         if batch.get('req_kind') and state in ('failed', 'cancelled', 'skipped'):
             try:                                         # (5.63) the gateway that asked for it told
@@ -16979,13 +17074,15 @@ class EspGateways(object):
             it['state'] = 'sending'
             rt['fw_busy']['state'] = 'sending'
             off, t0, again, lost = 0, time.time(), 0, 0
+            rate = self._esp_fw_rate(row)                # (5.85.0) by the firmware it runs
+            keep = it['_keep'] = EspKeep()               # (5.85.0) one connection for the chunks, not one each
             while off < len(data):
                 if it.get('cancel') or self._stop.is_set():
                     self._esp_fw_abort(row)
                     return self._esp_fw_end(batch, it, 'cancelled', 'cancelled by %s' % (it.get('cancel') or 'ZIGMon stopping'))
                 piece = data[off:off + chunk]
                 try:
-                    _s, a = self._esp_call(row, 'POST', '/firmware/chunk?offset=%d' % off, raw=piece, timeout=30.0)
+                    _s, a = self._esp_call(row, 'POST', '/firmware/chunk?offset=%d' % off, raw=piece, timeout=30.0, keep=keep)
                 except EspError as e:
                     want = e.data.get('expect')
                     if e.status == 409 and isinstance(want, int) and not isinstance(want, bool) \
@@ -17008,10 +17105,11 @@ class EspGateways(object):
                 it['sent'] = off
                 it.pop('note', None)
                 it['progress'] = int(off * 100 / len(data))
-                if self.ESP_FW_RATE_BPS and self.ESP_FW_RATE_BPS > 0:
-                    ahead = t0 + off / float(self.ESP_FW_RATE_BPS) - time.time()
+                if rate:
+                    ahead = t0 + off / float(rate) - time.time()
                     if ahead > 0:
                         self._stop.wait(ahead)
+            keep.close()
             if it.get('cancel'):
                 self._esp_fw_abort(row)
                 return self._esp_fw_end(batch, it, 'cancelled', 'cancelled by %s' % it['cancel'])
@@ -17602,15 +17700,17 @@ class EspGateways(object):
             chunk = b.get('chunk')
             chunk = max(512, min(16384, int(chunk))) if isinstance(chunk, int) and not isinstance(chunk, bool) else 16384
             off, again, dropped = 0, 0, 0
+            keep = EspKeep()                             # (5.85.0) one connection for the chunks, not one each
             if it is not None:
                 it['state'] = 'sending'
             while off < len(data):
                 if self._stop.is_set() or (it is not None and it.get('cancel')):
+                    keep.close()
                     self._esp_call_quiet(row, '/radio-firmware/abort')
                     raise ValueError('ZIGMon stopping' if self._stop.is_set() else 'cancelled by %s' % it['cancel'])
                 piece = data[off:off + chunk]
                 try:
-                    self._esp_call(row, 'POST', '/radio-firmware/chunk?offset=%d' % off, raw=piece, timeout=30.0)
+                    self._esp_call(row, 'POST', '/radio-firmware/chunk?offset=%d' % off, raw=piece, timeout=30.0, keep=keep)
                 except EspError as e:
                     want = e.data.get('expect')
                     if e.status == 409 and isinstance(want, int) and not isinstance(want, bool) and 0 <= want <= len(data) and again < 3:
@@ -17622,12 +17722,14 @@ class EspGateways(object):
                         dropped += 1
                         time.sleep(1.5 * dropped)
                         continue
+                    keep.close()
                     self._esp_call_quiet(row, '/radio-firmware/abort')
                     raise ValueError('a chunk at %d was refused: %s' % (off, e.words))
                 off += len(piece)
                 push['sent'], push['beat'] = off, time.time()
                 if it is not None:                       # sent: the first half of its line
                     it['sent'], it['progress'] = off, off * 50 // max(1, len(data))
+            keep.close()
             push['state'] = 'finishing'
             if it is not None:
                 it['state'] = 'finishing'
@@ -18133,13 +18235,15 @@ class EspGateways(object):
         it['state'] = 'sending'
         rt['fw_busy']['state'] = 'sending'
         off, t0, again, lost = 0, time.time(), 0, 0
+        rate = self._esp_fw_rate(row)                    # (5.85.0) by the firmware it runs
+        keep = it['_keep'] = EspKeep()                   # (5.85.0) one connection for the chunks, not one each
         while off < len(data):
             if it.get('cancel') or self._stop.is_set():
                 self._esp_call_quiet(row, '/radio-firmware/abort')
                 return self._esp_fw_end(batch, it, 'cancelled', 'cancelled by %s' % (it.get('cancel') or 'ZIGMon stopping'))
             piece = data[off:off + chunk]
             try:
-                self._esp_call(row, 'POST', '/radio-firmware/chunk?offset=%d' % off, raw=piece, timeout=30.0)
+                self._esp_call(row, 'POST', '/radio-firmware/chunk?offset=%d' % off, raw=piece, timeout=30.0, keep=keep)
             except EspError as e:
                 want = e.data.get('expect')
                 if e.status == 409 and isinstance(want, int) and not isinstance(want, bool) and 0 <= want <= len(data) and again < 3:
@@ -18157,10 +18261,11 @@ class EspGateways(object):
             off += len(piece)
             it['sent'] = off
             it['progress'] = int(off * 50 / len(data))          # sending is the first half; the install the second
-            if self.ESP_FW_RATE_BPS and self.ESP_FW_RATE_BPS > 0:
-                ahead = t0 + off / float(self.ESP_FW_RATE_BPS) - time.time()
+            if rate:
+                ahead = t0 + off / float(rate) - time.time()
                 if ahead > 0:
                     self._stop.wait(ahead)
+        keep.close()
         if it.get('cancel'):
             self._esp_call_quiet(row, '/radio-firmware/abort')
             return self._esp_fw_end(batch, it, 'cancelled', 'cancelled by %s' % it['cancel'])

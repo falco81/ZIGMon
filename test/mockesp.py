@@ -266,7 +266,8 @@ class FakeGateway(object):
         self.fw_job = None                # {'size', 'sha256', 'version', 'buf', 'downgrade'}
         self.fw_state = 'idle'
         self.fw_fail = None
-        self.fw_drop = {}         # (5.82.0) offset -> 'before' (dropped unread) or 'after' (kept, then dropped): once each
+        self.fw_drop = {}         # (5.82.0) offset -> 'before' (dropped unread) or 'after' (kept, then dropped): once each;
+                                  # (5.85.0) or ('before', n): n times in a row
         self.fw_rollback = False
         self.fw_reboot_s = 0.4
         self.fw_request = None
@@ -299,6 +300,10 @@ class FakeGateway(object):
         self.nonces = collections.deque(maxlen=64)
         self.seen_nonces = []            # every nonce ever received, for the tests
         self.requests = []               # (method, path) of every request
+        self.conns = 0                   # (ZIGMon 5.85.0) TLS connections it was opened, for the kept-connection tests
+        self.answers = 0
+        self.close_quiet_every = 0       # (5.85.0) every n-th answer, the connection closed after it without a word
+                                         # (as the real server's LRU purge for a browser's session)
         self.boot = secrets.token_hex(4)
         self.seq = 0
         self.events = []
@@ -367,6 +372,11 @@ class FakeGateway(object):
 
         class Handler(BaseHTTPRequestHandler):
             protocol_version = 'HTTP/1.1'
+
+            def setup(self):
+                with gw.lock:
+                    gw.conns += 1
+                BaseHTTPRequestHandler.setup(self)
 
             def log_message(self, *a):
                 pass
@@ -783,6 +793,10 @@ class FakeGateway(object):
         h.send_header('Content-Length', str(len(body)))
         h.end_headers()
         h.wfile.write(body)
+        with self.lock:
+            self.answers += 1
+            if self.close_quiet_every and self.answers % self.close_quiet_every == 0:
+                h.close_connection = True
 
     def handle(self, h, method):
         url = urlsplit(h.path)
@@ -1102,7 +1116,15 @@ class FakeGateway(object):
                     return self.answer(h, 413, {'ok': False, 'error': 'too much'}, nonce)
                 if self.fw_fail == 'chunk' and off > 0:
                     return self.answer(h, 500, {'ok': False, 'error': 'flash write failed'}, nonce)
-                how = self.fw_drop.pop(off, None)
+                how = self.fw_drop.get(off)
+                if isinstance(how, tuple):           # (ZIGMon 5.85.0) ('before', n): dropped n times in a row
+                    how, left = how
+                    if left > 1:
+                        self.fw_drop[off] = (how, left - 1)
+                    else:
+                        self.fw_drop.pop(off, None)
+                else:
+                    self.fw_drop.pop(off, None)
                 if how == 'after':
                     job['buf'] += raw
                     self.chunks.append((off, len(raw)))

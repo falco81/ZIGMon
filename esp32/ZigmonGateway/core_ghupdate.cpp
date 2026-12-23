@@ -46,7 +46,10 @@ static const char* const TI_TARGET = "cc2652p";
 #ifndef GW_GH_STACK
 #  define GW_GH_STACK 12288      // TLS (~12 KB, as the network worker), in internal RAM: it writes the flash
 #endif
-#define GW_GH_PIECE 4096         // bytes handed to the OTA writer at a time
+// (1.10.0) 16 KB, as ZIGMon's chunks (GW_OTA_CHUNK, the most the writer takes): a quarter of the flash writes and their
+// locking of 4 KB pieces (the buffer is in PSRAM)
+#define GW_GH_PIECE GW_OTA_CHUNK  // bytes handed to the OTA writer at a time
+static_assert(GW_GH_PIECE <= GW_OTA_CHUNK, "the OTA writer takes at most GW_OTA_CHUNK bytes at a time");
 #define GW_GH_TIMEOUT_MS 20000
 
 namespace gw {
