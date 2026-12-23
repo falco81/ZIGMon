@@ -53,7 +53,7 @@ struct Known {
   uint8_t mode;          // ti::Mode
   char label[48];        // "Z-Stack router 20250403 (64 children)"
 };
-static const size_t KNOWN_MAX = 12;
+static const size_t KNOWN_MAX = 24;   // (1.10.5) the built-in images and the 4 an install kept; was 12, one too few
 void setKnown(const Known* k, size_t n);
 
 struct Status {

@@ -64,6 +64,9 @@ const Builtin BUILTIN_KNOWN[] = {
     {0x0d7d9f08u, ti::MODE_ROUTER, "Z-Stack router 20250403 (64 children)", 208020u},
 };
 
+// every built-in image and the 4 an install keeps fit (12 did not: a 13th router build wrote past the table)
+static_assert(sizeof BUILTIN_KNOWN / sizeof BUILTIN_KNOWN[0] + 4 <= tiradio::KNOWN_MAX, "tiradio::KNOWN_MAX is too small");
+
 int b64v(char c) {
   if (c >= 'A' && c <= 'Z') return c - 'A';
   if (c >= 'a' && c <= 'z') return c - 'a' + 26;
@@ -732,9 +735,11 @@ class TiRadio : public Module {
   }
 
   void pushKnown() {
-    tiradio::Known k[tiradio::KNOWN_MAX];
+    // (1.10.5) static: 24 entries are 1.3 KB, too much for the web server's stack; pushKnown runs under the module's own calls
+    static tiradio::Known k[tiradio::KNOWN_MAX];
     size_t n = 0;
     for (const Builtin& b : BUILTIN_KNOWN) {
+      if (n >= tiradio::KNOWN_MAX) break;
       k[n].fingerprint = b.fp;
       k[n].mode = b.mode;
       copyStr(k[n].label, sizeof k[n].label, b.label);
