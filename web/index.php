@@ -30545,8 +30545,14 @@ function paintGateways(st) {
         return post('gateway-detect', {host: host2.value, username: user.value, password: pw.value, pin: pin}).then(function (r) {
           g.model = r.model || g.model; g.fw = r.fw || g.fw; g.kind = r.kind || g.kind;
           if (!g.name && (r.hostname || r.model)) g.name = (r.hostname || r.model).replace(/[^A-Za-z0-9 _.-]/g, '').slice(0, 40);
+          var kept = '';
           if (r.kind === 'esp') { if (r.target) g.target = r.target; }
-          else if (r.mode === 'coordinator') g.target = 'coordinator';
+          else if (r.mode === 'coordinator') {
+            // (5.86.0) a box that says coordinator does not take a target chosen by hand: SLZB-OS keeps saying
+            // coordinator for a router image installed by hand, and the mesh knows better
+            if (!g.target || g.target === 'coordinator') g.target = 'coordinator';
+            else kept = ' \u2014 it says coordinator; ' + g.target + ' kept as its target';
+          }
           else if (r.mode === 'router' && (!g.target || g.target === 'coordinator')) {
             // a router shows on the mesh as a device: prefer one with a matching MAC/model, else the only Router
             var routers = (STATE.status.devices || []).filter(function (d) { return d.kind === 'Router' && d.source !== 'plug'; });
@@ -30557,7 +30563,7 @@ function paintGateways(st) {
           markGateways(); paintGateways(STATE.status);
           var proto = gatewayProto(r.kind);
           return (r.model || '?') + (r.fw ? ' \u00b7 ' + r.fw : '') + ' \u00b7 ' + proto + (r.mode ? ' \u00b7 ' + r.mode : '') + (r.zb_hw ? ' \u00b7 ' + r.zb_hw : '') + (r.zb_channel !== null && r.zb_channel !== undefined ? ' \u00b7 ch ' + r.zb_channel : '')
-            + (r.eui64 ? ' \u00b7 ' + r.eui64 + (r.target ? ' = ' + r.target : ' (not in Zigbee2MQTT yet)') : '') + ' \u00b7 ' + r.fields + ' fields' + (r.note ? ' \u2014 ' + r.note : '');
+            + (r.eui64 ? ' \u00b7 ' + r.eui64 + (r.target ? ' = ' + r.target : ' (not in Zigbee2MQTT yet)') : '') + ' \u00b7 ' + r.fields + ' fields' + kept + (r.note ? ' \u2014 ' + r.note : '');
         });
       });
       setTimeout(function () { detect.disabled = false; detect.classList.remove('busy'); }, 3000);

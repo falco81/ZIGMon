@@ -49282,7 +49282,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
     def gateways_for_ui(self):
         out = []
         for g in self.gateway_configs():
-            row = self._gateway_esp_row(g['host'])     # (5.69) our own ESP32 gateway, whatever Detect said
+            row = self._gateway_esp_row(g['host'], g.get('kind'))     # (5.69) our own ESP32 gateway
             out.append({'name': g['name'], 'host': g['host'], 'target': g.get('target') or 'coordinator',
                         'username': g.get('username') or '', 'password_set': bool(g.get('password')),
                         'model': g.get('model') or ('ZIGMon ESP32 Gateway' if row else ''), 'fw': g.get('fw') or '',
@@ -49296,11 +49296,15 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
     # neighbours, counters) is read with the gateway's own signed API (GET /radio-router, firmware 1.3.8),
     # with the key it was paired with - the row's username and password are not used. The Zigbee device it
     # lands on is found by its EUI64, whatever the row's target says (Zigbee2MQTT names it as it likes).
-    def _gateway_esp_row(self, host):
+    def _gateway_esp_row(self, host, kind=None):
+        """(5.69) The ESP32 gateway of ours at this address. (5.86.0) Not one switched off in ZIGMon, and not when Detect
+        found something else there (kind slzb or shelly): a gateway put back on SLZB-OS keeps its address."""
         host = str(host or '').strip().lower()
-        if not host:
+        if not host or kind in ('slzb', 'shelly'):
             return None
         for r in self.esp_rows():
+            if r.get('enabled', True) is False:
+                continue
             try:
                 h, port, canon = esp_address(r.get('address'))
             except ValueError:
@@ -49474,7 +49478,17 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
     def detect_gateway(self, host, username='', password=''):
         row = self._gateway_esp_row(host)
         if row is not None:                             # (5.69) one of our own gateways: asked with its key
-            return self._detect_gateway_esp(row)
+            try:
+                return self._detect_gateway_esp(row)
+            except ValueError as e_esp:
+                # (5.86.0) nothing of ours answers there: maybe it was put back on SLZB-OS (or is a Shelly) - asked as one
+                try:
+                    out = self._detect_gateway_other(host, username, password)
+                except Exception:
+                    raise e_esp
+                out['note'] = ('ZIGMon\'s ESP32 gateway %s had this address and does not answer: remove it under '
+                               'Settings \u2192 Devices \u2192 ESP32 gateways if it is gone' % (row.get('name') or row['id']))
+                return out
         return self._detect_gateway_other(host, username, password)
 
     def _detect_gateway_other(self, host, username='', password=''):
@@ -49565,7 +49579,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
 
     def poll_gateway(self, g):
         host = g['host']
-        row = self._gateway_esp_row(host)
+        row = self._gateway_esp_row(host, g.get('kind'))
         if row is not None:                             # (5.69) our own ESP32 gateway's router
             return self._poll_gateway_esp(g, row)
         device_id = self.gateway_device_id(g)
