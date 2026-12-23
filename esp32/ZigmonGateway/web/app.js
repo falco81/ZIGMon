@@ -5972,12 +5972,12 @@
     return (g.images || []).filter((x) => x.mode === id).sort((a, b) => (a.variant ? 1 : 0) - (b.variant ? 1 : 0));
   }
   function efrVariantWords(id, pin) {
-    if (!pin.variant) return id === 'zigbee_router' ? 'Standard (6 end-device children)' : 'Standard';
+    if (!pin.variant) return id === 'zigbee_router' ? 'Standard (' + (efrTI ? '50 children' : '6 end-device children') + ')' : 'Standard';
     return (pin.variant_label || pin.variant) + ' (ZIGMon build)';
   }
   // (1.3.2) the same in two lines for a segment: [the build, its detail]
   function efrVariantParts(id, pin) {
-    if (!pin.variant) return ['Standard', id === 'zigbee_router' ? '6 end-device children' : ''];
+    if (!pin.variant) return ['Standard', id === 'zigbee_router' ? (efrTI ? '50 children' : '6 end-device children') : ''];
     return [pin.variant_label || pin.variant, 'ZIGMon build'];
   }
   // the variant installed for this mode ("" the standard build), null when its build is not known

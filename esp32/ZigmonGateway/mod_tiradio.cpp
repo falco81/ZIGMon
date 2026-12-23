@@ -52,6 +52,9 @@ const Builtin BUILTIN_KNOWN[] = {
     {0xb37217bbu, ti::MODE_THREAD_RCP, "OpenThread RCP (SMLIGHT 20250325)"},
     {0xbc8d6189u, ti::MODE_ZIGMON, "ZIGMon radio 1.1.4 (CC2652P)"},
     {0x398582f2u, ti::MODE_ROUTER, "Z-Stack router 20250403 (64 children)"},
+    // (1.10.0) ZIGMon's router builds with the console (cc26xx/router-cli.patch): they answer "version" as well
+    {0xd2e2ae79u, ti::MODE_ROUTER, "Z-Stack router 20250403 (ZIGMon console)"},
+    {0x34efab94u, ti::MODE_ROUTER, "Z-Stack router 20250403 (64 children, console)"},
 };
 
 int b64v(char c) {

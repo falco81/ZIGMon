@@ -1,74 +1,74 @@
 {
-  "schema": 1,
-  "about": "(1.8.0) The SLZB-06U's TI CC2652P: Z-Stack images the gateway installs over the chip's ROM bootloader (core_ti.h). Koenkk's builds for the CC1352P2_CC2652P_launchpad (the SLZB-06U's radio wiring), unchanged: his Intel .hex turned into the whole 352 KB flash (gaps 0xFF) - tools/ti-image.py. tools/esp32_fw_dist.py copies 'images' into the signed firmware.json as 'radio_ti' and checks each file in esp32/dist (size, SHA-256, a CC26xx program whose CCFG keeps the bootloader and its backdoor on, the fingerprint: the first 64 KB's CRC-32, which mod_tiradio.cpp's BUILTIN_KNOWN must name). A pin with a 'url' (SMLIGHT's OpenThread RCP: its licence allows no redistribution) is not shipped: the gateway fetches it from its maker and checks its size and SHA-256.",
-  "images": [
-    {
-      "mode": "coordinator",
-      "target": "cc2652p",
-      "board": "slzb-06u",
-      "product": "Z-Stack coordinator",
-      "version": "20250321",
-      "file": "CC1352P2_CC2652P_launchpad_coordinator_20250321.bin",
-      "size": 360448,
-      "sha256": "43296fbfacd2067e503294105a3d61204cf4d0b065d8fd9575590006dfacbb6b",
-      "fingerprint": "28eee284",
-      "source": "Koenkk/Z-Stack-firmware CC1352P2_CC2652P_launchpad_coordinator_20250321.hex",
-      "license": "TI Z-Stack (BSD-3-Clause TI); Koenkk's patch MIT"
-    },
-    {
-      "mode": "router",
-      "target": "cc2652p",
-      "board": "slzb-06u",
-      "product": "Z-Stack router",
-      "version": "20250403",
-      "file": "CC1352P2_CC2652P_launchpad_router_20250403.bin",
-      "size": 360448,
-      "sha256": "dbfbeb1a66e57f017355b297a7c5abf70c0da5282a7582c192e82c731d2b0885",
-      "fingerprint": "9e85e556",
-      "source": "Koenkk/Z-Stack-firmware CC1352P2_CC2652P_launchpad_router_20250403.hex",
-      "license": "TI Z-Stack (BSD-3-Clause TI); Koenkk's patch MIT"
-    },
-    {
-      "mode": "router",
-      "variant": "64children",
-      "variant_label": "64 children",
-      "target": "cc2652p",
-      "board": "slzb-06u",
-      "product": "Z-Stack router",
-      "version": "20250403",
-      "file": "CC1352P2_CC2652P_launchpad_router_64children_20250403.bin",
-      "size": 360448,
-      "sha256": "b9a68c388d23546e7cc98574cb458b6a1a361522b9699c7af43a158438f6ff68",
-      "fingerprint": "398582f2",
-      "source": "ZIGMon build (cc26xx/) of Koenkk router 20250403, 64 children",
-      "license": "TI Z-Stack (BSD-3-Clause TI); Koenkk's patch MIT"
-    },
-    {
-      "mode": "thread_rcp",
-      "target": "cc2652p",
-      "board": "slzb-06u",
-      "product": "OpenThread RCP",
-      "version": "20250325",
-      "file": "ot-rcp-SLZB-06-20250325.hex",
-      "url": "https://updates.smlight.tech/firmware/smhub/radio/essential/cc26x/ot-rcp-SLZB-06-20250325.hex",
-      "size": 240386,
-      "sha256": "d740645ae82c9554cb27fa11d6d22a7cc919443a89dbd40907fa264ffff4d293",
-      "fingerprint": "b37217bb",
-      "source": "SMLIGHT, fetched by the gateway from updates.smlight.tech (not shipped)",
-      "license": "SMLIGHT terms (restrictive): downloaded from SMLIGHT, not redistributed"
-    },
-    {
-      "mode": "zigmon",
-      "target": "cc2652p",
-      "board": "slzb-06u",
-      "product": "ZIGMon radio",
-      "version": "1.1.4",
-      "file": "zigmon-radio-cc2652p-1.1.4.bin",
-      "size": 360448,
-      "sha256": "a992210dcb0ff7af2b67bd77bd3483ccba543586d4fdcaf2371211ca11555f4f",
-      "fingerprint": "bc8d6189",
-      "source": "ZIGMon (cc26xx/zigmon-radio, efr32/src), built with TI SDK 8.30.01.01",
-      "license": "ZIGMon's licence; TI SimpleLink SDK parts: TI BSD-3-Clause"
-    }
-  ]
+ "schema": 1,
+ "about": "(1.8.0) The SLZB-06U's TI CC2652P: Z-Stack images the gateway installs over the chip's ROM bootloader (core_ti.h). Koenkk's builds (the coordinator) and ZIGMon's builds of his router with a console (cc26xx/, 1.10.0) for the CC1352P2_CC2652P_launchpad (the SLZB-06U's radio wiring), unchanged: his Intel .hex turned into the whole 352 KB flash (gaps 0xFF) - tools/ti-image.py. tools/esp32_fw_dist.py copies 'images' into the signed firmware.json as 'radio_ti' and checks each file in esp32/dist (size, SHA-256, a CC26xx program whose CCFG keeps the bootloader and its backdoor on, the fingerprint: the first 64 KB's CRC-32, which mod_tiradio.cpp's BUILTIN_KNOWN must name). A pin with a 'url' (SMLIGHT's OpenThread RCP: its licence allows no redistribution) is not shipped: the gateway fetches it from its maker and checks its size and SHA-256.",
+ "images": [
+  {
+   "mode": "coordinator",
+   "target": "cc2652p",
+   "board": "slzb-06u",
+   "product": "Z-Stack coordinator",
+   "version": "20250321",
+   "file": "CC1352P2_CC2652P_launchpad_coordinator_20250321.bin",
+   "size": 360448,
+   "sha256": "43296fbfacd2067e503294105a3d61204cf4d0b065d8fd9575590006dfacbb6b",
+   "fingerprint": "28eee284",
+   "source": "Koenkk/Z-Stack-firmware CC1352P2_CC2652P_launchpad_coordinator_20250321.hex",
+   "license": "TI Z-Stack (BSD-3-Clause TI); Koenkk's patch MIT"
+  },
+  {
+   "mode": "router",
+   "target": "cc2652p",
+   "board": "slzb-06u",
+   "product": "Z-Stack router",
+   "version": "20250403",
+   "file": "CC1352P2_CC2652P_launchpad_router_zigmon_20261223.bin",
+   "size": 360448,
+   "sha256": "6193b7c43fd94bdcd3252230bd4a403b2f625378e95049881a6304dfbca8093c",
+   "fingerprint": "d2e2ae79",
+   "source": "ZIGMon build (cc26xx/) of Koenkk router 20250403 with its console (50 children)",
+   "license": "TI Z-Stack (BSD-3-Clause TI); Koenkk's patch MIT; ZIGMon's console"
+  },
+  {
+   "mode": "router",
+   "variant": "64children",
+   "variant_label": "64 children",
+   "target": "cc2652p",
+   "board": "slzb-06u",
+   "product": "Z-Stack router",
+   "version": "20250403",
+   "file": "CC1352P2_CC2652P_launchpad_router_64children_20261223.bin",
+   "size": 360448,
+   "sha256": "8751adf0ef7b8fc3e778d1141d499b1bf3d69569efb75de6cf6f11c2d72d73ef",
+   "fingerprint": "34efab94",
+   "source": "ZIGMon build (cc26xx/) of Koenkk router 20250403 with its console, 64 children",
+   "license": "TI Z-Stack (BSD-3-Clause TI); Koenkk's patch MIT; ZIGMon's console"
+  },
+  {
+   "mode": "thread_rcp",
+   "target": "cc2652p",
+   "board": "slzb-06u",
+   "product": "OpenThread RCP",
+   "version": "20250325",
+   "file": "ot-rcp-SLZB-06-20250325.hex",
+   "url": "https://updates.smlight.tech/firmware/smhub/radio/essential/cc26x/ot-rcp-SLZB-06-20250325.hex",
+   "size": 240386,
+   "sha256": "d740645ae82c9554cb27fa11d6d22a7cc919443a89dbd40907fa264ffff4d293",
+   "fingerprint": "b37217bb",
+   "source": "SMLIGHT, fetched by the gateway from updates.smlight.tech (not shipped)",
+   "license": "SMLIGHT terms (restrictive): downloaded from SMLIGHT, not redistributed"
+  },
+  {
+   "mode": "zigmon",
+   "target": "cc2652p",
+   "board": "slzb-06u",
+   "product": "ZIGMon radio",
+   "version": "1.1.4",
+   "file": "zigmon-radio-cc2652p-1.1.4.bin",
+   "size": 360448,
+   "sha256": "a992210dcb0ff7af2b67bd77bd3483ccba543586d4fdcaf2371211ca11555f4f",
+   "fingerprint": "bc8d6189",
+   "source": "ZIGMon (cc26xx/zigmon-radio, efr32/src), built with TI SDK 8.30.01.01",
+   "license": "ZIGMon's licence; TI SimpleLink SDK parts: TI BSD-3-Clause"
+  }
+ ]
 }
