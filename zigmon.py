@@ -13376,6 +13376,37 @@ class EspGateways(object):
         self.esp_restart(gwid)
         return {'ok': True, 'id': gwid, 'name': label, 'again': bool(old), 'fw': esp_words(data.get('fw'), 20)}
 
+    def _esp_push_name(self, gwid, label):
+        """(5.86) A name given in ZIGMon, sent to the gateway (POST /config, section system): it shows it on its own pages."""
+        row = self.esp_row(gwid)
+        if not row or row.get('enabled', True) is False:
+            return False
+        try:
+            self._esp_call(row, 'POST', '/config', {'section': 'system', 'values': {'name': label[:40]}, 'safe': True})
+            self._esp_change(gwid, gw_name=label[:40])   # what it says now: not a rename on its side
+            log('ESP32 gateway %s: its own name set to %s' % (gwid, label))
+            return True
+        except Exception as e:
+            log('ESP32 gateway %s: its own name not set (%s); kept in ZIGMon' % (gwid, esp_words(str(e), 120)), 'warn')
+            return False
+
+    @staticmethod
+    def _esp_follow_name(row, said):
+        """(5.86) The gateway's own name changed (its System page): what to change here. ZIGMon's name follows when it
+        was the gateway's name before (never a name given in ZIGMon, which stays); gw_name keeps what the gateway last
+        said. {} when nothing changes."""
+        said = esp_words(said, 40)
+        if not said:
+            return {}
+        before = row.get('gw_name') or (row.get('hello') or {}).get('name') or ''
+        if said == before:
+            return {} if row.get('gw_name') else {'gw_name': said}
+        out = {'gw_name': said}
+        if before and (row.get('name') or '') == before:
+            out['name'] = said
+            out['_was'] = before
+        return out
+
     @staticmethod
     def _esp_hello_clean(hello, extra=None):
         h = dict(extra or {}, **(hello or {}))
@@ -15018,8 +15049,18 @@ class EspGateways(object):
                         keep['hostname'] = rt['hello']['hostname']
                     if rt['hello']['announce'] != (row.get('announce') is True):
                         keep['announce'] = rt['hello']['announce']
+                    # (5.86) renamed on its own page: ZIGMon follows, unless it was given a name of its own here
+                    follow = self._esp_follow_name(row, rt['hello'].get('name'))
+                    if follow:
+                        keep.update({k: v for k, v in follow.items() if not k.startswith('_')})
                     if keep:
                         row = self._esp_change(gwid, **keep) or row
+                    if follow and follow.get('name'):
+                        self._esp_sync_devices(row)
+                        self.store.add_event('device', 'ESP32 gateway %s is now called %s (renamed on the gateway)' % (
+                            follow['_was'], follow['name']), 'info', self.esp_device_id(gwid))
+                        log('ESP32 gateway %s: renamed on the gateway to %s - ZIGMon follows' % (follow['_was'], follow['name']))
+                        self.bump()
                     self._esp_mark(row, True)
                     self._esp_gw_record(row, rt['hello'])
                     if after is None:
@@ -15971,6 +16012,10 @@ class EspGateways(object):
             self.store.add_event('device', 'ESP32 gateway %s is now called %s (%s)' % (name, label, by or 'the dashboard'),
                                  'info', self.esp_device_id(gwid))
             self.bump()
+            # (5.86) and on the gateway too (its System page, "Name shown in ZIGMon"): in the background, best effort - a
+            # gateway that is away gets it when it says its name next time differently (then ZIGMon's name stays: it is
+            # no longer the gateway's name, so it is not followed back)
+            threading.Thread(target=self._esp_push_name, args=(gwid, label), daemon=True, name='esp-name').start()
             return {'ok': True, 'message': 'renamed to %s' % label}
         if act in ('enable', 'disable'):
             on = act == 'enable'

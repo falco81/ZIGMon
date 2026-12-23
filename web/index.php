@@ -49560,7 +49560,7 @@ function espRename(g) {
   room.className += ' esp-room-in';
   var gen;
   zmodal('Rename ' + g.name, function (body) {
-    body.appendChild(zField('Name', name, 'What the gateway is called here - on the cards, in the events and on the devices it carries.'));
+    body.appendChild(zField('Name', name, 'What the gateway is called - on the cards, in the events and on the devices it carries; the gateway takes it too (its System page). Renamed on the gateway, ZIGMon follows.'));
     body.appendChild(zField('Room', room, 'Where it stands. A BLE tag whose room is followed (below) is in the room of the gateway that hears it best.'));
   }, [{words: 'Cancel', close: true}, {words: 'Save', cls: 'primary', icon: 'save', go: function (b) {
     var r0 = (g.room || '') !== room.value.trim() ? espAsk({action: 'room', id: g.id, room: room.value.trim()}, null) : Promise.resolve(null);
