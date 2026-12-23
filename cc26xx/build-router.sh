@@ -171,13 +171,18 @@ if [ -n "${PEEK_FILES:-}" ]; then
     cd "$SDK"
     set +e +o pipefail
     timeout 60 find "workspace/$PROJ/Application" "workspace/$PROJ/Common" -maxdepth 3 | sort | head -n 80
-    grep -o '<locationURI>[^<]*</locationURI>' "workspace/$PROJ/.project" | grep -iE 'Application|zcl_|zstackapi|util|main' | head -n 60
+    grep -o '<locationURI>[^<]*</locationURI>' "workspace/$PROJ/.project" | sed 's/.*INSTALL_DIR//; s/<.*//' | grep -iE 'zdiag|diag|uart|nwk|zd_|assoc|mt_|zcl_port|zcl_sampleapps|stats' | head -n 80
+    grep -o '<listOptionValue[^>]*value="[^"]*"' "workspace/$PROJ/.cproject" | sed 's/.*value="//; s/"$//' | grep -E '^[A-Z_][A-Z0-9_]*(=.*)?$' | sort -u | head -n 120
     for f in $PEEK_FILES; do
         for g in $(timeout 120 find source/ti/zstack source/ti/common examples/rtos/CC1352P_2_LAUNCHXL/zstack/zr_genericapp -name "$f" 2>/dev/null | sort -u | head -n 3); do
             echo "##### FILE $g"; cat -n "$g"
         done
     done
-    for pat in $PEEK_GREP; do echo "##### GREP $pat"; timeout 60 grep -rn --include='*.h' "$pat" source/ti/zstack | head -n 30; done
+    for pat in $PEEK_GREP; do echo "##### GREP $pat"; timeout 60 grep -rn --include='*.h' --include='*.c' "$pat" source/ti/zstack source/ti/drivers/UART2.h 2>/dev/null | head -n 30; done
+    echo "##### ZSTACK.H STRUCTS"
+    Z=$(find source/ti/zstack -name zstack.h | head -n1)
+    awk '/typedef struct/{buf=""; on=1} on{buf=buf"\n"$0} on && /^} *zstack_(sysNwkInfoReadRsp|ZdoMgmtLqiReq|zdoMgmtLqiRspInd|ZdoMgmtLqiRsp|zdoNeighborLqiItem|devZDOCBReq|bdbZclIdentifyCmdIndReq|bdbStartCommissioningReq|ZdoMgmtLeaveReq|sysResetReq|DevState|LongAddr|zdoNeighborLqiList|bdbResetLocalActionReq)[A-Za-z_]*;/{print buf; on=0} on && /^} *[a-z_A-Z]*;/{on=0}' "$Z"
+    grep -n "zstack_DevState\|DevState_\|zstack_ZStatusValues_ZSuccess" "$Z" | head -n 30
     exit 0
 fi
 

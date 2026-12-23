@@ -1,4 +1,4 @@
-# Temporary (claude/ti-same): prints the Z-Stack router project sources into the job log (to write the router CLI).
+# Temporary (claude/ti-same): prints the Z-Stack router project sources into the job log (to write the router CLI). 2
 name: TI router sources peek
 on:
   push:
@@ -26,10 +26,9 @@ jobs:
       - name: Peek
         env:
           PEEK_FILES: >-
-            zcl_genericapp.c zcl_genericapp.h main.c zstackapi.h util_timer.h
+            zstack.h
           PEEK_GREP: >-
-            zstack_sysNwkInfoReadRsp_t zstack_sysChildListRsp_t Zstackapi_sysChildListReq zstack_ZdoMgmtLqiRsp_t
-            Zstackapi_ZdoMgmtLqiReq Zstackapi_bdbResetLocalActionReq Zstackapi_ZdoMgmtLeaveReq zstack_bdbStartCommissioningReq_t
-            nwkDiagnostics AssociatedDevList_t zstack_sysGetDiagnosticsReq Zstackapi_sysNwkInfoReadReq Zstackapi_sysConfigReadReq
-            zstack_ZdoDeviceAnnounceInd_t MAC_PHY_TX_POWER_GET zstack_sysForceLinkStatusReq zstack_sysSetTxPowerReq
+            zstackmsg_zdoMgmtLqiRspInd_t zstackmsg_CmdIDs_ZDO_MGMT_LQI_RSP CUI_DISABLE GENERICAPP_ENDPOINT UART2_open
+            ZDiagsGetStatsAttr FEATURE_SYSTEM_STATS zclGenericApp_IdentifyTime
+          PEEK_PROJECT: "1"
         run: cc26xx/build-router.sh "$RUNNER_TEMP/out"
