@@ -169,13 +169,18 @@ printf '#include "nwk_globals.h"\nNWK_MAX_DEVICE_LIST_IS NWK_MAX_DEVICE_LIST\n' 
 if [ -n "${PEEK_FILES:-}" ]; then
     log "Peek (PEEK_FILES): the sources the router CLI is written against"
     cd "$SDK"
-    find "workspace/$PROJ" -maxdepth 3 \( -name '*.c' -o -name '*.h' -o -name '*.syscfg' \) | sort
+    set +e +o pipefail
+    find -L "workspace/$PROJ/Application" "workspace/$PROJ/Common" -maxdepth 3 | sort | head -n 80
+    grep -o '<locationURI>[^<]*</locationURI>' "workspace/$PROJ/.project" | grep -iE 'Application|zcl_|zstackapi|util|main' | head -n 60
     for f in $PEEK_FILES; do
-        for g in $(ls -d $f 2>/dev/null); do echo "##### FILE $g"; cat -n "$g"; done
+        for g in $(find -L source examples/rtos/CC1352P_2_LAUNCHXL/zstack/zr_genericapp "workspace/$PROJ" -name "$f" 2>/dev/null | sort -u | head -n 3); do
+            echo "##### FILE $g"; cat -n "$g"
+        done
     done
-    for pat in $PEEK_GREP; do echo "##### GREP $pat"; grep -rn --include='*.h' "$pat" source/ti/zstack | head -n 60; done
+    for pat in $PEEK_GREP; do echo "##### GREP $pat"; grep -rn --include='*.h' --include='*.c' "$pat" source/ti/zstack | head -n 40; done
     exit 0
 fi
+
 
 log "Build $PROJ (Project -> Build)"
 cd "$WS"

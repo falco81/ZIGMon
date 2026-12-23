@@ -26,12 +26,10 @@ jobs:
       - name: Peek
         env:
           PEEK_FILES: >-
-            workspace/zr_genericapp_CC1352P_2_LAUNCHXL_tirtos7_ticlang/Application/*.c
-            workspace/zr_genericapp_CC1352P_2_LAUNCHXL_tirtos7_ticlang/Application/*.h
-            workspace/znp_CC1352P_2_LAUNCHXL_tirtos7_ticlang/ti_drivers_config.h
-            source/ti/zstack/stack/zstackapi/zstackapi.h
-            source/preinclude.h
+            zcl_genericapp.c zcl_genericapp.h main.c zstackapi.h util_timer.h
           PEEK_GREP: >-
-            zstack_ZdoMgmtLqiRsp_t zstack_sysNwkInfoReadRsp_t zstack_sysChildListRsp_t CONFIG_UART2_0 CONFIG_DISPLAY_UART
-            NLME_GetCoordShortAddr AssociatedDevList_t nwkDiagnostics zstack_bdbResetLocalActionReq_t
+            zstack_sysNwkInfoReadRsp_t zstack_sysChildListRsp_t Zstackapi_sysChildListReq zstack_ZdoMgmtLqiRsp_t
+            Zstackapi_ZdoMgmtLqiReq Zstackapi_bdbResetLocalActionReq Zstackapi_ZdoMgmtLeaveReq zstack_bdbStartCommissioningReq_t
+            nwkDiagnostics AssociatedDevList_t zstack_sysGetDiagnosticsReq Zstackapi_sysNwkInfoReadReq Zstackapi_sysConfigReadReq
+            zstack_ZdoDeviceAnnounceInd_t MAC_PHY_TX_POWER_GET zstack_sysForceLinkStatusReq zstack_sysSetTxPowerReq
         run: cc26xx/build-router.sh "$RUNNER_TEMP/out"
