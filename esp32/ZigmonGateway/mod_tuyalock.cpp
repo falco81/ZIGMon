@@ -1611,6 +1611,9 @@ void TuyaLock::runAction(const char* lockId, Act act, const char* job) {
       if (state >= 0) l->value = state ? V_LOCKED : V_UNLOCKED;
       else if (listenAfter && !lc.map.lockDp) l->value = V_UNLOCKED;   // (1.6.2) open now; locked again after (late)
       else if (ok && (act == A_LOCK || act == A_OPEN || (act == A_UNLOCK && !lc.map.lockDp))) l->value = V_LOCKED;
+      // (1.10.5) Check and Refresh reached a lock that locks itself and says no state: locked - its bolt goes back by
+      // itself a few seconds after it opens, so at rest it is locked (it was "unknown" until the next Open)
+      else if (ok && (act == A_CHECK || act == A_REFRESH) && !lc.map.lockDp) l->value = V_LOCKED;
       else if (ok && act == A_UNLOCK) l->value = V_UNLOCKED;
       if (heard[0]) copyStr(l->heard, sizeof l->heard, heard);
       if (version[0]) copyStr(l->version, sizeof l->version, version);
