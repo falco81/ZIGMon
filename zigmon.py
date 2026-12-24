@@ -12852,6 +12852,7 @@ class EspGateways(object):
     """The ESP32 gateways, mixed into the Daemon: kept in meta esp_gateways, one thread each."""
     ESP_WAIT_S = 25                 # the long poll the gateway holds (the contract's most)
     ESP_TIMEOUT_S = 10.0            # an ordinary request
+    ESP_KEEP_IDLE_S = 20.0          # (5.86.1) a kept command connection idle longer: a new one (the gateway may have closed it)
     ESP_BACKOFF_S = (2.0, 60.0)     # after a failure: from, to (doubled each time)
     ESP_CERT_BACKOFF_S = 300.0      # a certificate that is not the pinned one: asked again only this often
     ESP_HELLO_S = 300               # hello (its signal, its uptime) asked again this often
@@ -14812,8 +14813,18 @@ class EspGateways(object):
         if action not in ent['actions']:
             return False, '%s takes %s' % (name, ', '.join(ent['actions']) or 'nothing - it is only read')
         rt = self._esp_rt_of(gwid)
+        # (5.86.1) one connection kept for its commands, so a press is not behind a TLS handshake; a command while
+        # another one to the same gateway is out goes on a connection of its own (the kept one is not shared)
+        keep = rt.setdefault('keep_cmd', EspKeep())
+        lock = rt.setdefault('keep_cmd_lock', threading.Lock())
+        mine = lock.acquire(blocking=False)
         try:
-            status, data = self._esp_call(row, 'POST', '/command', {'entity': eid, 'action': action, 'args': args})
+            if mine and keep.conn is not None and time.time() - getattr(keep, 'last', 0) > self.ESP_KEEP_IDLE_S:
+                keep.close()                             # idle long enough for the gateway to have let it go
+            status, data = self._esp_call(row, 'POST', '/command', {'entity': eid, 'action': action, 'args': args},
+                                          keep=keep if mine else None)
+            if mine:
+                keep.last = time.time()
         except EspError as e:
             if e.status == 409:
                 words = '%s is busy - try again in a moment' % name
@@ -14824,6 +14835,9 @@ class EspGateways(object):
             self.store.add_event('control', '%s: %s was not sent %s (%s)' % (name, action, self._esp_by(origin), e.words[:100]),
                                  'warn', self.esp_device_id(gwid, eid))
             return False, words
+        finally:
+            if mine:
+                lock.release()
         rt['pending'].setdefault(eid, {})[action] = {'at': time.time(), 'origin': origin,
                                                      'job': esp_words(data.get('job'), 24),
                                                      # (5.60) what was set, for the result's words
@@ -15047,6 +15061,12 @@ class EspGateways(object):
         hello_at = 0.0
         backoff = 0.0
         rt = self._esp_rt_of(gwid)
+        # (5.86.1) one connection kept for its events: a TLS handshake per long poll (some hundreds of ms on the ESP32)
+        # came before every batch of presses; the loop before this one (a gen ago) lets its own go
+        old = rt.get('keep_ev')
+        if old is not None:
+            old.close()
+        rt['keep_ev'] = keep_ev = EspKeep()
         while self._esp_current(gwid, gen):
             row = self.esp_row(gwid)
             if row is None or row.get('enabled', True) is False:
@@ -15096,7 +15116,8 @@ class EspGateways(object):
                 if not self._esp_current(gwid, gen):
                     return
                 _s, ev = self._esp_call(row, 'GET', '/events?after=%d&wait=%d' % (after, self.ESP_WAIT_S),
-                                        timeout=self.ESP_WAIT_S + self.ESP_TIMEOUT_S)
+                                        timeout=self.ESP_WAIT_S + self.ESP_TIMEOUT_S,
+                                        keep=keep_ev if rt.get('keep_ev') is keep_ev else None)
                 rt.pop('fail_since', None)               # (5.67) answering again: a glitch is over
                 if not self._esp_current(gwid, gen):
                     return
@@ -24501,6 +24522,20 @@ class DeckExtras(object):
 
 
 class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, DeckExtras):
+    # (5.86.1) "this message is the broker's retained replay" belongs to the thread handling that message: set as a
+    # plain attribute by the broker's thread, a press from an ESP32 gateway, a webhook or a poll on another thread in
+    # those same milliseconds (the retained flood after a reconnect) was taken for a replay and dropped
+    @property
+    def _retained_msg(self):
+        tl = self.__dict__.get('_retained_tl')
+        return bool(getattr(tl, 'v', False)) if tl is not None else False
+
+    @_retained_msg.setter
+    def _retained_msg(self, value):
+        tl = self.__dict__.get('_retained_tl')
+        if tl is None:
+            tl = self.__dict__.setdefault('_retained_tl', threading.local())
+        tl.v = bool(value)
     def __init__(self, storage=None):
         open_log()
         # every line from here on is written by a thread of its own, so that
@@ -47317,6 +47352,10 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                        'first report over the broker' % p.name)
             self.store.add_event('plug', message, 'warn', p.device_id)
             return False, message
+        # (5.86.1) a command to it still on its way: the toggle is against that, through set_plug_output and its lock -
+        # a Switch.Toggle beside it, outside the socket's lock, could reach the box before the command it should follow
+        if getattr(p, 'wanted', None) is not None:
+            return self.set_plug_output(p, not bool(p.wanted), origin)
         try:
             reply = p.rpc().toggle_output() or {}
         except PlugError as e:
@@ -56984,10 +57023,17 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                 known = []
                 for t in flipping:
                     if t[0] == 'plug':
-                        if t[1].output is not None:
-                            known.append(bool(t[1].output))
+                        # (5.86.1) what was just asked of it, before its answer came back: a second press within
+                        # one round trip read the old state and decided the same again
+                        was = t[1].wanted if getattr(t[1], 'wanted', None) is not None else t[1].output
+                        if was is not None:
+                            known.append(bool(was))
                     else:                        # a Zigbee light says ON or OFF
                         said = self.latest_text(t[1], t[2]).strip().lower()
+                        sent = self.__dict__.setdefault('_zb_sent', {}).get((t[1], t[2]))
+                        heard = self.__dict__.setdefault('_zb_key_at', {}).get((t[1], t[2]), 0.0)
+                        if sent and sent[1] > heard and time.time() - sent[1] < 5:
+                            said = str(sent[0]).lower()          # (5.86.1) sent, not reported back yet
                         if said in ('on', 'off', 'true', 'false', '1', '0'):
                             known.append(said in ('on', 'true', '1'))
                 if known:
@@ -67110,10 +67156,14 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                 and (b['action'] == action or b['action'] == '*')]
         if not hits:
             return
-        if not hasattr(self, '_press_queue'):
-            self._press_queue = collections.deque()
-            self._press_wake = threading.Event()
-            threading.Thread(target=self._press_worker, name='presses', daemon=True).start()
+        if '_press_queue' not in self.__dict__:
+            # (5.86.1) under a lock: the first presses come from several threads (the broker's, the gateways', the
+            # webhooks') - two at once made two queues and two workers, and the press in the first queue was lost
+            with self.__dict__.setdefault('_press_init_lock', threading.Lock()):
+                if '_press_queue' not in self.__dict__:
+                    self._press_wake = threading.Event()
+                    self._press_queue = collections.deque()
+                    threading.Thread(target=self._press_worker, name='presses', daemon=True).start()
         self._press_queue.append((hits, name, action, self._heard_now()))
         self._press_wake.set()
 
