@@ -148,7 +148,7 @@ class Yeelock : public Module {
  public:
   const char* id() const override { return MOD_ID; }
   const char* name() const override { return "Yeelock locks"; }
-  const char* version() const override { return "1.0.0"; }
+  const char* version() const override { return "1.1.0"; }
   const char* icon() const override { return "lock"; }
   const char* description() const override {
     return "Xiaomi Yeelock drawer and cabinet locks over BLE: open, unlock, lock, battery.";
@@ -183,6 +183,7 @@ class Yeelock : public Module {
       e["module"] = MOD_ID;
       e["type"] = "lock";
       e["name"] = l.name;
+      if (l.addr[0]) e["mac"] = l.addr;   // (1.11.2) once found: ZIGMon tells the gateways' sniffers it is yours
       JsonArray a = e["actions"].to<JsonArray>();
       for (int k = 0; k < N_ENTITY_ACTIONS; k++) a.add(kActNames[k]);
       JsonArray at = e["attrs"].to<JsonArray>();

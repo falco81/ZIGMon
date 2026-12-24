@@ -130,7 +130,7 @@ try:
     time.sleep(1.5)
     check(('Smoke-Satna', {'selftest': 'selftest'}) in SENT, 'Self-test sent as the detector\'s words: %r' % SENT)
     check(('Smoke-Satna', {'heartbeat_indicator': True}) in SENT, 'the green blink sent as true: %r' % SENT)
-    check(('Smoke-Kuchyne', {'selftest': 'selftest'}) in SENT, 'Test all reached the second detector: %r' % SENT)
+    check(('Smoke-Kuchyne', {'selftest': 'selftest'}) not in SENT, '(5.88) no Test all band any more: only the pressed one tested: %r' % SENT)
     check(not any(n == 'Plyn-Kotel' for n, _ in SENT), 'nothing to the gas detector (it has no self-test)')
     check(d.smoke_tested_at('0x54ef441000000001') is not None, 'the self-test time kept')
     print('alarm')

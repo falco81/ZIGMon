@@ -155,6 +155,18 @@ fs.mkdirSync(cfg.shots, {recursive: true});
     await modalShot('update-all-progress');
     await p.evaluate(() => { if (typeof closeZModal === 'function') closeZModal(); });
     await wait(300);
+    // (5.88) the Firmware card shows every batch ended in the last 10 minutes at once, not one ended at a time
+    const ended = await p.evaluate(() => {
+      const now = Math.floor(Date.now() / 1000), keep = ESP.d.firmware.batches;
+      const it = (n) => ({id: n, name: n, from: '1.0.1', to: '1.0.2', state: 'done', done: true});
+      const mk = (id) => ({id: id, kind: 'update', version: '1.0.2', chip: 'esp32s3', by: 'pin', done: true, ended: now - 5, items: [it('GW-' + id)]});
+      ESP.d.firmware.batches = [mk('e1'), mk('e2'), Object.assign(mk('e3'), {dismissed: true}), Object.assign(mk('e4'), {ended: now - 3600})];
+      drawEspFw();
+      const out = Array.from(document.querySelectorAll('#esp-fw-host .espfw-batch')).map((x) => x.dataset.batch);
+      ESP.d.firmware.batches = keep; drawEspFw();
+      return out;
+    });
+    ok(ended.join() === 'e1,e2', W + 'every batch ended lately on the card (a cleared one and an old one not): ' + ended);
     // (5.86.1) only what is being sent spins; one waiting its turn says so; a radio's update is not the firmware's
     const bd = await p.evaluate(() => {
       const base = {enabled: true, online: true, key_set: true};

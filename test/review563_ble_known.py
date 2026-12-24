@@ -143,6 +143,10 @@ class Known130(KnownMixin, mockesp_fw130.Gateway130):
         for e in self.entities:              # (11.11) blesense describes its sensor's address
             if e['id'] == 'blesense.hall_motion':
                 e['mac'] = '7C:C6:B6:61:2B:0E'
+        # (gateway 1.11.2) a Tuya lock's entity carries its Bluetooth address
+        self.entities.append({'id': 'tuyalock.cabinet', 'module': 'tuyalock', 'type': 'lock', 'name': 'Cabinet lock',
+                              'mac': 'D0:23:53:11:22:33', 'actions': ['open', 'refresh'], 'attrs': [], 'confirm': ['open']})
+        self.states['tuyalock.cabinet'] = {'available': True, 'value': 'locked', 'busy': False, 'last': None, 'attrs': {}}
 
 
 LOG = []
@@ -282,6 +286,8 @@ try:
           'a BLE sensor added on another gateway: %r' % hs)
     tg = by_mac(la, '7CC6B661449A')
     check(tg and tg['via'] == 'ble' and tg['name'] == "Jan's phone", 'a tag added on another gateway: %r' % tg)
+    lk = by_mac(la, 'D0235311223 3'.replace(' ', ''))
+    check(lk and lk['via'] == 'ble' and lk['gw'] == 'Attic gateway', '(5.88) a lock added on another gateway: %r' % lk)
     order = [e['via'] for e in la]
     check(order == sorted(order, key=['gateway', 'zigbee', 'shelly', 'ble'].index), 'the order a full gateway keeps: %r' % order)
     check(len({e['mac'] for e in la}) == len(la), 'one entry per address')

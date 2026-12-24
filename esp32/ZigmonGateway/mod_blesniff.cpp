@@ -173,7 +173,7 @@ class BleSniff : public Module, public blescan::Listener {
  public:
   const char* id() const override { return MOD; }
   const char* name() const override { return "Bluetooth sniffer"; }
-  const char* version() const override { return "1.0.0"; }
+  const char* version() const override { return "1.1.0"; }
   const char* icon() const override { return "bluetooth"; }
   const char* description() const override {
     return "Every Bluetooth device advertising around: trackers (AirTag, SmartTag, Tile), beacons, phones, sensors; "

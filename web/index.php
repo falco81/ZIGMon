@@ -713,6 +713,23 @@ if (isset($_GET['api'])) {
         zigmon_relay('/api/spot', 'GET', null, 15.0);
         exit;
     }
+    if (($what === 'mqtt-explorer' || $what === 'mqtt-explorer-topic') && $_SERVER['REQUEST_METHOD'] === 'GET') {
+        // (5.88) the MQTT tab: every topic on the broker, asked only while the tab is open - an administrator's,
+        // behind the sign-in in the daemon, and off until switched on there. Only these few values go through
+        $ask = ['filter=' . rawurlencode(substr((string) ($_GET['filter'] ?? '#'), 0, 256))];
+        if ($what === 'mqtt-explorer-topic') {
+            $ask[] = 'topic=' . rawurlencode(substr((string) ($_GET['topic'] ?? ''), 0, 4096));
+            zigmon_relay('/api/mqtt/explorer/topic?' . implode('&', $ask), 'GET', null, 10.0);
+            exit;
+        }
+        $ask[] = 'since=' . max(0, (int) ($_GET['since'] ?? 0));
+        $ask[] = 'sid=' . preg_replace('/[^0-9a-f]/', '', substr((string) ($_GET['sid'] ?? ''), 0, 32));
+        if (($_GET['peek'] ?? '') === '1') {
+            $ask[] = 'peek=1';
+        }
+        zigmon_relay('/api/mqtt/explorer?' . implode('&', $ask), 'GET', null, 10.0);
+        exit;
+    }
     if ($what === 'tv-admin' && $_SERVER['REQUEST_METHOD'] === 'GET') {
         // the Samsung TVs: their addresses, apps and pairing - never a token - an
         // administrator's, behind the sign-in in the daemon
@@ -8564,6 +8581,191 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   @media (max-width:640px){
     .sef-row{padding:8px 10px;gap:8px} .sef-lrow{flex-wrap:wrap} .sef-gw{flex-basis:100%}
   }
+  /* ==== (5.88) The MQTT tab: every topic on the broker, MQTT Wall's way, in the dashboard's own looks ==== */
+  .mqx-bar{display:flex;flex-direction:column;gap:10px;padding:12px 14px;margin:0 0 10px}
+  .mqx-line{display:flex;align-items:center;gap:8px 10px;flex-wrap:wrap;min-width:0}
+  .mqx-line .spacer{flex:1 1 auto}
+  .mqx-pill{font-size:13px;padding:5px 12px;max-width:100%;min-width:0}
+  .mqx-pill span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .mqx-pill.warn .dot{animation:pulse 1.4s infinite}
+  .mqx-stats{display:flex;gap:6px;flex-wrap:wrap}
+  .mqx-stat{display:inline-flex;align-items:baseline;gap:6px;padding:4px 11px;border-radius:9px;background:var(--panel2);
+    border:1px solid var(--line);font-size:12.5px;color:var(--tx-dim);white-space:nowrap}
+  .mqx-stat b{color:var(--tx);font-size:14px;font-weight:650;font-variant-numeric:tabular-nums}
+  .mqx-sub{display:inline-flex;align-items:stretch;border:1px solid var(--line);border-radius:9px;overflow:hidden;
+    background:var(--panel2);min-width:0;flex:0 1 300px}
+  .mqx-sub label{display:flex;align-items:center;padding:0 10px;font-size:11px;font-weight:700;letter-spacing:.5px;
+    text-transform:uppercase;color:var(--tx-mut);border-right:1px solid var(--line);white-space:nowrap}
+  .mqx-sub input{flex:1 1 auto;min-width:60px;font:12.5px/20px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+    background:transparent;color:var(--tx);border:0;padding:4px 10px;outline:none}
+  .mqx-sub button{appearance:none;border:0;border-left:1px solid var(--line);background:transparent;color:var(--info);
+    font:inherit;font-size:12.5px;font-weight:600;padding:0 12px;cursor:pointer}
+  .mqx-sub button:hover{background:rgba(88,166,255,.12)}
+  .mqx-sub:focus-within{border-color:var(--info)}
+  .mqx-sub.bad{border-color:var(--crit)}
+  .mqx-find{display:inline-flex;align-items:center;gap:0;flex:1 1 320px;min-width:0;border:1px solid var(--line);
+    border-radius:9px;background:var(--panel2);padding-left:9px;color:var(--tx-mut)}
+  .mqx-find:focus-within{border-color:var(--info)}
+  .mqx-find.bad{border-color:var(--crit)}
+  .mqx-find svg{flex:none}
+  .mqx-find input{flex:1 1 auto;min-width:0;font:inherit;font-size:13px;line-height:20px;background:transparent;
+    color:var(--tx);border:0;padding:5px 8px;outline:none}
+  .mqx-find input::placeholder{color:var(--tx-mut)}
+  .mqx-re{appearance:none;border:0;border-left:1px solid var(--line);background:transparent;color:var(--tx-mut);
+    font:600 12px/20px ui-monospace,Menlo,Consolas,monospace;padding:5px 10px;cursor:pointer;align-self:stretch}
+  .mqx-re:hover{color:var(--tx)}
+  .mqx-re.on{color:var(--info);background:rgba(88,166,255,.12)}
+  .mqx-found{font-size:12.5px;color:var(--tx-dim);white-space:nowrap;font-variant-numeric:tabular-nums}
+  .mqx-seg{display:inline-flex;border:1px solid var(--line);border-radius:9px;overflow:hidden;flex:none}
+  .mqx-seg button{appearance:none;border:0;background:var(--panel2);color:var(--tx-dim);font:inherit;font-size:12.5px;
+    font-weight:600;padding:4px 11px;line-height:20px;cursor:pointer;display:inline-flex;align-items:center;gap:6px}
+  .mqx-seg button + button{border-left:1px solid var(--line)}
+  .mqx-seg button.on{color:var(--info);background:rgba(88,166,255,.12)}
+  .mqx-seg button svg{width:15px;height:15px}
+  .mqx-bar select.evf{flex:none}
+  .mqx-pause.on{color:var(--warn);border-color:rgba(210,153,34,.5);background:var(--warn-bg)}
+  .mqx-band{display:flex;align-items:flex-start;gap:8px;margin:0 0 10px;padding:8px 12px;border-radius:10px;font-size:13px;
+    background:var(--warn-bg);color:var(--warn);border:1px solid rgba(210,153,34,.3)}
+  .mqx-band.crit{background:var(--crit-bg);color:var(--crit);border-color:rgba(248,81,73,.3)}
+  .mqx-band[hidden]{display:none}
+  .mqx-card{padding:0;overflow:hidden}
+  #tab-mqtt > [hidden]{display:none !important}   /* the frame's own display does not win over hidden */
+  #tab-mqtt .mqx-card > .list-scroll{overflow:auto}
+  .mqx-headrow{display:grid;grid-template-columns:minmax(200px,36%) 92px minmax(0,1fr) 64px;gap:12px;padding:7px 14px;
+    font-size:11px;font-weight:700;letter-spacing:.6px;text-transform:uppercase;color:var(--tx-mut);
+    border-bottom:1px solid var(--line);background:var(--panel);position:sticky;top:0;z-index:2}
+  .mqx-headrow[hidden]{display:none}
+  .mqx-headrow span:nth-child(4){text-align:right}
+  .mqx-row{display:grid;grid-template-columns:minmax(200px,36%) 92px minmax(0,1fr) 64px;gap:12px;align-items:center;
+    padding:6px 14px;border-bottom:1px solid rgba(38,44,55,.7);cursor:pointer;min-height:34px;position:relative;
+    font:12.5px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+  .mqx-row:hover{background:var(--panel2)}
+  .mqx-row:focus-visible{outline:none;box-shadow:inset 3px 0 0 var(--info);background:var(--panel2)}
+  .mqx-row.sel{background:rgba(88,166,255,.10);box-shadow:inset 3px 0 0 var(--info)}
+  .mqx-row.hot{animation:mqxhot 1.6s ease-out}
+  @keyframes mqxhot{0%{background:rgba(88,166,255,.26);box-shadow:inset 3px 0 0 var(--info)}
+    100%{background:transparent;box-shadow:inset 3px 0 0 transparent}}
+  @media (prefers-reduced-motion: reduce){.mqx-row.hot{animation:none;background:rgba(88,166,255,.12)}}
+  .mqx-t{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--tx);min-width:0}
+  .mqx-t .pre{color:var(--tx-dim)}
+  .mqx-t .sl{color:var(--tx-mut);padding:0 1px}
+  .mqx-t .leaf{color:#e6edf3;font-weight:600}
+  .mqx-t mark, .mqx-p mark, .mqx-tn mark{background:rgba(210,153,34,.35);color:inherit;border-radius:3px;padding:0 1px}
+  .mqx-badges{display:flex;gap:5px;align-items:center;justify-content:flex-start}
+  .mqx-n{display:inline-block;min-width:26px;text-align:center;padding:0 7px;border-radius:999px;font:600 11.5px/18px system-ui,
+    -apple-system,"Segoe UI",Roboto,sans-serif;font-variant-numeric:tabular-nums;color:var(--info);background:var(--info-bg);
+    border:1px solid rgba(88,166,255,.28)}
+  .mqx-r{display:inline-block;width:18px;text-align:center;border-radius:5px;font:700 11px/18px system-ui,-apple-system,sans-serif;
+    color:var(--warn);background:var(--warn-bg);border:1px solid rgba(210,153,34,.35)}
+  .mqx-j{display:inline-block;padding:0 5px;border-radius:5px;font:700 10.5px/18px ui-monospace,Menlo,monospace;
+    color:var(--batt);background:rgba(163,113,247,.12);border:1px solid rgba(163,113,247,.3)}
+  .mqx-p{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#c9d1d9;min-width:0}
+  .mqx-age{text-align:right;color:var(--tx-mut);font:12px/1.4 system-ui,-apple-system,sans-serif;white-space:nowrap;
+    font-variant-numeric:tabular-nums}
+  .mqx-row.hot .mqx-age{color:var(--info)}
+  /* the values, coloured by what they say */
+  .mqx-k{color:#8b94a3}
+  .mqx-s{color:#a5d6ff}
+  .mqx-num{color:#d2a8ff}
+  .mqx-on{color:var(--ok);font-weight:600}
+  .mqx-off{color:var(--crit);font-weight:600}
+  .mqx-null{color:var(--tx-mut);font-style:italic}
+  .mqx-punc{color:var(--tx-mut)}
+  .mqx-empty{color:var(--tx-mut);font-style:italic;font-family:system-ui,-apple-system,sans-serif}
+  .mqx-bin{color:var(--load)}
+  .mqx-bin .tag{font:600 10.5px/16px system-ui,sans-serif;text-transform:uppercase;letter-spacing:.4px;border:1px solid rgba(240,136,62,.4);
+    border-radius:5px;padding:0 5px;margin-right:7px}
+  .mqx-more{display:flex;justify-content:center;padding:12px}
+  .mqx-more[hidden]{display:none}
+  .mqx-nothing{padding:40px 20px;text-align:center;color:var(--tx-dim);font-size:14px}
+  .mqx-nothing b{display:block;color:var(--tx);font-size:15px;margin-bottom:4px}
+  .mqx-nothing[hidden]{display:none}
+  /* the tree */
+  .mqx-tn{display:grid;grid-template-columns:minmax(0,max-content) auto minmax(0,1fr) 64px;gap:10px;align-items:center;
+    padding:4px 14px 4px 0;border-bottom:1px solid rgba(38,44,55,.55);min-height:30px;cursor:pointer;
+    font:12.5px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+  .mqx-tn:hover{background:var(--panel2)}
+  .mqx-tn.sel{background:rgba(88,166,255,.10)}
+  .mqx-tn.hot{animation:mqxhot 1.6s ease-out}
+  .mqx-tname{display:flex;align-items:center;gap:6px;min-width:0;white-space:nowrap}
+  .mqx-tname .nm{overflow:hidden;text-overflow:ellipsis;color:var(--tx)}
+  .mqx-tn.branch .nm{color:#e6edf3;font-weight:600}
+  .mqx-caret{appearance:none;border:0;background:none;color:var(--tx-mut);width:18px;height:18px;padding:0;cursor:pointer;
+    display:inline-flex;align-items:center;justify-content:center;border-radius:5px;flex:none;transition:transform .12s}
+  .mqx-caret:hover{color:var(--tx);background:rgba(255,255,255,.06)}
+  .mqx-caret.open{transform:rotate(90deg)}
+  .mqx-caret.none{visibility:hidden}
+  .mqx-under{font:600 11px/18px system-ui,-apple-system,sans-serif;color:var(--tx-mut);background:var(--panel2);
+    border:1px solid var(--line);border-radius:999px;padding:0 7px;white-space:nowrap}
+  /* the off and sign-in states */
+  .mqx-off-card{max-width:760px;margin:30px auto;text-align:center;padding:34px 30px}
+  .mqx-off-card .mark{width:58px;height:58px;margin:0 auto 14px;border-radius:50%;display:flex;align-items:center;justify-content:center;
+    color:var(--info);background:radial-gradient(circle at 50% 35%,rgba(88,166,255,.28),rgba(88,166,255,.06));border:1px solid rgba(88,166,255,.34)}
+  .mqx-off-card h2{justify-content:center;font-size:18px !important;margin-bottom:8px !important}
+  .mqx-off-card p{color:var(--tx-dim);font-size:14px;line-height:1.6;margin:0 auto 10px;max-width:600px}
+  .mqx-off-card ul{text-align:left;max-width:560px;margin:8px auto 16px;color:var(--tx-dim);font-size:13.5px;line-height:1.6;padding-left:22px}
+  .mqx-off-card .btnrow{justify-content:center;margin-top:16px}
+  /* the drawer */
+  .mqx-scrim{position:fixed;inset:0;z-index:91;background:rgba(3,6,11,.5);backdrop-filter:blur(1px)}
+  .mqx-scrim[hidden], .mqx-drawer[hidden]{display:none}
+  .mqx-drawer{position:fixed;top:0;right:0;bottom:0;z-index:92;width:min(580px,100vw);background:var(--panel);
+    border-left:1px solid var(--line);box-shadow:-28px 0 70px rgba(0,0,0,.5);display:flex;flex-direction:column;
+    animation:mqxin .2s ease-out}
+  @keyframes mqxin{from{transform:translateX(40px);opacity:0}to{transform:none;opacity:1}}
+  .mqx-dhead{padding:16px 18px 12px;border-bottom:1px solid var(--line);display:flex;gap:10px;align-items:flex-start}
+  .mqx-dhead .ttl{flex:1 1 auto;min-width:0}
+  .mqx-dhead .lbl{font-size:11px;font-weight:700;letter-spacing:.6px;text-transform:uppercase;color:var(--tx-mut);margin-bottom:3px}
+  .mqx-dtopic{font:600 14px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:var(--tx);word-break:break-all}
+  .mqx-dtopic .pre{color:var(--tx-dim);font-weight:500}
+  .mqx-dhead .btn{flex:none}
+  .mqx-dbody{flex:1 1 auto;overflow:auto;padding:14px 18px 22px;overscroll-behavior:contain}
+  .mqx-facts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-bottom:16px}
+  .mqx-fact{background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:8px 10px;min-width:0}
+  .mqx-fact .k{font-size:11px;font-weight:700;letter-spacing:.5px;text-transform:uppercase;color:var(--tx-mut)}
+  .mqx-fact .v{font-size:14px;font-weight:650;color:var(--tx);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+    font-variant-numeric:tabular-nums}
+  .mqx-fact .s{font-size:11.5px;color:var(--tx-dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .mqx-sec{display:flex;align-items:center;gap:8px;margin:4px 0 8px}
+  .mqx-sec h3{margin:0;font-size:13px;font-weight:650;color:var(--tx)}
+  .mqx-sec .muted{font-size:12px}
+  .mqx-sec .spacer{flex:1}
+  .mqx-code{margin:0 0 16px;padding:12px 14px;background:#0a0e14;border:1px solid var(--line);border-radius:10px;
+    font:12.5px/1.6 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:#c9d1d9;white-space:pre-wrap;
+    word-break:break-word;max-height:46vh;overflow:auto}
+  .mqx-code.hex{white-space:pre;word-break:normal}
+  .mqx-code .off{color:var(--tx-mut)}
+  .mqx-hist{display:flex;flex-direction:column;gap:6px}
+  .mqx-hist details{background:var(--panel2);border:1px solid var(--line);border-radius:9px;overflow:hidden}
+  .mqx-hist summary{list-style:none;display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:10px;align-items:center;
+    padding:6px 10px;cursor:pointer;font-size:12.5px}
+  .mqx-hist summary::-webkit-details-marker{display:none}
+  .mqx-hist summary:hover{background:rgba(255,255,255,.03)}
+  .mqx-hist .when{color:var(--tx-dim);font-variant-numeric:tabular-nums;white-space:nowrap}
+  .mqx-hist .pv{font:12px/1.4 ui-monospace,Menlo,Consolas,monospace;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#c9d1d9}
+  .mqx-hist .sz{color:var(--tx-mut);font-size:11.5px;white-space:nowrap}
+  .mqx-hist .mqx-code{margin:0;border:0;border-top:1px solid var(--line);border-radius:0;max-height:30vh}
+  .mqx-dnote{color:var(--tx-dim);font-size:12.5px;margin:0 0 12px}
+  @media (max-width:640px){
+    .mqx-bar{padding:10px}
+    .mqx-stat{padding:3px 9px}
+    .mqx-stat b{font-size:13px}
+    .mqx-pause{margin-left:auto}
+    .mqx-line > .spacer{display:none}
+    #mqx-sort{flex:1 1 auto}
+    .mqx-sub, .mqx-find{flex:1 1 100%}
+    .mqx-headrow{display:none}
+    .mqx-row{grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"t b" "p a";gap:3px 10px;padding:8px 12px}
+    .mqx-row .mqx-t{grid-area:t}
+    .mqx-row .mqx-badges{grid-area:b;justify-content:flex-end}
+    .mqx-row .mqx-p{grid-area:p}
+    .mqx-row .mqx-age{grid-area:a}
+    .mqx-tn{grid-template-columns:minmax(0,1fr) auto;gap:2px 8px}
+    .mqx-tn .mqx-p{grid-column:1 / -1;padding-left:var(--ind,0)}
+    .mqx-tn .mqx-age{display:none}
+    .mqx-drawer{width:100vw;border-left:0}
+    .mqx-facts{grid-template-columns:repeat(2,minmax(0,1fr))}
+    .mqx-off-card{margin:10px auto;padding:24px 18px}
+  }
 </style>
 </head>
 <body class="app-shell">
@@ -8643,6 +8845,8 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   <button role="tab" aria-selected="false" data-tab="sms">SMS</button>
   <button role="tab" aria-selected="false" data-tab="wifi">WiFi</button>
   <button role="tab" aria-selected="false" data-tab="approvals">Public API</button>
+  <!-- (5.88) MQTT Wall's job: shown only to an administrator, and only once it is switched on (mqtt_explorer) -->
+  <button role="tab" aria-selected="false" data-tab="mqtt" id="tab-btn-mqtt" hidden>MQTT</button>
   <button role="tab" aria-selected="false" data-tab="events">Events</button>
   <button role="tab" aria-selected="false" data-tab="control">Settings</button>
 </div>
@@ -8885,6 +9089,74 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
     <div class="pager" id="wifi-air-pager"></div>
   </div>
 </section>
+
+<!-- (5.88) The MQTT tab: every topic on the broker, asked for only while this tab is open -->
+<section class="panel frame" id="tab-mqtt" hidden>
+  <div id="mqx-main" hidden>
+  <div class="card mqx-bar" id="mqx-bar">
+    <div class="mqx-line">
+      <span class="pill unknown mqx-pill" id="mqx-pill"><span class="dot"></span><span id="mqx-pill-text">Not connected</span></span>
+      <div class="mqx-stats">
+        <span class="mqx-stat" title="Topics heard since this look began"><b id="mqx-s-topics">0</b>topics</span>
+        <span class="mqx-stat" title="Messages a second, over the last ten seconds"><b id="mqx-s-rate">0</b>msg/s</span>
+        <span class="mqx-stat" title="Messages heard since this look began"><b id="mqx-s-msgs">0</b>messages</span>
+      </div>
+      <span class="spacer"></span>
+      <button class="btn cmd small mqx-pause" id="mqx-pause" type="button" title="Stop the list moving to read it; what arrives meanwhile is caught up when it goes on">Pause</button>
+    </div>
+    <div class="mqx-line">
+      <form class="mqx-sub" id="mqx-sub" autocomplete="off">
+        <label for="mqx-filter">Subscribe</label>
+        <input id="mqx-filter" type="text" spellcheck="false" value="#" aria-label="The subscription filter (MQTT wildcards + and #)" title="An MQTT filter: + is one level, # everything below. # is every topic">
+        <button type="submit">Apply</button>
+      </form>
+      <div class="mqx-find" id="mqx-findbox">
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/></svg>
+        <input id="mqx-q" type="search" spellcheck="false" placeholder="Search topics and payloads…" aria-label="Search topics and payloads">
+        <button type="button" class="mqx-re" id="mqx-re" aria-pressed="false" title="Read the search as a regular expression">.*</button>
+      </div>
+      <span class="mqx-found" id="mqx-found"></span>
+    </div>
+    <div class="mqx-line">
+      <nav class="api-subs" id="mqx-chips" aria-label="Which topics">
+        <button type="button" data-chip="all" class="on">All<span class="n" id="mqx-c-all"></span></button>
+        <button type="button" data-chip="retained" title="Topics the broker keeps a retained message of">Retained<span class="n" id="mqx-c-retained"></span></button>
+        <button type="button" data-chip="recent" title="Changed in the last minute">Changed recently<span class="n" id="mqx-c-recent"></span></button>
+        <button type="button" data-chip="json" title="Payloads that are a JSON object or list">JSON<span class="n" id="mqx-c-json"></span></button>
+      </nav>
+      <span class="spacer"></span>
+      <select class="evf" id="mqx-sort" aria-label="Sort by">
+        <option value="topic">Topic A–Z</option>
+        <option value="last">Last change</option>
+        <option value="count">Most messages</option>
+      </select>
+      <div class="mqx-seg" id="mqx-view" role="group" aria-label="How to show them">
+        <button type="button" data-view="list" class="on" aria-pressed="true">List</button>
+        <button type="button" data-view="tree" aria-pressed="false">Tree</button>
+      </div>
+    </div>
+  </div>
+  <div class="mqx-band" id="mqx-band" hidden></div>
+  </div>
+  <div class="card listcard frame-fill mqx-card" id="mqx-card" hidden>
+    <div class="list-scroll" id="mqx-scroll">
+      <div class="mqx-headrow" id="mqx-headrow" aria-hidden="true"><span>Topic</span><span>Messages</span><span>Payload</span><span>Last</span></div>
+      <div id="mqx-list" role="list"></div>
+      <div class="mqx-nothing" id="mqx-nothing" hidden></div>
+      <div class="mqx-more" id="mqx-more" hidden><button class="btn cmd small" type="button" id="mqx-more-btn">Show more</button></div>
+    </div>
+  </div>
+  <div id="mqx-offstate" hidden></div>
+</section>
+<div class="mqx-scrim" id="mqx-scrim" hidden></div>
+<aside class="mqx-drawer" id="mqx-drawer" hidden role="dialog" aria-modal="false" aria-labelledby="mqx-dtopic">
+  <div class="mqx-dhead">
+    <div class="ttl"><div class="lbl">Topic</div><div class="mqx-dtopic" id="mqx-dtopic"></div></div>
+    <button class="btn cmd small" type="button" id="mqx-dcopy" title="Copy the topic">Copy</button>
+    <button class="btn iconbtn" type="button" id="mqx-dclose" aria-label="Close" title="Close (Esc)"></button>
+  </div>
+  <div class="mqx-dbody" id="mqx-dbody"></div>
+</aside>
 
 <section class="panel frame" id="tab-events" hidden>
   <div class="card listcard frame-fill">
@@ -10321,7 +10593,7 @@ function api(what, options) {
       // repaint of the page waited for it.
       // The panes root looks after (firewall, certificates, upgrades, the whole
       // backup) ask every few seconds too, and say "locked" in place.
-      var quiet = /^(approvals|blocked|log|firewall|tls|upgrade|fullbackup|rbackup|osup|osroots|selinux|webproxy|secret-hints|perf)(&|$)/.test(String(what));
+      var quiet = /^(approvals|blocked|log|firewall|tls|upgrade|fullbackup|rbackup|osup|osroots|selinux|webproxy|secret-hints|perf|mqtt-explorer|mqtt-explorer-topic)(&|$)/.test(String(what));
       if (r.status === 403 && data && /view locked/.test(data.error || '')
           && !VIEWLOCK.asking && !VIEWLOCK.declined && !quiet) {
         VIEWLOCK.asking = true;
@@ -13856,7 +14128,8 @@ function renderSensorsTab(st) {
   var all = sensorCandidates(st);
   var shown = all.filter(function (d) { return !hidden[sensorKind(d, st).key]; });
   renderDeviceGrid('sensor-cards', 'sensors-empty', shown, 'sensors', st);
-  smokeSection(st, shown);                     // (5.79) the detectors, a section of their own above the cards
+  // (5.88) no band of the detectors above the cards any more: each has its own card, an alarm is on the alert band
+  if ($('smoke-section')) $('smoke-section').hidden = true;
   var note = $('sensors-hidden-note');
   if (!note && $('sensor-cards')) {
     note = el('div', 'muted small sensors-hidden-note'); note.id = 'sensors-hidden-note';
@@ -16780,6 +17053,7 @@ function searchIndex() {
   var byId = function (cardId, id) { return function () { var c = $(cardId); return c && rowByModel(c, function (m) { return m.id === id; }); }; };
   var byName = function (rootId, name) { return function () { var c = $(rootId); return c && rowByName(c, name); }; };
   Array.prototype.forEach.call(document.querySelectorAll('.tabs button[data-tab]'), function (b) {
+    if (b.hidden) return;                  // (5.88) a tab that is not there (MQTT, switched off)
     out.push({icon: '▸', text: b.textContent.trim(), what: 'tab', go: function () { goTab(b.dataset.tab); }});
   });
   (st.devices || []).forEach(function (d) {
@@ -23860,6 +24134,7 @@ function perfAccountSection(body) { if (perfWanted()) hloadPickers(body); }
 
 // ---- icons and hints, as in upsmon -------------------------------------------------
 var ICONS = {
+  pause: '<path d="M9 5v14"/><path d="M15 5v14"/>',     // (5.88) the MQTT tab's Pause
   power: '<path d="M12 3v9"/><path d="M6.3 6.3a8 8 0 1 0 11.4 0"/>',
   // the kinds of a destination of the backups, and the guide (5.36.2), as plexmon draws them
   terminal: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9l3 3-3 3"/><path d="M12.5 15H17"/>',
@@ -27893,6 +28168,16 @@ var SETTINGS_LAYOUT = [
      + 'Off: only a certificate holding the name of the place it goes'],
   ]],
   // the performance meter (5.43): its own card on About, as plexmon has it
+  // (5.88) the MQTT tab: drawn on Diagnostics
+  ['The MQTT tab', [
+    ['mqtt_explorer', 'The MQTT tab',
+     'A tab after Public API that shows every topic on the broker as MQTT Wall does - the newest payload, how many '
+     + 'messages, R for a retained one - with a search through topics and payloads, a tree and the whole of any one '
+     + 'topic with its last 20 messages. For administrators only, since payloads may hold passwords. It asks the '
+     + 'broker only while the tab is open: a connection of its own (the broker account in config.json) opens when the '
+     + 'tab is shown and closes 30 s after it is left or the window hidden; nothing is kept on disk. Read-only. Off: '
+     + 'the tab is not there and nothing connects'],
+  ]],
   ['The performance meter in the header', [
     ['perf_meter', 'The performance meter in the header',
      'How busy the server is - the processor, the memory, the disks and the network - beside the state at the top '
@@ -28515,6 +28800,7 @@ var SETTINGS_WHERE = {
   'Certificates from acme': 'sys-certs',
   'When, how many, and the password': 'sys-backup-rb',
   'The performance meter in the header': 'sys-about',
+  'The MQTT tab': 'sys-diag',
   'The desktop app': 'msg-desktop'
 };
 function settingsHosts() {
@@ -36278,6 +36564,7 @@ function applyStatus(st) {
   if (upgradeExpected()) upgradeDraw();      // (5.54) the pill says "In maintenance" while it goes on
   waitLoop();
   renderLock();
+  mqxSync(st);                               // (5.88) the MQTT tab: there only when on, for an administrator
   setIf(document, 'title', (st.level === 'ok' ? '' : (st.level === 'crit' ? '⚠ ' : '● ')) + 'Sensors — ' + st.counts.devices + ' devices');
   renderOverview(st);                        // the metric cards - cheap, always
   perfSync(st);                              // the performance meter (5.43): started or stopped
@@ -50229,9 +50516,10 @@ function drawEspFw() {
   (fw.requests || []).forEach(function (p) { box.appendChild(espReqNotice(p)); });
   // what is going on now, live
   var live = (fw.batches || []).filter(function (b) { return !b.done || (!b.dismissed && b.ended && Date.now() / 1000 - b.ended < 600); });
-  // what runs, or else the last one that ended (the rest are in the events)
-  var running = live.filter(function (b) { return !b.done; });
-  (running.length ? running : live.slice(0, 1)).forEach(function (b) { box.appendChild(espFwBatchBox(b)); });
+  // (5.88) every batch that runs and every one that ended in the last 10 minutes and was not cleared, all at once - an
+  // Update all makes one batch per chip and board; showing one ended at a time made the next appear only after a Clear
+  live.filter(function (b) { return !b.done; }).concat(live.filter(function (b) { return b.done; }))
+    .forEach(function (b) { box.appendChild(espFwBatchBox(b)); });
   // (5.60) the firmware every ZIGMon release carries, from GitHub; the drop zone, and the preview of a file picked
   box.appendChild(espFwGithubRow(fw.github || {}));
   box.appendChild(espFwDrop());
@@ -54251,6 +54539,8 @@ function showTab(name) {
   if (arriving && PANEL_SCROLL['tab-' + name]) arriving.scrollTop = PANEL_SCROLL['tab-' + name];
   if (name === 'history') { renderHistoryControls(); loadHistory(); }
   if (name === 'events') loadEvents();
+  // (5.88) the MQTT tab asks the broker only while it is shown
+  if (name === 'mqtt') { mqxPaintAll(); mqxStart(); } else { mqxStop(); mqxClose(); }
   document.body.classList.toggle('ctl-shell', name === 'control');
   document.body.classList.add('app-shell');
   document.documentElement.classList.toggle('app-shell-root', window.innerWidth > 980);
@@ -54587,11 +54877,753 @@ decorateControlCards();
   var about = document.querySelector('#blocked-card > h2 .card-info'), row = $('blk-filter-row');
   if (about && row) row.appendChild(about);
 })();
+/* ==========================================================================
+   (5.88) The MQTT tab: every topic on the broker, as MQTT Wall lists them - the
+   topic, how many messages, R for a retained one, the newest payload - in the
+   dashboard's own looks, with a search through topics and payloads, a tree,
+   and a drawer with the whole of one topic. It costs nothing while nobody
+   looks: the daemon connects (a connection of its own) at this tab's first
+   ask and closes it 30 s after the last; the asking stops the moment the tab
+   is left or the browser tab is hidden. Off until switched on (mqtt_explorer),
+   an administrator's only. Read-only. Every payload is somebody else's text:
+   it goes into the page as text, never as markup.
+   ========================================================================== */
+var MQX = {on: false, settingOn: false, filter: '#', sid: '', seq: 0, rows: {}, status: null, err: '', off: false,
+           timer: null, inflight: null, paintAt: 0, paused: false, gen: 0, view: 'list', sort: 'topic', chip: 'all',
+           find: '', terms: [], regex: false, re: null, reBad: '', limit: 300, hot: {}, els: {}, open: null,
+           detail: null, detailSeq: -1, detailBusy: false, detailErr: '', histOpen: {}, treeOpen: {}, treeSig: '', polls: 0};
+var MQX_POLL_MS = 1500, MQX_RECENT_S = 60, MQX_PAGE = 300, MQX_TREE_MOST = 2500;
+try {
+  var mqxKept = JSON.parse(localStorage.getItem('zigmon-mqx') || '{}') || {};
+  if (mqxKept.view === 'tree' || mqxKept.view === 'list') MQX.view = mqxKept.view;
+  if (['topic', 'last', 'count'].indexOf(mqxKept.sort) >= 0) MQX.sort = mqxKept.sort;
+  if (typeof mqxKept.filter === 'string' && mqxKept.filter) MQX.filter = mqxKept.filter.slice(0, 256);
+  MQX.regex = mqxKept.regex === true;
+} catch (e) { /* a private window: the defaults */ }
+function mqxKeep() {
+  try { localStorage.setItem('zigmon-mqx', JSON.stringify({view: MQX.view, sort: MQX.sort, filter: MQX.filter, regex: MQX.regex})); }
+  catch (e) {}
+}
+// asked only while somebody is looking at it
+function mqxShown() { return STATE.tab === 'mqtt' && !document.hidden && MQX.on; }
+// from every status: whether the tab is there at all
+function mqxSync(st) {
+  var rc = ((st || {}).runtime_config || {}).mqtt_explorer || {};
+  MQX.settingOn = !!rc.value;
+  var on = MQX.settingOn && isAdmin();
+  var btn = $('tab-btn-mqtt');
+  if (btn && btn.hidden === on) btn.hidden = !on;
+  if (on === MQX.on) return;
+  MQX.on = on;
+  if (!on) { mqxStop(); mqxForget(); }
+  if (STATE.tab === 'mqtt') { mqxPaintAll(); if (on) mqxStart(); }
+}
+function mqxForget() {
+  MQX.gen++; MQX.sid = ''; MQX.seq = 0; MQX.rows = {}; MQX.els = {}; MQX.hot = {}; MQX.status = null;
+  MQX.err = ''; MQX.limit = MQX_PAGE; MQX.treeSig = '';
+  var l = $('mqx-list'); if (l) l.textContent = '';
+  mqxClose();
+}
+function mqxStart() {
+  if (!mqxShown()) return;
+  if (!MQX.timer && !MQX.inflight) mqxPoll();
+}
+function mqxStop() { clearTimeout(MQX.timer); MQX.timer = null; MQX.inflight = null; }
+function mqxPoll() {
+  clearTimeout(MQX.timer); MQX.timer = null;
+  if (!mqxShown() || MQX.inflight) return;
+  var mine = MQX.inflight = {}, gen = MQX.gen;
+  MQX.polls++;
+  api('mqtt-explorer&filter=' + encodeURIComponent(MQX.filter) + '&since=' + MQX.seq + '&sid=' + encodeURIComponent(MQX.sid)
+      + (MQX.paused ? '&peek=1' : '')).then(function (r) {
+    if (gen !== MQX.gen) return;
+    MQX.err = ''; MQX.off = false;
+    $('mqx-sub').classList.remove('bad');
+    mqxTake(r);
+  }).catch(function (e) {
+    if (gen !== MQX.gen) return;
+    MQX.err = e.message || 'no answer';
+    MQX.off = !!(e.data && e.data.off);
+    if (e.status === 400) $('mqx-sub').classList.add('bad');
+    mqxPaintHead();
+    if (MQX.off) mqxPaintAll();
+  }).then(function () {
+    if (MQX.inflight !== mine) return;            // abandoned: another filter, switched off
+    MQX.inflight = null;
+    if (mqxShown() && !MQX.timer) MQX.timer = setTimeout(mqxPoll, MQX.err ? 5000 : MQX_POLL_MS);
+  });
+}
+// what one payload is, worked out once when it arrives
+function mqxKind(t) {
+  t._json = undefined;
+  if (t.binary) return 'binary';
+  var p = t.payload || '';
+  if (!p.length) return 'empty';
+  var c = p.charAt(0);
+  if ((c === '{' || c === '[') && !t.cut) {
+    try { t._json = JSON.parse(p); return (t._json && typeof t._json === 'object') ? 'json' : 'text'; } catch (e) { return 'text'; }
+  }
+  if (c === '{' || c === '[') return 'json';      // cut: JSON all the same, shown as its text
+  return 'text';
+}
+function mqxTake(r) {
+  MQX.status = r.status || null;
+  if (r.peek) { mqxPaintHead(); return; }
+  var fresh = !!r.reset || r.sid !== MQX.sid;
+  if (fresh) { MQX.rows = {}; MQX.els = {}; MQX.hot = {}; MQX.sid = r.sid; MQX.treeSig = ''; var l = $('mqx-list'); if (l) l.textContent = ''; }
+  var now = Date.now(), changed = 0;
+  MQX.hot = {};                                   // what changed in this answer: what glows
+  (r.topics || []).forEach(function (t) {
+    t._kind = mqxKind(t);
+    t._lc = (t.topic + '\n' + (t.payload || '') + (t.binary ? '\n' + (t.hex || '') : '')).toLowerCase();
+    if (!fresh) MQX.hot[t.topic] = now;
+    MQX.rows[t.topic] = t;
+    changed++;
+  });
+  MQX.seq = r.seq || 0;
+  mqxPaintHead();
+  if (changed || fresh) mqxPaint();
+  else mqxAges();
+  if (MQX.open && MQX.rows[MQX.open] && MQX.rows[MQX.open].seq !== MQX.detailSeq) mqxDetailLoad();
+}
+// ---- the strip at the top -------------------------------------------------------------------------------------
+function mqxPaintHead() {
+  var s = MQX.status || {}, pill = $('mqx-pill'), text = $('mqx-pill-text');
+  if (!pill) return;
+  var cls = 'unknown', words = 'Not connected';
+  if (MQX.err) { cls = 'crit'; words = MQX.err; }
+  else if (MQX.paused) { cls = 'unknown'; words = 'Paused \u2014 ' + (s.connected ? 'connected to ' : '') + (s.broker || ''); }
+  else if (s.connected) { cls = 'ok'; words = 'Connected to ' + s.broker + (s.tls ? ' (TLS)' : ''); }
+  else if (s.error) { cls = 'crit'; words = s.error; }
+  else if (s.broker) { cls = 'warn'; words = 'Connecting to ' + s.broker + '\u2026'; }
+  setIf(pill, 'className', 'pill mqx-pill ' + cls);
+  setIf(text, 'textContent', words);
+  pill.title = words;
+  setIf($('mqx-s-topics'), 'textContent', String(s.topics || 0));
+  setIf($('mqx-s-rate'), 'textContent', fmt(s.rate || 0, (s.rate || 0) >= 10 ? 0 : 1));
+  setIf($('mqx-s-msgs'), 'textContent', String(s.messages || 0));
+  var pb = $('mqx-pause');
+  if (pb) {
+    pb.classList.toggle('on', MQX.paused);
+    pb.setAttribute('aria-pressed', MQX.paused ? 'true' : 'false');
+    setButtonIcon(pb, MQX.paused ? 'play' : 'pause', MQX.paused ? 'Go on' : 'Pause');
+  }
+  var band = $('mqx-band'), say = '';
+  if (s.truncated) {
+    say = 'Only the first ' + (s.topics_most || s.topics) + ' topics are kept; ' + (s.dropped || 0)
+      + ' message' + (s.dropped === 1 ? '' : 's') + ' of further topics were not. Subscribe to a narrower filter to see the rest.';
+  }
+  if (band) { setIf(band, 'textContent', say); band.hidden = !say; }
+}
+// ---- the list ---------------------------------------------------------------------------------------------------
+function mqxMatch(t, nowS) {
+  if (MQX.chip === 'retained' && !t.retained) return false;
+  if (MQX.chip === 'recent' && nowS - t.last > MQX_RECENT_S) return false;
+  if (MQX.chip === 'json' && t._kind !== 'json') return false;
+  if (MQX.re) {
+    MQX.re.lastIndex = 0;
+    if (MQX.re.test(t.topic)) return true;
+    MQX.re.lastIndex = 0;
+    return MQX.re.test(t.payload || '') || (!!t.binary && MQX.re.test(t.hex || ''));
+  }
+  for (var i = 0; i < MQX.terms.length; i++) if (t._lc.indexOf(MQX.terms[i]) < 0) return false;
+  return true;
+}
+function mqxCmp(a, b) {
+  if (MQX.sort === 'last') return (b.last - a.last) || (a.topic < b.topic ? -1 : 1);
+  if (MQX.sort === 'count') return (b.count - a.count) || (a.topic < b.topic ? -1 : 1);
+  return a.topic < b.topic ? -1 : (a.topic > b.topic ? 1 : 0);
+}
+function mqxPaintAll() {
+  var main = $('mqx-main'), card = $('mqx-card'), off = $('mqx-offstate');
+  if (!main) return;
+  var show = MQX.on && !MQX.off;
+  main.hidden = !show; card.hidden = !show; off.hidden = show;
+  if (!show) { mqxPaintOff(); return; }
+  $('mqx-filter').value = $('mqx-filter') === document.activeElement ? $('mqx-filter').value : MQX.filter;
+  mqxPaintHead();
+  mqxPaint();
+}
+function mqxPaint() {
+  if (STATE.tab !== 'mqtt' || !MQX.on) return;
+  var nowS = Date.now() / 1000, all = [], counts = {all: 0, retained: 0, recent: 0, json: 0};
+  Object.keys(MQX.rows).forEach(function (k) {
+    var t = MQX.rows[k];
+    all.push(t);
+    counts.all++;
+    if (t.retained) counts.retained++;
+    if (nowS - t.last <= MQX_RECENT_S) counts.recent++;
+    if (t._kind === 'json') counts.json++;
+  });
+  Object.keys(counts).forEach(function (k) { setIf($('mqx-c-' + k), 'textContent', counts[k] ? String(counts[k]) : ''); });
+  var list = all.filter(function (t) { return mqxMatch(t, nowS); });
+  var filtering = MQX.chip !== 'all' || MQX.terms.length || MQX.re;
+  setIf($('mqx-found'), 'textContent', filtering ? list.length + ' of ' + all.length : '');
+  $('mqx-headrow').hidden = MQX.view !== 'list' || !list.length;
+  if (MQX.view === 'tree') mqxPaintTree(list); else mqxPaintList(list);
+  var none = $('mqx-nothing'), s = MQX.status || {};
+  if (!list.length) {
+    none.textContent = '';
+    if (!all.length) {
+      none.appendChild(el('b', '', MQX.status ? (s.connected ? 'Listening on ' + s.filter : 'Not connected yet') : 'Asking the broker\u2026'));
+      none.appendChild(document.createTextNode(s.connected
+        ? 'Nothing has arrived yet. Retained messages come at once; the others as they are published.'
+        : (s.error || MQX.err || 'The first topics appear the moment the connection is made.')));
+    } else {
+      none.appendChild(el('b', '', 'Nothing matches'));
+      none.appendChild(document.createTextNode(MQX.reBad ? 'The regular expression is not valid: ' + MQX.reBad
+        : 'None of the ' + all.length + ' topics fits the search and the filter chosen.'));
+    }
+  }
+  none.hidden = !!list.length;
+  MQX.paintAt = Date.now();
+}
+// a topic as its levels, the last one bright; what the search found marked
+function mqxTopicInto(node, topic) {
+  node.textContent = '';
+  var cut = topic.lastIndexOf('/');
+  var pre = cut >= 0 ? topic.slice(0, cut + 1) : '', leaf = cut >= 0 ? topic.slice(cut + 1) : topic;
+  if (pre) {
+    var p = el('span', 'pre');
+    pre.split('/').forEach(function (part, i, arr) {
+      if (i === arr.length - 1) return;
+      mqxMarked(p, part);
+      p.appendChild(el('span', 'sl', '/'));
+    });
+    node.appendChild(p);
+  }
+  var l = el('span', 'leaf'); mqxMarked(l, leaf || (cut >= 0 ? '' : '(empty)')); node.appendChild(l);
+}
+// text with the search terms marked (never markup: each part is a text node)
+function mqxMarked(node, text) {
+  if (!MQX.terms.length || MQX.re || !text) { node.appendChild(document.createTextNode(text)); return; }
+  var low = text.toLowerCase(), at = 0, guard = 0;
+  while (at < text.length && guard++ < 50) {
+    var best = -1, len = 0;
+    for (var i = 0; i < MQX.terms.length; i++) {
+      var f = low.indexOf(MQX.terms[i], at);
+      if (f >= 0 && (best < 0 || f < best)) { best = f; len = MQX.terms[i].length; }
+    }
+    if (best < 0 || !len) break;
+    if (best > at) node.appendChild(document.createTextNode(text.slice(at, best)));
+    node.appendChild(el('mark', '', text.slice(best, best + len)));
+    at = best + len;
+  }
+  if (at < text.length) node.appendChild(document.createTextNode(text.slice(at)));
+}
+// a value as words: green for on / online / true, red for off / offline / false, numbers in their own colour
+function mqxScalarCls(v) {
+  if (typeof v === 'boolean') return v ? 'mqx-on' : 'mqx-off';
+  if (typeof v === 'number') return 'mqx-num';
+  if (v === null) return 'mqx-null';
+  var s = String(v).trim().toLowerCase();
+  if (s === 'true' || s === 'online' || s === 'on' || s === 'connected') return 'mqx-on';
+  if (s === 'false' || s === 'offline' || s === 'off' || s === 'disconnected' || s === 'lost') return 'mqx-off';
+  if (/^-?\d+(\.\d+)?([eE][-+]?\d+)?$/.test(s)) return 'mqx-num';
+  return '';
+}
+// the short preview of a JSON payload: {state: ON, power: 12.5, …}
+function mqxInline(node, v, depth) {
+  if (v === null || typeof v !== 'object') {
+    var cls = typeof v === 'string' ? (mqxScalarCls(v) || 'mqx-s') : mqxScalarCls(v);
+    var sp = el('span', cls);
+    mqxMarked(sp, typeof v === 'string' ? v : String(v));
+    node.appendChild(sp);
+    return;
+  }
+  var arr = Array.isArray(v), keys = arr ? null : Object.keys(v), n = arr ? v.length : keys.length;
+  node.appendChild(el('span', 'mqx-punc', arr ? '[' : '{'));
+  if (depth >= 2 && n) { node.appendChild(el('span', 'mqx-punc', '\u2026' + n)); }
+  else {
+    var most = Math.min(n, depth ? 4 : 10);
+    for (var i = 0; i < most; i++) {
+      if (i) node.appendChild(el('span', 'mqx-punc', ', '));
+      if (!arr) { var k = el('span', 'mqx-k'); mqxMarked(k, keys[i]); node.appendChild(k); node.appendChild(el('span', 'mqx-punc', ': ')); }
+      mqxInline(node, arr ? v[i] : v[keys[i]], depth + 1);
+    }
+    if (n > most) node.appendChild(el('span', 'mqx-punc', ', \u2026 +' + (n - most)));
+  }
+  node.appendChild(el('span', 'mqx-punc', arr ? ']' : '}'));
+}
+function mqxHexShort(hex, most) {
+  var out = [];
+  for (var i = 0; i < hex.length && out.length < most; i += 2) out.push(hex.substr(i, 2));
+  return out.join(' ') + (hex.length / 2 > most ? ' \u2026' : '');
+}
+function mqxSize(n) {
+  if (n < 1024) return n + ' B';
+  if (n < 1048576) return fmt(n / 1024, n < 10240 ? 1 : 0) + ' KB';
+  return fmt(n / 1048576, 1) + ' MB';
+}
+function mqxPayloadInto(node, t) {
+  node.textContent = '';
+  if (t._kind === 'binary') {
+    var b = el('span', 'mqx-bin');
+    b.appendChild(el('span', 'tag', 'binary \u00b7 ' + mqxSize(t.size)));
+    b.appendChild(document.createTextNode(mqxHexShort(t.hex || '', 24)));
+    node.appendChild(b);
+    return;
+  }
+  if (t._kind === 'empty') { node.appendChild(el('span', 'mqx-empty', t.retained === false && t.count > 1 ? 'empty (retained message cleared)' : 'empty')); return; }
+  if (t._json !== undefined && t._json !== null && typeof t._json === 'object') { mqxInline(node, t._json, 0); return; }
+  var p = (t.payload || '').replace(/\s*[\r\n]+\s*/g, ' \u23ce ');
+  var cls = mqxScalarCls(p);
+  if (cls) { var v = el('span', cls); mqxMarked(v, p); node.appendChild(v); }
+  else mqxMarked(node, p);
+}
+function mqxAgo(ts) {
+  var s = Math.max(0, Math.round(Date.now() / 1000 - ts));
+  if (s < 60) return s + ' s';
+  if (s < 3600) return Math.floor(s / 60) + ' min';
+  if (s < 86400) return Math.floor(s / 3600) + ' h';
+  return Math.floor(s / 86400) + ' d';
+}
+function mqxRowEl(t) {
+  var r = el('div', 'mqx-row');
+  r.setAttribute('role', 'listitem');
+  r.tabIndex = 0;
+  r._t = el('div', 'mqx-t'); r._b = el('div', 'mqx-badges'); r._p = el('div', 'mqx-p'); r._a = el('div', 'mqx-age');
+  r.appendChild(r._t); r.appendChild(r._b); r.appendChild(r._p); r.appendChild(r._a);
+  r._topic = t.topic;
+  return r;
+}
+function mqxBadgesInto(node, t) {
+  node.textContent = '';
+  var n = el('span', 'mqx-n', String(t.count)); n.title = t.count + ' message' + (t.count === 1 ? '' : 's') + ' since this look began';
+  node.appendChild(n);
+  if (t.retained) { var r = el('span', 'mqx-r', 'R'); r.title = 'Retained: the broker keeps this message and hands it to every new subscriber'; node.appendChild(r); }
+  if (t._kind === 'json') { var j = el('span', 'mqx-j', '{}'); j.title = 'JSON'; node.appendChild(j); }
+}
+function mqxFillRow(r, t) {
+  var sig = t.seq + '|' + MQX.find + '|' + MQX.regex;
+  if (r._sig === sig) return;
+  r._sig = sig;
+  mqxTopicInto(r._t, t.topic);
+  r._t.title = t.topic;
+  mqxBadgesInto(r._b, t);
+  mqxPayloadInto(r._p, t);
+  r._p.title = t.binary ? 'binary, ' + mqxSize(t.size) : (t.payload || '').slice(0, 600) + (t.cut ? '\u2026 (' + mqxSize(t.size) + ')' : '');
+}
+// glows once for a change that arrived after the last drawing (not again when a search draws it anew)
+function mqxFlash(node, topic, since) {
+  var at = MQX.hot[topic];
+  if (!at || at <= since) return;
+  node.classList.remove('hot');
+  void node.offsetWidth;                  // the animation starts again for a second change
+  node.classList.add('hot');
+}
+function mqxPaintList(list) {
+  var host = $('mqx-list');
+  host.classList.remove('tree');
+  list.sort(mqxCmp);
+  var want = list.slice(0, MQX.limit), nodes = [];
+  for (var i = 0; i < want.length; i++) {
+    var t = want[i], r = MQX.els[t.topic];
+    if (!r || !r.classList.contains('mqx-row')) r = MQX.els[t.topic] = mqxRowEl(t);
+    mqxFillRow(r, t);
+    setIf(r._a, 'textContent', mqxAgo(t.last));
+    r.classList.toggle('sel', MQX.open === t.topic);
+    nodes.push(r);
+  }
+  var same = host.childNodes.length === nodes.length;
+  for (var j = 0; same && j < nodes.length; j++) if (host.childNodes[j] !== nodes[j]) same = false;
+  if (!same) {
+    var frag = document.createDocumentFragment();
+    nodes.forEach(function (n) { frag.appendChild(n); });
+    host.textContent = '';
+    host.appendChild(frag);
+  }
+  nodes.forEach(function (n) { mqxFlash(n, n._topic, MQX.paintAt); });
+  var more = list.length - want.length;
+  $('mqx-more').hidden = more <= 0;
+  if (more > 0) setIf($('mqx-more-btn'), 'textContent', 'Show ' + Math.min(more, MQX_PAGE) + ' more (' + more + ' not shown)');
+}
+// only the "3 s" of each row, when nothing else changed
+function mqxAges() {
+  if (STATE.tab !== 'mqtt') return;
+  var host = $('mqx-list');
+  if (MQX.view === 'list') {
+    for (var i = 0; i < host.childNodes.length; i++) {
+      var r = host.childNodes[i], t = MQX.rows[r._topic];
+      if (t && r._a) setIf(r._a, 'textContent', mqxAgo(t.last));
+    }
+  }
+  if (MQX.chip === 'recent') mqxPaint();
+}
+// ---- the tree ---------------------------------------------------------------------------------------------------
+function mqxPaintTree(list) {
+  var host = $('mqx-list');
+  host.classList.add('tree');
+  var searching = MQX.terms.length || MQX.re || MQX.chip !== 'all';
+  var root = {kids: {}, n: 0, last: 0, count: 0};
+  list.forEach(function (t) {
+    var parts = t.topic.split('/'), node = root, path = '';
+    for (var i = 0; i < parts.length; i++) {
+      path = i ? path + '/' + parts[i] : parts[i];
+      var k = node.kids[parts[i]];
+      if (!k) k = node.kids[parts[i]] = {name: parts[i], path: path, kids: {}, n: 0, last: 0, count: 0, t: null, depth: i};
+      k.n++; k.count += t.count; if (t.last > k.last) k.last = t.last;
+      node = k;
+    }
+    node.t = t;
+  });
+  var order = function (a, b) {
+    if (MQX.sort === 'last') return (b.last - a.last) || (a.name < b.name ? -1 : 1);
+    if (MQX.sort === 'count') return (b.count - a.count) || (a.name < b.name ? -1 : 1);
+    return a.name < b.name ? -1 : (a.name > b.name ? 1 : 0);
+  };
+  var rows = [];
+  var walk = function (node) {
+    Object.keys(node.kids).map(function (k) { return node.kids[k]; }).sort(order).forEach(function (k) {
+      if (rows.length >= MQX_TREE_MOST) return;
+      rows.push(k);
+      var hasKids = Object.keys(k.kids).length > 0;
+      var open = MQX.treeOpen[k.path];
+      if (open === undefined) open = searching || k.depth === 0;
+      k.open = hasKids && open;
+      if (k.open) walk(k);
+    });
+  };
+  walk(root);
+  var frag = document.createDocumentFragment();
+  rows.forEach(function (k) {
+    var hasKids = Object.keys(k.kids).length > 0;
+    var r = el('div', 'mqx-tn' + (hasKids ? ' branch' : ''));
+    r.setAttribute('role', 'treeitem');
+    r.tabIndex = 0;
+    r._path = k.path; r._topic = k.t ? k.t.topic : null;
+    var ind = 10 + k.depth * 18;
+    r.style.paddingLeft = ind + 'px';
+    r.style.setProperty('--ind', (ind + 24) + 'px');
+    var nm = el('div', 'mqx-tname');
+    var caret = el('button', 'mqx-caret' + (hasKids ? (k.open ? ' open' : '') : ' none'));
+    caret.type = 'button';
+    caret.innerHTML = '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>';
+    caret.setAttribute('aria-label', k.open ? 'Fold' : 'Unfold');
+    caret._path = k.path;
+    if (hasKids) r.setAttribute('aria-expanded', k.open ? 'true' : 'false');
+    nm.appendChild(caret);
+    var name = el('span', 'nm'); mqxMarked(name, k.name || '(empty)'); name.title = k.path; nm.appendChild(name);
+    r.appendChild(nm);
+    var b = el('div', 'mqx-badges');
+    if (hasKids) b.appendChild(el('span', 'mqx-under', k.n + ' topic' + (k.n === 1 ? '' : 's')));
+    if (k.t) { var bb = el('span', ''); mqxBadgesInto(bb, k.t); while (bb.firstChild) b.appendChild(bb.firstChild); }
+    r.appendChild(b);
+    var p = el('div', 'mqx-p');
+    if (k.t) { mqxPayloadInto(p, k.t); r.classList.toggle('sel', MQX.open === k.t.topic); }
+    r.appendChild(p);
+    r.appendChild(el('div', 'mqx-age', k.last ? mqxAgo(k.last) : ''));
+    frag.appendChild(r);
+  });
+  host.textContent = '';
+  host.appendChild(frag);
+  MQX.els = {};                                   // the list's rows are built again when it comes back
+  // a folded branch glows when something under it changed
+  var under = {};
+  Object.keys(MQX.hot).forEach(function (tp) {
+    if (MQX.hot[tp] <= MQX.paintAt) return;
+    var parts = tp.split('/');
+    for (var i = 1; i < parts.length; i++) under[parts.slice(0, i).join('/')] = true;
+  });
+  Array.prototype.forEach.call(host.childNodes, function (r) {
+    if (r._topic) mqxFlash(r, r._topic, MQX.paintAt);
+    else if (under[r._path] && r.getAttribute('aria-expanded') === 'false') r.classList.add('hot');
+  });
+  $('mqx-more').hidden = rows.length < MQX_TREE_MOST;
+  if (rows.length >= MQX_TREE_MOST) setIf($('mqx-more-btn'), 'textContent', 'Only the first ' + MQX_TREE_MOST + ' lines are shown \u2014 fold some, or search');
+}
+// ---- the drawer -------------------------------------------------------------------------------------------------
+function mqxOpen(topic) {
+  MQX.open = topic; MQX.detail = null; MQX.detailSeq = -1; MQX.detailErr = ''; MQX.histOpen = {};
+  $('mqx-dbody').scrollTop = 0;
+  $('mqx-drawer').hidden = false;
+  $('mqx-scrim').hidden = window.innerWidth > 980;
+  mqxTopicInto($('mqx-dtopic'), topic);
+  mqxPaintDrawer();
+  mqxDetailLoad();
+  mqxPaint();
+}
+function mqxClose() {
+  if (!MQX.open && $('mqx-drawer') && $('mqx-drawer').hidden) return;
+  MQX.open = null; MQX.detail = null;
+  if ($('mqx-drawer')) $('mqx-drawer').hidden = true;
+  if ($('mqx-scrim')) $('mqx-scrim').hidden = true;
+  Array.prototype.forEach.call(document.querySelectorAll('#mqx-list .sel'), function (n) { n.classList.remove('sel'); });
+}
+function mqxDetailLoad() {
+  if (!MQX.open || MQX.detailBusy) return;
+  MQX.detailBusy = true;
+  var topic = MQX.open;
+  api('mqtt-explorer-topic&filter=' + encodeURIComponent(MQX.filter) + '&topic=' + encodeURIComponent(topic)).then(function (r) {
+    if (MQX.open !== topic) return;
+    MQX.detail = r.topic; MQX.detailSeq = r.topic.seq; MQX.detailErr = '';
+    mqxPaintDrawer();
+  }).catch(function (e) {
+    if (MQX.open !== topic) return;
+    MQX.detailErr = e.message;
+    mqxPaintDrawer();
+  }).then(function () { MQX.detailBusy = false; });
+}
+// pretty JSON, coloured, as text nodes
+function mqxPretty(node, v, ind) {
+  ind = ind || '';
+  if (v === null || typeof v !== 'object') {
+    var cls = typeof v === 'string' ? (mqxScalarCls(v) === 'mqx-on' || mqxScalarCls(v) === 'mqx-off' ? mqxScalarCls(v) : 'mqx-s') : mqxScalarCls(v);
+    node.appendChild(el('span', cls, JSON.stringify(v)));
+    return;
+  }
+  var arr = Array.isArray(v), keys = arr ? null : Object.keys(v), n = arr ? v.length : keys.length;
+  if (!n) { node.appendChild(el('span', 'mqx-punc', arr ? '[]' : '{}')); return; }
+  node.appendChild(el('span', 'mqx-punc', arr ? '[' : '{'));
+  var inner = ind + '  ';
+  for (var i = 0; i < n; i++) {
+    node.appendChild(document.createTextNode('\n' + inner));
+    if (!arr) { node.appendChild(el('span', 'mqx-k', JSON.stringify(keys[i]))); node.appendChild(el('span', 'mqx-punc', ': ')); }
+    mqxPretty(node, arr ? v[i] : v[keys[i]], inner);
+    if (i < n - 1) node.appendChild(el('span', 'mqx-punc', ','));
+  }
+  node.appendChild(document.createTextNode('\n' + ind));
+  node.appendChild(el('span', 'mqx-punc', arr ? ']' : '}'));
+}
+function mqxHexDump(hex) {
+  var out = el('pre', 'mqx-code hex');
+  for (var o = 0; o < hex.length / 2; o += 16) {
+    var bytes = [], text = '';
+    for (var i = o; i < Math.min(o + 16, hex.length / 2); i++) {
+      var h = hex.substr(i * 2, 2), c = parseInt(h, 16);
+      bytes.push(h);
+      text += c >= 32 && c < 127 ? String.fromCharCode(c) : '.';
+    }
+    out.appendChild(el('span', 'off', ('000' + o.toString(16)).slice(-4) + '  '));
+    out.appendChild(document.createTextNode((bytes.join(' ') + '                                                ').slice(0, 48) + ' ' + text + '\n'));
+  }
+  return out;
+}
+function mqxPayloadBlock(t) {
+  if (t.binary) return mqxHexDump(t.hex || '');
+  var pre = el('pre', 'mqx-code');
+  var p = t.payload || '', val;
+  var c = p.trim().charAt(0);
+  if (c === '{' || c === '[' || mqxScalarCls(p)) {
+    try { val = JSON.parse(p); } catch (e) { val = undefined; }
+  }
+  if (!p.length) pre.appendChild(el('span', 'mqx-empty', '(empty)'));
+  else if (val !== undefined) mqxPretty(pre, val, '');
+  else {
+    var cls = mqxScalarCls(p);
+    if (cls) pre.appendChild(el('span', cls, p)); else pre.textContent = p;
+  }
+  return pre;
+}
+function mqxFact(k, v, s) {
+  var f = el('div', 'mqx-fact');
+  f.appendChild(el('div', 'k', k));
+  var vv = el('div', 'v', v); vv.title = v; f.appendChild(vv);
+  if (s) { var ss = el('div', 's', s); ss.title = s; f.appendChild(ss); }
+  return f;
+}
+function mqxPaintDrawer() {
+  var body = $('mqx-dbody'), t = MQX.detail || MQX.rows[MQX.open];
+  if (!body) return;
+  var keepTop = body.scrollTop;                   // drawn again with each change: the reader stays where they were
+  body.textContent = '';
+  if (!t) { body.appendChild(el('p', 'mqx-dnote', MQX.detailErr || 'This topic is no longer in the look.')); return; }
+  var facts = el('div', 'mqx-facts');
+  facts.appendChild(mqxFact('Retained', t.retained ? 'Yes' : 'No', t.retained ? 'kept by the broker' : 'live only'));
+  facts.appendChild(mqxFact('QoS', String(t.qos), 'as delivered'));
+  facts.appendChild(mqxFact('Messages', String(t.count), 'since this look began'));
+  facts.appendChild(mqxFact('Size', mqxSize(t.size || 0), t.binary ? 'binary' : (t._kind === 'json' || (t.payload || '').charAt(0) === '{' ? 'JSON' : 'text')));
+  facts.appendChild(mqxFact('First', stamp(t.first).slice(11), ago(t.first)));
+  facts.appendChild(mqxFact('Last change', stamp(t.last).slice(11), ago(t.last)));
+  body.appendChild(facts);
+  var sec = el('div', 'mqx-sec');
+  sec.appendChild(el('h3', '', 'Payload'));
+  if (t.cut) sec.appendChild(el('span', 'muted', 'the first ' + mqxSize(t.binary ? (t.hex || '').length / 2 : 4096) + ' of ' + mqxSize(t.size)));
+  sec.appendChild(el('span', 'spacer'));
+  if (!t.binary && (t.payload || '').length) {
+    var cp = el('button', 'btn cmd small', 'Copy');
+    cp.type = 'button';
+    cp.onclick = function () { copyText(t.payload || ''); };
+    sec.appendChild(cp);
+  }
+  body.appendChild(sec);
+  if (!MQX.detail) { body.appendChild(el('p', 'mqx-dnote', MQX.detailErr || 'Asking for the whole of it\u2026')); }
+  body.appendChild(mqxPayloadBlock(t));
+  var hist = (MQX.detail && MQX.detail.history) || [];
+  var hs = el('div', 'mqx-sec');
+  hs.appendChild(el('h3', '', 'Earlier messages'));
+  hs.appendChild(el('span', 'muted', hist.length ? hist.length + ', newest first' + (MQX.detail.history_most ? ' \u00b7 up to ' + MQX.detail.history_most + ' kept' : '') : ''));
+  body.appendChild(hs);
+  if (!hist.length) body.appendChild(el('p', 'mqx-dnote', MQX.detail ? 'None yet: this is the only message heard since the look began.' : ''));
+  var box = el('div', 'mqx-hist');
+  hist.forEach(function (h) {
+    var d = document.createElement('details');
+    var s = document.createElement('summary');
+    s.appendChild(el('span', 'when', stamp(h.t).slice(11)));
+    var pv = el('span', 'pv');
+    var hh = {payload: h.payload, binary: h.binary, hex: h.hex, size: h.size, cut: h.cut, count: 0, retained: h.retained};
+    hh._kind = mqxKind(hh);
+    mqxPayloadInto(pv, hh);
+    s.appendChild(pv);
+    s.appendChild(el('span', 'sz', mqxSize(h.size || 0) + (h.retained ? ' \u00b7 R' : '')));
+    d.appendChild(s);
+    var key = MQX.open + '\n' + h.t;
+    d.addEventListener('toggle', function () {
+      if (d.open) { MQX.histOpen[key] = true; if (d.childNodes.length < 2) d.appendChild(mqxPayloadBlock(h)); }
+      else delete MQX.histOpen[key];
+    });
+    if (MQX.histOpen[key]) d.open = true;         // one opened stays open while newer ones arrive
+    box.appendChild(d);
+  });
+  body.appendChild(box);
+  body.scrollTop = keepTop;
+}
+// ---- off, or not an administrator -------------------------------------------------------------------------------
+function mqxPaintOff() {
+  var host = $('mqx-offstate');
+  host.textContent = '';
+  var card = el('div', 'card mqx-off-card');
+  var mark = el('div', 'mark'); mark.innerHTML = iconMarkup('net', 26); card.appendChild(mark);
+  var admin = isAdmin();
+  card.appendChild(el('h2', '', !admin ? 'The MQTT tab is for an administrator' : 'The MQTT tab is off'));
+  card.appendChild(el('p', '', 'Every topic on the broker, live: its newest payload, how many messages it has had, whether '
+    + 'it is retained \u2014 with a search through topics and payloads, a tree of the topics and the whole of any one of them. '
+    + 'It does the job of MQTT Wall, inside ZIGMon.'));
+  var ul = el('ul');
+  ['It asks the broker only while this tab is open: a connection of its own opens when you come here and closes '
+     + '30 s after you leave or hide the window. Closed, nothing runs and nothing is kept.',
+   'What it holds is bounded and kept in memory only: up to 5000 topics, 4 KB of each payload and the last 20 messages of each.',
+   'Read-only: nothing is published and no retained message is cleared from here.',
+   'Payloads may carry passwords and tokens, so it is shown to administrators only.'].forEach(function (x) { ul.appendChild(el('li', '', x)); });
+  card.appendChild(ul);
+  var row = el('div', 'btnrow');
+  if (!admin) {
+    var sb = el('button', 'btn cmd primary', 'Sign in');
+    sb.type = 'button';
+    sb.onclick = function () { unlockFlow(function () { tick(true); }); };
+    row.appendChild(sb);
+  } else if (!MQX.settingOn || MQX.off) {
+    var on = el('button', 'btn cmd primary', 'Switch it on');
+    on.type = 'button'; on.id = 'mqx-switch-on';
+    on.onclick = function () {
+      withPin('Switch the MQTT tab on', 'It connects to the broker only while the tab is open.', function (pin) {
+        return post('config-save', {pin: pin, mqtt_explorer: 1}).then(function (r) {
+          if (!r.ok) throw new Error(r.error || 'could not');
+          MQX.off = false; forgetSig('settings'); tick(true);
+          return 'the MQTT tab is on';
+        });
+      });
+    };
+    row.appendChild(on);
+    var where = el('button', 'btn cmd', 'Settings \u2192 Diagnostics');
+    where.type = 'button';
+    where.onclick = function () { goControl('sys-diag', function () { return settingsQuery('[data-k="mqtt_explorer"]'); }); };
+    row.appendChild(where);
+  }
+  card.appendChild(row);
+  host.appendChild(card);
+}
+// ---- what the controls do -----------------------------------------------------------------------------------------
+function mqxSetFind() {
+  var q = $('mqx-q').value;
+  MQX.find = q; MQX.re = null; MQX.reBad = ''; MQX.terms = [];
+  if (MQX.regex && q) {
+    try { MQX.re = new RegExp(q, 'i'); } catch (e) { MQX.reBad = e.message; MQX.re = /(?!)/; }
+  } else {
+    MQX.terms = q.toLowerCase().split(/\s+/).filter(Boolean);
+  }
+  $('mqx-findbox').classList.toggle('bad', !!MQX.reBad);
+  MQX.limit = MQX_PAGE;
+  mqxPaint();
+}
+(function () {
+  if (!$('mqx-list')) return;
+  $('mqx-dclose').innerHTML = iconMarkup('close', 16);
+  $('mqx-dclose').onclick = mqxClose;
+  $('mqx-scrim').onclick = mqxClose;
+  $('mqx-dcopy').onclick = function () { if (MQX.open) copyText(MQX.open); };
+  setButtonIcon($('mqx-dcopy'), 'copy', 'Copy');
+  $('mqx-filter').value = MQX.filter;
+  $('mqx-sub').onsubmit = function (e) {
+    e.preventDefault();
+    var f = $('mqx-filter').value.trim() || '#';
+    $('mqx-filter').value = f;
+    if (f === MQX.filter && MQX.sid) return;
+    MQX.filter = f; mqxKeep();
+    mqxStop(); mqxForget(); mqxPaintAll();
+    mqxPoll();
+  };
+  var findT = null;
+  $('mqx-q').oninput = function () { clearTimeout(findT); findT = setTimeout(mqxSetFind, Object.keys(MQX.rows).length > 1500 ? 120 : 0); };
+  $('mqx-q').onkeydown = function (e) { if (e.key === 'Escape') { $('mqx-q').value = ''; mqxSetFind(); } };
+  var re = $('mqx-re');
+  re.classList.toggle('on', MQX.regex); re.setAttribute('aria-pressed', MQX.regex ? 'true' : 'false');
+  re.onclick = function () {
+    MQX.regex = !MQX.regex; mqxKeep();
+    re.classList.toggle('on', MQX.regex); re.setAttribute('aria-pressed', MQX.regex ? 'true' : 'false');
+    mqxSetFind();
+  };
+  Array.prototype.forEach.call(document.querySelectorAll('#mqx-chips button'), function (b) {
+    b.onclick = function () {
+      MQX.chip = b.dataset.chip; MQX.limit = MQX_PAGE;
+      Array.prototype.forEach.call(document.querySelectorAll('#mqx-chips button'), function (x) { x.classList.toggle('on', x === b); });
+      mqxPaint();
+    };
+  });
+  $('mqx-sort').value = MQX.sort;
+  $('mqx-sort').onchange = function () { MQX.sort = $('mqx-sort').value; mqxKeep(); mqxPaint(); };
+  var views = document.querySelectorAll('#mqx-view button');
+  var showView = function () {
+    Array.prototype.forEach.call(views, function (x) {
+      x.classList.toggle('on', x.dataset.view === MQX.view);
+      x.setAttribute('aria-pressed', x.dataset.view === MQX.view ? 'true' : 'false');
+    });
+  };
+  Array.prototype.forEach.call(views, function (b) {
+    setButtonIcon(b, b.dataset.view === 'tree' ? 'mesh' : 'list', b.textContent.trim());
+    b.onclick = function () { MQX.view = b.dataset.view; mqxKeep(); showView(); $('mqx-list').textContent = ''; mqxPaint(); };
+  });
+  showView();
+  $('mqx-pause').onclick = function () {
+    MQX.paused = !MQX.paused;
+    mqxPaintHead();
+    if (!MQX.paused) { mqxStop(); mqxPoll(); }
+  };
+  $('mqx-more-btn').onclick = function () { if (MQX.view === 'list') { MQX.limit += MQX_PAGE; mqxPaint(); } };
+  var host = $('mqx-list');
+  host.addEventListener('click', function (e) {
+    var caret = e.target.closest && e.target.closest('.mqx-caret');
+    var row = e.target.closest && e.target.closest('.mqx-row, .mqx-tn');
+    if (!row) return;
+    var branch = row.classList.contains('mqx-tn') && row.getAttribute('aria-expanded') !== null;
+    if (branch && (caret || !row._topic)) {
+      MQX.treeOpen[row._path] = row.getAttribute('aria-expanded') !== 'true';
+      mqxPaint();
+      return;
+    }
+    if (row._topic) mqxOpen(row._topic);
+  });
+  host.addEventListener('keydown', function (e) {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    var row = e.target.closest && e.target.closest('.mqx-row, .mqx-tn');
+    if (!row || e.target.closest('.mqx-caret')) return;
+    e.preventDefault();
+    row.click();
+  });
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && MQX.open && !(e.target && e.target.id === 'mqx-q')) mqxClose();
+  });
+  // the browser tab hidden: the asking stops (mqxShown); shown again, it goes on at once
+  document.addEventListener('visibilitychange', function () {
+    if (document.hidden) mqxStop();
+    else mqxStart();
+  });
+})();
 // Finding anything from the header: a tab, a card on any tab, a Control
 // section, card or setting, or a device - and going there.
 var TAB_NAMES = {overview: 'Overview', plugs: 'Plugs', sensors: 'Sensors', buttons: 'Buttons', heating: 'Heating',
                  history: 'History', devices: 'Devices', sms: 'SMS', wifi: 'WiFi', events: 'Events',
-                 approvals: 'Public API', control: 'Settings', all: 'All values'};
+                 approvals: 'Public API', mqtt: 'MQTT', control: 'Settings', all: 'All values'};
 (function () {
   var box = $('app-find'), list = $('app-found');
   if (!box || !list) return;
@@ -54748,7 +55780,7 @@ if (wanted === 'sms' && SMS_SUBS.indexOf(wantedSec) >= 0) SMS_SUB = wantedSec;
 if (wanted === 'alerts') { SEC_WANT = wantedSec || '*'; EVENTS.filter.kind = 'security'; wanted = 'events'; }
 showControlSection(CONTROL_SEC);
 // (5.43.3) the SMS tab too: #sms came back as the Overview after a reload
-showTab(['overview', 'plugs', 'sensors', 'buttons', 'heating', 'history', 'devices', 'sms', 'wifi', 'events', 'approvals', 'control', 'all'].indexOf(wanted) >= 0 ? wanted : 'overview');
+showTab(['overview', 'plugs', 'sensors', 'buttons', 'heating', 'history', 'devices', 'sms', 'wifi', 'events', 'approvals', 'mqtt', 'control', 'all'].indexOf(wanted) >= 0 ? wanted : 'overview');
 if (SEC_WANT) showSecAlerts(SEC_WANT);
 // Asked for once at the start: what it brings - the verbs the script box
 // offers, and the names a command or a link may point at - is wanted by

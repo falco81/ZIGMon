@@ -190,6 +190,10 @@ void classify(const bleadv::Advert& a, Info* o) {
   if ((bits & S_FASTPAIR) && !o->popup) o->popup = P_FASTPAIR;
   bool alt = m && mn >= 2 && m[0] == 0xBE && m[1] == 0xAC;
   bool yee = o->haveName && strncmp(o->name, "EL_", 3) == 0;
+  // (1.11.2) a Shelly BLU device's own model name ("SBHT-203C", "SBBT-102C", "SBDW-002C"...): its BTHome frames
+  // carry no company id, only some of its adverts do - by the name it is a Shelly BLU whichever frame came
+  bool shellyName = o->haveName && o->name[0] == 'S' && o->name[1] == 'B' && o->name[2] >= 'A' && o->name[2] <= 'Z' &&
+                    o->name[3] >= 'A' && o->name[3] <= 'Z' && o->name[4] == '-';
 
   uint8_t k = K_GENERIC;
   if (apple == K_AIRTAG || apple == K_FINDMY) k = apple;
@@ -202,7 +206,7 @@ void classify(const bleadv::Advert& a, Info* o) {
   else if (bits & S_FASTPAIR) k = K_FASTPAIR;
   else if (swift) k = K_SWIFTPAIR;
   else if (apple == K_AIRPODS) k = K_AIRPODS;
-  else if (o->company == 0x0BA9) k = K_SHELLY;
+  else if (o->company == 0x0BA9 || ((bits & S_BTHOME) && shellyName)) k = K_SHELLY;
   else if (bits & S_MIBEACON) k = K_MIBEACON;
   else if (bits & S_BTHOME) k = K_BTHOME;
   else if (bits & S_TUYA) k = K_TUYA;
@@ -606,7 +610,9 @@ void Db::onAdvert(const bleadv::Advert& a, uint32_t nowMs, uint32_t nowS, uint32
     d->dataS = nowS;
   }
   bool wasTracker = isTracker(d->kind);
-  if (inf.kind != K_GENERIC && (!wasTracker || isTracker(inf.kind))) d->kind = inf.kind;
+  // (1.11.2) a Shelly BLU stays one: its plain BTHome frames (no company id, no name) said "BTHome sensor" between them
+  if (inf.kind != K_GENERIC && (!wasTracker || isTracker(inf.kind)) && !(d->kind == K_SHELLY && inf.kind == K_BTHOME))
+    d->kind = inf.kind;
   if (inf.kind == K_AIRTAG || inf.kind == K_FINDMY) d->separated = inf.separated;
   bool nameChanged = false;
   if (inf.haveName && strcmp(d->name, inf.name) != 0) {

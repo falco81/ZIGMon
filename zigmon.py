@@ -31,7 +31,7 @@ command line for testing:
 """
 
 # Bumped by hand with every change to this file.
-__version__ = '5.87.1'
+__version__ = '5.88.0'
 # (5.44) the level of the system parts this version needs install.sh to have
 # put in - the same number as SYSTEM_LEVEL in install.sh, which writes it to
 # /etc/zigmon-system.json. Raised by a release whose system parts must be put
@@ -636,6 +636,9 @@ DEFAULTS = {
     # network in the header of the page (whoever may see the dashboard, 5.43.1)
     # - off until switched on (About); off, nothing is read and nothing runs for it
     'perf_meter': 0,
+    # (5.88) the MQTT tab: every topic on the broker, MQTT Wall's way, for an administrator - off until switched
+    # on (Diagnostics); off, nothing connects, subscribes or is kept. On, only while the tab is open
+    'mqtt_explorer': 0,
     # the way out to the web through an HTTP proxy (5.35, otp 1.0.166), off
     # until switched on (Control - Proxy) - not the server in front, whose
     # settings are the proxy_* ones
@@ -12011,8 +12014,9 @@ def esp_clean_entity(module, raw):
         out['device_class'] = raw['device_class']
     if kind == 'binary_sensor' and isinstance(raw.get('tag'), str) and ESP_TAG_RE.match(raw['tag']):
         out['tag'] = raw['tag'].lower()
-    # (PROTOCOL.md 11.11) a BLE sensor's address, so the other gateways can be told it is added here
-    if kind == 'sensor' and esp_mac12(raw.get('mac')):
+    # (PROTOCOL.md 11.11) a BLE sensor's address - (5.88, gateway 1.11.2) and a Bluetooth lock's -, so the other
+    # gateways can be told it is added here
+    if kind in ('sensor', 'lock') and esp_mac12(raw.get('mac')):
         out['mac'] = esp_mac_colons(raw['mac'])
     if isinstance(raw.get('parent'), str) and ESP_ENTITY_RE.match(raw['parent']):
         out['parent'] = raw['parent']
@@ -15293,9 +15297,9 @@ class EspGateways(object):
                 continue
             gws.append(one(r['id'].upper(), r.get('name') or r['id'], 'gateway', self.esp_device_id(r['id'])))
             for e in self.esp_used(r):
-                mac = esp_mac12(e.get('mac')) if e.get('type') == 'sensor' else \
+                mac = esp_mac12(e.get('mac')) if e.get('type') in ('sensor', 'lock') else \
                     esp_mac12(e['tag'][4:]) if str(e.get('tag') or '').startswith('mac:') else None
-                if mac:
+                if mac:                                 # (5.88) a lock too (Tuya, Yeelock once found): gateway 1.11.2 sends its "mac"
                     ble.append(one(mac, self._esp_name_of(r, e), 'ble', self.esp_device_id(r['id'], e['id']),
                                    gw=r.get('name') or r['id']))
         for d in self.store.devices():
@@ -24620,7 +24624,355 @@ class DeckExtras(object):
         return self._deck_said(inst, mine, item['id'], item, '%s (%d light%s)' % (words, n, '' if n == 1 else 's'))
 
 
-class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, DeckExtras):
+# ---------------------------------------------------------------------------
+# (5.88) The MQTT tab: every topic on the broker, as MQTT Wall shows them - looked at only while the page is open.
+# A connection of its own (never the daemon's), opened by the first poll of the page and closed MQX_LEASE_S after
+# the last; nothing is subscribed, kept or running while nobody looks. What it keeps is bounded: MQX_TOPICS_MOST
+# topics, MQX_PAYLOAD_MOST bytes of each payload (the size said), MQX_HISTORY_MOST earlier messages of each, each of
+# those cut at MQX_HISTORY_PAYLOAD. Off until switched on (mqtt_explorer), an administrator's only: payloads may
+# carry secrets. Read-only: nothing is ever published or cleared from here.
+# ---------------------------------------------------------------------------
+MQX_LEASE_S = 30.0               # the connection closed this long after the page last asked
+MQX_REAP_S = 5.0                 # how often the leases are looked at
+MQX_TOPICS_MOST = 5000           # topics kept; past it a new topic is counted, not kept
+MQX_PAYLOAD_MOST = 4096          # bytes of the newest payload kept (the drawer)
+MQX_LIST_PAYLOAD = 4096          # bytes of it sent in the list (searched through on the page)
+MQX_HISTORY_MOST = 20            # earlier messages kept per topic
+MQX_HISTORY_PAYLOAD = 1024       # bytes of each of those
+MQX_HEX_MOST = 256               # bytes of a binary payload shown as hex
+MQX_SESSIONS_MOST = 3            # looks at once (one per filter); the oldest goes when a fourth is asked
+MQX_FILTER_MOST = 256
+
+
+def mqtt_filter_ok(filt):
+    """A subscription filter as MQTT has them: '#' only as the whole last level, '+' only as a whole level,
+    no NUL, not empty, not too long. Returns the reason it is not, or None."""
+    if not isinstance(filt, str) or not filt:
+        return 'the filter is empty'
+    if len(filt.encode('utf-8')) > MQX_FILTER_MOST:
+        return 'the filter is longer than %d bytes' % MQX_FILTER_MOST
+    if '\x00' in filt:
+        return 'the filter holds a NUL'
+    levels = filt.split('/')
+    for i, lv in enumerate(levels):
+        if '#' in lv and (lv != '#' or i != len(levels) - 1):
+            return '# may only stand alone as the last level'
+        if '+' in lv and lv != '+':
+            return '+ may only stand alone as a whole level'
+    return None
+
+
+def mqx_payload(raw, most, whole=None):
+    """A payload as the page shows it: text (UTF-8, anything broken replaced), or binary with a hex preview.
+    Never more than `most` bytes of it; `whole` is its size when `raw` is already a cut of it."""
+    raw = bytes(raw or b'')
+    size = len(raw) if whole is None else max(int(whole), len(raw))
+    part = raw[:most]
+    binary = False
+    try:
+        text = part.decode('utf-8')
+    except UnicodeDecodeError as e:
+        # cut in the middle of a character at the end of what is kept: still text
+        if size > most and e.start >= len(part) - 3:
+            text = part[:e.start].decode('utf-8', 'replace')
+        else:
+            text = part.decode('utf-8', 'replace')
+            binary = text.count('\ufffd') * 10 > max(1, len(text))
+    if not binary and text:
+        ctl = sum(1 for ch in text if ch < ' ' and ch not in '\t\r\n')
+        binary = '\x00' in text or ctl * 10 > len(text)
+    out = {'size': size, 'binary': binary, 'cut': size > most}
+    if binary:
+        out['payload'] = ''
+        out['hex'] = raw[:min(most, MQX_HEX_MOST)].hex()
+    else:
+        out['payload'] = text
+    return out
+
+
+class MqttExplorer(object):
+    """One look at the broker: a paho client of its own subscribed to one filter, and what it heard, by topic."""
+
+    def __init__(self, filt, client_factory=None):
+        self.filter = filt
+        self.sid = secrets.token_hex(6)
+        self.lock = threading.Lock()
+        self.topics = collections.OrderedDict()     # topic -> entry, the most recently changed last
+        self.seq = 0
+        self.msgs = 0
+        self.dropped = 0                            # messages of topics past MQX_TOPICS_MOST
+        self.started = time.time()
+        self.lease_at = time.time()
+        self.connected = False
+        self.subscribed = False
+        self.error = ''
+        self.closed = False
+        self._bins = collections.deque(maxlen=12)  # [second, messages] for the rate
+        self.client = None
+        self._factory = client_factory
+        self.client_id = 'zigmon-explorer-' + secrets.token_hex(4)
+
+    # -- the connection ------------------------------------------------------------------------------------------
+    def start(self):
+        host = str(CONFIG.get('mqtt_host') or '').strip()
+        if not host:
+            self.error = 'no broker is set (mqtt_host)'
+            return self
+        try:
+            c = (self._factory or make_mqtt_client)(self.client_id)
+        except Exception as e:                          # noqa: BLE001 - paho missing, a bad CA file
+            self.error = str(e)
+            return self
+        self.client = c
+        c.on_connect = self._mqx_connected
+        c.on_disconnect = self._mqx_disconnected
+        c.on_message = self._mqx_message
+        if hasattr(c, 'on_connect_fail'):
+            c.on_connect_fail = self._mqx_connect_fail
+        try:
+            c.connect_async(host, int(CONFIG.get('mqtt_port') or 1883), 30)
+            c.loop_start()
+        except (OSError, ValueError) as e:
+            self.error = str(e)
+        return self
+
+    def close(self):
+        with self.lock:
+            if self.closed:
+                return
+            self.closed = True
+            c, self.client = self.client, None
+        if c is not None:
+            try:
+                c.disconnect()
+            except Exception:                           # noqa: BLE001
+                pass
+            try:
+                c.loop_stop()
+            except Exception:                           # noqa: BLE001
+                pass
+        with self.lock:
+            self.topics.clear()
+            self.connected = False
+
+    def _mqx_connected(self, client, userdata, flags, rc, *rest):
+        if rc_failed(rc):
+            self.connected = False
+            self.error = 'the broker refused: %s' % reason_text(rc)
+            return
+        self.connected = True
+        self.error = ''
+        try:
+            client.subscribe(self.filter, 1)
+            self.subscribed = True
+        except Exception as e:                          # noqa: BLE001
+            self.error = 'subscribing to %s: %s' % (self.filter, e)
+
+    def _mqx_disconnected(self, client, userdata, *rest):
+        self.connected = False
+        if not self.closed:
+            rc = rest[1] if len(rest) >= 2 else (rest[0] if rest else 0)
+            self.error = 'the connection ended: %s' % disconnect_text(rc)
+
+    def _mqx_connect_fail(self, client, userdata):
+        self.connected = False
+        self.error = 'cannot reach the broker at %s:%s' % (CONFIG.get('mqtt_host'), CONFIG.get('mqtt_port'))
+
+    def _mqx_message(self, client, userdata, msg):
+        try:
+            self.take(msg.topic, msg.payload, bool(msg.retain), int(msg.qos))
+        except Exception as e:                          # noqa: BLE001 - one odd message never ends the look
+            log('the MQTT tab: a message of %r: %s' % (getattr(msg, 'topic', '?'), e), 'debug')
+
+    # -- what was heard ------------------------------------------------------------------------------------------
+    def take(self, topic, payload, retain=False, qos=0, at=None):
+        """One message. Called on paho's thread (or by a test)."""
+        at = time.time() if at is None else at
+        payload = bytes(payload or b'')
+        with self.lock:
+            if self.closed:
+                return
+            self.msgs += 1
+            sec = int(at)
+            if self._bins and self._bins[-1][0] == sec:
+                self._bins[-1][1] += 1
+            else:
+                self._bins.append([sec, 1])
+            e = self.topics.get(topic)
+            if e is None:
+                if len(self.topics) >= MQX_TOPICS_MOST:
+                    self.dropped += 1
+                    return
+                e = self.topics[topic] = {'topic': topic, 'count': 0, 'first': at, 'retained': False,
+                                          'history': collections.deque(maxlen=MQX_HISTORY_MOST)}
+            elif e.get('raw') is not None:
+                old = mqx_payload(e['raw'], MQX_HISTORY_PAYLOAD, e['size'])
+                old.update(t=e['last'], retained=e['retain_msg'], qos=e['qos'])
+                e['history'].appendleft(old)
+            self.seq += 1
+            e['raw'] = payload[:MQX_PAYLOAD_MOST]
+            e['size'] = len(payload)
+            e['count'] += 1
+            e['last'] = at
+            e['qos'] = qos
+            e['retain_msg'] = bool(retain)
+            # a topic delivered as retained keeps its R while it is updated live (a broker hands the live
+            # copies on with the flag cleared); an empty payload is how a retained message is taken away
+            if retain:
+                e['retained'] = bool(payload)
+            elif not payload:
+                e['retained'] = False
+            e['seq'] = self.seq
+            self.topics.move_to_end(topic)
+
+    def _row(self, e, most):
+        out = mqx_payload(e['raw'], most, e['size'])
+        out.update(topic=e['topic'], retained=e['retained'], qos=e['qos'], count=e['count'], first=e['first'],
+                   last=e['last'], seq=e['seq'])
+        return out
+
+    def msg_rate(self, now=None):
+        now = int(time.time() if now is None else now)
+        n = sum(c for s, c in self._bins if now - 10 <= s < now)
+        return round(n / 10.0, 1)
+
+    def look_status(self):
+        port = int(CONFIG.get('mqtt_port') or 1883)
+        return {'connected': bool(self.connected), 'broker': '%s:%d' % (CONFIG.get('mqtt_host') or '', port),
+                'tls': bool(CONFIG.get('mqtt_tls')), 'filter': self.filter, 'subscribed': bool(self.subscribed),
+                'topics': len(self.topics), 'messages': self.msgs, 'rate': self.msg_rate(),
+                'truncated': self.dropped > 0, 'dropped': self.dropped, 'topics_most': MQX_TOPICS_MOST,
+                'since': self.started, 'error': self.error, 'lease_s': MQX_LEASE_S}
+
+    def changes(self, since=0, sid=''):
+        """The topics changed after `since` - all of them when the page's look is not this one (a new look, a
+        restart, another filter): reset says so, and the page starts its table again."""
+        with self.lock:
+            reset = sid != self.sid or since > self.seq or since < 0
+            if reset:
+                since = 0
+            rows = []
+            for e in reversed(self.topics.values()):
+                if e['seq'] <= since:
+                    break
+                rows.append(self._row(e, MQX_LIST_PAYLOAD))
+            return {'sid': self.sid, 'seq': self.seq, 'reset': reset, 'topics': rows, 'status': self.look_status()}
+
+    def detail(self, topic):
+        with self.lock:
+            e = self.topics.get(topic)
+            if e is None:
+                return None
+            out = self._row(e, MQX_PAYLOAD_MOST)
+            out['history'] = [dict(h) for h in e['history']]
+            out['history_most'] = MQX_HISTORY_MOST
+            return out
+
+
+class MqttExplorerMixin(object):
+    """The Daemon's side of the MQTT tab: the looks, their leases, the reaper that ends them."""
+    MQX_CLIENT = None            # a test hands a client factory here; None: make_mqtt_client
+
+    def mqx_enabled(self):
+        return bool(int(CONFIG.get('mqtt_explorer') or 0))
+
+    def _mqx_state(self):
+        st = self.__dict__.get('_mqx_')
+        if st is None:
+            st = self.__dict__.setdefault('_mqx_', {'lock': threading.Lock(), 'looks': {}, 'reaper': None})
+        return st
+
+    def mqx_looks(self):
+        """How many looks are open (for the tests and Diagnostics)."""
+        return len(self._mqx_state()['looks'])
+
+    def mqx_get(self, filt, start=True):
+        """The look at this filter, its lease renewed - started by the first ask."""
+        st = self._mqx_state()
+        gone = []
+        with st['lock']:
+            look = st['looks'].get(filt)
+            if look is None or look.closed:
+                if not start:
+                    return None
+                while len(st['looks']) >= MQX_SESSIONS_MOST:
+                    oldest = min(st['looks'], key=lambda k: st['looks'][k].lease_at)
+                    gone.append(st['looks'].pop(oldest))
+                look = st['looks'][filt] = MqttExplorer(filt, self.MQX_CLIENT)
+                look.start()
+                log('the MQTT tab: looking at %s (%s)' % (filt, look.client_id), 'debug')
+                if st['reaper'] is None or not st['reaper'].is_alive():
+                    st['reaper'] = threading.Thread(target=self._mqx_reaper, name='mqtt-explorer', daemon=True)
+                    st['reaper'].start()
+            look.lease_at = time.time()
+        for g in gone:
+            g.close()
+        return look
+
+    def mqx_reap(self, now=None):
+        """End every look whose page has not asked for MQX_LEASE_S (or all, with the tab switched off)."""
+        now = time.time() if now is None else now
+        st = self._mqx_state()
+        off = not self.mqx_enabled()
+        with st['lock']:
+            gone = [k for k, v in st['looks'].items() if off or v.closed or now - v.lease_at > MQX_LEASE_S]
+            ended = [st['looks'].pop(k) for k in gone]
+        for look in ended:
+            look.close()
+            log('the MQTT tab: stopped looking at %s' % look.filter, 'debug')
+        return len(ended)
+
+    def _mqx_reaper(self):
+        st = self._mqx_state()
+        while True:
+            time.sleep(MQX_REAP_S)
+            try:
+                self.mqx_reap()
+            except Exception as e:                      # noqa: BLE001
+                log('the MQTT tab: %s' % e, 'debug')
+            with st['lock']:
+                if not st['looks']:
+                    st['reaper'] = None
+                    return
+
+    def mqx_stop_all(self):
+        st = self._mqx_state()
+        with st['lock']:
+            ended = list(st['looks'].values())
+            st['looks'].clear()
+        for look in ended:
+            look.close()
+
+    def mqx_poll(self, q):
+        """GET /api/mqtt/explorer: what changed since the page's last ask (?since=&sid=), the look's state; with
+        ?peek=1 (paused) only the state - the lease renewed either way."""
+        filt = str(q.get('filter') or '#')
+        why = mqtt_filter_ok(filt)
+        if why:
+            raise ValueError(why)
+        try:
+            since = int(q.get('since') or 0)
+        except ValueError:
+            since = 0
+        look = self.mqx_get(filt)
+        if str(q.get('peek') or '') == '1':
+            with look.lock:
+                return {'ok': True, 'sid': look.sid, 'seq': look.seq, 'reset': False, 'topics': [],
+                        'status': look.look_status(), 'peek': True}
+        return dict(look.changes(since, str(q.get('sid') or '')), ok=True)
+
+    def mqx_topic(self, q):
+        """GET /api/mqtt/explorer/topic?filter=&topic=: one topic whole - its payload up to MQX_PAYLOAD_MOST and the
+        messages before it. Asks nothing of the broker: answered from the look that is open, or not at all."""
+        filt = str(q.get('filter') or '#')
+        look = self.mqx_get(filt, start=False)
+        if look is None:
+            return None
+        look.lease_at = time.time()
+        return look.detail(str(q.get('topic') or ''))
+
+
+class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, DeckExtras, MqttExplorerMixin):
     # (5.86.1) "this message is the broker's retained replay" belongs to the thread handling that message: set as a
     # plain attribute by the broker's thread, a press from an ESP32 gateway, a webhook or a poll on another thread in
     # those same milliseconds (the retained flood after a reconnect) was taken for a replay and dropped
@@ -34336,6 +34688,8 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
         'cert_push': (0, 1), 'cert_push_other_names': (0, 1),
         # the performance meter (5.43)
         'perf_meter': (0, 1),
+        # (5.88) the MQTT tab
+        'mqtt_explorer': (0, 1),
         # the way out to the web through an HTTP proxy (5.35)
         'webproxy': (0, 1), 'webproxy_url': 'str', 'webproxy_user': 'str',
         'webproxy_password': 'str', 'webproxy_no': 'str', 'webproxy_os': (0, 1),
@@ -34618,6 +34972,8 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                 self.acme_settings_changed(changed)
             if 'perf_meter' in changed and not perf_on():
                 perf_forget()                       # switched off (5.43): nothing of it kept, at once
+            if 'mqtt_explorer' in changed and not self.mqx_enabled():
+                self.mqx_stop_all()                 # (5.88) the MQTT tab switched off: its looks end at once
         self.bump()
         return changed
 
@@ -70887,7 +71243,9 @@ class ApiHandler(BaseHTTPRequestHandler):
                      # (5.62) a gateway firmware of the repository, as a file
                      '/api/esp/firmware/file',
                      # the spot prices and the cheap-hours plugs: their settings and plans
-                     '/api/spot')
+                     '/api/spot',
+                     # (5.88) the MQTT tab: every topic and payload on the broker - passwords among them
+                     '/api/mqtt/explorer', '/api/mqtt/explorer/topic')
     # /api/perf (5.43) is no longer here (5.43.1): whoever may see the
     # dashboard sees how busy the machine is; its insides are cut out below
 
@@ -72505,6 +72863,24 @@ class ApiHandler(BaseHTTPRequestHandler):
                 if not (REQUEST_CALLER.cli or d.may(self.headers.get('X-Zigmon-Session') or '', 'admin')):
                     return self._error(403, 'view locked \u2014 this one is for an administrator')
                 return self._send(200, d.esp_admin_view())
+            if path in ('/api/mqtt/explorer', '/api/mqtt/explorer/topic'):
+                # (5.88) the MQTT tab: an administrator's (ALWAYS_LOCKED), asked again here; off until switched
+                # on (mqtt_explorer), and off it connects to nothing and says only that it is off
+                if not (REQUEST_CALLER.cli or d.may(self.headers.get('X-Zigmon-Session') or '', 'admin')):
+                    return self._error(403, 'view locked \u2014 this one is for an administrator')
+                if not d.mqx_enabled():
+                    d.mqx_stop_all()
+                    return self._send(404, {'ok': False, 'off': True,
+                                            'error': 'the MQTT tab is off - Settings \u2192 Diagnostics'})
+                if path == '/api/mqtt/explorer/topic':
+                    one = d.mqx_topic(q)
+                    if one is None:
+                        return self._error(404, 'that topic has not been heard in this look')
+                    return self._send(200, {'ok': True, 'topic': one})
+                try:
+                    return self._send(200, d.mqx_poll(q))
+                except ValueError as e:
+                    return self._error(400, str(e))
             if path == '/api/tv':
                 # the Samsung TVs for Settings: an administrator's (ALWAYS_LOCKED), asked again here.
                 # Never a token - "set" and its last two characters

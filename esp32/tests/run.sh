@@ -535,3 +535,6 @@ open(sys.argv[3], 'w', encoding='utf-8').write(scripts[0])
 print('index.html: one inline script, its SHA-256 is in WEB_INDEX_CSP')
 PY
 if command -v node >/dev/null; then node --check "$out/web/app.js" && echo "app.js (as served, inline) parses"; else echo "node not found: skipped"; fi
+
+# (1.11.2) a module whose code changed has a new version (tools/module_versions.py)
+python3 "$here/../../tools/module_versions.py" check

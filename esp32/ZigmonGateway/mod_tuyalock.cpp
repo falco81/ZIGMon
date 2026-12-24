@@ -202,7 +202,7 @@ class TuyaLock : public Module {
  public:
   const char* id() const override { return MOD_ID; }
   const char* name() const override { return "Tuya locks"; }
-  const char* version() const override { return "1.1.0"; }
+  const char* version() const override { return "1.2.0"; }
   const char* icon() const override { return "lock"; }
   const char* description() const override {
     return "Tuya BLE furniture and cabinet locks (Smart Life): open, unlock, lock, battery - locally, without the cloud.";
@@ -234,6 +234,7 @@ class TuyaLock : public Module {
       e["module"] = MOD_ID;
       e["type"] = "lock";
       e["name"] = l.name;
+      if (l.addr[0]) e["mac"] = l.addr;   // (1.11.2, PROTOCOL.md 11.11) ZIGMon tells the other gateways' sniffers it is yours
       // (1.6.1) a lock that locks itself again (no lock datapoint: unlock_check, as the JZ cabinet locks) has one
       // command - let the bolt go - so it offers Open only: Unlock did the same and read as "stays open"
       const bool selfLocks = !mapping(l).lockDp;

@@ -1,0 +1,250 @@
+{
+ "blehid": {
+  "files": [
+   "mod_blehid.cpp"
+  ],
+  "sha": "6df1d34b243bfb42",
+  "version": "1.0.0"
+ },
+ "blelr": {
+  "files": [
+   "mod_blelr.cpp"
+  ],
+  "sha": "87a711e24a400148",
+  "version": "1.0.0"
+ },
+ "blepresence": {
+  "files": [
+   "blepresence_logic.cpp",
+   "blepresence_logic.h",
+   "mod_blepresence.cpp"
+  ],
+  "sha": "e95c2fbced887f1d",
+  "version": "1.0.0"
+ },
+ "bleproxy": {
+  "files": [
+   "bleproxy_api.cpp",
+   "bleproxy_api.h",
+   "mod_bleproxy.cpp"
+  ],
+  "sha": "20401e315adb4b75",
+  "version": "1.0.0"
+ },
+ "blesense": {
+  "files": [
+   "blesense_parse.cpp",
+   "blesense_parse.h",
+   "mod_blesense.cpp"
+  ],
+  "sha": "761ecb80be50919c",
+  "version": "1.2.0"
+ },
+ "blesniff": {
+  "files": [
+   "ble_decode.cpp",
+   "ble_decode.h",
+   "ble_ident.cpp",
+   "ble_ident.h",
+   "ble_identjson.h",
+   "core_blesniffdb.cpp",
+   "core_blesniffdb.h",
+   "mod_blesniff.cpp"
+  ],
+  "sha": "d0b668fad79158d0",
+  "version": "1.1.0"
+ },
+ "button": {
+  "files": [
+   "button_logic.cpp",
+   "button_logic.h",
+   "mod_button.cpp"
+  ],
+  "sha": "1d20c3973248f714",
+  "version": "1.0.0"
+ },
+ "efr32radio": {
+  "files": [
+   "efr32_fw.h",
+   "efr_boot.cpp",
+   "efr_boot.h",
+   "efr_bridge.cpp",
+   "efr_bridge.h",
+   "efr_link.cpp",
+   "efr_link.h",
+   "efr_modes.cpp",
+   "efr_modes.h",
+   "efr_router.cpp",
+   "efr_router.h",
+   "efr_spectrum.cpp",
+   "efr_spectrum.h",
+   "efr_update.cpp",
+   "efr_update.h",
+   "mod_efr32radio.cpp"
+  ],
+  "sha": "3702d6834f5517e0",
+  "version": "1.0.0"
+ },
+ "gpio": {
+  "files": [
+   "gpio_logic.cpp",
+   "gpio_logic.h",
+   "mod_gpio.cpp"
+  ],
+  "sha": "7c2f34f956416674",
+  "version": "1.0.0"
+ },
+ "gpower": {
+  "files": [
+   "gp_logic.cpp",
+   "gp_logic.h",
+   "mod_gpower.cpp"
+  ],
+  "sha": "14cbf17f3f59f5f7",
+  "version": "1.0.0"
+ },
+ "health": {
+  "files": [
+   "health_logic.cpp",
+   "health_logic.h",
+   "mod_health.cpp"
+  ],
+  "sha": "fbe1e9a017c9386c",
+  "version": "1.0.0"
+ },
+ "i2c": {
+  "files": [
+   "mod_i2c.cpp"
+  ],
+  "sha": "97b57dcbf34d5e6b",
+  "version": "1.0.0"
+ },
+ "ir": {
+  "files": [
+   "mod_ir.cpp"
+  ],
+  "sha": "9d7892db9d63313b",
+  "version": "1.0.0"
+ },
+ "led": {
+  "files": [
+   "led_logic.cpp",
+   "led_logic.h",
+   "led_write.h",
+   "mod_led.cpp"
+  ],
+  "sha": "2e1145b1115ee394",
+  "version": "1.0.0"
+ },
+ "lightremote": {
+  "files": [
+   "mod_lightremote.cpp"
+  ],
+  "sha": "00a9a2988d661f4d",
+  "version": "1.0.0"
+ },
+ "localrules": {
+  "files": [
+   "localrules_logic.cpp",
+   "localrules_logic.h",
+   "mod_localrules.cpp"
+  ],
+  "sha": "5a33767871b93ef6",
+  "version": "1.0.0"
+ },
+ "onewire": {
+  "files": [
+   "mod_onewire.cpp"
+  ],
+  "sha": "724aa919aa0ddee0",
+  "version": "1.0.0"
+ },
+ "radiohist": {
+  "files": [
+   "mod_radiohist.cpp",
+   "radiohist_logic.cpp",
+   "radiohist_logic.h"
+  ],
+  "sha": "e3aff6fe66c25b0b",
+  "version": "1.0.0"
+ },
+ "rangetest": {
+  "files": [
+   "mod_rangetest.cpp"
+  ],
+  "sha": "80796398ce95e235",
+  "version": "1.0.0"
+ },
+ "rf433": {
+  "files": [
+   "mod_rf433.cpp"
+  ],
+  "sha": "64a741126f804057",
+  "version": "1.0.0"
+ },
+ "rfguard": {
+  "files": [
+   "mod_rfguard.cpp",
+   "rfguard_logic.cpp",
+   "rfguard_logic.h"
+  ],
+  "sha": "631a1fb8ff259501",
+  "version": "1.0.0"
+ },
+ "tiradio": {
+  "files": [
+   "mod_tiradio.cpp",
+   "ti_bsl.cpp",
+   "ti_bsl.h",
+   "ti_proto.cpp",
+   "ti_proto.h",
+   "ti_zigmon_fw.h"
+  ],
+  "sha": "0d6373f4ecca499f",
+  "version": "1.0.0"
+ },
+ "tuyalock": {
+  "files": [
+   "mod_tuyalock.cpp",
+   "tuyalock_cloud.cpp",
+   "tuyalock_cloud.h",
+   "tuyalock_cloudlogic.cpp",
+   "tuyalock_cloudlogic.h",
+   "tuyalock_proto.cpp",
+   "tuyalock_proto.h"
+  ],
+  "sha": "222a6830e3715b01",
+  "version": "1.2.0"
+ },
+ "wifisniff": {
+  "files": [
+   "mod_wifisniff.cpp"
+  ],
+  "sha": "55d7474dbae3e42f",
+  "version": "1.1.0"
+ },
+ "yeelock": {
+  "files": [
+   "mod_yeelock.cpp",
+   "yeelock_cloud.cpp",
+   "yeelock_cloud.h",
+   "yeelock_codes.cpp",
+   "yeelock_codes.h",
+   "yeelock_fast.cpp",
+   "yeelock_fast.h",
+   "yeelock_proto.cpp",
+   "yeelock_proto.h"
+  ],
+  "sha": "3786b05a963b0c32",
+  "version": "1.1.0"
+ },
+ "zbmon": {
+  "files": [
+   "mod_zbmon.cpp",
+   "zbmon_logic.cpp",
+   "zbmon_logic.h"
+  ],
+  "sha": "4770d473004c4f92",
+  "version": "1.0.0"
+ }
+}

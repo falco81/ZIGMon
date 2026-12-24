@@ -187,6 +187,14 @@ static void testClassify() {
   CHECK(i.kind == K_BTHOME);
   i = info(cat(svcData(0xFCD2, {0x44, 0x00, 0x01}), mfr(0x0BA9, {0x01, 0x02, 0x03})));   // Shelly BLU: BTHome + its company
   CHECK(i.kind == K_SHELLY && i.nServices == 1);
+  {                                                    // (1.11.2) a BTHome frame named as a Shelly BLU model is one
+    Bytes b;
+    ad(b, 0x09, txt("SBHT-203C"));
+    CHECK(info(cat(svcData(0xFCD2, {0x44, 0x00, 0x01}), b)).kind == K_SHELLY);
+    Bytes c;
+    ad(c, 0x09, txt("SB-Temp"));
+    CHECK(info(cat(svcData(0xFCD2, {0x44, 0x00, 0x01}), c)).kind == K_BTHOME);
+  }
   CHECK(info(svcData(0xFD50, {0x01})).kind == K_TUYA && info(svcData(0xA201, {0x01})).kind == K_TUYA);
   CHECK(info(mfr(0xEC88, {0x00, 0x01, 0x02, 0x03})).kind == K_GOVEE);
   CHECK(info(svcList(0x1812)).kind == K_HID && info(svcList(0x180D)).kind == K_HEART);
@@ -328,6 +336,14 @@ static void testTable() {
   CHECK(d && d->adverts == 2 && d->rssiMin == -51 && d->rssiMax == -40 && d->rssiLast == -40 && d->firstS == 11 && d->lastS == 20);
   CHECK(d && d->rssi16 == (int16_t)(-51 * 16 + ((-40 * 16 + 51 * 16) / 8)));
   CHECK(d && d->nServices == 1 && d->services[0] == 0x180F && d->addrKind == AK_STATIC);
+  {                                                    // (1.11.2) once a Shelly BLU, its plain BTHome frames keep it one
+    uint8_t sm[6];
+    macN(sm, 0xC2, 1);
+    db.onAdvert(adv(sm, 0, -60, cat(svcData(0xFCD2, {0x44, 0x00, 0x01}), mfr(0x0BA9, {0x01, 0x02, 0x03}))), 4000, 30, 0);
+    db.onAdvert(adv(sm, 0, -60, svcData(0xFCD2, {0x44, 0x00, 0x01})), 4100, 31, 0);
+    const Device* sd = db.find(sm);
+    CHECK(sd && sd->kind == K_SHELLY);
+  }
   CHECK(db.advertsTotal() == 6);
   // the name is kept once seen; a scan response adds what the advertisement lacks; a tracker stays a tracker
   Rig r2(8, c);

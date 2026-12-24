@@ -335,7 +335,7 @@ class Sniff : public Module {
  public:
   const char* id() const override { return MOD; }
   const char* name() const override { return "Wi-Fi sniffer"; }
-  const char* version() const override { return "1.0.0"; }
+  const char* version() const override { return "1.1.0"; }
   const char* icon() const override { return "wifi"; }
   const char* description() const override {
     return "The Wi-Fi radio as a monitor while Ethernet carries the network: access points, stations, channel load, "

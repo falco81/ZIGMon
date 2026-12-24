@@ -1175,6 +1175,8 @@ nothing. Nothing secret goes either way: addresses, names, models.
      matches too. Gen1 Shellies (ESP8266) have no Bluetooth and are not sent.
    - `ble`: a device added on another gateway (a `blesense` sensor - its ENTITY now carries `"mac"`, additive - or a
      `blepresence` tag `mac:...`): the same address.
+     (gateway 1.11.2, ZIGMon 5.88) a lock too: a `tuyalock` lock's entity carries its `"mac"`, a `yeelock` lock's once
+     the gateway has found it over the air.
 2. **`POST /zigmon/v1/known`** (signed): `{"devices":[{"mac","name","via":"zigbee"|"shelly"|"ble"|"gateway","model"?,
    "match":"exact"|"likely"?,"gw"?}]}`. `mac`: 12 hex digits (separators allowed; a 16-digit EUI-64 is taken as its
    MAC-48, or skipped); `name` ≤ 32 bytes and `model` ≤ 24 (cut on a UTF-8 boundary); `gw` (`ble`): the gateway it is

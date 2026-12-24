@@ -1634,6 +1634,42 @@ device name and a dot lists that device's own readings, and **Emoji** is
 there too. Underneath, the preview shows the message as it will actually
 arrive, filled in, with the character count and how many parts it will take.
 
+## The MQTT tab
+
+After Public API, for administrators only, and only once **Settings →
+Diagnostics → The MQTT tab** (`mqtt_explorer`) is switched on — it is off as
+it comes, and off nothing connects. It does the job of MQTT Wall inside the
+dashboard: every topic on the broker with its newest payload on the right, a
+badge with how many messages it has had, **R** for a retained one, and the
+row glows for a moment when it changes.
+
+* **Search** goes through topics and payloads as you type, every word must
+  be there, any case (`.*` reads it as a regular expression). The chips keep
+  *Retained*, *Changed recently* (the last minute) or *JSON* only; the list
+  sorts by topic, last change or most messages.
+* **List** or **Tree**: the tree folds the topics by their levels, the first
+  open; a search opens it to what it found.
+* JSON payloads show as a short coloured preview; `true`, `online`, `on`
+  green, `false`, `offline`, `off` red, numbers in their own colour; a binary
+  payload as hex. A click opens the drawer: the whole topic (Copy), retained,
+  QoS, count, first and last time, the payload pretty-printed, and the last
+  20 messages before it.
+* **Subscribe** takes any MQTT filter (`#` by default, `zigbee2mqtt/#`,
+  `shellies/+/online`); **Pause** holds the list still to read it and catches
+  up when it goes on.
+
+It costs nothing while nobody looks. The daemon opens a connection of its own
+(the broker account of `config.json`, client id `zigmon-explorer-…`; its own
+connection and subscriptions are never touched) at the tab's first ask, and
+closes it 30 s after the last — the page asks every 1.5 s, only while the tab
+is shown and the browser tab is visible, and only for what changed since its
+last ask. What it holds is in memory only and bounded: up to 5000 topics
+(past that it says so), 4 KB of each payload with its whole size said, 20
+earlier messages of each cut at 1 KB. Read-only: nothing is published and no
+retained message is cleared from here. Payloads may hold passwords and
+tokens, so `GET /api/mqtt/explorer` and `/api/mqtt/explorer/topic` answer an
+administrator only, and only while the setting is on. MQTT Wall can go.
+
 ## An SMS gateway
 
 A box with a SIM card — a Teltonika TRB140 and its relatives — so an alert
@@ -2387,7 +2423,9 @@ H&T Gen3 and a Plug M Gen3 over `shellies/`:
 * a polled sensor, GET and POST webhook pushes, and a push carrying nothing usable
 * the installer's dry run
 
-Current version: **5.87.1**
+Current version: **5.88.0**
+
+5.88.0 — **An MQTT tab, in place of an MQTT Wall** (gateway firmware 1.11.2). A main-menu tab **MQTT** after Public API (an administrator's, off by default: Settings → Diagnostics → *The MQTT tab*) lists every topic of the broker like an MQTT Wall: its message count, an **R** when retained, the last payload (JSON previewed and coloured, true/online green, false/offline red, binary as hex), a row that changed glowing; instant full-text search over topics and payloads (or a regular expression), All / Retained / Changed recently / JSON, three sorts, a list or a tree, a subscribe filter (+/#), Pause, and a drawer with the whole payload pretty-printed and the last 20 messages. It costs nothing while nobody looks: a separate connection to the broker opens on the page's first poll and closes 30 s after the last one (the page polls only while the tab is shown and the window visible); the daemon's own connection is never touched; at most 5000 topics, 4 KB a payload, all in memory and freed with the lease; read-only (test/review588_mqtt_explorer, test/review588_mqtt_explorer_ui, test/mockbroker.py). Also: **Update all** at once - its progress dialog shows every batch (one per chip and board), not the first; a gateway whose own update ended no longer says *Updating* on its card while another is still being sent; the Firmware card shows every batch ended in the last 10 minutes, not one at a time (test/review588_fw_badge_done, test/review5596_esp32_fw). A **lock** on one gateway (Tuya; Yeelock once found - gateway 1.11.2 describes its address) is told to the other gateways, whose Bluetooth sniffer marks it *Yours* (test/review563_ble_known). The **Smoke & gas detectors** band above the Sensors cards is gone; each detector keeps its card (test/review579_smoke_ui). Gateway 1.11.2: a Shelly BLU stays *Shelly BLU* in the Bluetooth sniffer (its plain BTHome frames made it *BTHome sensor* between them), and each module's version now moves with its code - checked by tools/module_versions.py in the gateway's tests (Wi-Fi sniffer 1.1.0, Bluetooth sniffer 1.1.0, Yeelock 1.1.0, Tuya 1.2.0, BLE sensors 1.2.0).
 
 5.87.1 — **Bluetooth sniffer: your devices, tags and full device details** (gateway firmware 1.11.1). The Bluetooth sniffer's Settings has a **Your devices from ZIGMon** card (what ZIGMon sent - gateways, Zigbee, Shelly, BLE sensors -, when, how many are heard now, *Refresh now*; ZIGMon answers the gateway's `known_wanted` with the list at once, at most every 20 s), Devices shows ZIGMon's names and an All / Yours / Others filter. A green **Yours** pill (a device ZIGMon has, or a sensor set up in BLE sensors on that gateway) and a violet **Trusted** pill replace the plain text in both sniffers - the Wi-Fi sniffer's access points and clients included. A device's sheet now decodes what it broadcasts, on demand: readings of ATC1441, PVVX, MiBeacon, SwitchBot, Govee, BTHome v2, Ruuvi (formats 3 and 5), Inkbird IBS-TH; Eddystone UID/URL/TLM/EID and iBeacon; Apple message types; identity, signal and the raw advertisements. An encrypted BTHome or MiBeacon frame is decrypted only with the key set in BLE sensors for that very address - otherwise it says *Encrypted - no key on this gateway*; no key is guessed or tried, and none is ever in an answer (esp32/PROTOCOL.md 23.7-23.8). Tests: test_blesniff, test_known, test/review587_blesniff_gw_ui, test/review5632_wifisniff_unifi_ui, test/review563_ble_known.
 

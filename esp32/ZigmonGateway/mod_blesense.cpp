@@ -166,7 +166,7 @@ class BleSense : public Module, public blescan::Listener {
  public:
   const char* id() const override { return MOD_ID; }
   const char* name() const override { return "BLE sensors"; }
-  const char* version() const override { return "1.1.0"; }
+  const char* version() const override { return "1.2.0"; }
   const char* icon() const override { return "thermo"; }
   const char* description() const override {
     return "BLE sensors read passively: LYWSD03MMC (ATC/PVVX), MiJia, SwitchBot, Govee, Mi Flora, BTHome (Shelly BLU), "

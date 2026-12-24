@@ -50,9 +50,8 @@ setTimeout(() => { out.bad.push('over 250 s'); console.log(JSON.stringify(out));
         overflow: document.documentElement.scrollWidth > window.innerWidth + 1};
     });
     let L = await look();
-    ok(L.sec && L.before && L.title === 'Smoke & gas detectors', W + 'a section of their own above the cards: ' + JSON.stringify([L.sec, L.before, L.title]));
+    ok(!L.sec, W + '(5.88) no band of the detectors above the cards: ' + JSON.stringify([L.sec, L.title]));
     ok(L.kind === 'cat:smoke|smoke', W + 'a kind of its own: ' + L.kind);
-    ok(L.chips.length === 3, W + 'three detectors in it: ' + L.chips.join(' / '));
     ok(L.satna && L.satna.smk && L.satna.icon === '\ud83e\uddef', W + 'the detector\'s card and icon: ' + JSON.stringify(L.satna));
     ok(L.satna && L.satna.plain === 0, W + 'no plain readings beside its block');
     ok(L.door && !L.door.smk && L.door.icon === '\ud83d\udeaa', W + 'a door stays a door: ' + JSON.stringify(L.door));
@@ -61,8 +60,6 @@ setTimeout(() => { out.bad.push('over 250 s'); console.log(JSON.stringify(out));
     if (cfg.phase === 'clear') {
       // the phone comes after the desktop pressed Self-test and Test all: by then both Aqaras have tested
       const untested = vw[2] === 'desktop' ? 2 : 1;
-      ok(/^All 3 are clear/.test(L.sum) && new RegExp(untested + ' not tested this month').test(L.sum), W + 'the summary: ' + L.sum);
-      ok(!L.alarmSec && L.all, W + 'calm, with Test all');
       ok(L.satna.state === 'Clear' && /no smoke/.test(L.satna.sub) && /smk-clear/.test(L.satna.cls), W + 'clear: ' + L.satna.state + ' / ' + L.satna.sub);
       ok(L.satna.facts.indexOf('density=0dB/m') >= 0 && L.satna.facts.indexOf('power outages=10') >= 0
          && L.satna.facts.some((f) => vw[2] === 'desktop' ? f === 'tested=never' : /^tested=\d+ s ago$/.test(f)),
@@ -84,8 +81,7 @@ setTimeout(() => { out.bad.push('over 250 s'); console.log(JSON.stringify(out));
           c.querySelector('.smk-opts .swrow label.sw').click();
         });
         await wait(1500);
-        await p.evaluate(() => Array.from(document.querySelectorAll('#smoke-section button')).find((x) => x.textContent === 'Test all').click());
-        await wait(6500);
+        await wait(6500);   // the detector's answer to its self-test (it was Test all's wait)
         const toast = await p.evaluate(() => Array.from(document.querySelectorAll('.toast, #toast, .toasts > *')).map((t) => t.textContent).join(' | '));
         ok(!/not connected|did not take|refused|unknown target/i.test(toast), W + 'no refusal: ' + toast);
         await p.evaluate(() => tick(true));
@@ -94,8 +90,6 @@ setTimeout(() => { out.bad.push('over 250 s'); console.log(JSON.stringify(out));
         ok(L.satna.facts.some((f) => /^tested=\d+ s ago$/.test(f)), W + 'its self-test now said: ' + L.satna.facts.join(', '));
       }
     } else {
-      ok(L.alarmSec && /^ALARM: Smoke-Kuchyne/.test(L.sum), W + 'the section in alarm: ' + L.sum);
-      ok(/^Smoke-Kuchyne\|SMOKE/.test(L.chips[0]) && /smk-alarm/.test(L.chips[0]), W + 'the alarm first: ' + L.chips.join(' / '));
       ok(L.kuch.state === 'SMOKE' && /smk-alarm/.test(L.kuch.cls) && L.kuch.crit, W + 'its card red: ' + JSON.stringify([L.kuch.state, L.kuch.cls, L.kuch.crit]));
       ok(L.kuch.facts.indexOf('density=0.31dB/m') >= 0, W + 'the density: ' + L.kuch.facts.join(', '));
       ok(L.kuch.mute === true && L.kuch.test === false, W + 'Mute siren now, no self-test during it: ' + [L.kuch.mute, L.kuch.test]);
