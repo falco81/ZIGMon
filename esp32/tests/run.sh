@@ -236,6 +236,14 @@ echo
   "$sketch/core_wifimode.cpp" "$sketch/core_ethlogic.cpp" "$sketch/core_netcfg.cpp" "$sketch/core_util.cpp" \
   "$sketch/core_bleduty.cpp" -o "$out/wifisniff"
 "$out/wifisniff"
+# (1.11.0, PROTOCOL.md 23) the Bluetooth sniffer: what an advertisement is (AirTag, Find My, iBeacon, Eddystone, Fast Pair,
+# Swift Pair, SmartTag, Tile, MiBeacon, BTHome, Shelly...), the address kinds, the table, the detectors (a tracker
+# following, popup spam, an advertising flood, impersonation of a name ZIGMon knows), the hold, the rate limit, the
+# history, the pcap writer (link type 251); ble_known's name check
+echo
+"$CXX" -std=gnu++17 -O1 $WARN -Werror -g $SAN \
+  "$here/test_blesniff.cpp" "$sketch/core_blesniffdb.cpp" "$sketch/ble_adv.cpp" "$sketch/ble_known.cpp" -o "$out/blesniff"
+"$out/blesniff"
 # (EFR32) the second radio: both sides of PROTOCOL.md 14, the bootloader, the spectrum, the backend
 echo
 for f in zr_app zr_ext zr_frame zr_pins; do

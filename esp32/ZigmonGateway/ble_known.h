@@ -96,6 +96,11 @@ void finish(Table& t);
 int lookup(const Table& t, const uint8_t mac[6], uint8_t* match);
 // A packet heard from mac: noted in the entry's seen slot. The entry, or -1.
 int heard(Table& t, const uint8_t mac[6], int8_t rssi, uint32_t unixNow, uint32_t ms);
+// (blesniff, PROTOCOL.md 23) A Bluetooth name that equals an entry's name (ASCII case ignored, at least
+// KNOWN_CLASH_MIN characters) heard from an address that belongs to no entry of that name: the first such entry,
+// else -1. Only a name: the caller decides whether the address is one that stays (public / random static).
+static const size_t KNOWN_CLASH_MIN = 4;
+int nameClash(const Table& t, const char* name, const uint8_t mac[6]);
 
 // The sentence a list row shows: "Already in ZIGMon as Temp-Obyvak (Zigbee)",
 // "Probably in ZIGMon as Plug (Shelly Wi-Fi)", "Already added on Hall as Car keys",

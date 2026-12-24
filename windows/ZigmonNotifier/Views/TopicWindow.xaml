@@ -1661,7 +1661,7 @@
                                     </Viewbox>
                                 </Border>
                                 <TextBlock Text="All quiet" FontSize="15" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,12,0,0" />
-                                <TextBlock Text="No alert stands, and the Wi-Fi sniffers heard nothing in 24 hours." Style="{StaticResource Meta}" HorizontalAlignment="Center" Margin="0,4,0,0" />
+                                <TextBlock Text="No alert stands, and the Wi-Fi and Bluetooth sniffers heard nothing in 24 hours." Style="{StaticResource Meta}" HorizontalAlignment="Center" Margin="0,4,0,0" />
                             </StackPanel>
                         </Grid>
                     </DockPanel>

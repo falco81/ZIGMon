@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """(5.78.1) Settings > Alerts > The band at the top, in a browser: a switch per kind of alert, grouped (your messages,
-the Zigbee radio, Wi-Fi security), how many stand of each, "changed" against the default; a switch turned off takes its
-kind off the band at once; Back to the defaults; desktop and phone width with nothing wider than the window.
+the Zigbee radio, Wi-Fi security, (5.87) Bluetooth security), how many stand of each, "changed" against the default; a
+switch turned off takes its kind off the band at once; Back to the defaults; desktop and phone width with nothing wider than the window.
 
     python3 test/review5781_alertband_ui.py < /dev/null
     SHOTS=/some/dir python3 test/review5781_alertband_ui.py < /dev/null     # keeps the screenshots

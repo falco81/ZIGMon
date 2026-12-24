@@ -149,14 +149,20 @@ public static class AlertSources
     public const string ZigbeePan = "zigbee_pan";
     public const string RadioInterference = "radio_interference";
     public const string RadioJam = "radio_jam";
+    // (1.10.1) an ESP32 gateway's Bluetooth sniffer (ZIGMon 5.87, gateway 1.11.0)
+    public const string BleTracker = "ble_tracker";
+    public const string BleSpam = "ble_spam";
+    public const string BleImpersonation = "ble_impersonation";
+    public const string BleOther = "ble_other";
 
     public const string GroupWifi = "Wi-Fi sniffers";
+    public const string GroupBle = "Bluetooth sniffers";
     public const string GroupRadio = "Zigbee & radio";
     public const string GroupOther = "Rules and other";
     /// <summary>The headings, in their order.</summary>
-    public static readonly string[] Groups = { GroupWifi, GroupRadio, GroupOther };
+    public static readonly string[] Groups = { GroupWifi, GroupBle, GroupRadio, GroupOther };
 
-    private const string WifiGlyph = "\uE701", RadioGlyph = "\uE968", RuleGlyph = "\uE7BA";
+    private const string WifiGlyph = "\uE701", BleGlyph = "\uE702", RadioGlyph = "\uE968", RuleGlyph = "\uE7BA";
 
     public static readonly IReadOnlyList<AlertSource> All = new[]
     {
@@ -171,6 +177,15 @@ public static class AlertSources
             new[] { "jamming", "jamming_over" }, GroupWifi, WifiGlyph),
         new AlertSource(WifiOther, "Wi-Fi: floods and other", "Beacon and probe floods, a new access point on a watched channel.",
             new[] { "beacon_flood", "probe_flood", "new_ap", "eapol" }, GroupWifi, WifiGlyph),
+        // (1.10.1) the Bluetooth sniffers' (ZIGMon 5.87): off until switched on here, as every kind of ZIGMon's alerts
+        new AlertSource(BleTracker, "Bluetooth: an unknown tracker following", "An AirTag, SmartTag, Tile or the like that is not yours, heard near a gateway for a long time.",
+            new[] { "tracker_following" }, GroupBle, BleGlyph),
+        new AlertSource(BleSpam, "Bluetooth: popup spam", "Many addresses at once asking phones to pair - a Flipper's \"BLE spam\" or the like.",
+            new[] { "ble_spam" }, GroupBle, BleGlyph),
+        new AlertSource(BleImpersonation, "Bluetooth: your device's name used", "Something advertising the name of one of your devices from another address.",
+            new[] { "impersonation" }, GroupBle, BleGlyph),
+        new AlertSource(BleOther, "Bluetooth: floods and other", "An advertising flood, any other critical alert of the Bluetooth sniffers.",
+            new[] { "adv_flood", "new_tracker", "new_device" }, GroupBle, BleGlyph),
         // (1.9.1) the EFR32 radio's: before, they all fell into "Other security alerts" and could not be told apart
         new AlertSource(ZigbeeNew, "Zigbee: a device not seen before", "The Zigbee monitor heard a device in your network that it does not know (nor ZIGMon's Zigbee list).",
             new[] { "zigbee_new_device", "zigbee_join" }, GroupRadio, RadioGlyph),
@@ -201,7 +216,8 @@ public static class AlertSources
     public static AlertSource Of(string? kind)
     {
         string k = (kind ?? "").Trim().ToLowerInvariant();
-        return All.FirstOrDefault(s => s.Kinds.Contains(k)) ?? All[^1];
+        return All.FirstOrDefault(s => s.Kinds.Contains(k))
+            ?? (k.StartsWith("ble_", StringComparison.Ordinal) ? Find(BleOther)! : All[^1]);   // (1.10.1) a Bluetooth sniffer's kind to come
     }
 
     public static AlertSource? Find(string? id) => All.FirstOrDefault(s => s.Id == id);

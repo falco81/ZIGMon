@@ -222,6 +222,39 @@ int heard(Table& t, const uint8_t mac[6], int8_t rssi, uint32_t unixNow, uint32_
   return i;
 }
 
+namespace {
+bool sameName(const char* a, const char* b) {
+  for (;; a++, b++) {
+    char x = *a, y = *b;
+    if (x >= 'A' && x <= 'Z') x = (char)(x - 'A' + 'a');
+    if (y >= 'A' && y <= 'Z') y = (char)(y - 'A' + 'a');
+    if (x != y) return false;
+    if (!x) return true;
+  }
+}
+}  // namespace
+
+int nameClash(const Table& t, const char* name, const uint8_t mac[6]) {
+  if (!name || strlen(name) < KNOWN_CLASH_MIN || !t.n) return -1;
+  int first = -1;
+  for (size_t i = 0; i < t.n && first < 0; i++)
+    if (sameName(t.e[i].name, name)) first = (int)i;
+  if (first < 0) return -1;
+  // the address is one of an entry of that name (any candidate of the address, exact or likely): its own
+  uint64_t a = u64(mac);
+  size_t lo = 0, hi = t.nc;
+  while (lo < hi) {
+    size_t mid = (lo + hi) / 2;
+    if (t.c[mid].addr < a) lo = mid + 1;
+    else hi = mid;
+  }
+  for (size_t k = lo; k < t.nc && t.c[k].addr == a; k++)
+    if (t.c[k].entry < t.n && sameName(t.e[t.c[k].entry].name, name)) return -1;
+  for (size_t i = 0; i < t.n; i++)   // its own address as ZIGMon gave it
+    if (memcmp(t.e[i].mac, mac, 6) == 0 && sameName(t.e[i].name, name)) return -1;
+  return first;
+}
+
 void label(const Entry& e, uint8_t match, char* out, size_t cap) {
   if (e.via == V_GATEWAY) snprintf(out, cap, "%s the gateway %s", match == M_LIKELY ? "Probably" : "This is", e.name);
   else if (e.via == V_BLE)

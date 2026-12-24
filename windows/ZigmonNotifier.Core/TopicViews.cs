@@ -133,6 +133,7 @@ public static class TopicViews
     {
         "suricata" => "Suricata",
         "sniffer" => "Wi-Fi sniffer",
+        "ble" => "Bluetooth sniffer",          // (1.10.1, ZIGMon 5.87)
         _ => "ZIGMon",
     };
 
@@ -169,7 +170,9 @@ public static class TopicViews
             new("Wi-Fi sniffer", d.Sniffer, d.Sniffer > 0 ? Tones.Warn : Tones.Muted),
             new("ZIGMon", d.Zigmon, d.Zigmon > 0 ? Tones.Info : Tones.Muted),
         };
-        int allSources = Math.Max(1, d.Suricata + d.Sniffer + d.Zigmon);
+        // (1.10.1, ZIGMon 5.87) the Bluetooth sniffers' beside the Wi-Fi sniffers' - once a ZIGMon counts them
+        if (d.Ble is { } ble) sources.Insert(2, new("Bluetooth sniffer", ble, ble > 0 ? Tones.Warn : Tones.Muted));
+        int allSources = Math.Max(1, d.Suricata + d.Sniffer + (d.Ble ?? 0) + d.Zigmon);
         sources = sources.Select(s => s with { Fraction = (double)s.Count / allSources }).ToList();
         var events = d.Events.Select(e => new EventRow(e.Text, SourceWord(e.Source), Ago(e.At, now), e.Level == "crit" ? Tones.Crit : Tones.Warn)).ToList();
         var twins = d.EvilTwins.Select(t => new EventRow(t.Text, t.Gateway is { } g ? "seen by " + g : "Wi-Fi sniffer", Ago(t.At, now), Tones.Warn)).ToList();
@@ -198,6 +201,18 @@ public static class TopicViews
         "jamming" => "Possible jamming",
         "jamming_over" => "Jamming over",
         _ => kind.Length == 0 ? "Wi-Fi attack" : char.ToUpperInvariant(kind[0]) + kind[1..].Replace('_', ' '),
+    };
+
+    /// <summary>(1.10.1) A Bluetooth sniffer's kind of alert in words (ZIGMon 5.87, gateway 1.11.0).</summary>
+    public static string BleKindWord(string kind) => kind switch
+    {
+        "tracker_following" => "Unknown tracker following",
+        "ble_spam" => "Bluetooth popup spam",
+        "impersonation" => "Your device's name used",
+        "adv_flood" => "Advertising flood",
+        "new_tracker" => "New tracker",
+        "new_device" => "New Bluetooth device",
+        _ => kind.Length == 0 ? "Bluetooth alert" : char.ToUpperInvariant(kind[0]) + kind[1..].Replace('_', ' '),
     };
 
     // ---- windows & doors -------------------------------------------------------------------------------

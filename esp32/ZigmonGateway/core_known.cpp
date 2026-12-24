@@ -8,6 +8,7 @@
 #include "core_log.h"
 #include "core_mem.h"
 #include "core_sys.h"
+#include "core_util.h"
 #include "gw_config.h"
 
 namespace gw {
@@ -150,6 +151,18 @@ bool text(const uint8_t mac[6], char* out, size_t cap) {
   int i = g_t.n ? lookup(g_t, mac, &mt) : -1;
   if (i < 0) return false;
   label(g_t.e[i], mt, out, cap);
+  return true;
+}
+
+bool isKnown(const uint8_t mac[6]) {
+  uint8_t mt = M_EXACT;
+  return g_t.nc && lookup(g_t, mac, &mt) >= 0;
+}
+
+bool nameClash(const char* name, const uint8_t mac[6], char* knownName, size_t cap) {
+  int i = g_t.n ? known::nameClash(g_t, name, mac) : -1;
+  if (i < 0) return false;
+  if (knownName && cap) copyStr(knownName, cap, g_t.e[i].name);
   return true;
 }
 

@@ -23,6 +23,8 @@ public sealed record SecurityData(
 {
     /// <summary>(1.6.2) The attacks on your own devices and access points (newest first; empty from an older ZIGMon).</summary>
     public IReadOnlyList<WifiHit> Mine { get; init; } = Array.Empty<WifiHit>();
+    /// <summary>(1.10.1, ZIGMon 5.87) The Bluetooth sniffers' security events of the last 24 hours; null from an older ZIGMon.</summary>
+    public int? Ble { get; init; }
 }
 
 public sealed record OpeningSensor(string Name, string? Room, bool Open, DateTimeOffset? Since, string Kind, bool Online, int? Battery, bool HeatingLoss)
@@ -192,7 +194,7 @@ public static partial class ProtocolParser
             if (a.ValueKind != JsonValueKind.Object) continue;
             string id = Str(a, "id", 32, clean: false);
             if (id.Length is < 4 or > 32 || !id.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f')) continue;
-            alerts.Add(new SecurityAlert(id, Time(a, "at"), Str(a, "text", TextMax), OneOf(a, "source", "zigmon", "suricata", "sniffer", "zigmon"),
+            alerts.Add(new SecurityAlert(id, Time(a, "at"), Str(a, "text", TextMax), OneOf(a, "source", "zigmon", "suricata", "sniffer", "ble", "zigmon"),
                 SafeLink(Str(a, "link", 81, clean: false))));
         }
         var events = new List<SecurityEvent>();
@@ -200,7 +202,7 @@ public static partial class ProtocolParser
         {
             if (e.ValueKind != JsonValueKind.Object || Time(e, "at") is not { } at) continue;
             events.Add(new SecurityEvent(at, Str(e, "text", TextMax), OneOf(e, "level", "warn", "crit", "warn"),
-                OneOf(e, "source", "zigmon", "suricata", "sniffer", "zigmon")));
+                OneOf(e, "source", "zigmon", "suricata", "sniffer", "ble", "zigmon")));
         }
         var hours = new List<(int, int)>();
         if (r.TryGetProperty("hours", out var hs) && hs.ValueKind == JsonValueKind.Array)
@@ -217,10 +219,12 @@ public static partial class ProtocolParser
             }
         while (hours.Count < 24) hours.Insert(0, (0, 0));
         int sur = 0, sni = 0, zig = 0;
+        int? ble = null;
         if (r.TryGetProperty("sources", out var so) && so.ValueKind == JsonValueKind.Object)
         {
             sur = Math.Max(0, Int(so, "suricata") ?? 0);
             sni = Math.Max(0, Int(so, "sniffer") ?? 0);
+            ble = Int(so, "ble") is { } b ? Math.Max(0, b) : null;     // (1.10.1, ZIGMon 5.87)
             zig = Math.Max(0, Int(so, "zigmon") ?? 0);
         }
         string? surState = r.TryGetProperty("suricata", out var su) && su.ValueKind == JsonValueKind.Object ? Opt(su, "state", 20) : null;
@@ -240,7 +244,7 @@ public static partial class ProtocolParser
         }
         return new SecurityData(OneOf(r, "level", "ok", "ok", "warn", "crit"), alerts, events, hours,
             Time(r, "hours_end") ?? DateTimeOffset.UtcNow, sur, sni, zig, surState, twins, Math.Max(0, Int(r, "blocked") ?? 0),
-            Int(r, "blocked_24h"), Bool(r, "guarding") == true, Bool(r, "can_ack") == true) { Mine = mine };
+            Int(r, "blocked_24h"), Bool(r, "guarding") == true, Bool(r, "can_ack") == true) { Mine = mine, Ble = ble };
     }
 
     private static OpeningsData OpeningsOf(JsonElement r)

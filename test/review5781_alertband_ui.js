@@ -34,7 +34,8 @@ setTimeout(() => { out.bad.push('over 200 s'); console.log(JSON.stringify(out));
               bandText: document.getElementById('alertband-texts') ? document.getElementById('alertband-texts').textContent : ''};
     });
     let L = await look();
-    ok(L.groups.length === 3, W + 'three groups: ' + L.groups.map((g) => g.head).join(' | '));
+    // (5.87) and Bluetooth security, the Bluetooth sniffers'
+    ok(L.groups.length === 4 && /^Bluetooth security/.test(L.groups[3].head), W + 'four groups: ' + L.groups.map((g) => g.head).join(' | '));
     const row = (t) => [].concat(...L.groups.map((g) => g.rows)).find((r) => r.t === t) || {};
     ok(row('Interference on the Zigbee channel').on === false && row('2.4 GHz jamming').on === true, W + 'the defaults');
     // on the phone (after the desktop switched jamming off and back): its alert was taken off, the message stands

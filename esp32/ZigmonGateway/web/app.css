@@ -1288,6 +1288,76 @@ button.icon.st-dl svg { width: 16px; height: 16px; }
   .ws-search { max-width: none; }
 }
 
+/* (1.11.0) the Bluetooth sniffer: the Wi-Fi sniffer's page (ws-*) and these */
+.ws-table td .v.crit-t { color: var(--crit); font-weight: 600; }
+.stat.bz-hot b { color: var(--warn); }
+.ws-table td.bz-svc { white-space: normal; min-width: 90px; max-width: 150px; }
+.bz-ic { width: 38px; height: 38px; border-radius: 11px; display: inline-flex; align-items: center; justify-content: center; flex: none;
+  background: rgba(88, 166, 255, .12); color: var(--info); }
+.bz-ic svg { width: 20px; height: 20px; }
+.bz-ic.warn { background: rgba(210, 153, 34, .14); color: var(--warn); }
+.bz-ic.crit { background: rgba(248, 81, 73, .14); color: var(--crit); }
+.bz-sh-head { display: flex; gap: 12px; align-items: center; margin-bottom: 14px; }
+.bz-sh-head h2 { overflow-wrap: anywhere; }
+.bz-sh-sub { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.bz-sh-head + .banner { margin-bottom: 14px; }
+.panel .kv dd .mono { font-size: 13px; }
+.bz-trust { margin-top: 16px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--bg); }
+.bz-trackers { display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); margin-top: 14px; }
+.bz-trackers > .empty { grid-column: 1 / -1; }
+.card.bz-tracker { background: var(--bg); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; cursor: pointer; min-width: 0;
+  display: flex; flex-direction: column; gap: 12px; transition: border-color .2s var(--ease); }
+.bz-tracker:hover { border-color: var(--line2); }
+.bz-tracker .bz-ic { background: rgba(210, 153, 34, .14); color: var(--warn); }
+.bz-tracker[data-tone="ok"] .bz-ic { background: rgba(63, 185, 80, .12); color: var(--ok); }
+.bz-tracker[data-tone="crit"] { border-color: rgba(248, 81, 73, .55); background: linear-gradient(180deg, rgba(248, 81, 73, .07), transparent 70%), var(--bg); }
+.bz-tracker[data-tone="crit"] .bz-ic { background: rgba(248, 81, 73, .16); color: var(--crit); }
+.bz-tracker[data-tone="warn"] { border-color: rgba(210, 153, 34, .45); }
+.bz-tr-top { display: flex; gap: 12px; align-items: center; }
+.bz-tr-t { font-weight: 600; font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bz-tr-s { font-size: 12px; color: var(--dim); margin-top: 2px; overflow-wrap: anywhere; font-family: var(--mono); }
+.bz-sig { display: inline-flex; flex-direction: column; align-items: flex-end; gap: 4px; flex: none; font-variant-numeric: tabular-nums; }
+.bz-sig b { font-size: 13px; font-weight: 600; }
+.bz-tr-mid { display: flex; flex-wrap: wrap; gap: 6px; }
+.bz-fol-h { display: flex; justify-content: space-between; gap: 10px; font-size: 12px; color: var(--dim); margin-bottom: 6px; }
+.bz-fol-h > span:first-child { text-transform: uppercase; letter-spacing: .06em; }
+.bz-fol-t { text-align: right; }
+.bz-fol-bar { height: 8px; border-radius: 4px; background: var(--panel2); overflow: hidden; }
+.bz-fol-bar i { display: block; height: 100%; width: 0; border-radius: 4px; background: linear-gradient(90deg, var(--warn), #e8b44a); transition: width .4s var(--ease); }
+.bz-tracker[data-tone="crit"] .bz-fol-bar i { background: linear-gradient(90deg, #d9443c, var(--crit)); }
+.bz-tracker[data-tone="crit"] .bz-fol-t { color: var(--crit); font-weight: 600; }
+.bz-tr-foot { display: flex; justify-content: flex-end; margin-top: -4px; }
+.bz-charts { margin-top: 0; }
+.bz-kinds { display: grid; gap: 9px; }
+.bz-kind { display: grid; grid-template-columns: minmax(0, 160px) minmax(0, 1fr) 36px; gap: 12px; align-items: center; font-size: 13px; }
+.bz-kind-l { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bz-kind-b { height: 10px; border-radius: 5px; background: var(--panel2); overflow: hidden; }
+.bz-kind-b i { display: block; height: 100%; border-radius: 5px; background: var(--info); opacity: .85; }
+.bz-kind.trk .bz-kind-b i { background: var(--warn); }
+.bz-kind.trk .bz-kind-l { color: var(--warn); }
+.bz-kind b { text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; }
+.bz-scan { display: grid; gap: 0; }
+.bz-scan-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--line); font-size: 13.5px; }
+.bz-scan-row:last-child { border-bottom: 0; }
+.bz-scan-row b { font-weight: 600; text-align: right; }
+.bz-duty { display: inline-flex; align-items: center; gap: 10px; }
+.bz-duty .rs-meter { width: 120px; height: 8px; border-radius: 4px; }
+.bz-sub-h { margin-top: 22px !important; }
+.bz-settings form > .bz-sub-h:first-child { margin-top: 18px !important; }
+.bz-exp-stats { margin: 16px 0 6px; }
+.stat b.bz-on { color: var(--ok); }
+.bz-export > .card { display: flex; flex-direction: column; }
+.bz-export > .card > .card-foot { margin-top: auto; }
+.bz-state:not(:empty) { margin-bottom: var(--gap); }
+.ws-stack > .bz-state { margin-bottom: 0; }
+.ws-stack > .bz-state:empty { display: none; }
+@media (max-width: 600px) {
+  .bz-kind { grid-template-columns: minmax(0, 128px) minmax(0, 1fr) 28px; gap: 8px; }
+  .bz-duty .rs-meter { width: 80px; }
+  .bz-trackers { grid-template-columns: minmax(0, 1fr); }
+  .ws-table td.bz-dev { white-space: normal; min-width: 150px; overflow-wrap: anywhere; }
+}
+
 /* (PROTOCOL.md 19) the Bluetooth remote: a pad to try it */
 .hid-remote { display: grid; grid-template-columns: minmax(0, 168px) minmax(0, 1fr); gap: 14px; align-items: center; margin: 4px 0 12px; }
 .hid-pad { display: grid; grid-template-columns: repeat(3, 1fr); grid-template-rows: repeat(3, 48px); gap: 6px; }

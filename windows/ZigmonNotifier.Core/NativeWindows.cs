@@ -89,7 +89,7 @@ public static partial class ProtocolParser
         string what = SafeText.Identifier(Str(a, "kind", 24, clean: false), 24);
         int? ch = Int(a, "channel") is { } c && c is > 0 and < 200 ? c : null;
         return new AlertItem(id, standing, Time(a, "at"), Str(a, "text", 240), what.Length > 0 ? what : null,
-            OneOf(a, "source", "zigmon", "suricata", "sniffer", "zigmon"),
+            OneOf(a, "source", "zigmon", "suricata", "sniffer", "ble", "zigmon"),
             standing ? "crit" : OneOf(a, "severity", "medium", "high", "medium", "low"), Opt(a, "gateway", 60), Opt(a, "ssid", 32), ch,
             SafeLink(Str(a, "link", 81, clean: false)));
     }
@@ -110,7 +110,7 @@ public static partial class ProtocolParser
         {
             if (e.ValueKind != JsonValueKind.Object || Time(e, "at") is not { } at) continue;
             timeline.Add(new SecurityEvent(at, Str(e, "text", TextMax), OneOf(e, "level", "warn", "crit", "warn"),
-                OneOf(e, "source", "zigmon", "suricata", "sniffer", "zigmon")));
+                OneOf(e, "source", "zigmon", "suricata", "sniffer", "ble", "zigmon")));
         }
         return new AlertsData(standing, security, ids, idsSev, timeline, Bool(r, "can_ack") == true, Bool(r, "can_hush") == true, Time(r, "muted_until"));
     }
@@ -308,6 +308,11 @@ public static class NativeViews
         "disassoc_flood" => "Disassociation flood",
         "beacon_flood" => "Beacon flood",
         "rogue_ap" => "Unknown access point",
+        // (1.10.1, ZIGMon 5.87) a Bluetooth sniffer's
+        "tracker_following" => "Unknown tracker following",
+        "ble_spam" => "Bluetooth popup spam",
+        "impersonation" => "Your device's name used",
+        "adv_flood" => "Bluetooth advertising flood",
         null or "" => "",
         _ => char.ToUpperInvariant(what[0]) + what[1..].Replace('_', ' '),
     };
@@ -333,7 +338,7 @@ public static class NativeViews
             var (sev, tone) = Severity(a);
             string what = WhatWords(a.What);
             string title = a.What == "evil_twin" && a.Ssid is { } ssid ? "Evil twin of “" + ssid + "”"
-                : what.Length > 0 ? what : a.Standing ? "Standing alert" : "Wi-Fi alert";
+                : what.Length > 0 ? what : a.Standing ? "Standing alert" : a.Source == "ble" ? "Bluetooth alert" : "Wi-Fi alert";
             string source = a.Standing ? "until seen" : TopicViews.SourceWord(a.Source);
             return new AlertRow(a.Id, a.Standing ? "Standing" : "Security · 24 h", title, a.Text, sev, tone,
                 a.At is { } at ? TimeText.Ago(at, now, Inv) : "", a.At is { } at2 ? ClockOrDate(at2, now) : "",
@@ -356,12 +361,15 @@ public static class NativeViews
         int focus = focusId is null ? -1 : rows.FindIndex(r => r.Id == focusId);
         bool muted = d.MutedUntil is { } mu && mu > now;
         int high = d.Security.Count(a => a.Severity == "high");
+        // (1.10.1) which sniffers they came from: the Wi-Fi ones, the Bluetooth ones (ZIGMon 5.87) or both
+        bool fromBle = d.Security.Any(a => a.Source == "ble"), fromWifi = d.Security.Any(a => a.Source != "ble");
+        string sniffers = fromBle && fromWifi ? "Wi-Fi & Bluetooth sniffers" : fromBle ? "Bluetooth sniffers" : "Wi-Fi sniffers";
         var stats = new List<TopicStat>
         {
             new("Standing", d.Standing.Count.ToString(Inv), d.Standing.Count > 0 ? Tones.Crit : Tones.Ok,
                 d.Standing.Count > 0 ? "until someone saw them" : "nothing waiting"),
             new("Security · 24 h", d.Security.Count.ToString(Inv), high > 0 ? Tones.Crit : d.Security.Count > 0 ? Tones.Warn : Tones.Ok,
-                d.Security.Count > 0 ? TopicFormat.Count(high, "high", "high") + " · Wi-Fi sniffers" : "the Wi-Fi sniffers are quiet"),
+                d.Security.Count > 0 ? TopicFormat.Count(high, "high", "high") + " · " + sniffers : "the sniffers are quiet"),
             new("Intrusion detection", d.IdsCount.ToString(Inv), d.IdsCount > 0 ? Tones.Warn : Tones.Ok, "Suricata, the server in front"),
             new("Notifications", muted ? "Hushed" : "On", muted ? Tones.Warn : Tones.Ok,
                 muted ? "until " + d.MutedUntil!.Value.ToLocalTime().ToString("HH:mm", Inv) : "every alert is heard"),

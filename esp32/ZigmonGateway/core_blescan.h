@@ -27,7 +27,8 @@ class Listener {
   virtual void onAdvert(const bleadv::Advert& a, uint32_t nowMs) = 0;
 };
 
-static const size_t MAX_LISTENERS = 4;
+// (1.11.0) 6 (was 4): blesense, blepresence, bleproxy, lightremote, blesniff (PROTOCOL.md 23) and one spare
+static const size_t MAX_LISTENERS = 6;
 
 // With the gateway lock. Scans windowS seconds every periodS (periodS <= windowS: all the time).
 // A listener already subscribed gets the new duty. False when the table is full.
@@ -41,6 +42,10 @@ uint32_t learnLeftS();
 // (1.6.0) Scan responses all the time, while any listener is subscribed: the Bluetooth proxy (mod_bleproxy) - Home
 // Assistant's Tuya BLE finds a protocol-4 device only by the identity in its scan response. Off: passive again.
 void setActive(bool on);
+// (1.11.0) The same for another listener that wants scan responses (who: A_SNIFFER, the Bluetooth sniffer): the scan
+// is active while any of them wants it, so one switching off never turns the other's off. setActive() is A_PROXY's.
+enum ActiveBy : uint8_t { A_PROXY = 0, A_SNIFFER = 1 };
+void setActiveBy(uint8_t who, bool on);
 
 // (1.3.0) Full radio time while Ethernet carries the gateway and Wi-Fi is idle (core_bleduty.h): off by
 // default; kept in NVS (namespace zgw, "ble_full"). The blesense and blepresence settings both show it.

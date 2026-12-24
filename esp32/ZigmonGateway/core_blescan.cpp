@@ -60,7 +60,8 @@ Sub g_subs[MAX_LISTENERS];
 volatile uint8_t g_nSubs = 0;
 volatile uint32_t g_learnUntil = 0;   // millis(); 0 = no learn scan
 volatile bool g_learnActive = false;  // (1.1.1) the learn scan asks for scan responses
-volatile bool g_wantActive = false;   // (1.6.0) a listener wants scan responses all the time (the Bluetooth proxy)
+volatile uint8_t g_wantActive = 0;    // (1.6.0) listeners that want scan responses all the time (bit ActiveBy: the
+                                      // Bluetooth proxy, 1.11.0 the Bluetooth sniffer)
 
 // The BLE task's own
 QueueHandle_t g_q = nullptr;          // made the first time the scan is wanted, then kept
@@ -166,11 +167,15 @@ void unsubscribe(Listener* l) {
   ble::wake();
 }
 
-void setActive(bool on) {
-  if (g_wantActive == on) return;
-  g_wantActive = on;
+void setActiveBy(uint8_t who, bool on) {
+  uint8_t bit = (uint8_t)(1u << (who & 7));
+  uint8_t want = on ? (uint8_t)(g_wantActive | bit) : (uint8_t)(g_wantActive & ~bit);
+  if (g_wantActive == want) return;
+  g_wantActive = want;
   ble::wake();
 }
+
+void setActive(bool on) { setActiveBy(A_PROXY, on); }
 
 void learn(uint16_t seconds, bool active) {
   if (seconds > 120) seconds = 120;
@@ -266,7 +271,7 @@ void tick() {
   uint32_t now = (uint32_t)millis();
   bool learn = learning(now);
   if (!learn && g_learnUntil) { g_learnUntil = 0; g_learnActive = false; }
-  const bool active = (learn && g_learnActive) || (g_wantActive && g_nSubs);
+  const bool active = (learn && g_learnActive) || (g_wantActive != 0 && g_nSubs);
   // the duty: the longest window and the shortest period any listener asked for
   uint16_t win = 0, per = 0;
   size_t n;

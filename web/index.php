@@ -3961,6 +3961,14 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
     font-weight:600;background:var(--crit-bg);border:1px solid rgba(248,81,73,.4);color:#ff8a82;cursor:pointer}
   .wsec-mark:hover{border-color:var(--crit)}
   .wsec-mark .ic{width:13px;height:13px;display:inline-flex}
+  /* (5.87) the WiFi tab's Bluetooth part: the same look, Bluetooth's blue where all is well */
+  .bsec-hero.ok{border-color:rgba(88,166,255,.32);background:linear-gradient(135deg,rgba(88,166,255,.12),rgba(88,166,255,.02) 60%),var(--panel)}
+  .bsec-hero.ok .wsec-badge{background:rgba(88,166,255,.12);border-color:rgba(88,166,255,.38);color:var(--accent,#58a6ff)}
+  .bsec-gw .knows{background:rgba(88,166,255,.10);color:var(--accent,#58a6ff)}
+  .bsec-gw .knows.no{background:var(--warn-bg);color:var(--warn)}
+  .bsec-gw .knows.crit{background:var(--crit-bg);color:var(--crit)}
+  /* four numbers: two by two on a phone, never off the side */
+  @media (max-width:720px){ .bsec-hero .wsec-nums{flex:1 1 100%;flex-wrap:wrap} .bsec-hero .wsec-num{flex:1 1 calc(50% - 5px);min-width:0} }
   @media (max-width:1100px){ .wsec-hero{flex-wrap:wrap} .wsec-nums{margin-left:74px;flex-wrap:wrap;justify-content:flex-start} }
   @media (max-width:720px){
     .wsec-hero{flex-wrap:wrap} .wsec-nums{margin-left:0;justify-content:flex-start}
@@ -8822,6 +8830,7 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
       <button type="button" data-sub="clients"><span class="ic" data-icon="person"></span>On the network<span class="n" id="wifi-n-clients"></span></button>
       <button type="button" data-sub="others" id="wifi-sub-others"><span class="ic" data-icon="globe"></span>Other networks<span class="n" id="wifi-n-others"></span></button>
       <button type="button" data-sub="security" id="wifi-sub-security"><span class="ic" data-icon="shield"></span>Security<span class="n" id="wifi-n-security"></span></button>
+      <button type="button" data-sub="bluetooth" id="wifi-sub-ble"><span class="ic" data-icon="bluetooth"></span>Bluetooth<span class="n" id="wifi-n-ble"></span></button>
     </nav>
     <span class="spacer"></span>
     <span class="muted small" id="wifi-tab-note"></span>
@@ -8846,6 +8855,10 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   <!-- (5.66) what the ESP32 gateways' Wi-Fi sniffers heard, matched against your own devices and access points -->
   <div class="frame-fill frame-scroll" data-sub="security" id="wifi-sec-part">
     <div id="wifi-sec"></div>
+  </div>
+  <!-- (5.87) what the ESP32 gateways' Bluetooth sniffers heard: trackers following, popup spam, your devices' names used -->
+  <div class="frame-fill frame-scroll" data-sub="bluetooth" id="wifi-ble-part">
+    <div id="wifi-ble"></div>
   </div>
   <div class="card full listcard frame-fill" id="wifi-others-card" data-sub="others" hidden>
     <h2>Other networks on the air</h2>
@@ -14122,6 +14135,7 @@ function deviceCategory(d) {
 }
 function deviceIcon(d) { return ICON[deviceCategory(d)] || ICON.sensor; }
 // (5.59.4) an ESP32 gateway and its things, by the type each was described with
+ICON.btsniff = '\ud83d\udd35'; ICON.btalert = '\ud83d\udd37';     // (5.87) the Bluetooth sniffer's sensors
 ICON.wifialert = '\ud83d\udee1\ufe0f'; ICON.tv = '\ud83d\udcfa'; ICON.lock = '\ud83d\udd12'; ICON.espgw = '\ud83d\udcdf'; ICON.relay = '\ud83c\udf9a\ufe0f'; ICON.cover = '\ud83e\ude9f';
 function espCategory(d) {
   var k = String(d.kind || '').toLowerCase();
@@ -14138,6 +14152,9 @@ function espCategory(d) {
   // (5.63) the Wi-Fi sniffer's sensors: the globe of Wi-Fi, its alerts the shield
   if (/:wifisniff\.alerts$/.test(String(d.id || ''))) return 'wifialert';
   if (/:wifisniff\./.test(String(d.id || ''))) return 'wifi';
+  // (5.87) the Bluetooth sniffer's: Bluetooth's blue, its alerts the blue diamond
+  if (/:blesniff\.alerts$/.test(String(d.id || ''))) return 'btalert';
+  if (/:blesniff\./.test(String(d.id || ''))) return 'btsniff';
   return 'sensor';
 }
 ICON.enabled = '\u2705'; ICON.monitor = '\ud83d\udc41'; ICON.disabled = '\u23f8';
@@ -17688,7 +17705,7 @@ Array.prototype.forEach.call(document.querySelectorAll('#sms-parts button'), fun
   b.onclick = function () { showSmsSub(b.getAttribute('data-sub')); };
 });
 // ---- the parts of WiFi (5.47.3), as Public API's ----------------------------
-var WIFI_SUBS = ['aps', 'clients', 'others', 'security'];
+var WIFI_SUBS = ['aps', 'clients', 'others', 'security', 'bluetooth'];
 var WIFI_SUB = (function () {
   try { var v = localStorage.getItem('zigmon.wifiSub'); if (WIFI_SUBS.indexOf(v) >= 0) return v; } catch (e) {}
   return 'aps';
@@ -17699,6 +17716,7 @@ function wifiSubShown() {
   if (WIFI_SUB === 'others' && $('wifi-others-card') && $('wifi-others-card').hidden) return 'aps';
   if (WIFI_SUB === 'clients' && $('wifi-clients-card') && $('wifi-clients-card').hidden) return 'aps';
   if (WIFI_SUB === 'security' && $('wifi-sub-security') && $('wifi-sub-security').hidden) return 'aps';
+  if (WIFI_SUB === 'bluetooth' && $('wifi-sub-ble') && $('wifi-sub-ble').hidden) return 'aps';
   return WIFI_SUB;
 }
 function showWifiSub(name, keepHash) {
@@ -17734,6 +17752,13 @@ function paintWifiSubs(st) {
   put('wifi-n-security', sn.mine || (sn.alerts || []).length);
   var nsec = $('wifi-n-security');
   if (nsec) nsec.classList.toggle('crit', !!sn.mine);
+  // (5.87) Bluetooth: there while a gateway has the Bluetooth sniffer switched on, or an alert of one is still open; its
+  // count is the serious alerts (else every Bluetooth alert of the last 24 hours)
+  var bs = wifi.ble_sniffer || {};
+  if ($('wifi-sub-ble')) $('wifi-sub-ble').hidden = !((bs.gateways || []).length || (bs.alerts || []).length);
+  put('wifi-n-ble', bs.high || (bs.alerts || []).length);
+  var nble = $('wifi-n-ble');
+  if (nble) nble.classList.toggle('crit', !!bs.high);
   showWifiSub(WIFI_SUB, true);
 }
 Array.prototype.forEach.call(document.querySelectorAll('#wifi-subs button'), function (b) {
@@ -17742,6 +17767,7 @@ Array.prototype.forEach.call(document.querySelectorAll('#wifi-subs button'), fun
 function renderWifiTab(st) {
   try { renderWifiTabParts(st); } finally {
     try { renderWifiSecurity(st); } catch (e) { if (window.console) console.error(e); }
+    try { renderBleSecurity(st); } catch (e) { if (window.console) console.error(e); }
     paintWifiSubs(st);
   }
 }
@@ -17758,7 +17784,10 @@ function wsecIcon(name) {
     hit: '<path d="M12 3l7 3v5c0 4.6-3 8.4-7 10-4-1.6-7-5.4-7-10V6l7-3z"/><path d="M12 8v4.6"/><path d="M12 16h.01"/>',
     target: '<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="4"/><circle cx="12" cy="12" r="0.6"/>',
     ap: '<path d="M5 12.5a10 10 0 0 1 14 0"/><path d="M8 15.5a5.6 5.6 0 0 1 8 0"/><path d="M12 19h.01"/>',
-    mask: '<path d="M4 8c3-2 13-2 16 0 0 5-3 9-8 9s-8-4-8-9z"/><path d="M8.5 11.5h2M13.5 11.5h2"/>'
+    mask: '<path d="M4 8c3-2 13-2 16 0 0 5-3 9-8 9s-8-4-8-9z"/><path d="M8.5 11.5h2M13.5 11.5h2"/>',
+    // (5.87) the Bluetooth sniffer's
+    bt: '<path d="M7 7.5l10 9-5 4.5V3l5 4.5-10 9"/>',
+    tag: '<circle cx="12" cy="12" r="7.5"/><circle cx="12" cy="12" r="3"/><path d="M12 2.5v2M12 19.5v2"/>'
   };
   var span = document.createElement('span');
   span.className = 'ic';
@@ -17932,6 +17961,151 @@ function renderWifiSecurity(st) {
         a.mine.forEach(function (x) { chips.appendChild(wsecChip(x)); });
         tx.appendChild(chips);
       }
+      row.appendChild(tx);
+      var when = el('div', 'wsec-when', ago(a.ts));
+      try { when.title = new Date(a.ts * 1000).toLocaleString(); } catch (e) {}
+      row.appendChild(when);
+      row.title = 'Open it in Alerts';
+      row.onclick = function () { location.hash = '#alerts/' + a.id; };
+      list.appendChild(row);
+    });
+    host.appendChild(list);
+  }
+}
+// ---- (5.87) the WiFi tab's Bluetooth part: the Bluetooth sniffers and their alerts, as the Security part ------------
+var BSEC_KINDS = {tracker_following: 'Tracker following', ble_spam: 'Popup spam', impersonation: 'Impersonation',
+  adv_flood: 'Advertising flood', new_tracker: 'New tracker', new_device: 'New device'};
+var BSEC = {only: (function () { try { return localStorage.getItem('zigmon.bsecOnly') === '1'; } catch (e) { return false; } })(), sig: ''};
+function renderBleSecurity(st) {
+  var host = $('wifi-ble');
+  if (!host) return;
+  var sn = ((st || {}).wifi_detail || {}).ble_sniffer || {};
+  var gws = sn.gateways || [], alerts = sn.alerts || [];
+  var sig = JSON.stringify([sn, BSEC.only, Math.floor(Date.now() / 30000)]);
+  if (sig === BSEC.sig) return;
+  BSEC.sig = sig;
+  host.innerHTML = '';
+  var high = sn.high || 0;
+  var trackers = sn.trackers || 0;
+
+  // ---- the verdict
+  var level = !gws.length && !alerts.length ? 'none' : high ? 'crit' : alerts.length || trackers ? 'warn' : 'ok';
+  var hero = el('div', 'wsec-hero bsec-hero ' + level);
+  var badge = el('div', 'wsec-badge');
+  badge.appendChild(wsecIcon(level === 'crit' || level === 'warn' ? 'hit' : 'bt'));
+  hero.appendChild(badge);
+  var words = el('div');
+  words.style.minWidth = '0';
+  var title = level === 'none' ? 'No Bluetooth sniffer yet'
+    : high ? (high === 1 ? 'A serious Bluetooth alert' : high + ' serious Bluetooth alerts') + ' in the last 24 hours'
+    : alerts.length ? (alerts.length === 1 ? 'A Bluetooth alert' : alerts.length + ' Bluetooth alerts') + ' in the last 24 hours'
+    : trackers ? (trackers === 1 ? 'A tracker near a gateway' : trackers + ' trackers near the gateways') + ', nothing following'
+    : 'All quiet on Bluetooth';
+  words.appendChild(el('h3', '', title));
+  var sub = el('div', 'sub');
+  if (level === 'none') {
+    sub.textContent = 'An ESP32 gateway with the Bluetooth sniffer module (off until switched on in the gateway\u2019s Modules) listens to Bluetooth adverts: an unknown tracker following you, popup spam, a device using the name of one of yours - each shows here and in Alerts.';
+  } else {
+    var bits = [];
+    bits.push(alerts.length ? alerts.length + ' Bluetooth ' + (alerts.length === 1 ? 'alert' : 'alerts') + ' from the sniffers' : 'no Bluetooth alert');
+    bits.push(gws.length + ' ' + (gws.length === 1 ? 'sniffer' : 'sniffers') + ' listening');
+    sub.innerHTML = esc(bits.join(' \u00b7 ')) + '. A tracker that is <b>not yours</b> and stays near for a long time, '
+      + 'a burst of pairing popups and a device using <b>your device\u2019s name</b> are the ones that matter.';
+  }
+  words.appendChild(sub);
+  hero.appendChild(words);
+  if (level !== 'none') {
+    var nums = el('div', 'wsec-nums');
+    var num = function (v, l, cls) {
+      var b = el('div', 'wsec-num' + (cls ? ' ' + cls : ''));
+      b.appendChild(el('div', 'v', String(v)));
+      b.appendChild(el('div', 'l', l));
+      nums.appendChild(b);
+    };
+    num(high, 'serious', high ? 'crit' : '');
+    num(alerts.length, 'alerts, 24 h', alerts.length && !high ? 'warn' : '');
+    var heard = 0;
+    gws.forEach(function (g) { if (isNum(g.devices)) heard = Math.max(heard, g.devices); });
+    num(heard, 'devices heard', '');
+    num(trackers, 'trackers now', trackers ? 'warn' : '');
+    hero.appendChild(nums);
+  }
+  host.appendChild(hero);
+
+  // ---- the sniffers
+  if (gws.length) {
+    var h = el('div', 'wsec-h');
+    h.appendChild(el('h4', '', 'The Bluetooth sniffers'));
+    host.appendChild(h);
+    var grid = el('div', 'wsec-gws');
+    gws.forEach(function (g) {
+      var card = el('div', 'wsec-gw bsec-gw');
+      var top = el('div', 'top');
+      top.appendChild(el('span', 'dot' + (g.online ? ' on' : '')));
+      top.appendChild(el('b', '', g.name));
+      top.appendChild(el('span', 'muted small', g.online ? 'listening' : 'offline'));
+      card.appendChild(top);
+      var gr = el('div', 'grid');
+      var cell = function (v, l, title) {
+        var c = el('div');
+        c.appendChild(el('div', 'v', v === null || v === undefined || v === '' ? '\u2013' : String(v)));
+        c.appendChild(el('div', 'l', l));
+        if (title) c.title = title;
+        gr.appendChild(c);
+      };
+      cell(g.devices, 'devices heard', 'heard in the last 5 minutes');
+      cell(g.randomised, 'randomised', 'phones and the like change their address every few minutes');
+      cell(g.trackers, 'trackers now', isNum(g.airtags) ? g.airtags + ' of them AirTags' : '');
+      cell(isNum(g.rate) ? fmt(g.rate, g.rate < 10 ? 1 : 0) : null, 'adverts / s');
+      cell(g.alerts, 'alerts since start', g.last_kind ? 'the last: ' + (BSEC_KINDS[g.last_kind] || g.last_kind) : '');
+      cell(g.airtags, 'AirTags', 'Apple AirTags among the trackers now');
+      card.appendChild(gr);
+      var tn = isNum(g.trackers) ? g.trackers : 0, sep = isNum(g.separated) ? g.separated : 0;
+      var kn = el('div', 'knows' + (sep ? ' crit' : tn ? ' no' : ''));
+      kn.appendChild(wsecIcon(sep || tn ? 'tag' : 'ok'));
+      kn.appendChild(el('span', '', sep ? (sep === 1 ? 'A tracker separated from its owner is near' : sep + ' trackers separated from their owners are near')
+        : tn ? (tn === 1 ? 'A tracker is near' : tn + ' trackers are near') + ' - an alert comes only if one that is not yours stays'
+        : 'No tracker near the gateway'));
+      card.appendChild(kn);
+      grid.appendChild(card);
+    });
+    host.appendChild(grid);
+  }
+
+  // ---- the alerts
+  if (gws.length || alerts.length) {
+    var ah = el('div', 'wsec-h');
+    ah.appendChild(el('h4', '', 'Bluetooth alerts of the last 24 hours'));
+    ah.appendChild(el('span', 'spacer'));
+    var only = el('label', 'wsec-only');
+    var cb = el('input');
+    cb.type = 'checkbox';
+    cb.checked = BSEC.only;
+    cb.onchange = function () {
+      BSEC.only = cb.checked;
+      try { localStorage.setItem('zigmon.bsecOnly', cb.checked ? '1' : '0'); } catch (e) {}
+      renderBleSecurity(st);
+    };
+    only.appendChild(cb);
+    only.appendChild(document.createTextNode('only the serious ones'));
+    ah.appendChild(only);
+    host.appendChild(ah);
+    var list = el('div', 'wsec-list');
+    var shown = alerts.filter(function (a) { return !BSEC.only || a.severity === 'high'; });
+    if (!shown.length) {
+      list.appendChild(el('div', 'wsec-empty', BSEC.only && alerts.length
+        ? 'None of the ' + alerts.length + ' Bluetooth alerts was a serious one.'
+        : 'No Bluetooth alert in the last 24 hours. Unknown trackers following, popup spam and devices using your devices\u2019 names show here.'));
+    }
+    shown.forEach(function (a) {
+      var row = el('div', 'wsec-row' + (a.severity === 'high' ? ' mine' : ''));
+      var kc = el('div', 'wsec-kindcell');
+      kc.appendChild(el('span', 'wsec-kind ' + (a.severity || 'medium'), BSEC_KINDS[a.kind] || String(a.kind || '').replace(/_/g, ' ')));
+      row.appendChild(kc);
+      var tx = el('div', 'wsec-text');
+      var m = /^ESP32 gateway (.{1,60}?), Bluetooth: ([\s\S]*)$/.exec(a.text || '');
+      tx.appendChild(el('div', '', m ? m[2] : (a.text || '')));
+      tx.appendChild(el('div', 'gw', 'heard by ' + (a.gateway || (m ? m[1] : 'a gateway'))));
       row.appendChild(tx);
       var when = el('div', 'wsec-when', ago(a.ts));
       try { when.title = new Date(a.ts * 1000).toLocaleString(); } catch (e) {}
@@ -18499,7 +18673,7 @@ document.addEventListener('paste', function (e) {
 });
 
 /* (5.78.1) Settings > Alerts > The band at the top: a switch per kind, grouped, said at once */
-var ALERT_BAND_ICON = {'Your messages': 'bell', 'Zigbee radio': 'mesh', 'Wi-Fi security': 'shield'};
+var ALERT_BAND_ICON = {'Your messages': 'bell', 'Zigbee radio': 'mesh', 'Wi-Fi security': 'shield', 'Bluetooth security': 'bluetooth'};
 function renderAlertBandKinds(st) {
   var box = $('alertband-kinds');
   if (!box) return;
@@ -23729,6 +23903,8 @@ var ICONS = {
   door: '<path d="M14 3H6v18h8"/><path d="M14 3l4 2v14l-4 2z"/><circle cx="15.5" cy="12" r="1"/>',
   upload: '<path d="M12 16V4"/><path d="M7 9l5-5 5 5"/><path d="M4 20h16"/>',
   bell: '<path d="M6 16V11a6 6 0 0 1 12 0v5l2 2H4z"/><path d="M10 20a2 2 0 0 0 4 0"/>',
+  // (5.87) Bluetooth's rune: the WiFi tab's Bluetooth part, the band's Bluetooth security
+  bluetooth: '<path d="M7 7.5l10 9-5 4.5V3l5 4.5-10 9"/>',
   close: '<path d="M6 6l12 12M18 6L6 18"/>',
   up: '<path d="M12 19V5"/><path d="M5 12l7-7 7 7"/>',
   down: '<path d="M12 5v14"/><path d="M19 12l-7 7-7-7"/>',
@@ -24218,7 +24394,8 @@ var ARRANGE_KIND_WORDS = {
   thermo: 'Temperature & humidity', contact: 'Doors & windows', motion: 'Motion & presence', valve: 'Radiator valves',
   smoke: 'Smoke & gas detectors',
   lock: 'Locks', relay: 'Switches', cover: 'Blinds', tv: 'TVs', knob: 'Knobs & dimmers', button: 'Buttons',
-  wifi: 'Wi-Fi sniffer', wifialert: 'Wi-Fi sniffer', ap: 'Access points', modem: 'Modem',
+  wifi: 'Wi-Fi sniffer', wifialert: 'Wi-Fi sniffer', btsniff: 'Bluetooth sniffer', btalert: 'Bluetooth sniffer',
+  ap: 'Access points', modem: 'Modem',
   router: 'Gateways & routers', coordinator: 'Gateways & routers', gateway: 'Gateways & routers', espgw: 'Gateways & routers',
   sslproxy: 'Server & proxy', plug: 'Sockets', light: 'Lights', strip: 'Power strips', sgroup: 'Groups', agroup: 'Groups',
   person: 'People', sensor: 'Other sensors'
@@ -25990,6 +26167,7 @@ function optionGroup(value, label) {
   if (head.indexOf(ICON.relay) === 0) return 'Relays';
   if (head.indexOf(ICON.cover) === 0) return 'Blinds & covers';
   if (head.indexOf(ICON.wifialert) === 0) return 'Wi-Fi';
+  if (head.indexOf(ICON.btsniff) === 0 || head.indexOf(ICON.btalert) === 0) return 'Bluetooth';   // (5.87)
   if (head.indexOf(ICON.sensor) === 0) return 'Other devices';
   return 'Sockets';
 }
@@ -46189,7 +46367,9 @@ var ESP_MOD = {yeelock: 'Xiaomi Yeelock locks over Bluetooth - several on one ga
                gpower: 'Battery-less Zigbee Green Power switches: each press an event',
                blelr: 'Bluetooth 5 extended advertising and long range (coded PHY)',
                radiohist: 'The radio’s history: temperature, channel noise, traffic',
-               rangetest: 'Measures the Zigbee link between two gateways, both ways'};
+               rangetest: 'Measures the Zigbee link between two gateways, both ways',
+               // (5.87, gateway 1.11.0)
+               blesniff: 'Listens to Bluetooth adverts: devices and trackers near, alerts for a tracker following, popup spam and your devices\u2019 names used'};
 ESP_SVG.climate = '<rect x="3" y="5" width="18" height="8.5" rx="2"/><path d="M6.5 10.5h11"/><path d="M8 16.5c0 1.4-1 1.6-1 3M12 16.5c0 1.4-1 1.6-1 3M16 16.5c0 1.4-1 1.6-1 3"/>';
 ESP_SVG.snow = '<path d="M12 3v18M4.2 7.5l15.6 9M19.8 7.5l-15.6 9"/><path d="M9.5 4.5 12 6.5l2.5-2M9.5 19.5 12 17.5l2.5 2"/>';
 ESP_SVG.flame = '<path d="M12 21a6 6 0 0 0 6-6c0-3.5-2.5-5.5-3.5-8-1 1.6-1.8 2.4-3 2.8C11.8 7 11 4.6 9 3c0 3.8-3 6.2-3 12a6 6 0 0 0 6 6z"/>';
@@ -46621,7 +46801,10 @@ function espReading(value, unit, label, cls, small, title) {
 var ESP_ENTITY_LOOK = {
   'wifisniff.aps': ['wifi', 'access points'], 'wifisniff.stations': ['devices', 'stations'],
   'wifisniff.alerts': ['shieldalert', 'alerts'], 'wifisniff.busiest': ['wifi', 'channel'],
-  'wifisniff.quietest': ['wifi', 'channel'], 'wifisniff.own_util': ['gauge', 'utilisation'], 'wifisniff.*': ['wifi', '']
+  'wifisniff.quietest': ['wifi', 'channel'], 'wifisniff.own_util': ['gauge', 'utilisation'], 'wifisniff.*': ['wifi', ''],
+  // (5.87) the Bluetooth sniffer's
+  'blesniff.devices': ['devices', 'devices'], 'blesniff.trackers': ['bt', 'trackers'], 'blesniff.busiest': ['gauge', 'adverts / s'],
+  'blesniff.alerts': ['shieldalert', 'alerts'], 'blesniff.*': ['bt', '']
 };
 var ESP_CLASS_LOOK = {temperature: ['sensor', 'temperature'], signal_strength: ['wifi', 'signal'], power: ['gauge', 'power'],
                       energy: ['gauge', 'energy'], voltage: ['gauge', 'voltage'], current: ['gauge', 'current']};
@@ -48379,7 +48562,8 @@ ESP_SVG.close = '<path d="M6 6l12 12M18 6L6 18"/>';
 ESP_SVG.info = '<circle cx="12" cy="12" r="8.5"/><path d="M12 11v5.5"/><path d="M12 7.8h.01"/>';
 ESP_SVG.mods = '<rect x="3.5" y="3.5" width="7.5" height="7.5" rx="1.8"/><rect x="13" y="3.5" width="7.5" height="7.5" rx="1.8"/><rect x="3.5" y="13" width="7.5" height="7.5" rx="1.8"/><path d="M16.75 13.5v6.5M13.5 16.75H20"/>';
 Object.assign(ESP_MOD_IC, {gpio: 'pins', i2c: 'sensor', onewire: 'sensor', localrules: 'flow', rules: 'flow', button: 'button',
-  health: 'pulse', wifisniff: 'wifi', blehid: 'bt', efr32radio: 'radio', efr32: 'radio', led: 'bulb', lightremote: 'bulb'});
+  health: 'pulse', wifisniff: 'wifi', blehid: 'bt', efr32radio: 'radio', efr32: 'radio', led: 'bulb', lightremote: 'bulb',
+  blesniff: 'bt'});                    // (5.87) the Bluetooth sniffer
 var ESP_R2_WORDS = {ready: 'ZIGMon radio', foreign: 'another firmware (install ZIGMon radio)', bootloader: 'bootloader only',
   flashing: 'installing', starting: 'starting', no_answer: 'no answer', off: 'off'};
 var ESP_RMODE_TAG = {running: 'runs', assumed: 'assumed running', needs_image: 'needs its image', bootloader: 'bootloader only',

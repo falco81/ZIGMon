@@ -179,6 +179,19 @@ describe("Security alerts", () => {
     assert.match(texts(s.svg), /Not allowed/);
     assert.ok(s.alerts >= 1);
   });
+
+  it("(1.6.1, ZIGMon 5.87) the Bluetooth sniffers' alerts counted beside the Wi-Fi sniffers' in Now", () => {
+    const { v } = view("alerts", items("security:alerts", { value: 4, attrs: { open: 4, severity: "high", wifi: 1, ble: 2, ids: 1 } }));
+    const f = v.facts()!;
+    const keys = f.map(([k]) => k);
+    assert.deepEqual(f.find(([k]) => k === "Bluetooth sniffers"), ["Bluetooth sniffers", "2"], JSON.stringify(f));
+    assert.deepEqual(f.find(([k]) => k === "Wi-Fi sniffers"), ["Wi-Fi sniffers", "1"]);
+    assert.equal(keys.indexOf("Bluetooth sniffers"), keys.indexOf("Wi-Fi sniffers") + 1, "right under the Wi-Fi sniffers");
+    assert.equal(v.summary().detail, "1 Wi-Fi · 2 BT · 1 IDS");
+    // an older ZIGMon (no ble): no Bluetooth line at all
+    const old = view("alerts", items("security:alerts", { value: 1, attrs: { open: 1, severity: "high", wifi: 1, ids: 0 } })).v.facts()!;
+    assert.ok(!old.some(([k]) => k === "Bluetooth sniffers"), JSON.stringify(old));
+  });
 });
 
 describe("Power & cost", () => {

@@ -32,6 +32,13 @@ void annotateAll(JsonArray a);
 // The same as a sentence for the CLI's lists ("Already in ZIGMon as ..."); false when mac is not in the list.
 bool text(const uint8_t mac[6], char* out, size_t cap);
 
+// (blesniff, PROTOCOL.md 23) For the Bluetooth sniffer's detectors, with the gateway lock like the rest (its
+// listener's onAdvert runs with it): mac belongs to a device ZIGMon has (exact or likely); and a name that is the
+// name of a device ZIGMon has heard from an address of none of them (ble_known.h nameClash) - true, that device's
+// name into knownName.
+bool isKnown(const uint8_t mac[6]);
+bool nameClash(const char* name, const uint8_t mac[6], char* knownName, size_t cap);
+
 // Every advertisement (core_blescan.cpp, on the BLE task, the lock held): a known device's packet noted.
 void onAdvert(const bleadv::Advert& a, uint32_t nowMs);
 

@@ -664,6 +664,7 @@ static void testBackup() {
   CHECK(backup::classify("m_yeelock", "l0") == backup::C_SECRET && backup::classify("m_yeelock", "cfg") == backup::C_NORMAL);
   CHECK(backup::classify("zgw_health", "boot") == backup::C_NEVER && backup::classify("zgw_health", "cfg") == backup::C_NORMAL);
   CHECK(backup::classify("m_ir", "b3") == backup::C_NORMAL);
+  CHECK(backup::classify("m_blesniff", "cfg") == backup::C_NORMAL && backup::classify("m_blesniff", "enabled") == backup::C_NORMAL);
   CHECK(!backup::namespaceIncluded("zgw_ota") && backup::namespaceIncluded("m_gpio") && !backup::namespaceIncluded("nvs.net80211"));
   char out[64];
   const char* txt = "any carnal pleasure.";

@@ -2541,3 +2541,103 @@ works): `{"call": "cloud", "tab": "Tuya cloud", "fields": [region, access_id, ac
 - `cloud_import` POST `{sns: [...]}` adds or updates the chosen locks (`{added, warning?}`; 409 when the list
   expired or changed); `cloud_clear` POST wipes the fetched keys. Fetched keys live in RAM for 600 s at most.
 
+## 23. The Bluetooth sniffer (module `blesniff`, firmware 1.11.0, ZIGMon 5.87.0, additive)
+
+Nothing in sections 1-22 changes; everything here is additive. The Bluetooth counterpart of the Wi-Fi sniffer (18).
+A module of its own, **off by default** (the core's switch, 11.1: `enabled`), title "Bluetooth sniffer".
+
+### 23.1 Where its advertisements come from
+
+A listener of the shared passive scanner (`core_blescan.h`) like `blesense` / `blepresence` / `bleproxy`
+(`blescan::MAX_LISTENERS` is 6, was 4). With an EFR32 feeding the scanner (14, `blescan::inject`, the Bluetooth long
+range submodule's extended advertisements included) its adverts arrive the same way. `active` (off by default) asks
+every device for its scan response (`blescan::setActiveBy(A_SNIFFER, ...)`: the scan is active while the Bluetooth
+proxy or the sniffer wants it - one switching off never turns the other's off) - the names, at a small cost to the
+devices' batteries. **Never kept:** a connection's content (there is none: advertising only); the pcap keeps the
+advertisements as heard. The portable part is `core_blesniffdb.h` (namespace `gw::bsniff`, native tests
+`esp32/tests/test_blesniff.cpp`).
+
+The device table is in PSRAM, per board: **384** devices with 8 MB PSRAM, **192** with 2 MB (the SLZB-06 boards),
+**48** without PSRAM; the device heard longest ago makes room. Allocated when the module is switched on, freed when it
+is switched off.
+
+**What a device is** (`kind`, from its advertisement; the most specific seen is kept, a tracker stays one):
+`airtag` "Apple AirTag" / `findmy` "Apple Find My accessory" (company 0x004C, Continuity type 0x12 offline finding;
+its length 0x19 = **separated from its owner**; the status byte's bits 4-5 = 01 an AirTag, else Find My),
+`apple` "Apple device" (other Continuity: nearby info 0x10, nearby action 0x0F, handoff 0x0C, AirPlay 0x09), `airpods`
+"AirPods" (proximity pairing 0x07), `ibeacon` (0x004C 0x02 0x15), `eddystone` (service 0xFEAA), `altbeacon`
+(manufacturer data 0xBEAC), `smarttag` "Samsung SmartTag" (0xFD5A), `samsung` (company 0x0075), `tile` (0xFEED /
+0xFEEC), `chipolo` (0xFE33 / 0xFE65), `fastpair` "Google Fast Pair" (0xFE2C), `google` (0x00E0), `swiftpair`
+"Microsoft Swift Pair" (company 0x0006, data 03 00 80), `microsoft`, `mibeacon` (0xFE95), `bthome` (0xFCD2), `shelly`
+"Shelly BLU" (company 0x0BA9, before BTHome), `tuya` (0xFD50 / 0xA201), `yeelock` (a name starting `EL_`), `govee`
+(0xEC88), `hid` "Keyboard / mouse" (0x1812), `heart` "Heart-rate sensor" (0x180D), `generic` "Bluetooth device".
+**Trackers** = `airtag`, `findmy`, `smarttag`, `tile`, `chipolo`. Address kinds (`addr`): `public`, `static` (random,
+top bits 11), `rpa` (resolvable private, 01: "randomised"), `nrpa` (non-resolvable, 00: "randomised"). Vendors from the
+company id ("Apple", ..., unknown: "Company 0x1234").
+
+### 23.2 Settings
+
+(web UI, CLI `blesniff`, Configure 10.3): `enabled`, `active` (bool, off), `scan_window` / `scan_period` (s, 5-600 /
+5-3600, 10 / 10 = all the time; shared with the other listeners: the longest window and the shortest period win),
+`tracker_minutes` (5-240, 20), `tracker_gap` (min, 1-60, 10), `spam_threshold` (5-200, 20), `flood_threshold`
+(10-500, 60), `alert_hold` (s, 60-3600, 600), `new_alerts` (bool, off), `learn` (min, 0-120, 10), `alerts_zigmon`
+(bool, **on**), `share_macs` (bool, **off**), `pcap` (bool, off), `trusted` (text: up to 32 addresses, comma-separated;
+never a tracker or impersonation alert, marked trusted). Stored in NVS `m_blesniff` key `cfg` (the backup: config,
+nothing secret). A save NVS refuses answers 400 and changes nothing.
+
+### 23.3 Web calls `/api/m/blesniff/x/`
+
+- `status` -> `{running, why? (not running), devices (in the table), now (heard in the last 60 s), trackers,
+  randomised (both of `now`), adverts_s (smoothed), adverts_total, dropped (the scanner's queue), capacity,
+  scan: {active, window, period, duty_pct, efr (an EFR32 feeds the scanner)}, since (s since it started),
+  learn_left (s), history: [{t (minutes ago: 0 = the minute just over), devices (heard in that minute), rate
+  (adverts/s over it)}] (the last 60 minutes, newest first), kinds: [{kind, words, n}] (of `now`, n > 0), alerts_n
+  (warn/crit), share_macs, pcap: {on, setting, psram, capacity, bytes, records}}`.
+- `devices` -> `{running, items: [{mac, addr, name?, vendor?, company?, kind, kind_words, tracker, separated?
+  (airtag / findmy), rssi (smoothed), rssi_min, rssi_max, rate (adverts/s), adverts, services: ["0xFE2C", ...] (16-bit
+  UUIDs, at most 4), tx? (dBm), discoverable, first (s ago), last (s ago), trusted, zigmon? ({name, via, model?,
+  match, gw?, text}, 11.11)}]}`, the strongest first, at most 400.
+- `alerts` -> `{running, seq, items: [{seq, at (Unix s, 0 clock not set), ago (s), kind, level, mac?, name?, count,
+  text}], total_by_kind: {tracker_following: n, ...}, sent, held_back}` (the newest first, at most 32).
+- `clear` (POST: the table, the history and the detectors; the learn period starts again), `clear_alerts` (POST:
+  `{cleared}`), `trust {mac, trusted}` (POST: `{trusted}`; 409 past 32).
+- **The pcap**: `POST /api/dl {"what":"blepcap","password":...}` (10.6: the admin password again, a one-time link) -
+  libpcap 2.4, link type **251** (`LINKTYPE_BLUETOOTH_LE_LL`): the access address 0x8E89BED6, the advertising PDU
+  header (ADV_IND when the flags say discoverable, else ADV_NONCONN_IND; TxAdd from the address type; the length),
+  AdvA, AdvData, the CRC as three zero bytes; an advertisement with its scan response (active scan) as ADV_IND +
+  SCAN_RSP, split at an AD boundary. A 64 KB ring in PSRAM (none without PSRAM: the download answers 409 with why).
+  The page's Export offers a CSV of `devices` too (built in the browser).
+- CLI: `blesniff status`, `blesniff devices | trackers | alerts`,
+  `blesniff on|off` (the core's switch).
+
+### 23.4 Alerts
+
+| `kind` | level | when |
+|---|---|---|
+| `tracker_following` | crit | a tracker, not trusted and not known to ZIGMon (11.11), heard **continuously** (every silence shorter than `tracker_gap`; a longer one starts its time again) for `tracker_minutes`. The time counts from when it was first heard (a separated AirTag at once). `count`: minutes. "Unknown AirTag (separated from its owner) near the gateway for 23 min, signal -61 dBm" |
+| `ble_spam` | crit | within 10 s at least `spam_threshold` **distinct addresses** advertising popups: Apple proximity pairing (0x07) / nearby action (0x0F), Fast Pair (0xFE2C), Swift Pair, Samsung (company 0x0075, data 01 00 02 00). No `mac`. "Bluetooth popup spam: 37 addresses in 10 s (Apple pairing popups)" |
+| `adv_flood` | warn | within 10 s at least `flood_threshold` addresses not in the table before; not in the sniffer's first minute (everything is new then). No `mac`. "Bluetooth advertising flood: 74 new addresses in 10 s" |
+| `impersonation` | crit | an advertised name equal (ASCII case ignored, at least 4 characters) to the name of a device ZIGMon knows (11.11) from a **stable** address (public / random static; random private ones never count) that is none of the addresses of the devices with that name; not for a trusted address. `name`: yours. "Something is using the name of your device \"Kitchen sensor\" from another address" |
+| `new_tracker` | info | a tracker first heard (not trusted, not known). "New tracker heard: AirTag, AA:BB:CC:DD:EE:FF, signal -70 dBm" |
+| `new_device` | info | (`new_alerts` on) a stable-address device first heard after the first `learn` minutes. "New Bluetooth device: ..." |
+
+Each kind and address once per `alert_hold`; info lines at most 6 a minute; at most 6 alerts a minute go out (the rest
+waits; info never goes out). The gateway's log has the line of each that goes out (no address in it).
+
+### 23.5 Entities
+
+While it is on (each ENTITY `"category": "diagnostic"`; the sensors re-emitted at most every 30 s):
+`blesniff.devices` (devices heard in the last 5 minutes; attrs `randomised`, `public` and - **only with
+`share_macs`** - `macs`, `names`, comma-separated), `blesniff.trackers` (trackers heard in the last 5 minutes; attrs
+`airtags`, `separated`, `names`), `blesniff.busiest` ("Bluetooth adverts per second", unit `adv/s`; attrs `top_rate`
+(the busiest device's adverts/s), `top_kind`), `blesniff.alerts` (warn/crit alerts since boot or the last Clear; attrs
+`last_kind`, `last_text`, `last_at`). The overview card: "Bluetooth sniffer: 57 devices, 2 trackers" (the last 5
+minutes), level `crit` / `warn` while an alert of that level is less than 10 minutes old.
+
+### 23.6 The security event
+
+A gateway event (10.4.11) when `alerts_zigmon` is on, for `warn` / `crit` only: `{"seq", "what": "ble_alert", "at",
+"kind", "level", "mac"?, "name"?, "count", "text"}`, at most 370 bytes (the text is cut) - as `wifi_alert` (18.4).
+ZIGMon 5.87 turns it into a security event of the house, "ESP32 gateway <name>, Bluetooth: <text>", per kind and
+address once per 10 minutes and at most 30 an hour per gateway (source `ble`).
+

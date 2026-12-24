@@ -79,6 +79,7 @@ import webmock_radiosub  # noqa: E402  (1.5.0) its submodules
 import webmock_efr32modes  # noqa: E402  (1.3.1) the radio images' source
 import webmock_wifisniff  # noqa: E402  (1.3.0) the Wi-Fi mode and the Wi-Fi sniffer
 import webmock_blehid  # noqa: E402  (PROTOCOL.md 19) the Bluetooth remote
+import webmock_blesniff  # noqa: E402  (1.11.0) the Bluetooth sniffer
 import webmock_console  # noqa: E402  (PROTOCOL.md 11.12) the web console
 WEB = Path(os.environ.get('WEB_DIR') or Path(__file__).resolve().parent.parent / 'ZigmonGateway' / 'web').resolve()
 PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 8099
@@ -138,6 +139,7 @@ EFR = webmock_efr32.Efr(MODE)
 SUBS = webmock_radiosub.Subs(EFR, MODE)
 WS = webmock_wifisniff.Sniff(MODE)
 HID = webmock_blehid.Hid(MODE)
+BZ = webmock_blesniff.Ble(MODE)
 ETH_ON = SLZB or MODE == 'eth-static'
 BOARD = ({'id': 'slzb-06mg26u', 'name': 'SMLIGHT SLZB-06Mg26U', 'ethernet': True, 'gpio_header': False,
           'psram_expected': 2097152, 'psram_mode': 'quad', 'console': 'usb',
@@ -894,6 +896,16 @@ def dl_name(what, label, nvs):
 
 def dl_offer(body):
     what, label = body.get('what'), body.get('label') or ''
+    if what == 'blepcap':   # (1.11.0) the Bluetooth sniffer's capture: the password again, a one-time link
+        if body.get('password') != ADMIN_PASSWORD:
+            return 403, {'ok': False, 'error': 'the admin password is needed for this download'}
+        if not BZ.running or not BZ.settings['pcap']:
+            return 409, {'ok': False, 'error': 'nothing captured yet'}
+        data = BZ.pcap()
+        tok = os.urandom(16).hex()
+        name = 'zigmon-gw-d4e5f6-ble-20261224-101500.pcap'
+        DL['tickets'][tok] = {'name': name, 'size': len(data), 'what': what, 'until': time.time() + 60, 'body': data}
+        return 200, {'ok': True, 'url': '/api/dl/' + tok, 'name': name, 'size': len(data), 'zero_nvs': False}
     if what == 'wifipcap':   # (1.3.0) the Wi-Fi sniffer's capture: the password again, a one-time link
         if body.get('password') != ADMIN_PASSWORD:
             return 403, {'ok': False, 'error': 'the admin password is needed for this download'}
@@ -2273,7 +2285,7 @@ def all_modules():
     mods += [dict(TUYA_MOD, overview={'text': '1 lock', 'level': 'ok', 'count': 1})] if MODE == 'tuya' else []
     mods += [dict(BS_MOD, overview=bs_overview()), dict(BP_MOD, overview=bp_overview())]
     mods += [dict(BTN_MOD, overview=btn_overview()), dict(HEALTH_MOD, overview={'text': 'Chip 47.3 \u00b0C' + (', diagnostics on' if HEALTH_SET['diagnostics'] else ''), 'level': 'ok'})]
-    return [with_switch(m) for m in mods] + irrf_modules() + gen.modules() + ([EFR.module_entry()] + SUBS.entries() if SLZB else []) + [WS.module_entry(), HID.module_entry()]
+    return [with_switch(m) for m in mods] + irrf_modules() + gen.modules() + ([EFR.module_entry()] + SUBS.entries() if SLZB else []) + [WS.module_entry()] + ([BZ.module_entry()] if BZ.listed else []) + [HID.module_entry()]
 
 
 # CHURN=1: the live numbers move on every answer (uptime, heap, counters...), so every poll of the page draws
@@ -2376,6 +2388,8 @@ class H(BaseHTTPRequestHandler):
             r = SUBS.api(p, body, ENABLED_FIELD)
             if r is not None:
                 return self.send(*r)
+        if BZ.listed and (p == '/m/blesniff' or p.startswith('/m/blesniff/')):   # (1.11.0) the Bluetooth sniffer
+            return self.send(*BZ.api(p, body, ENABLED_FIELD))
         m = re.match(r'^/m/(\w+)/enabled$', p)
         if m and body is not None and not (SLZB and m.group(1) == 'efr32radio') and m.group(1) not in gen.INFO and m.group(1) not in ('wifisniff', 'blehid'):   # (EFR32, 1.3 generic, the Wi-Fi sniffer: the Wi-Fi mode, blehid) their own, below
             ENABLED[m.group(1)] = bool(body.get('enabled'))

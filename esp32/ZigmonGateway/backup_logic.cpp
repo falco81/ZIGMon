@@ -44,7 +44,8 @@ uint8_t classify(const char* ns, const char* key) {
     if (key[0] == 'b' && slot) return C_STATE;                        // (1.10.5) its last battery reading
     return C_NORMAL;
   }
-  if (eq(ns, "m_gpower")) return eq(key, "dev") ? C_SECRET : C_NORMAL;   // (1.5.0) the Green Power switches with their keys
+  if (eq(ns, "m_gpower")) return eq(key, "dev") ? C_SECRET : C_NORMAL;
+  if (eq(ns, "m_blesniff")) return C_NORMAL;   // (1.11.0) the Bluetooth sniffer: its settings, trusted addresses - nothing secret   // (1.5.0) the Green Power switches with their keys
   // what the modules keep while running
   if ((eq(ns, "m_rf433") && eq(key, "sw")) || (eq(ns, "m_ir") && eq(key, "cst")) || (eq(ns, "m_lightremote") && eq(key, "st")) ||
       (eq(ns, "m_gpio") && (eq(key, "out") || eq(key, "cnt"))) || (eq(ns, "m_localrules") && eq(key, "st")))

@@ -2,7 +2,7 @@
  * The house's own health on three keys (ZIGMon with "house-status" in hello):
  *
  *   Security alerts  (security:alerts)  the open security alerts - the IDS on the server in front and the
- *                    ESP32 gateways' Wi-Fi sniffers, raised in the last 24 hours - coloured by the most
+ *                    ESP32 gateways' Wi-Fi and (1.6.1) Bluetooth sniffers, raised in the last 24 hours - coloured by the most
  *                    serious: none green, low blue, medium orange, high red. A press opens that alert in
  *                    ZIGMon (its link, e.g. #alerts/<id>); a long press hushes the alert notifications for an
  *                    hour (again: heard again) - "Hush the alerts" granted for this deck, always held.
@@ -100,15 +100,16 @@ function houseRaw(c: HouseCtx): Summary {
       const until = numOf(a.muted_until);
       const muted = !f && until !== null && until > c.now;
       const lit = open > 0;
-      const wifi = intOf(a.wifi), ids = intOf(a.ids);
-      const from = [wifi ? wifi + " Wi-Fi" : "", ids ? ids + " IDS" : ""].filter(Boolean).join(" · ");
+      // (1.6.1, ZIGMon 5.87) the Bluetooth sniffers' beside the Wi-Fi sniffers'
+      const wifi = intOf(a.wifi), ble = numOf(a.ble) === null ? null : intOf(a.ble), ids = intOf(a.ids);
+      const from = [wifi ? wifi + " Wi-Fi" : "", ble ? ble + " BT" : "", ids ? ids + " IDS" : ""].filter(Boolean).join(" · ");
       return {
         ...base, room: null, icon: lit ? "shieldAlert" : "shieldOk", accent: c.accent ?? SEVERITY_COLOUR[sev], tone: SEVERITY_TONE[sev], active: lit && base.online,
         // "alerts" in Classic; the other looks put the count alone beside a giant number (SHORT_UNIT)
         state: lit ? String(open) : "Quiet", unit: lit ? (open === 1 ? "alert" : "alerts") : "", stateColour: lit ? null : P.ok,
         detail: muted ? "Muted · " + leftWord(until!, c.now) : lit ? from || SEVERITY_WORD[sev] + " severity" : "no open alerts",
         mode: lit ? SEVERITY_SHORT[sev] : "", hold: false, allowed: true,
-        x: { open, severity: sev, muted, until: muted ? until : null, wifi, ids, latest: strOf(a.latest), latestAt: numOf(a.latest_at), link: safeLink(a.link) },
+        x: { open, severity: sev, muted, until: muted ? until : null, wifi, ble, ids, latest: strOf(a.latest), latestAt: numOf(a.latest_at), link: safeLink(a.link) },
       };
     }
     case "energy": {
@@ -225,6 +226,7 @@ export function houseFacts(kind: HouseKind, it: Item, st: ItemState, s: Summary,
     case "alerts":
       add("Open", String(s.x.open) + (s.x.open ? " · " + SEVERITY_WORD[s.x.severity as Severity].toLowerCase() + " severity" : ""));
       add("Wi-Fi sniffers", s.x.wifi as number);
+      add("Bluetooth sniffers", s.x.ble as number);
       add("IDS (24 h)", s.x.ids as number);
       add("Latest", (s.x.latest as string) || null);
       add("Raised", numOf(a.latest_at) !== null ? hhmm(numOf(a.latest_at)!) : null);

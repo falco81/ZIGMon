@@ -52,6 +52,7 @@
 // ---- Modules: one line each. Adding a module = its mod_<id>.cpp + one line here. -----------
 #include "mod_blepresence.h"
 #include "mod_blesense.h"
+#include "mod_blesniff.h"
 #include "mod_efr32radio.h"
 #include "mod_tiradio.h"
 #include "mod_zbmon.h"
@@ -109,6 +110,7 @@ static void registerModules() {
   gw::registry::add(gw::buttonModule());   // (1.3.0) off by default
   gw::registry::add(gw::healthModule());   // (1.3.0) off by default
   gw::registry::add(gw::wifisniffModule());   // (1.3.0) the Wi-Fi sniffer: its switch is the Wi-Fi mode, off by default
+  gw::registry::add(gw::blesniffModule());    // (1.11.0) the Bluetooth sniffer (PROTOCOL.md 23), off by default
 #if GW_WITH_BLEHID
   gw::registry::add(gw::blehidModule());      // (PROTOCOL.md 19) the gateway as a Bluetooth LE remote (HID); off by default
 #endif

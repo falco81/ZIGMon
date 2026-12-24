@@ -15171,6 +15171,10 @@ class EspGateways(object):
                     elif isinstance(one, dict) and one.get('what') == 'wifi_alert':
                         # (5.62, PROTOCOL.md 18.4) its Wi-Fi sniffer saw an attack: a security event of the house
                         self._esp_wifi_alert(row, one)
+                    elif isinstance(one, dict) and one.get('what') == 'ble_alert':
+                        # (5.87, gateway 1.11.0) its Bluetooth sniffer heard a tracker following, popup spam, a device
+                        # using the name of one of yours: a security event of the house, as the Wi-Fi sniffer's
+                        self._esp_ble_alert(row, one)
                     elif isinstance(one, dict) and one.get('what') == 'localrule_fired':
                         # (5.62, PROTOCOL.md 16.5) a rule that ran on the gateway itself: said in the events
                         self._esp_localrule_event(row, one)
@@ -15949,6 +15953,66 @@ class EspGateways(object):
                                  mine=('ap' if victim['what'] == 'ap' else 'device') if victim else None)
         except Exception as e:                           # noqa: BLE001 - the long poll goes on
             log('ESP32 gateway %s: a Wi-Fi alert: %s%s' % (row.get('name'), type(e).__name__, fault_where(e)), 'debug')
+
+    # (5.87, gateway 1.11.0) the Bluetooth sniffer (module blesniff): the same kind and address once in 10 minutes, at
+    # most 30 an hour per gateway (on top of the gateway's own limits)
+    ESP_BLE_ALERT_HOLD_S = 600
+    ESP_BLE_ALERTS_PER_HOUR = 30
+    # its kinds in words, when the gateway sent none of its own
+    BLE_ALERT_WORDS = {'tracker_following': 'An unknown tracker following', 'ble_spam': 'Bluetooth popup spam',
+                       'impersonation': 'A device using the name of one of yours', 'adv_flood': 'Bluetooth advertising flood'}
+
+    def _esp_ble_alert(self, row, one):
+        """(5.87, gateway 1.11.0) A Bluetooth security alert of the gateway's sniffer - an unknown tracker following, popup
+        spam (a Flipper's "BLE spam"), a device using the name of one of yours, an advertising flood: the mirror of the
+        Wi-Fi sniffer's (_esp_wifi_alert). One security event "ESP32 gateway <name>, Bluetooth: <text>", rate-limited
+        per kind and address; an open security alert (source 'ble'); a critical one stands on the dashboard and goes to
+        the desktop apps granted it. Only what the alert itself names is kept (one address, one name)."""
+        try:
+            if row.get('enabled', True) is False:
+                return
+            kind = esp_words(one.get('kind') or '', 24)
+            if not re.match(r'^[a-z_]{3,24}$', kind):
+                return
+            level = one.get('level') if one.get('level') in ('crit', 'warn') else None
+            if level is None:
+                return                                  # info lines (a new tracker, a new device) stay on its page
+            mac = esp_words(one.get('mac') or '', 17).upper()
+            mac = mac if re.match(r'^([0-9A-F]{2}:){5}[0-9A-F]{2}$', mac) else ''
+            rt = self._esp_rt_of(row['id'])
+            seen = rt.setdefault('ble_alerts', {})
+            now = time.time()
+            for k in [k for k, t in seen.items() if now - t > self.ESP_BLE_ALERT_HOLD_S]:
+                seen.pop(k, None)
+            key = (kind, mac)
+            if key in seen:
+                return
+            hour = [t for t in rt.get('ble_alert_times') or [] if now - t < 3600]
+            if len(hour) >= self.ESP_BLE_ALERTS_PER_HOUR:
+                rt['ble_alert_times'] = hour
+                return
+            seen[key] = now
+            rt['ble_alert_times'] = hour + [now]
+            text = esp_words(one.get('text') or '', 240)
+            if not text:
+                who = esp_words(one.get('name') or '', 32)
+                n = one.get('count')
+                text = '%s%s%s%s' % (self.BLE_ALERT_WORDS.get(kind) or kind.replace('_', ' ').capitalize(),
+                                     ' "%s"' % who if who else '', ' from ' + mac if mac else '',
+                                     ' (%d)' % n if isinstance(n, int) and not isinstance(n, bool) and n > 1 else '')
+            text = text[:300]
+            name = row.get('name') or row['id']
+            words = 'ESP32 gateway %s, Bluetooth: %s' % (name, text)
+            self.store.add_event('security', words, level, self.esp_device_id(row['id']))
+            # an open security alert of the house: the Security alerts key and #alerts/<id> (pushed to the decks at once)
+            self.sec_alert_open('ble', kind, self.sec_ble_severity(kind, level), words, gateway=name)
+            log('ESP32 gateway %s: Bluetooth alert %s' % (name, kind), 'warn')
+            if level == 'crit':
+                # a critical one stands on the dashboard until seen (the band's Bluetooth security switches) and goes to
+                # the desktop apps granted it as a critical card
+                self.raise_alert('Bluetooth (%s): %s' % (name, text), kind=kind)
+        except Exception as e:                           # noqa: BLE001 - the long poll goes on
+            log('ESP32 gateway %s: a Bluetooth alert: %s%s' % (row.get('name'), type(e).__name__, fault_where(e)), 'debug')
 
     def _esp_gw_record(self, row, hello):
         """The gateway itself, a device of the house: its signal and its uptime as readings."""
@@ -28049,7 +28113,10 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                              'jamming': '2.4 GHz jamming', 'interference': 'Zigbee interference',
                              'rf_jamming': '2.4 GHz jamming', 'zigbee_interference': 'Zigbee interference',   # (5.77)
                              'zigbee_new_device': 'New Zigbee device', 'zigbee_storm': 'Zigbee device rejoining',
-                             'zigbee_permit_join': 'Zigbee network open', 'zigbee_pan_conflict': 'Zigbee PAN ID conflict'}
+                             'zigbee_permit_join': 'Zigbee network open', 'zigbee_pan_conflict': 'Zigbee PAN ID conflict',
+                             # (5.87) an ESP32 gateway's Bluetooth sniffer
+                             'tracker_following': 'Unknown tracker near you', 'ble_spam': 'Bluetooth popup spam',
+                             'impersonation': 'Bluetooth device impersonated', 'adv_flood': 'Bluetooth advertising flood'}
 
     def notifier_alert(self, alert):
         """(5.63) A standing alert to the desktop apps whose key has the overview: a card with a Show button that
@@ -28691,8 +28758,13 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
         app adds it to the address it was set up with, and opens nothing else)."""
         return self.alert_link(alert)
 
-    @staticmethod
-    def _ntf_sec_source(text):
+    # (5.87) the Bluetooth sniffer's words, as _esp_ble_alert writes them (the event, the standing alert)
+    NTF_BLE_WORDS = re.compile(r'^(ESP32 gateway .{1,60}?, Bluetooth: |Bluetooth \(.{1,60}?\): )')
+
+    @classmethod
+    def _ntf_sec_source(cls, text):
+        if cls.NTF_BLE_WORDS.match(str(text or '')):
+            return 'ble'                                     # (5.87) an ESP32 gateway's Bluetooth sniffer
         t = str(text or '').lower()
         if 'wi-fi' in t or 'evil twin' in t or 'deauth' in t:
             return 'sniffer'
@@ -28718,7 +28790,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                            'severity': 'crit', 'source': self._ntf_sec_source(text), 'link': self._ntf_alert_link(a)})
         hour_end = (int(now) // 3600 + 1) * 3600
         hours = [[0, 0] for _ in range(24)]
-        counts = {'suricata': 0, 'sniffer': 0, 'zigmon': 0}
+        counts = {'suricata': 0, 'sniffer': 0, 'ble': 0, 'zigmon': 0}
         events, twins = [], []
         try:
             self.store.flush(2)
@@ -29687,6 +29759,9 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
         """(gateway, ssid, channel) of a Wi-Fi sniffer's words "ESP32 gateway <name>, Wi-Fi: ... "<ssid>" ... channel N"
         - names and a number; the access point's address never (deck_scrub)."""
         t = str(text or '')
+        b = re.match(r'^ESP32 gateway (.{1,60}?), Bluetooth: ', t) or re.match(r'^Bluetooth \((.{1,60}?)\): ', t)
+        if b:
+            return self.deck_scrub(b.group(1), 60) or None, None, None     # (5.87) the Bluetooth sniffer's: no SSID
         m = re.match(r'^ESP32 gateway (.{1,60}?), Wi-Fi: (.*)$', t)
         if not m:
             m = re.match(r'^Wi-Fi \((.{1,60}?)\): (.*)$', t)         # a standing alert's words (raise_alert)
@@ -29716,9 +29791,9 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
         for a in reversed(self.sec_alerts(now)):
             gw, ssid, ch = self._ntf_sec_parts(a.get('text'))
             kind = str(a.get('kind') or '')
-            words = re.sub(r'^ESP32 gateway .{1,60}?, Wi-Fi: ', '', str(a.get('text') or ''))
+            words = re.sub(r'^ESP32 gateway .{1,60}?, (Wi-Fi|Bluetooth): ', '', str(a.get('text') or ''))
             security.append({'id': str(a['id']), 'at': self._ntf_int_ts(a.get('ts')),
-                             'source': 'sniffer' if a.get('source') == 'wifi' else 'zigmon',
+                             'source': {'wifi': 'sniffer', 'ble': 'ble'}.get(a.get('source'), 'zigmon'),
                              'kind': kind if re.match(r'^[a-z_]{1,24}$', kind) else None,
                              'severity': a.get('severity') if a.get('severity') in self.SEC_LEVELS[1:] else 'medium',
                              'text': self.deck_scrub(words, 240), 'gateway': gw, 'ssid': ssid, 'channel': ch,
@@ -31120,8 +31195,8 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
     #
     # The open security alerts: what the intrusion detection on the server in front (Suricata, with the Snort
     # rules) counted in the last 24 hours - its own 24 h count and worst priority, as its card shows them - and
-    # the alerts of the ESP32 gateways' Wi-Fi sniffers, each kept here (sec_alerts, at most 50, 24 hours) as it
-    # arrives. ZIGMon keeps no acknowledgement of either: "open" is "raised in the last 24 hours".
+    # the alerts of the ESP32 gateways' Wi-Fi and (5.87) Bluetooth sniffers, each kept here (sec_alerts, at most 50,
+    # 24 hours) as it arrives. ZIGMon keeps no acknowledgement of either: "open" is "raised in the last 24 hours".
     SEC_ALERTS_KEEP_S = 86400
     SEC_ALERTS_MOST = 50
     SEC_LEVELS = ('none', 'low', 'medium', 'high')
@@ -31136,6 +31211,18 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
         if kind in cls.SEC_WIFI_HIGH or level == 'crit':
             return 'high'
         return 'medium' if level == 'warn' else 'low'
+
+    # (5.87) the Bluetooth sniffer's kinds that are serious whatever level the gateway gave them: a tracker following,
+    # popup spam, a device using the name of one of yours
+    SEC_BLE_HIGH = frozenset(('tracker_following', 'ble_spam', 'impersonation'))
+
+    @classmethod
+    def sec_ble_severity(cls, kind, level):
+        """(5.87) A Bluetooth sniffer's alert as a severity: a tracker following, popup spam, an impersonation high;
+        an advertising flood medium; any other crit high, a warn medium, the rest low."""
+        if kind in cls.SEC_BLE_HIGH or level == 'crit':
+            return 'high'
+        return 'medium' if level == 'warn' or kind == 'adv_flood' else 'low'
 
     @staticmethod
     def sec_ids_severity(priority):
@@ -31187,7 +31274,8 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
         return True
 
     def sec_alerts_summary(self, now=None):
-        """The open alerts counted and weighed: {open, severity, wifi, ids, latest, latest_at, link}."""
+        """The open alerts counted and weighed: {open, severity, wifi, ble, ids, latest, latest_at, link}. (5.87) wifi:
+        the Wi-Fi sniffers' alone, ble: the Bluetooth sniffers'."""
         now = time.time() if now is None else now
         order = {s: i for i, s in enumerate(self.SEC_LEVELS)}
         mine = self.sec_alerts(now)
@@ -31208,7 +31296,8 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
             if ids_n and order[ids_sev] > order[worst]:
                 worst, top = ids_sev, {'source': 'ids'}
         latest = mine[-1] if mine else None
-        return {'open': len(mine) + ids_n, 'severity': worst, 'wifi': len(mine), 'ids': ids_n,
+        ble_n = sum(1 for a in mine if a.get('source') == 'ble')
+        return {'open': len(mine) + ids_n, 'severity': worst, 'wifi': len(mine) - ble_n, 'ble': ble_n, 'ids': ids_n,
                 'ids_severity': ids_sev, 'latest': self.deck_scrub(latest['text'], 120) if latest else None,
                 'latest_at': latest['ts'] if latest else None, 'link': self.sec_alert_link(top) if top else '#alerts'}
 
@@ -31226,7 +31315,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
             'security:alerts', 'Security alerts', 'alerts', 'shield', 'status', actions=['mute', 'unmute'],
             value=n, vtext=('%d open' % n) if n else 'none', on=not n,
             extra={'level': self.DECK_SEC_LEVEL[s['severity']], 'severity': s['severity'], 'open': n,
-                   'wifi': s['wifi'], 'ids': s['ids'], 'latest': s['latest'], 'latest_at': s['latest_at'],
+                   'wifi': s['wifi'], 'ble': s['ble'], 'ids': s['ids'], 'latest': s['latest'], 'latest_at': s['latest_at'],
                    'link': s['link'], 'muted_until': muted},
             act_caps={'mute': 'alerts_mute', 'unmute': 'alerts_mute'})]
 
@@ -62943,7 +63032,19 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
          'your devices or access points.', True),
         ('wifi_other', 'Wi-Fi security', 'Other critical Wi-Fi alerts', 'A Wi-Fi sniffer\'s critical alert about '
          'someone else\'s network or device.', False),
+        # (5.87) an ESP32 gateway's Bluetooth sniffer
+        ('ble_tracker', 'Bluetooth security', 'An unknown tracker following', 'An AirTag, SmartTag, Tile or the like '
+         'that is not yours, heard near the gateway for a long time.', True),
+        ('ble_spam', 'Bluetooth security', 'Bluetooth popup spam', 'Many addresses at once asking phones to pair - a '
+         'Flipper\'s "BLE spam" or the like.', True),
+        ('ble_impersonation', 'Bluetooth security', 'A device using your device\'s name', 'Something advertising the '
+         'name of one of your devices from another address.', True),
+        ('ble_other', 'Bluetooth security', 'Other critical Bluetooth alerts', 'A Bluetooth sniffer\'s other critical '
+         'alert, such as an advertising flood.', False),
     )
+    # (5.87) the Bluetooth sniffer's kinds (gateway 1.11.0) and the band's switch of each
+    BLE_BAND_KIND = {'tracker_following': 'ble_tracker', 'ble_spam': 'ble_spam', 'impersonation': 'ble_impersonation',
+                     'adv_flood': 'ble_other', 'new_tracker': 'ble_other', 'new_device': 'ble_other'}
 
     def alert_band(self):
         """(5.78.1) {kind key: on} for every kind that may stand in the band."""
@@ -62963,6 +63064,8 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
         k = str(kind or '')
         if k.startswith('zigbee_') or k == 'rf_jamming':
             return k if k in {x[0] for x in Daemon.ALERT_BAND} else 'zigbee_interference'
+        if k in Daemon.BLE_BAND_KIND or k.startswith('ble_'):
+            return Daemon.BLE_BAND_KIND.get(k, 'ble_other')       # (5.87) the Bluetooth sniffer's
         if 'evil_twin' in k:
             return 'wifi_evil_twin'
         if mine in ('device', 'ap'):
@@ -66383,6 +66486,10 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
             detail['sniffer'] = self.wifi_sniffer_state()          # (5.66) the gateways' Wi-Fi sniffers
         except Exception as e:                                       # noqa: BLE001 - the tab goes on without it
             log('wifi: the sniffers\' part: %s%s' % (type(e).__name__, fault_where(e)), 'debug')
+        try:
+            detail['ble_sniffer'] = self.ble_sniffer_state()      # (5.87) the gateways' Bluetooth sniffers
+        except Exception as e:                                       # noqa: BLE001 - the tab goes on without it
+            log('wifi: the Bluetooth sniffers\' part: %s%s' % (type(e).__name__, fault_where(e)), 'debug')
         detail['counts'] = {
             'clients': len(clients),
             'wifi': sum(1 for c in clients if not c.get('wired')),
@@ -66442,6 +66549,42 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                         'knows_at': rt.get('wifiown_at') or None, 'knows_aps': kept.get('aps'), 'knows_ssids': kept.get('ssids')})
         return {'alerts': alerts[:50], 'hit': hit, 'gateways': gws, 'own_on': self.esp_wifiown_on(),
                 'mine': sum(1 for a in alerts if any(x.get('role') in ('target', 'ap') for x in a['mine']))}
+
+    def ble_sniffer_state(self, now=None):
+        """(5.87) The WiFi tab's Bluetooth part, the Wi-Fi sniffers' Security part's twin: what the ESP32 gateways'
+        Bluetooth sniffers (module blesniff, switched on) hear - devices, trackers, adverts per second, their alerts -
+        and the Bluetooth alerts of the last 24 hours, newest first. Counts and the gateways' own words only: an
+        address or a device's name never leaves the alert's own text."""
+        now = time.time() if now is None else now
+        alerts = [{'id': a['id'], 'ts': a['ts'], 'kind': a.get('kind') or '', 'severity': a.get('severity') or 'medium',
+                   'text': a.get('text') or '', 'gateway': a.get('gateway') or ''}
+                  for a in reversed(self.sec_alerts(now)) if a.get('source') == 'ble']
+        gws = []
+        for r in self.esp_rows():
+            if r.get('enabled', True) is False:
+                continue
+            mod = next((m for m in (r.get('described') or {}).get('modules') or []
+                        if isinstance(m, dict) and m.get('id') == 'blesniff'), None)
+            if mod is None or mod.get('enabled') is False:
+                continue                                     # off by default: only the ones switched on
+            rt = self._esp_rt_of(r['id'])
+            states = rt.get('states') or {}
+
+            def val(eid, attr=None):
+                st = states.get(eid) or {}
+                if not st.get('available', True):
+                    return None
+                v = (st.get('attrs') or {}).get(attr) if attr else st.get('value')
+                return v if isinstance(v, (int, float, str)) and not isinstance(v, bool) else None
+            gws.append({'name': r.get('name') or r['id'], 'online': rt.get('online') is True,
+                        'devices': val('blesniff.devices'), 'randomised': val('blesniff.devices', 'randomised'),
+                        'trackers': val('blesniff.trackers'), 'airtags': val('blesniff.trackers', 'airtags'),
+                        'separated': val('blesniff.trackers', 'separated'), 'rate': val('blesniff.busiest'),
+                        'alerts': val('blesniff.alerts'), 'last_kind': val('blesniff.alerts', 'last_kind'),
+                        'last_at': val('blesniff.alerts', 'last_at')})
+        return {'alerts': alerts[:50], 'gateways': gws,
+                'high': sum(1 for a in alerts if a['severity'] == 'high'),
+                'trackers': sum(g['trackers'] for g in gws if isinstance(g['trackers'], (int, float)))}
 
     def presence_ntfy_loop(self):
         """Listen on an ntfy topic for the same reports, so a phone can say
@@ -67968,7 +68111,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
             'alerts': self.active_alerts(),
             'alert_band': self.alert_band_view(),   # (5.78.1) what may stand in the band at the top
             'sensors_hidden': self.sensors_hidden(),  # (5.78.1) kinds of card the Sensors page leaves out
-            # the open security alerts (the Wi-Fi sniffers'), for #alerts/<id>
+            # the open security alerts (the Wi-Fi and, 5.87, the Bluetooth sniffers'), for #alerts/<id>
             'sec_alerts': [dict(a, link=self.sec_alert_link(a)) for a in self.sec_alerts()],
             # what waits to be kept (5.21): a new network, a change of the
             # firewall - the banner on every page counts it down, by the

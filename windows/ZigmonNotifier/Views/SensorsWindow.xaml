@@ -400,7 +400,7 @@
                 BorderBrush="{StaticResource LineBrush}" Padding="0,2" Visibility="Collapsed">
             <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
                 <ItemsControl x:Name="SourceList" ItemTemplate="{StaticResource SourceTemplate}" Focusable="False">
-                    <!-- (1.9.1) under a heading each: the Wi-Fi sniffers', the Zigbee radio's, the rest; each heading switches its own -->
+                    <!-- (1.9.1) under a heading each: the Wi-Fi sniffers', (1.10.1) the Bluetooth sniffers', the Zigbee radio's, the rest; each heading switches its own -->
                     <ItemsControl.GroupStyle>
                         <GroupStyle>
                             <GroupStyle.HeaderTemplate>
