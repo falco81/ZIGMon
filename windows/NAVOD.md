@@ -99,6 +99,11 @@ aktuální, červená chyba) a slovy pod řádkem.
    CARBON MONOXIDE, Self-test, Offline), místnost, co hlídá, baterie a kdy se
    naposledy otestoval (po měsíci oranžově); vedle poplachy od startu ZIGMonu.
    Při poplachu se samo zeptá znovu. Otevře ho i klávesa Smoke detectors.
+   **(1.10.1) Bluetooth sniffers** (ZIGMon 5.87): v záložce ZIGMon alerts nová
+   skupina druhů upozornění z Bluetooth snifferů bran – cizí tracker poblíž,
+   zahlcení vyskakovacími okny pro párování, zařízení s jménem vašeho zařízení
+   a ostatní; každý druh s vlastním vypínačem a zvukem, ve výchozím stavu
+   vypnuté jako ostatní druhy. Okno Security ukáže u výstrahy „Bluetooth sniffer“.
 
    Záložka **ZIGMon alerts** totéž pro trvalá upozornění ZIGMonu podle druhu:
    zlé dvojče Wi-Fi, útoky na vaši Wi-Fi (deautentizace), rušení Wi-Fi, záplavy
