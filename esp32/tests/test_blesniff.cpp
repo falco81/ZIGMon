@@ -336,14 +336,6 @@ static void testTable() {
   CHECK(d && d->adverts == 2 && d->rssiMin == -51 && d->rssiMax == -40 && d->rssiLast == -40 && d->firstS == 11 && d->lastS == 20);
   CHECK(d && d->rssi16 == (int16_t)(-51 * 16 + ((-40 * 16 + 51 * 16) / 8)));
   CHECK(d && d->nServices == 1 && d->services[0] == 0x180F && d->addrKind == AK_STATIC);
-  {                                                    // (1.11.2) once a Shelly BLU, its plain BTHome frames keep it one
-    uint8_t sm[6];
-    macN(sm, 0xC2, 1);
-    db.onAdvert(adv(sm, 0, -60, cat(svcData(0xFCD2, {0x44, 0x00, 0x01}), mfr(0x0BA9, {0x01, 0x02, 0x03}))), 4000, 30, 0);
-    db.onAdvert(adv(sm, 0, -60, svcData(0xFCD2, {0x44, 0x00, 0x01})), 4100, 31, 0);
-    const Device* sd = db.find(sm);
-    CHECK(sd && sd->kind == K_SHELLY);
-  }
   CHECK(db.advertsTotal() == 6);
   // the name is kept once seen; a scan response adds what the advertisement lacks; a tracker stays a tracker
   Rig r2(8, c);
@@ -376,6 +368,20 @@ static void testTable() {
   none->tick(2);
   CHECK(none->count() == 0 && none->alertCount() == 0 && none->advertsTotal() == 1);
   delete none;
+}
+
+static void testShellyKind() {
+  printf("(1.11.2) a Shelly BLU stays one between its plain BTHome frames\n");
+  Config c;
+  Rig r(8, c);
+  Db& db = *r.db;
+  db.started(1);
+  uint8_t sm[6];
+  macN(sm, 0xC2, 1);
+  db.onAdvert(adv(sm, 0, -60, cat(svcData(0xFCD2, {0x44, 0x00, 0x01}), mfr(0x0BA9, {0x01, 0x02, 0x03}))), 4000, 30, 0);
+  db.onAdvert(adv(sm, 0, -60, svcData(0xFCD2, {0x44, 0x00, 0x01})), 4100, 31, 0);
+  const Device* sd = db.find(sm);
+  CHECK(sd && sd->kind == K_SHELLY);
 }
 
 static void testTracker() {
@@ -1175,6 +1181,7 @@ int main(int argc, char** argv) {
   testClassify();
   testAddresses();
   testTable();
+  testShellyKind();
   testTracker();
   testSpam();
   testFlood();
