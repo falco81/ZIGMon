@@ -6,12 +6,14 @@ it (web_assets.h unpacked, with its CSP).
   * the Security tab and Settings: "Your network from ZIGMon (UniFi): 2 SSIDs, 2 access points, updated 4 min ago."
     with how many of its access points are heard, the channels, the alerts cleared; the learn line says where the
     watched SSIDs come from;
-  * the Access points tab: the user's access points marked "yours · UniFi <AP name>" (both radios of one AP, a second
-    SSID), the twins not; the detail says so and offers no "Trust" button;
+  * the Access points tab: the user's access points tagged "Yours" (a green pill with an icon), "UniFi <AP name>" below
+    (both radios of one AP, a second SSID), the twins not; the detail says so and offers no "Trust" button; (PROTOCOL.md
+    23.8) a Shelly's soft AP and a client ZIGMon has tagged "Yours" with ZIGMon's name;
   * an evil-twin alert raised before the description for an access point that turned out to be the user's: cleared,
     with "Your access point <AP> (from ZIGMon, UniFi): cleared automatically"; the real twins still alert;
   * without the description ("sniffer-alerts"): (1.3.4) a grey line "not received" saying where it is switched on
-    (ZIGMon: Settings → Devices → ESP32 gateways), nothing marked, nothing cleared;
+    (ZIGMon: Settings → Devices → ESP32 gateways), nothing marked, nothing cleared; the trusted access points tagged
+    "Trusted" (violet);
   * desktop, phone and light theme: no page error, nothing wider than the window; screenshots.
 
     python3 test/review5632_wifisniff_unifi_ui.py < /dev/null

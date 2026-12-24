@@ -1056,6 +1056,14 @@ class BleSense : public Module, public blescan::Listener {
     else if (sub == SUB_DIMMER) s += "_dimmer";
     return s;
   }
+ public:
+  // (blesniff) see mod_blesense.h
+  const Dev* configured(const uint8_t mac[6]) const {
+    int i = byMac(mac);
+    return i >= 0 ? &devs_[i] : nullptr;
+  }
+
+ private:
   int byMac(const uint8_t mac[6]) const {
     for (size_t i = 0; i < MAX_DEVICES; i++)
       if (devs_[i].used && memcmp(devs_[i].mac, mac, 6) == 0) return (int)i;
@@ -1354,6 +1362,19 @@ class BleSense : public Module, public blescan::Listener {
 
 Module* blesenseModule() {
   return bigStatic<BleSense>();   // (1.3.0, RAM) in PSRAM, not in internal .bss
+}
+
+bool blesenseConfigured(const uint8_t mac[6], char* name, size_t cap, bool* hasKey) {
+  const Dev* d = g_self ? g_self->configured(mac) : nullptr;
+  if (!d) return false;
+  if (name && cap) copyStr(name, cap, d->name);
+  if (hasKey) *hasKey = d->keySet;
+  return true;
+}
+
+const uint8_t* blesenseKeyFor(const uint8_t mac[6]) {
+  const Dev* d = g_self ? g_self->configured(mac) : nullptr;
+  return d && d->keySet ? d->key : nullptr;
 }
 
 }  // namespace gw

@@ -40,6 +40,7 @@
 #include "core_events.h"
 #include "core_https.h"
 #include "core_json.h"
+#include "core_known.h"
 #include "core_log.h"
 #include "core_mem.h"
 #include "core_memdiag.h"
@@ -1535,6 +1536,7 @@ class Sniff : public Module {
         const OwnAp* oa = g_own ? g_own->ap(x.ownAp) : nullptr;
         if (oa && oa->name[0]) r["own_ap"] = oa->name;
       }
+      known::annotateWifi(r, "bssid");   // (PROTOCOL.md 23.8) a Shelly's or a gateway's soft AP ZIGMon has
     }
   }
 
@@ -1569,6 +1571,7 @@ class Sniff : public Module {
       }
       r["seen"] = now - x.firstS;
       r["ago"] = now - x.lastS;
+      known::annotateWifi(r, "mac");     // (PROTOCOL.md 23.8) a Shelly or a gateway ZIGMon has: "zigmon": {...}
     }
   }
 

@@ -215,6 +215,9 @@ size_t serializeJson(JsonVariantConst source, char* out, size_t size);
 size_t serializeJson(JsonVariantConst source, Print& out);   // as ArduinoJson 7 (the CLI's status json)
 template <class P> size_t serializeJsonPretty(JsonVariantConst source, P& out);
 size_t measureJson(JsonVariantConst source);
+// (blesniff) a JSON text inserted as it is
+template <typename T> struct SerializedValue { T str; };
+template <typename T> SerializedValue<T> serialized(T s) { return SerializedValue<T>{s}; }
 
 }  // namespace ArduinoJson
 

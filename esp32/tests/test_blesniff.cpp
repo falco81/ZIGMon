@@ -5,6 +5,7 @@
 // its gaps; popup spam by distinct addresses; an advertising flood; impersonation of a name ZIGMon knows - random
 // resolvable addresses do not count), the alert hold, the outgoing rate limit, the history, the pcap writer; and
 // ble_known's nameClash. Advertisements are built here byte by byte; every address and name is made up.
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -13,6 +14,8 @@
 #include <vector>
 
 #include "../ZigmonGateway/ble_adv.h"
+#include "../ZigmonGateway/ble_decode.h"
+#include "../ZigmonGateway/core_aesccm.h"
 #include "../ZigmonGateway/ble_known.h"
 #include "../ZigmonGateway/core_blesniffdb.h"
 
@@ -880,7 +883,279 @@ static void testPcap() {
   CHECK(!off.enabled() && !off.append(a, 1, 0));
 }
 
-int main() {
+
+// ---- (PROTOCOL.md 23.7) the device sheet: what an advertisement says, decrypted only with the key set here -----------
+static std::vector<std::string> g_docs;   // every sheet's JSON, written out for run.sh's JSON check
+static std::string sheet(const char* what, const bleadv::Advert* last, const bleadv::Advert* data, const uint8_t* key) {
+  static char buf[4096];
+  size_t n = bdecode::detail(last, 3, data, 9, key, buf, sizeof buf);
+  CHECK(n > 0 && n == strlen(buf));
+  std::string s(buf, n);
+  g_docs.push_back(std::string("{\"what\":\"") + what + "\",\"decoded\":" + s + "}");
+  return s;
+}
+static bool has(const std::string& s, const char* part) {
+  bool ok = s.find(part) != std::string::npos;
+  if (!ok) printf("    (not in %s: %s)\n", s.substr(0, 300).c_str(), part);
+  return ok;
+}
+static std::string hexOf(const uint8_t* p, size_t n, bool upper) {
+  std::string o;
+  char t[4];
+  for (size_t i = 0; i < n; i++) { snprintf(t, sizeof t, upper ? "%02X" : "%02x", p[i]); o += t; }
+  return o;
+}
+// made-up keys: never a real device's
+static const uint8_t KEY[16] = {0x3B, 0x7E, 0x01, 0x9C, 0x55, 0x2D, 0xA8, 0x10, 0xC4, 0x6F, 0x93, 0x08, 0xEE, 0x21, 0x7A, 0x4D};
+static const uint8_t WRONG[16] = {0x3B, 0x7E, 0x01, 0x9C, 0x55, 0x2D, 0xA8, 0x10, 0xC4, 0x6F, 0x93, 0x08, 0xEE, 0x21, 0x7A, 0x4E};
+
+// a BTHome v2 frame encrypted with KEY for mac (the format's nonce: MAC, UUID, info byte, counter)
+static Bytes btEncrypted(const uint8_t mac[6], const Bytes& objects, uint32_t counter) {
+  uint8_t info = 0x41, nonce[13], ct[32], tag[4];
+  memcpy(nonce, mac, 6);
+  nonce[6] = 0xD2;
+  nonce[7] = 0xFC;
+  nonce[8] = info;
+  uint8_t c4[4] = {(uint8_t)counter, (uint8_t)(counter >> 8), (uint8_t)(counter >> 16), (uint8_t)(counter >> 24)};
+  memcpy(nonce + 9, c4, 4);
+  CHECK(aes::ccmEncrypt(KEY, nonce, 13, nullptr, 0, objects.data(), objects.size(), ct, tag, 4));
+  Bytes d = {info};
+  d.insert(d.end(), ct, ct + objects.size());
+  d.insert(d.end(), c4, c4 + 4);
+  d.insert(d.end(), tag, tag + 4);
+  return svcData(0xFCD2, d);
+}
+// a MiBeacon v5 frame (frame control 0x5858: encrypted, with the MAC, with objects) encrypted with KEY
+static Bytes miEncrypted(const uint8_t mac[6], const Bytes& objects) {
+  Bytes head = {0x58, 0x58, 0x5B, 0x05, 0x21};             // frame control, product id 0x055B, frame counter
+  uint8_t macLe[6];
+  for (int k = 0; k < 6; k++) macLe[k] = mac[5 - k];
+  uint8_t ext[3] = {0x01, 0x00, 0x00};
+  uint8_t nonce[12], ct[32], tag[4], aad = 0x11;
+  memcpy(nonce, macLe, 6);
+  memcpy(nonce + 6, head.data() + 2, 3);
+  memcpy(nonce + 9, ext, 3);
+  CHECK(aes::ccmEncrypt(KEY, nonce, 12, &aad, 1, objects.data(), objects.size(), ct, tag, 4));
+  Bytes d = head;
+  d.insert(d.end(), macLe, macLe + 6);
+  d.insert(d.end(), ct, ct + objects.size());
+  d.insert(d.end(), ext, ext + 3);
+  d.insert(d.end(), tag, tag + 4);
+  return svcData(0xFE95, d);
+}
+
+static void testDecodePlain() {
+  printf("the device sheet: BTHome, Govee, Ruuvi, Inkbird, Eddystone, iBeacon, Apple, the AD structures\n");
+  // BTHome v2, plain: temperature, humidity, battery, a window, a button press, the packet id
+  Bytes bt;
+  ad(bt, 0x01, {0x06});
+  ad(bt, 0x09, txt("Balcony"));
+  bt = cat(bt, svcData(0xFCD2, {0x40, 0x00, 0x2A, 0x02, 0xCA, 0x09, 0x03, 0xBF, 0x13, 0x01, 0x5D, 0x2D, 0x01, 0x3A, 0x01}));
+  bleadv::Advert a = adv(PUB, 0, -70, bt);
+  CHECK(bdecode::carries(a));
+  std::string j = sheet("bthome", &a, nullptr, nullptr);
+  CHECK(has(j, "\"readings\":{\"source\":\"bthome\",\"source_words\":\"BTHome v2\""));
+  CHECK(has(j, "\"state\":\"plain\""));
+  CHECK(has(j, "{\"k\":\"temperature\",\"label\":\"Temperature\",\"v\":25.06,\"unit\":\"\xC2\xB0" "C\",\"d\":2}"));
+  CHECK(has(j, "{\"k\":\"humidity\",\"label\":\"Humidity\",\"v\":50.55,\"unit\":\"%\",\"d\":2}"));
+  CHECK(has(j, "\"k\":\"battery\""));
+  CHECK(has(j, "\"binary\":[{\"k\":\"window\",\"label\":\"Window\",\"on\":true}]"));
+  CHECK(has(j, "\"events\":[{\"k\":\"button\",\"n\":1,\"v\":\"press\"}]"));
+  CHECK(has(j, "\"packet_id\":42"));
+  CHECK(j.find("encryption") == std::string::npos && j.find("key_on_gateway") == std::string::npos);
+  CHECK(has(j, "\"adv\":{\"ago\":3,\"len\":"));
+  CHECK(has(j, "\"name\":\"Balcony\",\"name_complete\":true"));
+  CHECK(has(j, "\"flags\":{\"v\":6,\"words\":[\"LE general discoverable\",\"BR/EDR not supported\"]}"));
+  CHECK(has(j, "\"service_data\":[{\"uuid\":\"0xFCD2\",\"name\":\"BTHome\",\"hex\":\"40002A02CA09"));
+  CHECK(j.find("data_adv") == std::string::npos);   // no separate data advertisement given
+  char sm[96];
+  bdecode::summary(a, nullptr, sm, sizeof sm);
+  CHECK(strstr(sm, "25.1 \xC2\xB0" "C") && strstr(sm, "51 %") && strstr(sm, "Window on"));
+  // an advertisement that says nothing: not kept as data; Apple's message types named
+  Bytes ph = apple(0x10, 5);
+  ph = cat(ph, apple(0x0C, 3));
+  bleadv::Advert ap = adv(RPA, 1, -50, ph);
+  CHECK(!bdecode::carries(ap));
+  const char* at[4];
+  CHECK(bdecode::appleTypes(ap, at, 4) == 1 && !strcmp(at[0], "Nearby info"));   // the first 0xFF structure only
+  j = sheet("apple", &ap, nullptr, nullptr);
+  CHECK(has(j, "\"apple\":[\"Nearby info\"]") && j.find("\"readings\"") == std::string::npos && has(j, "\"company\":\"0x004C\",\"vendor\":\"Apple\""));
+  bdecode::summary(ap, nullptr, sm, sizeof sm);
+  CHECK(sm[0] == 0);
+  // Govee H5075 (company 0xEC88): 22.5 °C, 45.0 %, battery 89 %
+  Bytes gv;
+  ad(gv, 0x09, txt("GVH5075_9F01"));
+  gv = cat(gv, mfr(0xEC88, {0x00, 0x03, 0x70, 0xAA, 0x59, 0x00}));
+  bleadv::Advert g = adv(PUB, 0, -77, gv);
+  CHECK(bdecode::carries(g));
+  j = sheet("govee", &g, &g, nullptr);
+  CHECK(has(j, "\"source\":\"govee\"") && has(j, "\"model\":\"H5075\"") && has(j, "\"k\":\"temperature\",\"label\":\"Temperature\",\"v\":22.5") &&
+        has(j, "\"k\":\"humidity\",\"label\":\"Humidity\",\"v\":45") && has(j, "\"v\":89"));
+  CHECK(j.find("data_adv") == std::string::npos);   // the same bytes as the last one: once
+  // Ruuvi RAWv2 (the format's own example values, the address in it made up)
+  Bytes rv5 = {0x05, 0x12, 0xFC, 0x53, 0x94, 0xC3, 0x7C, 0x00, 0x04, 0xFF, 0xFC, 0x04, 0x0C, 0xAC, 0x36, 0x42, 0x00, 0xCD,
+               0xC2, 0x00, 0x00, 0x11, 0x22, 0x33};
+  bleadv::Advert rv = adv(STAT, 1, -66, mfr(0x0499, rv5));
+  bdecode::Ruuvi R;
+  CHECK(bdecode::ruuvi(rv, &R) && R.format == 5 && R.hasT && R.hasH && R.hasP && R.hasAcc && R.hasBatt && R.hasTx);
+  CHECK(fabs(R.t - 24.3f) < 0.01f && fabs(R.h - 53.49f) < 0.01f && fabs(R.p - 1000.44f) < 0.01f);
+  CHECK(fabs(R.ax - 0.004f) < 1e-4f && fabs(R.ay + 0.004f) < 1e-4f && fabs(R.az - 1.036f) < 1e-4f);
+  CHECK(fabs(R.batt - 2.977f) < 1e-3f && R.tx == 4 && R.move == 66 && R.seq == 205 && R.mac[0] == 0xC2 && R.mac[5] == 0x33);
+  CHECK(bdecode::carries(rv));
+  j = sheet("ruuvi", &rv, &rv, nullptr);
+  CHECK(has(j, "\"source\":\"ruuvi\",\"source_words\":\"Ruuvi RAWv2 (format 5)\"") && has(j, "\"v\":24.30") && has(j, "\"k\":\"pressure\",\"label\":\"Pressure\",\"v\":1000.44,\"unit\":\"hPa\"") &&
+        has(j, "\"k\":\"voltage\",\"label\":\"Battery\",\"v\":2.977,\"unit\":\"V\"") && has(j, "\"k\":\"accel_z\",\"label\":\"Acceleration Z\",\"v\":1.036") &&
+        has(j, "\"k\":\"tx_power\",\"label\":\"TX power\",\"v\":4") && has(j, "\"k\":\"movement\",\"label\":\"Movements\",\"v\":66") && has(j, "\"packet_id\":205") &&
+        has(j, "\"company\":\"0x0499\",\"vendor\":\"Ruuvi\""));
+  // the "not available" values: left out
+  Bytes rvx = rv5;
+  rvx[1] = 0x80; rvx[2] = 0x00; rvx[3] = 0xFF; rvx[4] = 0xFF; rvx[13] = 0xFF; rvx[14] = 0xFF;
+  rv = adv(STAT, 1, -66, mfr(0x0499, rvx));
+  CHECK(bdecode::ruuvi(rv, &R) && !R.hasT && !R.hasH && R.hasP && !R.hasBatt && !R.hasTx);
+  j = sheet("ruuvi-na", &rv, &rv, nullptr);
+  CHECK(j.find("\"temperature\"") == std::string::npos && j.find("\"humidity\"") == std::string::npos);
+  // Ruuvi RAWv1: -1.25 °C (sign bit), 50 %, 1013.25 hPa, battery 2.9 V
+  Bytes rv3 = {0x03, 0x64, 0x81, 0x19, 0xC8, 0x7D, 0x00, 0x00, 0x00, 0x00, 0x03, 0xE8, 0x0B, 0x54};
+  rv = adv(STAT, 1, -66, mfr(0x0499, rv3));
+  CHECK(bdecode::ruuvi(rv, &R) && R.format == 3 && fabs(R.t + 1.25f) < 0.01f && fabs(R.h - 50.0f) < 0.01f &&
+        fabs(R.p - 1013.25f) < 0.01f && fabs(R.az - 1.0f) < 1e-4f && fabs(R.batt - 2.9f) < 1e-3f);
+  // Inkbird IBS-TH ("sps"): the temperature where a company id would be
+  Bytes ik;
+  ad(ik, 0x09, txt("sps"));
+  ik = cat(ik, mfr(0x0929, {0xD7, 0x11, 0x00, 0x12, 0x34, 0x55, 0x08}));
+  bleadv::Advert k = adv(PUB, 0, -80, ik);
+  bdecode::Inkbird K;
+  CHECK(bdecode::inkbird(k, &K) && fabs(K.t - 23.45f) < 0.01f && K.hasH && fabs(K.h - 45.67f) < 0.01f && K.batt == 85 && !K.external);
+  CHECK(bdecode::carries(k));
+  j = sheet("inkbird", &k, &k, nullptr);
+  CHECK(has(j, "\"source\":\"inkbird\"") && has(j, "\"v\":23.45") && has(j, "\"v\":45.67") && has(j, "\"v\":85"));
+  Bytes ik2;
+  ad(ik2, 0x09, txt("other"));
+  ik2 = cat(ik2, mfr(0x0929, {0xD7, 0x11, 0x00, 0x12, 0x34, 0x55, 0x08}));
+  CHECK(!bdecode::inkbird(adv(PUB, 0, -80, ik2), &K));   // only by its name
+  // Eddystone TLM: 3.00 V, 21.5 °C, 12345 adverts, 1000 s; then UID and URL; an encrypted TLM
+  Bytes tlm = svcData(0xFEAA, {0x20, 0x00, 0x0B, 0xB8, 0x15, 0x80, 0x00, 0x00, 0x30, 0x39, 0x00, 0x00, 0x27, 0x10});
+  bleadv::Advert e = adv(STAT, 1, -80, tlm);
+  bdecode::Eddystone E;
+  CHECK(bdecode::eddystone(e, &E) && E.frame == bdecode::E_TLM && E.mv == 3000 && E.hasTemp && fabs(E.temp - 21.5f) < 0.01f &&
+        E.advCount == 12345 && E.uptime10 == 10000);
+  CHECK(bdecode::carries(e));
+  j = sheet("eddystone-tlm", &e, &e, nullptr);
+  CHECK(has(j, "\"beacon\":{\"type\":\"eddystone_tlm\"") && has(j, "\"k\":\"voltage\",\"label\":\"Battery\",\"v\":3.00,\"unit\":\"V\"") &&
+        has(j, "\"v\":21.5") && has(j, "\"k\":\"adverts\",\"label\":\"Adverts sent\",\"v\":12345") && has(j, "\"k\":\"uptime\",\"label\":\"Uptime\",\"v\":1000,\"unit\":\"s\""));
+  bdecode::summary(e, nullptr, sm, sizeof sm);
+  CHECK(!strcmp(sm, "3.00 V \xC2\xB7 21.5 \xC2\xB0" "C"));
+  Bytes uid = {0x00, 0xEB};
+  for (int i = 0; i < 16; i++) uid.push_back((uint8_t)(0xA0 + i));
+  e = adv(STAT, 1, -80, svcData(0xFEAA, uid));
+  j = sheet("eddystone-uid", &e, &e, nullptr);
+  CHECK(has(j, "\"type\":\"eddystone_uid\"") && has(j, "\"namespace\":\"A0A1A2A3A4A5A6A7A8A9\"") && has(j, "\"instance\":\"AAABACADAEAF\"") && has(j, "\"tx0\":-21"));
+  Bytes url = {0x10, 0xEE, 0x03};
+  url = cat(url, txt("example"));
+  url.push_back(0x07);
+  e = adv(STAT, 1, -80, svcData(0xFEAA, url));
+  CHECK(bdecode::eddystone(e, &E) && E.frame == bdecode::E_URL && !strcmp(E.url, "https://example.com"));
+  j = sheet("eddystone-url", &e, nullptr, nullptr);
+  CHECK(has(j, "\"url\":\"https://example.com\""));
+  e = adv(STAT, 1, -80, svcData(0xFEAA, {0x20, 0x01, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF, 0x01}));
+  CHECK(bdecode::eddystone(e, &E) && E.frame == bdecode::E_ETLM);
+  j = sheet("eddystone-etlm", &e, nullptr, nullptr);
+  CHECK(has(j, "\"type\":\"eddystone_etlm\"") && has(j, "\"state\":\"unreadable\""));
+  // iBeacon
+  bleadv::Advert ib = adv(STAT, 1, -84, ibeacon());
+  CHECK(bdecode::carries(ib));
+  j = sheet("ibeacon", &ib, &ib, nullptr);
+  CHECK(has(j, "\"beacon\":{\"type\":\"ibeacon\",\"words\":\"iBeacon\",\"uuid\":\"11111111-1111-1111-1111-111111111111\",\"major\":1,\"minor\":2,\"power\":-59}"));
+  bdecode::summary(ib, nullptr, sm, sizeof sm);
+  CHECK(!strcmp(sm, "iBeacon 1 / 2"));
+  // the last advertisement and the last with data differ: both described
+  bleadv::Advert nm = adv(PUB, 0, -70, cat(Bytes{0x02, 0x01, 0x06}, Bytes{0x05, 0x09, 'B', 'a', 'l', 'c'}));
+  j = sheet("bthome-two", &nm, &a, nullptr);
+  CHECK(has(j, "\"adv\":{\"ago\":3,\"len\":9") && has(j, "\"data_adv\":{\"ago\":9,") && has(j, "\"source\":\"bthome\"") && has(j, "\"name_complete\":true"));
+  // a 128-bit service UUID and an AD type not otherwise described
+  Bytes u128;
+  Bytes uu;
+  for (int i = 0; i < 16; i++) uu.push_back((uint8_t)i);
+  ad(u128, 0x07, uu);
+  ad(u128, 0x24, {0x01, 0x02});
+  bleadv::Advert ux = adv(STAT, 1, -60, u128);
+  j = sheet("uuid128", &ux, nullptr, nullptr);
+  CHECK(has(j, "\"services128\":[\"0f0e0d0c-0b0a-0908-0706-050403020100\"]") && has(j, "\"other\":[{\"type\":\"0x24\",\"hex\":\"0102\"}]"));
+  // too small a buffer: nothing, never half a document
+  char tiny[40];
+  CHECK(bdecode::detail(&a, 1, nullptr, 0, nullptr, tiny, sizeof tiny) == 0 && tiny[0] == 0);
+  // the writer escapes
+  char jb[64];
+  bdecode::Json w(jb, sizeof jb);
+  w.obj();
+  w.str("s", "a\"b\\c\n");
+  w.num("n", -0.001, 2);
+  w.end();
+  CHECK(w.ok() && !strcmp(jb, "{\"s\":\"a\\\"b\\\\c\\u000a\",\"n\":0.00}"));
+}
+
+static void testDecodeEncrypted() {
+  printf("the device sheet: encrypted frames - read only with the key set for that address here, never written\n");
+  static const uint8_t MAC[6] = {0x02, 0x5E, 0x11, 0x22, 0x33, 0x44};   // made up
+  Bytes plain = {0x02, 0xCA, 0x09, 0x03, 0xBF, 0x13};                 // 25.06 °C, 50.55 %
+  bleadv::Advert a = adv(MAC, 0, -64, btEncrypted(MAC, plain, 0x00000105));
+  CHECK(bdecode::carries(a));   // an encrypted frame is kept: the sheet says it is encrypted
+  const std::string kU = hexOf(KEY, 16, true), kL = hexOf(KEY, 16, false);
+  // no key on this gateway: encrypted, nothing decoded
+  std::string j = sheet("bthome-encrypted-nokey", &a, &a, nullptr);
+  CHECK(has(j, "\"encryption\":\"BTHome\",\"key_on_gateway\":false,\"state\":\"encrypted\"") && has(j, "\"counter\":261"));
+  CHECK(j.find("\"values\"") == std::string::npos && j.find("25.06") == std::string::npos && j.find("temperature") == std::string::npos);
+  char sm[96];
+  bdecode::summary(a, nullptr, sm, sizeof sm);
+  CHECK(!strcmp(sm, "encrypted"));
+  // the key set for it: decrypted, the values
+  j = sheet("bthome-encrypted-key", &a, &a, KEY);
+  CHECK(has(j, "\"encryption\":\"BTHome\",\"key_on_gateway\":true,\"state\":\"decrypted\"") && has(j, "\"v\":25.06") && has(j, "\"v\":50.55"));
+  CHECK(j.find(kU) == std::string::npos && j.find(kL) == std::string::npos);
+  bdecode::summary(a, KEY, sm, sizeof sm);
+  CHECK(strstr(sm, "25.1 \xC2\xB0" "C") != nullptr);
+  // a wrong key (a key set for this address that does not fit): not read, said so
+  j = sheet("bthome-encrypted-wrong", &a, &a, WRONG);
+  CHECK(has(j, "\"state\":\"key_failed\"") && j.find("25.06") == std::string::npos && j.find("\"values\"") == std::string::npos);
+  bdecode::summary(a, WRONG, sm, sizeof sm);
+  CHECK(!strcmp(sm, "encrypted (the key does not fit)"));
+  // the same frame from another address (another nonce): the key does not open it
+  static const uint8_t OTHER[6] = {0x02, 0x5E, 0x11, 0x22, 0x33, 0x45};
+  bleadv::Advert b = adv(OTHER, 0, -64, btEncrypted(MAC, plain, 0x00000105));
+  j = sheet("bthome-encrypted-other", &b, &b, KEY);
+  CHECK(has(j, "\"state\":\"key_failed\"") && j.find("25.06") == std::string::npos);
+  // MiBeacon v5 encrypted: no key - encrypted; the key - the humidity (0x1006: 46.7 %)
+  bleadv::Advert m = adv(MAC, 0, -70, miEncrypted(MAC, {0x06, 0x10, 0x02, 0xD3, 0x01}));
+  j = sheet("mibeacon-encrypted-nokey", &m, &m, nullptr);
+  CHECK(has(j, "\"source\":\"mibeacon\"") && has(j, "\"encryption\":\"MiBeacon\",\"key_on_gateway\":false,\"state\":\"encrypted\"") &&
+        j.find("46.7") == std::string::npos);
+  j = sheet("mibeacon-encrypted-key", &m, &m, KEY);
+  CHECK(has(j, "\"state\":\"decrypted\"") && has(j, "\"k\":\"humidity\",\"label\":\"Humidity\",\"v\":46.7") && has(j, "\"model\":\"LYWSD03MMC\""));
+  CHECK(j.find(kU) == std::string::npos && j.find(kL) == std::string::npos);
+  // no document of all the test wrote holds the key
+  for (const std::string& d : g_docs) CHECK(d.find(kU) == std::string::npos && d.find(kL) == std::string::npos);
+  // the table keeps the frames: the last one heard and the last with data
+  Config c;
+  Rig r(4, c);
+  r.db->started(1);
+  r.db->onAdvert(a, 1000, 10, 0);
+  Bytes nameOnly;
+  ad(nameOnly, 0x09, txt("SBHT-003C"));
+  r.db->onAdvert(adv(MAC, 0, -66, nameOnly), 2000, 12, 0);   // a scan response with the name only
+  const Device* d = r.db->find(MAC);
+  bleadv::Advert la, da;
+  CHECK(d && lastAdvert(*d, &la) && dataAdvert(*d, &da) && d->dataS == 10 && d->lastS == 12);
+  CHECK(la.len == nameOnly.size() && !memcmp(la.data, nameOnly.data(), la.len) && !memcmp(la.mac, MAC, 6) && la.addrType == 0);
+  CHECK(da.len == a.len && !memcmp(da.data, a.data, da.len));
+  j = sheet("table", &la, &da, KEY);
+  CHECK(has(j, "\"state\":\"decrypted\"") && has(j, "\"data_adv\":{\"ago\":9"));
+  // a device heard with nothing to decode keeps no data
+  r.db->onAdvert(adv(RPA, 1, -50, apple(0x10, 5)), 3000, 13, 0);
+  d = r.db->find(RPA);
+  CHECK(d && d->rawLen > 0 && d->dataLen == 0 && !dataAdvert(*d, &da));
+}
+
+int main(int argc, char** argv) {
   testClassify();
   testAddresses();
   testTable();
@@ -893,6 +1168,17 @@ int main() {
   testOutgoing();
   testStats();
   testPcap();
+  testDecodePlain();
+  testDecodeEncrypted();
+  if (argc > 1) {   // run.sh checks that every sheet is valid JSON
+    FILE* f = fopen(argv[1], "w");
+    if (f) {
+      fputs("[", f);
+      for (size_t i = 0; i < g_docs.size(); i++) fprintf(f, "%s%s\n", i ? "," : "", g_docs[i].c_str());
+      fputs("]\n", f);
+      fclose(f);
+    }
+  }
   printf("%d passed, %d failed\n", g_pass, g_fail);
   return g_fail ? 1 : 0;
 }

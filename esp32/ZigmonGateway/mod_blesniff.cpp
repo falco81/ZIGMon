@@ -23,6 +23,7 @@
 #include "freertos/semphr.h"
 
 #include "ble_adv.h"
+#include "ble_decode.h"
 #include "core_ble.h"
 #include "core_blescan.h"
 #include "core_blesniffdb.h"
@@ -38,6 +39,7 @@
 #include "core_sys.h"
 #include "core_util.h"
 #include "irrf_common.h"
+#include "mod_blesense.h"
 
 namespace gw {
 namespace {
@@ -56,6 +58,7 @@ const uint32_t SENSOR_EVENT_S = 30;
 const uint32_t ENTITY_WINDOW_S = 300;      // the entities count what was heard in the last 5 minutes
 const size_t MAX_ITEMS = 400;              // the devices call's list
 const size_t PCAP_BYTES = 64 * 1024;       // with PSRAM
+const size_t DETAIL_BYTES = 6 * 1024;      // (23.7) the device sheet's decoded JSON
 
 struct Set {
   uint8_t ver;                 // 1
@@ -454,6 +457,15 @@ class BleSniff : public Module, public blescan::Listener {
       else alertsOut(out);
       return 200;
     }
+    // (PROTOCOL.md 23.7) one device's sheet: its row and everything its advertisements say
+    if (!strcmp(call, "device") && post) return deviceOut(in, out, err);
+    // (PROTOCOL.md 23.8) "Refresh now" on Settings: ZIGMon asked to send its list of your devices again
+    if (!strcmp(call, "known_refresh") && post) {
+      events::emitGateway("known_wanted", "{}");
+      LOGI(MOD, "your devices from ZIGMon: asked ZIGMon to send them again");
+      out["asked"] = true;
+      return 200;
+    }
     if (!strcmp(call, "clear") && post) {
       if (g_live) {
         DbLock l;
@@ -813,6 +825,7 @@ class BleSniff : public Module, public blescan::Listener {
     p["bytes"] = (uint32_t)g_ring.size();
     p["records"] = (uint32_t)g_ring.records();
     o["capacity"] = (uint32_t)g_cap;
+    zigmonOut(o["zigmon"].to<JsonObject>());
     if (!g_live) {
       o["why"] = enabled() ? "not started: no memory for the device table, or the BLE scanner had no room" : "switched off";
       o["devices"] = 0;
@@ -858,6 +871,31 @@ class BleSniff : public Module, public blescan::Listener {
     o["alerts_n"] = alertsTotal_;
   }
 
+  // (PROTOCOL.md 23.8) "Your devices from ZIGMon": what ZIGMon gave (by kind), when, how many of them were heard over
+  // Bluetooth in the last minute, how many of the table's devices heard now are yours (ZIGMon's or a sensor set up here)
+  void zigmonOut(JsonObject z) {
+    known::Summary k;
+    known::summary(&k);
+    z["have"] = k.have;
+    z["count"] = k.count;
+    z["gateways"] = k.byVia[known::V_GATEWAY];
+    z["zigbee"] = k.byVia[known::V_ZIGBEE];
+    z["shelly"] = k.byVia[known::V_SHELLY];
+    z["ble"] = k.byVia[known::V_BLE];
+    if (k.have) z["ago"] = k.ageS;
+    z["heard_now"] = k.heardNow;
+    uint32_t mine = 0;
+    if (g_live) {
+      DbLock l;
+      size_t cap;
+      const Device* dv = g_db->devices(&cap);
+      uint32_t now = monoS();
+      for (size_t i = 0; i < cap; i++)
+        if (dv[i].used && now - dv[i].lastS < NOW_S && (dv[i].known || blesenseConfigured(dv[i].mac, nullptr, 0, nullptr))) mine++;
+    }
+    z["yours_now"] = mine;
+  }
+
   void devicesOut(JsonObject o) {
     o["running"] = (bool)g_live;
     JsonArray it = o["items"].to<JsonArray>();
@@ -876,41 +914,108 @@ class BleSniff : public Module, public blescan::Listener {
         idx[j - 1] = t;
       }
     uint32_t now = monoS();
-    for (size_t q = 0; q < n && q < MAX_ITEMS; q++) {
-      const Device& d = dv[idx[q]];
-      JsonObject r = it.add<JsonObject>();
-      macOut(r, "mac", d.mac);
-      r["addr"] = addrKindName(d.addrKind);
-      if (d.name[0]) r["name"] = d.name;
-      if (d.company != 0xFFFF) {
-        char v[40];
-        vendorWords(d.company, v, sizeof v);
-        r["vendor"] = v;
-        r["company"] = d.company;
-      }
-      r["kind"] = kindName(d.kind);
-      r["kind_words"] = kindWords(d.kind);
-      r["tracker"] = isTracker(d.kind);
-      if (d.kind == K_AIRTAG || d.kind == K_FINDMY) r["separated"] = d.separated;
-      r["rssi"] = d.rssi16 / 16;
-      r["rssi_min"] = d.rssiMin;
-      r["rssi_max"] = d.rssiMax;
-      r["rate"] = r1(d.rate);
-      r["adverts"] = d.adverts;
-      JsonArray sv = r["services"].to<JsonArray>();
-      for (uint8_t k = 0; k < d.nServices && k < MAX_SERVICES; k++) {
-        char u[8];
-        snprintf(u, sizeof u, "0x%04X", (unsigned)d.services[k]);
-        sv.add(u);
-      }
-      if (d.txPower != -128) r["tx"] = d.txPower;
-      r["discoverable"] = discoverable(d);
-      r["first"] = now - d.firstS;
-      r["last"] = now - d.lastS;
-      r["trusted"] = d.trusted;
-      known::annotate(r);   // "zigmon": {...} when ZIGMon has it (the gateway lock is held: a web call)
-    }
+    for (size_t q = 0; q < n && q < MAX_ITEMS; q++) rowOut(it.add<JsonObject>(), dv[idx[q]], now);
     bigFree(idx);
+  }
+
+  // One device's row (the devices call, the device sheet). With the gateway lock (a web call): what ZIGMon has, the
+  // BLE sensors module's sensor of that address (its key, if set, reads its encrypted frames for the line "reading").
+  static void rowOut(JsonObject r, const Device& d, uint32_t now) {
+    macOut(r, "mac", d.mac);
+    r["addr"] = addrKindName(d.addrKind);
+    if (d.name[0]) r["name"] = d.name;
+    if (d.company != 0xFFFF) {
+      char v[40];
+      vendorWords(d.company, v, sizeof v);
+      r["vendor"] = v;
+      r["company"] = d.company;
+    }
+    r["kind"] = kindName(d.kind);
+    r["kind_words"] = kindWords(d.kind);
+    r["tracker"] = isTracker(d.kind);
+    if (d.kind == K_AIRTAG || d.kind == K_FINDMY) r["separated"] = d.separated;
+    r["rssi"] = d.rssi16 / 16;
+    r["rssi_min"] = d.rssiMin;
+    r["rssi_max"] = d.rssiMax;
+    r["rate"] = r1(d.rate);
+    r["adverts"] = d.adverts;
+    JsonArray sv = r["services"].to<JsonArray>();
+    for (uint8_t k = 0; k < d.nServices && k < MAX_SERVICES; k++) {
+      char u[8];
+      snprintf(u, sizeof u, "0x%04X", (unsigned)d.services[k]);
+      sv.add(u);
+    }
+    if (d.txPower != -128) r["tx"] = d.txPower;
+    r["discoverable"] = discoverable(d);
+    r["first"] = now - d.firstS;
+    r["last"] = now - d.lastS;
+    r["trusted"] = d.trusted;
+    // (23.7) what its last advertisement with data says, in one line ("22.5 °C · 45 %", "encrypted", "iBeacon 1 / 2")
+    bleadv::Advert a;
+    if (dataAdvert(d, &a)) {
+      char t[72];
+      bdecode::summary(a, blesenseKeyFor(d.mac), t, sizeof t);
+      if (t[0]) r["reading"] = t;
+    }
+    // (23.8) one of yours: a sensor configured here (BLE sensors), or a device ZIGMon has
+    char nm[40];
+    bool key = false;
+    if (blesenseConfigured(d.mac, nm, sizeof nm, &key)) {
+      JsonObject c = r["configured"].to<JsonObject>();
+      c["module"] = "blesense";
+      c["name"] = nm;
+      c["key_set"] = key;
+    }
+    known::annotate(r);   // "zigmon": {...} when ZIGMon has it (the gateway lock is held: a web call)
+  }
+
+  // POST x/device {"mac"}: its row, rssi_last, and "decoded" (ble_decode.h) from the advertisements kept. A frame
+  // encrypted is read only with the key set for this very address in BLE sensors; the key is never in the answer.
+  int deviceOut(JsonObjectConst in, JsonObject o, String& err) {
+    uint8_t m[6];
+    if (!bleadv::parseMac(in["mac"] | "", m)) { err = "mac: a Bluetooth address"; return 400; }
+    if (!g_live) { err = "the sniffer is not running"; return 409; }
+    Device* d = (Device*)bigAlloc(sizeof(Device));
+    char* buf = (char*)bigAlloc(DETAIL_BYTES);
+    if (!d || !buf) {
+      bigFree(d);
+      bigFree(buf);
+      err = "no memory for the device sheet";
+      return 503;
+    }
+    uint32_t now;
+    bool found;
+    {
+      DbLock l;
+      const Device* x = g_db ? g_db->find(m) : nullptr;
+      found = x != nullptr;
+      if (x) memcpy(d, x, sizeof *d);
+      now = monoS();
+    }
+    if (!found) {
+      bigFree(d);
+      bigFree(buf);
+      err = "not heard (or no longer in the table)";
+      return 404;
+    }
+    o["running"] = true;
+    JsonObject r = o["device"].to<JsonObject>();
+    rowOut(r, *d, now);
+    r["rssi_last"] = d->rssiLast;
+    bleadv::Advert last, data;
+    bool hl = lastAdvert(*d, &last), hd = dataAdvert(*d, &data);
+    size_t n = bdecode::detail(hl ? &last : nullptr, now - d->lastS, hd ? &data : nullptr, now - d->dataS,
+                               blesenseKeyFor(d->mac), buf, DETAIL_BYTES);
+    if (n) {
+      String js(buf);
+      r["decoded"] = serialized(js);
+    } else {
+      r["decoded"] = nullptr;
+    }
+    secureZero(buf, DETAIL_BYTES);   // a decrypted reading: not left in PSRAM
+    bigFree(buf);
+    bigFree(d);
+    return 200;
   }
 
   void alertsOut(JsonObject o) {

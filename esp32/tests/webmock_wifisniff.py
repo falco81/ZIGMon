@@ -124,6 +124,12 @@ class Sniff:
             self.alerts[0]['cleared'] = True
             self.alerts[0]['note'] = 'Your access point Attic AP (from ZIGMon, UniFi): cleared automatically'
             self.alerts.sort(key=lambda a: -a['at'])
+            # (PROTOCOL.md 23.8) a Shelly ZIGMon has: its station, and its setup access point (its soft AP: likely)
+            sh = next(c for c in self.clients if c['mac'] == '00:00:5E:00:53:43')
+            sh['zigmon'] = {'name': 'Kitchen plug', 'via': 'shelly', 'model': 'S3PL-00112EU', 'match': 'exact',
+                            'text': 'Already in ZIGMon as Kitchen plug (Shelly Wi-Fi)'}
+            ap = next(a for a in self.aps if a['ssid'] == 'Smart plug setup')
+            ap['zigmon'] = {'name': 'Garage relay', 'via': 'shelly', 'match': 'likely', 'text': 'Probably in ZIGMon as Garage relay (Shelly Wi-Fi)'}
             self.own = {'have': True, 'source': 'unifi', 'at': now - 240, 'ago': 240, 'ssids': 2, 'aps': 2, 'bssids': 6, 'dropped': 0,
                         'heard': 4, 'cleared': 1, 'watch': 'zigmon', 'ssid_list': ['Home Wi-Fi', 'Home IoT'], 'channels': [1, 6, 11]}
         if mode == 'sniffer-jam':

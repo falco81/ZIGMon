@@ -11,6 +11,7 @@
 #include <ArduinoJson.h>
 
 #include "ble_adv.h"
+#include "ble_known.h"
 #include "core_https.h"
 
 namespace gw {
@@ -38,6 +39,20 @@ bool text(const uint8_t mac[6], char* out, size_t cap);
 // name into knownName.
 bool isKnown(const uint8_t mac[6]);
 bool nameClash(const char* name, const uint8_t mac[6], char* knownName, size_t cap);
+
+// (PROTOCOL.md 23.8) The Wi-Fi sniffer's rows: o[key] (a station's "mac", an access point's "bssid") a Shelly Wi-Fi
+// device's or a gateway's address as ZIGMon gave it (ble_known.h lookupWifi): o["zigmon"] = {name, via, model?, match, text}.
+void annotateWifi(JsonObject o, const char* key);
+
+// (PROTOCOL.md 23.8) What ZIGMon gave, for the sniffers' "Your devices from ZIGMon" card.
+struct Summary {
+  bool have;            // a list came (since the gateway started)
+  uint32_t count;
+  uint32_t byVia[V_COUNT];
+  uint32_t ageS;        // since it came
+  uint32_t heardNow;    // its devices heard over Bluetooth in the last minute
+};
+void summary(Summary* out);
 
 // Every advertisement (core_blescan.cpp, on the BLE task, the lock held): a known device's packet noted.
 void onAdvert(const bleadv::Advert& a, uint32_t nowMs);

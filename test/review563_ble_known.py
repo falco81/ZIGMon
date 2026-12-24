@@ -10,6 +10,8 @@ BLE scan lists can say "already in ZIGMon as ..." - and what a gateway hears of 
     fingerprint, address);
   * after hello, again after the gateway restarts, again when the list changes - at most once in 30 s, never
     when nothing changed; hello's known_max caps it;
+  * (gateway 1.11.0, PROTOCOL.md 23.8) the gateway's event known_wanted ("Refresh now" on its Bluetooth sniffer):
+    the list sent again at once though nothing changed, at most every 20 s;
   * an older firmware (404): tolerated - asked once, the gateway stays online, nothing logged as a fault;
   * GET /known: what the gateway heard: the device gets "also heard over Bluetooth by <gateway>" (its
     status, /api/device, the Devices table's line), Settings lists it; unknown addresses and bad values ignored;
@@ -333,6 +335,21 @@ try:
     rt['hello'] = dict(rt['hello'], known_max=512)
     rt['known_try'] = 0
     check(d._esp_known_push(row, rt) is True and len(last_list(A)) > 3, 'the whole list again')
+
+    # (gateway 1.11.0, PROTOCOL.md 23.8) "Refresh now" on the gateway's Bluetooth sniffer: its event known_wanted -
+    # the list sent again at once though nothing changed, at most every 20 s
+    print('the gateway asks for the list again (known_wanted)')
+    n2 = len(A.known_posts)
+    rt['known_try'] = time.time()             # the loop just sent it: it would wait 30 s, and nothing changed
+    check(d._esp_known_push(row, rt) is False and len(A.known_posts) == n2, 'unchanged: not sent by itself')
+    rt['known_asked'] = 0
+    check(d.esp_known_wanted(row) is True and len(A.known_posts) == n2 + 1, 'asked: sent at once (%d -> %d)' % (n2, len(A.known_posts)))
+    check(d.esp_known_wanted(row) is False and len(A.known_posts) == n2 + 1, 'asked twice at once: taken once')
+    rt['known_asked'] = time.time() - 25
+    n3 = len(A.known_posts)
+    check(d.esp_known_wanted(row) is True and len(A.known_posts) == n3 + 1, 'asked again 25 s later: sent again')
+    src = (HERE / 'zigmon.py').read_text()
+    check("one.get('what') == 'known_wanted'" in src and 'self.esp_known_wanted(row)' in src, 'the long poll hands the event to it')
 
     # ---- 4. what it heard: "also heard over Bluetooth" -----------------------------------------------------
     print('also heard over Bluetooth')

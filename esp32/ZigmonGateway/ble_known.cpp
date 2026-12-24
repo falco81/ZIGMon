@@ -255,6 +255,36 @@ int nameClash(const Table& t, const char* name, const uint8_t mac[6]) {
   return first;
 }
 
+int lookupWifi(const Table& t, const uint8_t mac[6], uint8_t* match) {
+  int likely = -1;
+  for (size_t i = 0; i < t.n; i++) {
+    const Entry& e = t.e[i];
+    if (e.via != V_SHELLY && e.via != V_GATEWAY) continue;
+    if (memcmp(e.mac, mac, 6) == 0) {
+      if (match) *match = e.match;
+      return (int)i;
+    }
+    uint8_t ap[6];
+    addLast(e.mac, 1, ap);
+    if (likely < 0 && memcmp(ap, mac, 6) == 0) likely = (int)i;
+  }
+  if (likely >= 0 && match) *match = M_LIKELY;
+  return likely;
+}
+
+void countVia(const Table& t, uint32_t byVia[V_COUNT]) {
+  for (size_t v = 0; v < V_COUNT; v++) byVia[v] = 0;
+  for (size_t i = 0; i < t.n; i++)
+    if (t.e[i].via < V_COUNT) byVia[t.e[i].via]++;
+}
+
+size_t heardWithin(const Table& t, uint32_t nowMs, uint32_t windowMs) {
+  size_t n = 0;
+  for (size_t i = 0; t.s && i < t.n; i++)
+    if (t.s[i].n && nowMs - t.s[i].ms < windowMs) n++;
+  return n;
+}
+
 void label(const Entry& e, uint8_t match, char* out, size_t cap) {
   if (e.via == V_GATEWAY) snprintf(out, cap, "%s the gateway %s", match == M_LIKELY ? "Probably" : "This is", e.name);
   else if (e.via == V_BLE)

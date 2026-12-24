@@ -2582,3 +2582,15 @@ Eddystone, Fast Pair, Swift Pair, MiBeacon, BTHome, Shelly BLU, ...) and the ven
 `ble_spam`, `impersonation` (crit) and `adv_flood` (warn) to ZIGMon as `ble_alert` gateway events. The page: Devices,
 Trackers, Activity, Security, Export, Settings. `blescan::MAX_LISTENERS` is 6 (was 4), and each listener asks for an
 active scan on its own (`setActiveBy`).
+
+**Yours, and everything a device sends** (PROTOCOL.md 23.7, 23.8). A device ZIGMon has (its list of 11.11: Zigbee,
+Shelly, Bluetooth sensors of other gateways, the gateways) or a sensor set up in BLE sensors on this gateway carries a
+green **Yours** tag (ZIGMon's name for it below); one the user trusts a violet **Trusted** tag - in Devices, Trackers and
+the device sheet, and in the Wi-Fi sniffer's Access points (UniFi, a Shelly's soft AP) and Clients (a Shelly or a
+gateway ZIGMon has). Devices filters All / Yours / Others; Settings shows "Your devices from ZIGMon" (by kind, when,
+how many heard now) with Refresh now (the event `known_wanted`: ZIGMon 5.87 sends its list again at once). Each device
+keeps its last advertisement and the last one with readings or a beacon frame (2 x 62 bytes in its table row); its
+sheet (`x/device`) decodes them on the gateway (`ble_decode.h`): every blesense format, Ruuvi RAWv2/RAWv1, Inkbird,
+Eddystone UID/URL/TLM/EID, iBeacon, the AD structures as hex. An encrypted frame (BTHome, MiBeacon v4/v5) is read only
+with the key set for that very address in BLE sensors; without it the sheet says "encrypted, no key on this gateway".
+No key is ever guessed or sent, and nothing new goes to ZIGMon.

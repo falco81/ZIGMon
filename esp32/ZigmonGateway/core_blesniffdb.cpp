@@ -4,6 +4,8 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "ble_decode.h"
+
 namespace gw {
 namespace bsniff {
 
@@ -383,6 +385,21 @@ Device* Db::deviceFor(const bleadv::Advert& a, uint32_t nowS, bool* isNew) {
   return d;
 }
 
+namespace {
+bool asAdvert(const Device& d, const uint8_t* data, uint8_t len, bleadv::Advert* out) {
+  memset(out, 0, sizeof *out);
+  memcpy(out->mac, d.mac, 6);
+  out->addrType = d.addrType;
+  out->rssi = d.rssiLast;
+  out->len = len > bleadv::ADV_MAX ? (uint8_t)bleadv::ADV_MAX : len;
+  memcpy(out->data, data, out->len);
+  return len > 0;
+}
+}  // namespace
+
+bool lastAdvert(const Device& d, bleadv::Advert* out) { return asAdvert(d, d.raw, d.rawLen, out); }
+bool dataAdvert(const Device& d, bleadv::Advert* out) { return asAdvert(d, d.data, d.dataLen, out); }
+
 const Device* Db::find(const uint8_t mac[6]) const {
   for (size_t i = 0; i < cap_; i++)
     if (devs_[i].used && same(devs_[i].mac, mac)) return &devs_[i];
@@ -580,6 +597,14 @@ void Db::onAdvert(const bleadv::Advert& a, uint32_t nowMs, uint32_t nowS, uint32
   d->rssiLast = a.rssi;
   d->lastS = nowS;
   d->adverts++;
+  uint8_t n = a.len > bleadv::ADV_MAX ? (uint8_t)bleadv::ADV_MAX : a.len;
+  d->rawLen = n;
+  memcpy(d->raw, a.data, n);
+  if (bdecode::carries(a)) {
+    d->dataLen = n;
+    memcpy(d->data, a.data, n);
+    d->dataS = nowS;
+  }
   bool wasTracker = isTracker(d->kind);
   if (inf.kind != K_GENERIC && (!wasTracker || isTracker(inf.kind))) d->kind = inf.kind;
   if (inf.kind == K_AIRTAG || inf.kind == K_FINDMY) d->separated = inf.separated;

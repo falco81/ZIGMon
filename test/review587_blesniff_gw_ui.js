@@ -24,6 +24,8 @@ async function posts(p, state) {
 const rows = () => Array.from(document.querySelectorAll('#view .ws-table tbody tr.ws-row')).map((tr) => {
   const td = tr.querySelectorAll('td');
   return {name: td[0].querySelector('.v').textContent, nameCls: td[0].querySelector('.v').className, sub: td[0].querySelector('.s').textContent,
+    tags: Array.from(td[0].querySelectorAll('.own-tag')).map((x) => x.className.replace('own-tag ', '') + ':' + x.textContent + (x.querySelector('svg') ? '+icon' : '')),
+    reading: (td[2].querySelector('.s') || {}).textContent || '',
     mac: td[1].querySelector('.v').textContent, kind: td[2].querySelector('.v').textContent, kindCls: td[2].querySelector('.v').className,
     sig: td[3].querySelector('.v').textContent, last: td[6].querySelector('.v').textContent};
 });
@@ -62,9 +64,35 @@ async function desktop(b) {
     const tag = r.find((x) => x.mac === 'D2:41:8C:6E:19:A7');
     ok(tag && /crit-t/.test(tag.nameCls) && /badge crit/.test(tag.kindCls) && /Apple AirTag · separated/.test(tag.kind), 'devices: the separated AirTag marked: ' + JSON.stringify(tag));
     const keys = r.find((x) => x.name === 'Keys');
-    ok(keys && /trusted/.test(keys.sub) && /badge ok/.test(keys.kindCls), 'devices: the trusted SmartTag: ' + JSON.stringify(keys));
+    ok(keys && JSON.stringify(keys.tags) === '["trusted:Trusted+icon"]' && !/trusted/.test(keys.sub) && /badge ok/.test(keys.kindCls), 'devices: the trusted SmartTag: a Trusted tag: ' + JSON.stringify(keys));
     const ks = r.find((x) => x.mac === 'A4:C1:38:5B:2E:10');
-    ok(ks && /yours: Kitchen sensor/.test(ks.sub) && /Xiaomi/.test(ks.sub), 'devices: one ZIGMon knows: ' + JSON.stringify(ks));
+    ok(ks && JSON.stringify(ks.tags) === '["yours:Yours+icon"]' && /^in ZIGMon \(Bluetooth\) · Xiaomi/.test(ks.sub) && !/yours/.test(ks.sub), 'devices: one ZIGMon knows: the Yours tag, its ZIGMon line: ' + JSON.stringify(ks));
+    const tile = r.find((x) => x.mac === 'F1:3C:2A:9B:70:44');
+    ok(tile && tile.name === 'Tile' && /^in ZIGMon: Backpack Tile \(Bluetooth\)/.test(tile.sub) && tile.tags[0] === 'yours:Yours+icon', 'devices: ZIGMon\'s name for it: ' + JSON.stringify(tile));
+    const bal = r.find((x) => x.mac === '38:1F:8D:22:B0:5E');
+    ok(bal && bal.tags[0] === 'yours:Yours+icon' && /^BLE sensor here: Balcony climate/.test(bal.sub) && /^25\.1 °C · 51 %/.test(bal.reading), 'devices: a sensor set up here: Yours, its reading: ' + JSON.stringify(bal));
+    const gvr = r.find((x) => x.mac === 'A4:C1:38:9E:44:F1');
+    ok(gvr && gvr.reading === '22.5 °C · 45 % · 89 %' && !gvr.tags.length, 'devices: a neighbour\'s Govee: its reading, no tag: ' + JSON.stringify(gvr));
+    const enc = r.find((x) => x.mac === '7C:C6:B6:61:0A:2D');
+    ok(enc && enc.reading === 'encrypted', 'devices: an encrypted one says so: ' + JSON.stringify(enc));
+    ok(r.filter((x) => x.tags.length).length === 4, 'devices: four tagged (three yours, one trusted): ' + JSON.stringify(r.filter((x) => x.tags.length).map((x) => x.mac)));
+    const tagStyle = await p.evaluate(() => { const t = document.querySelector('#view .ws-table .own-tag.yours'); const c = getComputedStyle(t); return {color: c.color, radius: c.borderRadius, h: t.getBoundingClientRect().height}; });
+    ok(tagStyle.color === 'rgb(86, 211, 100)' && parseFloat(tagStyle.radius) >= 10 && tagStyle.h >= 18 && tagStyle.h <= 24, 'devices: the Yours tag is a green pill: ' + JSON.stringify(tagStyle));
+    // (23.8) All / Yours / Others
+    const who = async (v) => { await p.click('#view .bz-who button[data-v="' + v + '"]'); await wait(150); return p.evaluate(rows); };
+    const whoN = await p.evaluate(() => Array.from(document.querySelectorAll('#view .bz-who button')).map((b) => b.textContent + (b.classList.contains('on') ? '*' : '')));
+    ok(JSON.stringify(whoN) === '["All24*","Yours4","Others20"]', 'filter: All / Yours / Others with their counts: ' + JSON.stringify(whoN));
+    let wr = await who('yours');
+    ok(wr.length === 4 && wr.every((x) => x.tags.length), 'filter: yours only: ' + JSON.stringify(wr.map((x) => x.name)));
+    ok((await p.evaluate(() => document.querySelector('#view .ws-count').textContent)) === '4', 'filter: the count follows');
+    await wait(2300);
+    wr = await p.evaluate(rows);
+    ok(wr.length === 4, 'filter: yours kept over a tick: ' + wr.length);
+    await p.screenshot({path: cfg.shots + '/blesniff-yours-desktop.png'});
+    wr = await who('others');
+    ok(wr.length === 20 && wr.every((x) => !x.tags.length), 'filter: the others: ' + wr.length);
+    wr = await who('all');
+    ok(wr.length === 24, 'filter: all again');
     const rp = r.find((x) => x.mac === '5A:3F:91:0C:7E:21');
     ok(rp && rp.name === '(no name)' && /randomised address/.test(rp.sub) && /dim/.test(rp.nameCls), 'devices: a nameless randomised one: ' + JSON.stringify(rp));
     await p.screenshot({path: cfg.shots + '/blesniff-devices-desktop.png', fullPage: true});
@@ -101,7 +129,7 @@ async function desktop(b) {
     await p.click('#view .ws-table tr.ws-row:has-text("MX Anywhere 3")');
     await p.waitForSelector('#sheet:not([hidden]) .panel', {timeout: 5000});
     const sh = await p.evaluate(() => document.querySelector('#sheet .panel').textContent);
-    ok(/MX Anywhere 3/.test(sh) && /E4:6C:9A:15:2B:70/.test(sh) && /HID \(0x1812\), Battery \(0x180F\)/.test(sh) && /Logitech/.test(sh) && /discoverable/.test(sh) && /4 dBm \(sent by the device\)/.test(sh),
+    ok(/MX Anywhere 3/.test(sh) && /E4:6C:9A:15:2B:70/.test(sh) && /HID \(0x1812\), Battery \(0x180F\)/.test(sh) && /Logitech/.test(sh) && /discoverable/.test(sh) && /TX power4dBmsent by the device/.test(sh),
       'sheet: everything heard: ' + sh.slice(0, 600));
     ok(/Trusted/.test(sh), 'sheet: the Trust switch');
     await p.screenshot({path: cfg.shots + '/blesniff-sheet-desktop.png'});
@@ -113,13 +141,58 @@ async function desktop(b) {
     await wait(2600);
     r = await p.evaluate(rows);
     const mx = r.find((x) => x.name === 'MX Anywhere 3');
-    ok(mx && /trusted/.test(mx.sub), 'sheet: the row says trusted now: ' + JSON.stringify(mx));
+    ok(mx && JSON.stringify(mx.tags) === '["trusted:Trusted+icon"]', 'sheet: the row has the Trusted tag now: ' + JSON.stringify(mx));
     // the separated AirTag's sheet: the banner
     await p.click('#view .ws-table tr.ws-row:has-text("D2:41:8C:6E:19:A7")');
     await p.waitForSelector('#sheet:not([hidden]) .panel', {timeout: 5000});
     const sh2 = await p.evaluate(() => ({t: document.querySelector('#sheet .panel').textContent, crit: !!document.querySelector('#sheet .banner.crit')}));
-    ok(sh2.crit && /Separated from its owner/.test(sh2.t) && /2\dm \d+s of the 20 min/.test(sh2.t), 'sheet: the separated AirTag: ' + sh2.t.slice(0, 500));
+    ok(sh2.crit && /Separated from its owner/.test(sh2.t) && /Near for2\dm \d+sa tracker alert after 20 min/.test(sh2.t), 'sheet: the separated AirTag: ' + sh2.t.slice(0, 900));
     await p.screenshot({path: cfg.shots + '/blesniff-sheet-airtag-desktop.png'});
+    await p.keyboard.press('Escape');
+
+    // ---- (23.7) the sheet: what the advertisements say - readings as tiles, beacons, encrypted without a key, raw
+    const sheet = async (mac) => {
+      await p.click('#view .ws-table tr.ws-row:has-text("' + mac + '")');
+      await p.waitForSelector('#sheet:not([hidden]) .bz-sec', {timeout: 5000});
+      await wait(400);
+      return p.evaluate(() => ({secs: Array.from(document.querySelectorAll('#sheet .bz-sec-h')).map((x) => x.textContent),
+        tiles: Array.from(document.querySelectorAll('#sheet .bz-sec')).filter((x) => /Readings|Beacon/.test(x.querySelector('.bz-sec-h').textContent))
+          .flatMap((x) => Array.from(x.querySelectorAll('.bz-tile')).map((t) => t.querySelector('.bz-tile-l').textContent + '=' + t.querySelector('.bz-tile-v').textContent + (t.querySelector('.bz-tile-ic svg') ? '' : '!noicon'))),
+        tags: Array.from(document.querySelectorAll('#sheet .bz-sh-sub .own-tag')).map((x) => x.textContent),
+        enc: (document.querySelector('#sheet .bz-enc') || {}).textContent || '', dec: !!document.querySelector('#sheet .bz-dec'),
+        evs: Array.from(document.querySelectorAll('#sheet .bz-evs .chip')).map((x) => x.textContent), text: document.querySelector('#sheet .panel').textContent,
+        hex: Array.from(document.querySelectorAll('#sheet .bz-raw > .bz-hex')).map((x) => x.textContent)}));
+    };
+    let ds = await sheet('38:1F:8D:22:B0:5E');
+    ok(JSON.stringify(ds.secs) === '["Readings","Identity","Signal","Raw advertisements"]', 'sheet: the BTHome thermometer\'s sections: ' + JSON.stringify(ds.secs));
+    ok(JSON.stringify(ds.tiles) === '["Temperature=25.06°C","Humidity=50.55%","Battery=93%","Window=On"]', 'sheet: its readings as tiles: ' + JSON.stringify(ds.tiles));
+    ok(JSON.stringify(ds.evs) === '["Button 1: press"]' && /BTHome v2 · packet 42/.test(ds.text) && !ds.enc, 'sheet: its button and packet id: ' + JSON.stringify(ds.evs));
+    ok(JSON.stringify(ds.tags) === '["Yours"]' && /YoursYour BLE sensor on this gateway: Balcony climate/.test(ds.text), 'sheet: yours (set up here): ' + JSON.stringify(ds.tags));
+    ok(ds.hex.length === 1 && /^02 01 06 10 09/.test(ds.hex[0]) && /Service data 0xFCD2 · BTHome40 00 2A/.test(ds.text) && /flags 0x06 \(LE general discoverable, BR\/EDR not supported\)/.test(ds.text),
+      'sheet: the raw advertisement and its service data: ' + JSON.stringify(ds.hex));
+    ok(/Signal now−\d+dBmaverage −\d+ dBm/.test(ds.text) && /Strongest/.test(ds.text) && /Adverts0\.3\/s/.test(ds.text), 'sheet: the signal tiles: ' + ds.text.slice(0, 1600));
+    ps = await posts(p, 'blesniff');
+    ok(ps.some((x) => x.call === 'device' && x.body.mac === '38:1F:8D:22:B0:5E'), 'sheet: x/device asked for it');
+    await p.screenshot({path: cfg.shots + '/blesniff-sheet-readings-desktop.png'});
+    await p.keyboard.press('Escape');
+    ds = await sheet('D5:4F:2A:61:0C:88');
+    ok(ds.tiles.indexOf('Pressure=1000.44hPa') >= 0 && ds.tiles.indexOf('Acceleration Y=−0.004g') >= 0 && ds.tiles.indexOf('Battery=2.977V') >= 0 && ds.tiles.length === 9 && /Ruuvi RAWv2 \(format 5\) · RuuviTag · packet 205/.test(ds.text),
+      'sheet: the Ruuvi: ' + JSON.stringify(ds.tiles));
+    ok(!ds.tags.length, 'sheet: not yours: no tag');
+    await p.keyboard.press('Escape');
+    ds = await sheet('7C:C6:B6:61:0A:2D');
+    ok(/Encrypted \(BTHome\) – no key on this gateway/.test(ds.enc) && !ds.tiles.length && !ds.dec && /other people's encrypted data stays encrypted/.test(ds.enc), 'sheet: encrypted without a key: nothing decoded: ' + ds.enc);
+    await p.screenshot({path: cfg.shots + '/blesniff-sheet-encrypted-desktop.png'});
+    await p.keyboard.press('Escape');
+    ds = await sheet('E2:5B:09:73:41:C8');
+    ok(ds.secs[0] === 'Beacon · Eddystone TLM (telemetry)' && JSON.stringify(ds.tiles) === '["Battery=3.00V","Temperature=21.5°C","Adverts sent=12345","Uptime=16m 40s"]', 'sheet: the Eddystone TLM: ' + JSON.stringify(ds));
+    ok(ds.hex.length === 2 && /Last advertisement with data/.test(ds.text), 'sheet: the last advertisement and the last with data: ' + JSON.stringify(ds.hex));
+    await p.keyboard.press('Escape');
+    ds = await sheet('F7:01:2C:90:3D:5A');
+    ok(/UUID11111111-1111-1111-1111-111111111111/.test(ds.text) && /Major1/.test(ds.text) && /Minor2/.test(ds.text) && /Measured power−59 dBm at 1 m/.test(ds.text), 'sheet: the iBeacon: ' + ds.text.slice(0, 600));
+    await p.keyboard.press('Escape');
+    ds = await sheet('A4:C1:38:5B:2E:10');
+    ok(JSON.stringify(ds.tags) === '["Yours"]' && /YoursAlready added on Hall gateway as Kitchen sensor/.test(ds.text) && ds.tiles[0] === 'Temperature=21.4°C', 'sheet: one ZIGMon has: ' + JSON.stringify(ds.tags));
     await p.keyboard.press('Escape');
 
     // ---- Trackers
@@ -128,7 +201,7 @@ async function desktop(b) {
     ok((await p.evaluate(() => location.hash)) === '#/m/blesniff/trackers', 'trackers: the address');
     const tr = await p.evaluate(() => Array.from(document.querySelectorAll('#view .bz-tracker')).map((c) => ({t: c.querySelector('.bz-tr-t').textContent,
       s: c.querySelector('.bz-tr-s').textContent, tone: c.dataset.tone, bar: c.querySelector('.bz-fol-bar i').style.width, fol: c.querySelector('.bz-fol-t').textContent,
-      badges: Array.from(c.querySelectorAll('.badge')).map((x) => x.textContent + '/' + x.className)})));
+      badges: Array.from(c.querySelectorAll('.badge')).map((x) => x.textContent + '/' + x.className), tags: Array.from(c.querySelectorAll('.own-tag')).map((x) => x.textContent)})));
     ok(tr.length === 5, 'trackers: five: ' + JSON.stringify(tr.map((x) => x.t)));
     ok(tr[0] && /D2:41:8C:6E:19:A7/.test(tr[0].s) && tr[0].tone === 'crit' && tr[0].bar === '100%' && /near for 26 of 20 min · following/.test(tr[0].fol)
       && tr[0].badges.some((x) => /separated\/badge crit/.test(x)), 'trackers: the separated AirTag first, following: ' + JSON.stringify(tr[0]));
@@ -137,7 +210,8 @@ async function desktop(b) {
     const kt = tr.find((x) => x.t === 'Keys');
     ok(kt && kt.tone === 'ok' && /no alert for it/.test(kt.fol) && kt.bar === '0%', 'trackers: the trusted one: ' + JSON.stringify(kt));
     const tl = tr.find((x) => /F1:3C/.test(x.s));
-    ok(tl && tl.badges.some((x) => /^yours/.test(x)), 'trackers: the Tile ZIGMon knows: ' + JSON.stringify(tl));
+    ok(tl && tl.tags.join() === 'Yours', 'trackers: the Tile ZIGMon knows: its Yours tag: ' + JSON.stringify(tl));
+    ok(kt && kt.tags.join() === 'Trusted', 'trackers: the trusted one: its Trusted tag: ' + JSON.stringify(kt));
     ok(!tr.some((x) => /MX Anywhere|Kitchen/.test(x.t)), 'trackers: only trackers');
     await p.screenshot({path: cfg.shots + '/blesniff-trackers-desktop.png', fullPage: true});
 
@@ -207,6 +281,16 @@ async function desktop(b) {
     ok(['active', 'scan_window', 'scan_period', 'tracker_minutes', 'tracker_gap', 'spam_threshold', 'flood_threshold', 'alert_hold', 'new_alerts', 'learn', 'alerts_zigmon',
       'share_macs', 'pcap', 'trusted'].every((k) => st.keys.indexOf(k) >= 0) && st.keys.indexOf('enabled') < 0, 'settings: every field but enabled: ' + JSON.stringify(st.keys));
     await p.screenshot({path: cfg.shots + '/blesniff-settings-desktop.png', fullPage: true});
+    // (23.8) Your devices from ZIGMon
+    const zm = await p.evaluate(() => { const c = document.querySelector('#view .bz-zm'); return c ? {text: c.textContent, none: c.classList.contains('none'),
+      kinds: Array.from(c.querySelectorAll('.bz-zm-k')).map((k) => k.textContent), chips: Array.from(c.querySelectorAll('.bz-zm-heard .chip')).map((k) => k.textContent)} : null; });
+    ok(zm && !zm.none && /^Your devices from ZIGMon23 devices, updated 4 min ago/.test(zm.text), 'settings: the ZIGMon card: ' + JSON.stringify(zm));
+    ok(zm && JSON.stringify(zm.kinds) === '["2Gateways","12Zigbee","6Shelly","3BLE sensors"]', 'settings: by kind: ' + JSON.stringify(zm && zm.kinds));
+    ok(zm && JSON.stringify(zm.chips) === '["2 of them heard over Bluetooth in the last minute","3 of the devices heard now are yours"]', 'settings: heard here: ' + JSON.stringify(zm && zm.chips));
+    await p.click('#view .bz-zm button');
+    await wait(800);
+    ps = await posts(p, 'blesniff');
+    ok(ps.some((x) => x.call === 'known_refresh'), 'settings: Refresh now posts known_refresh');
     await p.fill('#view .bz-settings [data-key="tracker_minutes"]', '30');
     await p.check('#view .bz-settings [data-key="active"]');
     await p.click('#view .bz-settings button[type=submit]');
@@ -263,6 +347,10 @@ async function desktop(b) {
     ok(/no PSRAM: no room for a capture/.test(np.text) && np.btns[0] && !np.btns[1], 'no PSRAM: no pcap, CSV: ' + JSON.stringify(np));
     ok(/dot ok/.test(np.dot || ''), 'nav: a green dot when on and quiet: ' + np.dot);
     ok(/24 of 48/.test(await p.evaluate(() => document.querySelector('#view .ws-stats').textContent)), 'no PSRAM: 48 devices');
+    // nothing from ZIGMon yet: the card says so
+    await tab(p, 'blesniff-empty', 'settings');
+    const zn = await p.evaluate(() => { const c = document.querySelector('#view .bz-zm'); return c ? {text: c.textContent, none: c.classList.contains('none'), kinds: c.querySelector('.bz-zm-kinds').hidden} : null; });
+    ok(zn && zn.none && zn.kinds && /not received yet/.test(zn.text) && /by itself once this gateway is paired/.test(zn.text), 'settings: no list from ZIGMon yet: ' + JSON.stringify(zn));
     ok(!errors.length, 'desktop: page errors: ' + errors.join(' | '));
   } finally {
     await ctx.close();
@@ -293,6 +381,18 @@ async function phone(b) {
     await p.waitForSelector('#sheet:not([hidden]) .panel', {timeout: 5000});
     ok(!await p.evaluate(wide), 'phone: the sheet fits');
     await p.screenshot({path: cfg.shots + '/blesniff-sheet-phone.png'});
+    await p.keyboard.press('Escape');
+    await p.tap('#view .ws-table tr.ws-row:has-text("Ruuvi 4F2A")');
+    await p.waitForSelector('#sheet:not([hidden]) .bz-tile', {timeout: 5000});
+    await wait(400);
+    const ph = await p.evaluate(() => { const pn = document.querySelector('#sheet .panel').getBoundingClientRect(); const ts = Array.from(document.querySelectorAll('#sheet .bz-tile'));
+      return {fits: ts.every((t) => t.getBoundingClientRect().right <= pn.right + 1 && t.getBoundingClientRect().left >= pn.left - 1), n: ts.length,
+        cols: new Set(ts.slice(0, 4).map((t) => Math.round(t.getBoundingClientRect().left))).size}; });
+    ok(ph.fits && ph.n >= 9 && ph.cols === 2 && !await p.evaluate(wide), 'phone: the readings as two columns of tiles, inside the sheet: ' + JSON.stringify(ph));
+    await p.screenshot({path: cfg.shots + '/blesniff-sheet-readings-phone.png'});
+    await p.keyboard.press('Escape');
+    const pz = await p.evaluate(() => Array.from(document.querySelectorAll('#view .bz-who button')).map((b) => b.getBoundingClientRect().right <= innerWidth));
+    ok(pz.length === 3 && pz.every(Boolean), 'phone: All / Yours / Others in sight: ' + JSON.stringify(pz));
     ok(!errors.length, 'phone: page errors: ' + errors.join(' | '));
   } finally {
     await ctx.close();

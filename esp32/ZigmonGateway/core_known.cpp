@@ -32,6 +32,17 @@ const char* str(JsonObjectConst o, const char* k) {
   return s ? s : "";
 }
 
+void zigmonOut(JsonObject o, const Entry& e, uint8_t mt) {
+  JsonObject z = o["zigmon"].to<JsonObject>();
+  z["name"] = e.name;
+  z["via"] = viaName(e.via);
+  if (e.model[0]) z["model"] = e.model;
+  z["match"] = matchName(mt);
+  if (e.gw[0]) z["gw"] = e.gw;
+  char t[96];
+  label(e, mt, t, sizeof t);
+  z["text"] = t;
+}
 }  // namespace
 
 size_t capacity() { return havePsram() ? MAX_ENTRIES : GW_KNOWN_MAX_NO_PSRAM; }
@@ -134,16 +145,7 @@ void annotate(JsonObject o) {
   uint8_t mt = M_EXACT;
   int i = lookup(g_t, mac, &mt);
   if (i < 0) return;
-  const Entry& e = g_t.e[i];
-  JsonObject z = o["zigmon"].to<JsonObject>();
-  z["name"] = e.name;
-  z["via"] = viaName(e.via);
-  if (e.model[0]) z["model"] = e.model;
-  z["match"] = matchName(mt);
-  if (e.gw[0]) z["gw"] = e.gw;
-  char t[96];
-  label(e, mt, t, sizeof t);
-  z["text"] = t;
+  zigmonOut(o, g_t.e[i], mt);
 }
 
 bool text(const uint8_t mac[6], char* out, size_t cap) {
@@ -164,6 +166,26 @@ bool nameClash(const char* name, const uint8_t mac[6], char* knownName, size_t c
   if (i < 0) return false;
   if (knownName && cap) copyStr(knownName, cap, g_t.e[i].name);
   return true;
+}
+
+void annotateWifi(JsonObject o, const char* key) {
+  if (!g_t.n) return;
+  const char* ms = o[key].as<const char*>();
+  uint8_t mac[6];
+  if (!ms || !bleadv::parseMac(ms, mac)) return;
+  uint8_t mt = M_EXACT;
+  int i = lookupWifi(g_t, mac, &mt);
+  if (i >= 0) zigmonOut(o, g_t.e[i], mt);
+}
+
+void summary(Summary* out) {
+  memset(out, 0, sizeof *out);
+  out->have = g_atMs != 0;
+  out->count = (uint32_t)g_t.n;
+  countVia(g_t, out->byVia);
+  uint32_t now = (uint32_t)millis();
+  out->ageS = g_atMs ? (now - g_atMs) / 1000 : 0;
+  out->heardNow = (uint32_t)heardWithin(g_t, now, 60000);
 }
 
 void annotateAll(JsonArray a) {

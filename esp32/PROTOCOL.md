@@ -2592,11 +2592,13 @@ nothing secret). A save NVS refuses answers 400 and changes nothing.
   scan: {active, window, period, duty_pct, efr (an EFR32 feeds the scanner)}, since (s since it started),
   learn_left (s), history: [{t (minutes ago: 0 = the minute just over), devices (heard in that minute), rate
   (adverts/s over it)}] (the last 60 minutes, newest first), kinds: [{kind, words, n}] (of `now`, n > 0), alerts_n
-  (warn/crit), share_macs, pcap: {on, setting, psram, capacity, bytes, records}}`.
+  (warn/crit), share_macs, pcap: {on, setting, psram, capacity, bytes, records}, zigmon (23.8)}`.
 - `devices` -> `{running, items: [{mac, addr, name?, vendor?, company?, kind, kind_words, tracker, separated?
   (airtag / findmy), rssi (smoothed), rssi_min, rssi_max, rate (adverts/s), adverts, services: ["0xFE2C", ...] (16-bit
   UUIDs, at most 4), tx? (dBm), discoverable, first (s ago), last (s ago), trusted, zigmon? ({name, via, model?,
-  match, gw?, text}, 11.11)}]}`, the strongest first, at most 400.
+  match, gw?, text}, 11.11), reading? (23.7), configured? (23.8)}]}`, the strongest first, at most 400.
+- `device {mac}` (POST, 23.7) -> `{running, device: {<the row above>, rssi_last, decoded}}`; 404 when not in the table.
+- `known_refresh` (POST, 23.8) -> `{asked: true}`.
 - `alerts` -> `{running, seq, items: [{seq, at (Unix s, 0 clock not set), ago (s), kind, level, mac?, name?, count,
   text}], total_by_kind: {tracker_following: n, ...}, sent, held_back}` (the newest first, at most 32).
 - `clear` (POST: the table, the history and the detectors; the learn period starts again), `clear_alerts` (POST:
@@ -2640,4 +2642,51 @@ A gateway event (10.4.11) when `alerts_zigmon` is on, for `warn` / `crit` only: 
 "kind", "level", "mac"?, "name"?, "count", "text"}`, at most 370 bytes (the text is cut) - as `wifi_alert` (18.4).
 ZIGMon 5.87 turns it into a security event of the house, "ESP32 gateway <name>, Bluetooth: <text>", per kind and
 address once per 10 minutes and at most 30 an hour per gateway (source `ble`).
+
+### 23.7 The device sheet: everything its advertisements say (firmware 1.11.0)
+
+Each device row keeps two advertisements as heard (62 bytes each, in the PSRAM table): the **last** one, and the
+last that carried **data** (a sensor frame that says something, an encrypted one included, Ruuvi, Inkbird, Eddystone,
+iBeacon) - so a sensor alternating frames keeps its reading. Nothing is decoded while listening: the sheet decodes them
+when it is asked for (`ble_decode.h`, portable, native tests in `test_blesniff.cpp`).
+
+- In `devices`, `reading` (string): the data advertisement in one line - "22.5 °C · 45 % · 89 %", "encrypted",
+  "encrypted (the key does not fit)", "iBeacon 1 / 2", "3.00 V · 21.5 °C"; absent when it says nothing.
+- `device {mac}` adds `rssi_last` and `decoded` (null when it could not be written): `{ident: {what?, category,
+  appearance?, maker?} (ble_ident.h), readings?, beacon?, apple?: ["Nearby info", ...] (Continuity types), adv: {...},
+  data_adv?: {...} (only when it differs from adv)}`.
+  - `readings`: `{source ("bthome", "atc1441", "pvvx", "mibeacon", "switchbot", "govee", "ruuvi", "inkbird"),
+    source_words, model?, state ("plain" | "decrypted" | "encrypted" | "key_failed" | "unreadable"), encryption?
+    ("BTHome" | "MiBeacon" | "custom firmware": the frame was encrypted), key_on_gateway? (bool: a key is set for this
+    address - never the key), values: [{k, label, v, unit?, d (decimals)}], binary?: [{k, label, on}], events?:
+    [{k: "button", n, v ("press", ...)} | {k: "dimmer", v, steps} | {k: "command", v}], packet_id?, device_type?
+    ("0x0002"), fw? ("1.2.3"), text?, counter? (an encrypted frame's)}`. `values` and the rest only when it was read
+    (plain or decrypted). Ruuvi RAWv2: temperature, humidity, pressure (hPa), voltage, accel_x/y/z (g), tx_power,
+    movement, `packet_id` = its sequence; RAWv1 likewise. Inkbird IBS-TH ("sps") / IBS-TH2 ("tps"): temperature,
+    humidity, battery.
+  - `beacon`: `{type: "ibeacon", words, uuid, major, minor, power}` | `{type: "eddystone_uid", namespace, instance,
+    tx0}` | `{type: "eddystone_url", url, tx0}` | `{type: "eddystone_tlm", values: [voltage, temperature, adverts,
+    uptime (s)]}` | `{type: "eddystone_eid", eid, tx0}` | `{type: "eddystone_etlm", state: "unreadable"}`.
+  - `adv` / `data_adv`: `{ago (s), len, hex (the AD structures as heard), name?, name_complete?, flags?: {v, words},
+    tx?, appearance?: {v, words?}, services?: [{uuid, name?}], services128?: ["..."], service_data?: [{uuid, name?,
+    hex}], manufacturer?: [{company, vendor?, hex}], other?: [{type, hex}]}`.
+
+**Encryption.** A BTHome encrypted frame or a MiBeacon v4/v5 encrypted one is decrypted **only** with the 16-byte key
+the user set in BLE sensors (11.3) for that exact address on this gateway; the sheet answers `state: "encrypted",
+key_on_gateway: false` and nothing of it otherwise. No default, guessed or tried key, ever; the key is never in any
+answer or log.
+
+### 23.8 Yours (firmware 1.11.0, ZIGMon 5.87)
+
+- A row is **yours** when ZIGMon has it (`zigmon`, 11.11) or it is a sensor configured in BLE sensors here
+  (`configured: {module: "blesense", name, key_set}`); `trusted` is the user's own list. The page tags them "Yours" /
+  "Trusted" and filters All / Yours (yours or trusted) / Others.
+- `status.zigmon` -> `{have (a list came since the gateway started), count, gateways, zigbee, shelly, ble, ago? (s),
+  heard_now (its devices heard over Bluetooth in the last minute), yours_now (devices of the table heard in the last
+  minute that are yours)}`.
+- `known_refresh` emits the gateway event `{"what": "known_wanted"}`; ZIGMon 5.87 sends its list (11.11) again at once,
+  even when nothing changed, at most every 20 s.
+- The Wi-Fi sniffer (18): `aps` items carry `zigmon` when the BSSID is a Shelly's or a gateway's address + 1 (its soft
+  AP: `match: "likely"`), `clients` items when the station is that address (as ZIGMon gave it). Zigbee and Bluetooth
+  entries never match a Wi-Fi address.
 

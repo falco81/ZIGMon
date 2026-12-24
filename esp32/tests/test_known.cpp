@@ -266,8 +266,52 @@ static void testHeard() {
   CHECK(heard(t2, m, -50, 1, 1) == 0);
 }
 
+// (PROTOCOL.md 23.8) the Wi-Fi side (a Shelly's or a gateway's station MAC; + 1 its soft AP), the counts by kind,
+// what was heard within the last minute
+static void testWifiAndCounts() {
+  printf("the Wi-Fi side, the counts by kind, heard within a window\n");
+  T x(8);
+  clear(x.t);
+  add(x.t, "C02CED2126A8", "Temp-Obyvak", "zigbee", "", "", nullptr);
+  add(x.t, "3C:61:05:A1:B2:10", "Kitchen plug", "shelly", "", "", nullptr);
+  add(x.t, "A4:C1:38:77:10:4E", "Bedroom", "ble", "", "", "Hall gateway");
+  add(x.t, "f412fa0a1b20", "Attic gateway", "gateway", "", "", nullptr);
+  add(x.t, "3C:61:05:A1:C0:00", "Garage relay", "shelly", "", "likely", nullptr);
+  finish(x.t);
+  uint8_t m[6], mt = 9;
+  mac("3C:61:05:A1:B2:10", m);
+  CHECK(lookupWifi(x.t, m, &mt) == 1 && mt == M_EXACT);
+  mac("3C:61:05:A1:B2:11", m);   // the Shelly's soft AP
+  CHECK(lookupWifi(x.t, m, &mt) == 1 && mt == M_LIKELY);
+  mac("3C:61:05:A1:B2:12", m);   // its Bluetooth: not a Wi-Fi address
+  CHECK(lookupWifi(x.t, m, &mt) == -1);
+  mac("F4:12:FA:0A:1B:20", m);
+  CHECK(lookupWifi(x.t, m, &mt) == 3 && mt == M_EXACT);
+  mac("3C:61:05:A1:C0:00", m);   // as ZIGMon said: likely
+  CHECK(lookupWifi(x.t, m, &mt) == 4 && mt == M_LIKELY);
+  mac("C0:2C:ED:21:26:A8", m);   // Zigbee and Bluetooth entries: never on Wi-Fi
+  CHECK(lookupWifi(x.t, m, &mt) == -1);
+  mac("A4:C1:38:77:10:4E", m);
+  CHECK(lookupWifi(x.t, m, &mt) == -1);
+  uint32_t by[V_COUNT] = {9, 9, 9, 9};
+  countVia(x.t, by);
+  CHECK(by[V_ZIGBEE] == 1 && by[V_SHELLY] == 2 && by[V_BLE] == 1 && by[V_GATEWAY] == 1);
+  CHECK(heardWithin(x.t, 100000, 60000) == 0);
+  mac("C0:2C:ED:21:26:A8", m);
+  heard(x.t, m, -70, 0, 90000);
+  mac("3C:61:05:A1:B2:12", m);
+  heard(x.t, m, -70, 0, 20000);
+  CHECK(heardWithin(x.t, 100000, 60000) == 1);    // the Shelly 80 s ago: not now
+  CHECK(heardWithin(x.t, 100000, 120000) == 2);
+  CHECK(heardWithin(x.t, 5000, 60000) == 0);      // millis() wrapped: the Zigbee twin is "in the future" - not counted
+  Table t2 = x.t;
+  t2.s = nullptr;
+  CHECK(heardWithin(t2, 100000, 60000) == 0);
+}
+
 int main() {
   testEui();
+  testWifiAndCounts();
   testOffsets();
   testListAndLookup();
   testCarryAndOverlap();

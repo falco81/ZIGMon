@@ -102,6 +102,15 @@ int heard(Table& t, const uint8_t mac[6], int8_t rssi, uint32_t unixNow, uint32_
 static const size_t KNOWN_CLASH_MIN = 4;
 int nameClash(const Table& t, const char* name, const uint8_t mac[6]);
 
+// (blesniff / wifisniff, PROTOCOL.md 23.8) The Wi-Fi side: a station or an access point heard by the Wi-Fi sniffer
+// whose address is a Shelly Wi-Fi device's or a ZIGMon gateway's as ZIGMon gave it (its Wi-Fi station MAC: exact), or
+// that address + 1 on the last byte (the ESP32's soft-AP MAC: likely). Zigbee and Bluetooth entries never match here.
+int lookupWifi(const Table& t, const uint8_t mac[6], uint8_t* match);
+// How many entries of each Via the list has (byVia[V_COUNT], zeroed here).
+void countVia(const Table& t, uint32_t byVia[V_COUNT]);
+// How many entries had a packet heard within windowMs before nowMs (millis(), wraps).
+size_t heardWithin(const Table& t, uint32_t nowMs, uint32_t windowMs);
+
 // The sentence a list row shows: "Already in ZIGMon as Temp-Obyvak (Zigbee)",
 // "Probably in ZIGMon as Plug (Shelly Wi-Fi)", "Already added on Hall as Car keys",
 // "This is the gateway Hall".

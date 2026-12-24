@@ -2,7 +2,9 @@
 the spec gives them (status, devices, alerts, clear, clear_alerts, trust; the blepcap download). States:
 "blesniff" (on and listening, the EFR32 feeding the scanner: phones, earbuds, sensors, beacons, five trackers - an AirTag
 separated from its owner following for 26 min, a SmartTag trusted, a Tile ZIGMon knows - popup spam, an advertising
-flood, a device using the name of one of yours), "blesniff-off" (switched off), "blesniff-wait" (switched on, the
+flood, a device using the name of one of yours; (PROTOCOL.md 23.7/23.8) devices whose advertisements carry readings - a BTHome
+thermometer set up in BLE sensors here, a Govee, a Ruuvi, an Eddystone TLM beacon, an iBeacon, a Shelly BLU encrypted
+without a key here, a MiBeacon ZIGMon has - each with its device sheet (x/device), and ZIGMon's list of yours), "blesniff-off" (switched off), "blesniff-wait" (switched on, the
 scanner not running), "blesniff-empty" (on, listening, nothing heard yet), "blesniff-nopsram" (on, a board without
 PSRAM: 48 devices, no pcap). In every other state the module is not listed. Every name and address here is made up."""
 import random
@@ -47,6 +49,7 @@ class Ble:
         self.t0 = time.time()
         self.rnd = random.Random(587)
         self.posts = []
+        self.refreshed = 0   # (mock only) "Refresh now": the list a moment old again
         self.settings = {'active': False, 'scan_window': 10, 'scan_period': 10, 'tracker_minutes': 20, 'tracker_gap': 10, 'spam_threshold': 20,
                          'flood_threshold': 60, 'alert_hold': 600, 'new_alerts': False, 'learn': 10, 'alerts_zigmon': True, 'share_macs': False,
                          'pcap': mode != 'blesniff-nopsram', 'trusted': 'C4:7A:10:3E:55:02'}
@@ -79,7 +82,7 @@ class Ble:
             _dev('E9:12:7B:44:0C:3D', 'static', 'findmy', -78, 490, 6, 0.5, vendor='Apple', company=0x004C),
             _dev('C4:7A:10:3E:55:02', 'static', 'smarttag', -70, 7200, 3, 1.0, name='Keys', vendor='Samsung', company=0x0075, services=['0xFD5A'], trusted=True),
             _dev('F1:3C:2A:9B:70:44', 'static', 'tile', -74, 5400, 9, 0.3, name='Tile', services=['0xFEED'],
-                 zigmon={'name': 'Backpack Tile', 'via': 'ble', 'match': 'exact', 'text': 'Backpack Tile (ZIGMon, Bluetooth)'}),
+                 zigmon={'name': 'Backpack Tile', 'via': 'ble', 'match': 'exact', 'gw': 'Hall gateway', 'text': 'Already added on Hall gateway as Backpack Tile'}),
             _dev('CB:88:01:5D:2E:6F', 'static', 'chipolo', -86, 95, 40, 0.2, name='CHIPOLO', services=['0xFE33']),
             # phones, watches, earbuds, computers
             _dev('5A:3F:91:0C:7E:21', 'rpa', 'apple', -55, 3300, 0, 4.1, vendor='Apple', company=0x004C, tx=12),
@@ -93,16 +96,20 @@ class Ble:
             _dev('D8:4A:62:19:F0:3E', 'static', 'heart', -83, 420, 22, 1.0, name='Polar H10 8C2F', vendor='Polar', company=0x006B, services=['0x180D', '0x180F']),
             # the home's sensors (ZIGMon knows some), one impostor using a name of theirs
             _dev('A4:C1:38:5B:2E:10', 'public', 'mibeacon', -64, 7200, 3, 0.6, name='Kitchen sensor', vendor='Xiaomi', company=0x038F, services=['0xFE95'],
-                 zigmon={'name': 'Kitchen sensor', 'via': 'blesense', 'match': 'exact', 'text': 'Kitchen sensor (ZIGMon, BLE sensors)'}),
+                 reading='21.4 °C · 48 %', zigmon={'name': 'Kitchen sensor', 'via': 'ble', 'match': 'exact', 'gw': 'Hall gateway',
+                                                   'text': 'Already added on Hall gateway as Kitchen sensor'}),
             _dev('00:1A:7D:DA:71:13', 'public', 'generic', -58, 310, 5, 6.0, name='Kitchen sensor', vendor='Company 0x0F0F'),
-            _dev('7C:C6:B6:61:0A:2D', 'public', 'shelly', -69, 7000, 4, 0.4, name='SBHT-003C', vendor='Shelly (Allterco)', company=0x0BA9, services=['0xFCD2']),
-            _dev('A4:C1:38:9E:44:F1', 'public', 'govee', -77, 6900, 11, 0.5, name='GVH5075_44F1', vendor='Govee', company=0xEC88),
+            _dev('7C:C6:B6:61:0A:2D', 'public', 'shelly', -69, 7000, 4, 0.4, name='SBHT-003C', vendor='Shelly (Allterco)', company=0x0BA9, services=['0xFCD2'],
+                 reading='encrypted'),
+            _dev('A4:C1:38:9E:44:F1', 'public', 'govee', -77, 6900, 11, 0.5, name='GVH5075_44F1', vendor='Govee', company=0xEC88, reading='22.5 °C · 45 % · 89 %'),
             _dev('38:1F:8D:22:B0:5E', 'public', 'bthome', -73, 6400, 7, 0.3, name='Balcony climate', services=['0xFCD2'],
-                 zigmon={'name': 'Balcony climate', 'via': 'blesense', 'match': 'exact', 'text': 'Balcony climate (ZIGMon, BLE sensors)'}),
-            _dev('DC:23:4D:8E:01:77', 'public', 'generic', -88, 4100, 30, 0.2, name='LED strip', vendor='Telink', company=0x0211),
+                 reading='25.1 °C · 51 % · 93 % · Window on',
+                 configured={'module': 'blesense', 'name': 'Balcony climate', 'key_set': False}),
+            _dev('D5:4F:2A:61:0C:88', 'static', 'generic', -76, 4100, 3, 1.0, name='Ruuvi 4F2A', vendor='Ruuvi', company=0x0499,
+                 reading='24.30 °C · 53.5 % · 1000.4 hPa'),
             # beacons
-            _dev('E2:5B:09:73:41:C8', 'static', 'eddystone', -80, 7100, 2, 1.0, services=['0xFEAA'], tx=-12),
-            _dev('F7:01:2C:90:3D:5A', 'static', 'ibeacon', -84, 7150, 5, 1.0, vendor='Apple', company=0x004C),
+            _dev('E2:5B:09:73:41:C8', 'static', 'eddystone', -80, 7100, 2, 1.0, services=['0xFEAA'], tx=-12, reading='3.00 V · 21.5 °C'),
+            _dev('F7:01:2C:90:3D:5A', 'static', 'ibeacon', -84, 7150, 5, 1.0, vendor='Apple', company=0x004C, reading='iBeacon 1 / 2'),
             # randomised, nameless
             _dev('1B:7E:42:C0:9D:33', 'nrpa', 'generic', -90, 40, 38, 0.6),
             _dev('2F:04:D1:8A:65:E7', 'nrpa', 'generic', -87, 25, 12, 0.8, vendor='Microsoft', company=0x0006),
@@ -156,12 +163,20 @@ class Ble:
         n = len(self.devices) * 37 if on else 0
         return {'on': on, 'setting': bool(self.settings['pcap']), 'psram': psram, 'capacity': 65536 if on else 0, 'bytes': n * 41, 'records': n}
 
+    def zigmon(self):
+        """(PROTOCOL.md 23.8) What ZIGMon gave this gateway: its list of yours (none in the empty state)."""
+        if self.mode == 'blesniff-empty':
+            return {'have': False, 'count': 0, 'gateways': 0, 'zigbee': 0, 'shelly': 0, 'ble': 0, 'heard_now': 0, 'yours_now': 0}
+        mine = sum(1 for d in self.devices if (d.get('zigmon') or d.get('configured')) and d['last'] < 60) if self.running else 0
+        return {'have': True, 'count': 23, 'gateways': 2, 'zigbee': 12, 'shelly': 6, 'ble': 3, 'ago': 260 - self.refreshed, 'heard_now': 2 if self.running else 0,
+                'yours_now': mine}
+
     def status(self):
         if not self.on:
-            return {'running': False, 'why': 'switched off', 'pcap': self.pcap_state(), 'capacity': 0}
+            return {'running': False, 'why': 'switched off', 'pcap': self.pcap_state(), 'capacity': 0, 'zigmon': self.zigmon()}
         if not self.running:
             return {'running': False, 'why': 'waiting for the Bluetooth scanner (Bluetooth starts after Wi-Fi).', 'devices': 0, 'capacity': 384,
-                    'pcap': self.pcap_state()}
+                    'pcap': self.pcap_state(), 'zigmon': self.zigmon()}
         el = int(time.time() - self.t0)
         now = [d for d in self.devices if d['last'] < 60]
         kinds = {}
@@ -182,7 +197,7 @@ class Ble:
                          'duty_pct': int(100 * self.settings['scan_window'] / max(1, self.settings['scan_period'])), 'efr': self.mode == 'blesniff'},
                 'pcap': self.pcap_state(), 'since': 7260 + el, 'learn_left': 0 if self.devices else 540, 'history': hist,
                 'kinds': [{'kind': k, 'words': KW[k], 'n': n} for k, n in sorted(kinds.items())],
-                'alerts_n': sum(1 for a in self.alerts if a['level'] != 'info')}
+                'alerts_n': sum(1 for a in self.alerts if a['level'] != 'info'), 'zigmon': self.zigmon()}
 
     def pcap(self):
         """A small, valid pcap (link type 251): an ADV_NONCONN_IND per device, its name as the AdvData."""
@@ -237,6 +252,16 @@ class Ble:
                 if d['mac'].upper() == str(body.get('mac', '')).upper():
                     d['trusted'] = bool(body.get('trusted', True))
             return 200, {'ok': True, 'trusted': bool(body.get('trusted', True))}
+        if p == '/m/blesniff/x/device' and body is not None:   # (PROTOCOL.md 23.7) one device's sheet
+            self.posts.append({'call': 'device', 'body': body})
+            d = next((x for x in self.devices if x['mac'].upper() == str(body.get('mac', '')).upper()), None)
+            if not self.running or not d:
+                return 404, {'ok': False, 'error': 'not heard (or no longer in the table)'}
+            return 200, {'ok': True, 'running': True, 'device': dict(d, rssi_last=d['rssi'] + 1, decoded=decoded(d))}
+        if p == '/m/blesniff/x/known_refresh' and body is not None:   # (PROTOCOL.md 23.8)
+            self.posts.append({'call': 'known_refresh', 'body': body})
+            self.refreshed = 255
+            return 200, {'ok': True, 'asked': True}
         if p == '/m/blesniff/x/clear_alerts' and body is not None:
             self.posts.append({'call': 'clear_alerts', 'body': body})
             n = len(self.alerts)
@@ -247,3 +272,87 @@ class Ble:
             self.devices = []
             return 200, {'ok': True}
         return 404, {'ok': False, 'error': 'not found'}
+
+
+# ---- (PROTOCOL.md 23.7) the device sheets: what the firmware's ble_decode.cpp writes, for the devices above ---------
+def _v(k, label, v, unit, d):
+    o = {'k': k, 'label': label, 'v': v, 'd': d}
+    if unit:
+        o['unit'] = unit
+    return o
+
+
+def _adv(hexs, ago=2, name=None, sd=None, mf=None, flags=None, **kw):
+    a = {'ago': ago, 'len': len(hexs) // 2, 'hex': hexs}
+    if name:
+        a['name'], a['name_complete'] = name, True
+    if flags is not None:
+        a['flags'] = {'v': flags, 'words': [w for b, w in ((0, 'LE limited discoverable'), (1, 'LE general discoverable'), (2, 'BR/EDR not supported'))
+                                            if flags & (1 << b)]}
+    if sd:
+        a['service_data'] = sd
+    if mf:
+        a['manufacturer'] = mf
+    a.update(kw)
+    return a
+
+
+def decoded(d):
+    m = d['mac']
+    ident = {'category': 'unknown'}
+    if d.get('vendor'):
+        ident['maker'] = d['vendor']
+    out = {'ident': ident}
+    if m == '38:1F:8D:22:B0:5E':      # a BTHome thermometer, plain, set up in BLE sensors here
+        ident.update(what='Door/window sensor (BTHome)', category='sensor')
+        out['readings'] = {'source': 'bthome', 'source_words': 'BTHome v2', 'state': 'plain', 'values': [
+            _v('temperature', 'Temperature', 25.06, '°C', 2), _v('humidity', 'Humidity', 50.55, '%', 2), _v('battery', 'Battery', 93, '%', 0)],
+            'binary': [{'k': 'window', 'label': 'Window', 'on': True}], 'events': [{'k': 'button', 'n': 1, 'v': 'press'}], 'packet_id': 42}
+        out['adv'] = _adv('020106100942616C636F6E7920636C696D6174651216D2FC40002A02CA0903BF13015D2D013A01', name='Balcony climate', flags=6,
+                          sd=[{'uuid': '0xFCD2', 'name': 'BTHome', 'hex': '40002A02CA0903BF13015D2D013A01'}])
+    elif m == 'A4:C1:38:9E:44:F1':    # Govee H5075
+        ident.update(what='Thermometer (Govee H5075)', category='sensor')
+        out['readings'] = {'source': 'govee', 'source_words': 'Govee', 'model': 'H5075', 'state': 'plain', 'values': [
+            _v('temperature', 'Temperature', 22.5, '°C', 1), _v('humidity', 'Humidity', 45.0, '%', 1), _v('battery', 'Battery', 89, '%', 0)]}
+        out['adv'] = _adv('0D094756483530373535F34345F310909FF88EC000370AA5900', name='GVH5075_44F1',
+                          mf=[{'company': '0xEC88', 'hex': '000370AA5900'}])
+    elif m == 'D5:4F:2A:61:0C:88':    # Ruuvi RAWv2
+        out['readings'] = {'source': 'ruuvi', 'source_words': 'Ruuvi RAWv2 (format 5)', 'model': 'RuuviTag', 'state': 'plain', 'values': [
+            _v('temperature', 'Temperature', 24.3, '°C', 2), _v('humidity', 'Humidity', 53.49, '%', 2), _v('pressure', 'Pressure', 1000.44, 'hPa', 2),
+            _v('voltage', 'Battery', 2.977, 'V', 3), _v('accel_x', 'Acceleration X', 0.004, 'g', 3), _v('accel_y', 'Acceleration Y', -0.004, 'g', 3),
+            _v('accel_z', 'Acceleration Z', 1.036, 'g', 3), _v('tx_power', 'TX power', 4, 'dBm', 0), _v('movement', 'Movements', 66, None, 0)], 'packet_id': 205}
+        out['adv'] = _adv('0201061BFF99040512FC5394C37C0004FFFC040CAC364200CDD54F2A610C88', flags=6,
+                          mf=[{'company': '0x0499', 'vendor': 'Ruuvi', 'hex': '0512FC5394C37C0004FFFC040CAC364200CDD54F2A610C88'}])
+    elif m == 'E2:5B:09:73:41:C8':    # Eddystone TLM
+        ident.update(what='Eddystone TLM', category='beacon')
+        out['beacon'] = {'type': 'eddystone_tlm', 'words': 'Eddystone TLM (telemetry)', 'values': [
+            _v('voltage', 'Battery', 3.0, 'V', 2), _v('temperature', 'Temperature', 21.5, '°C', 1), _v('adverts', 'Adverts sent', 12345, None, 0),
+            _v('uptime', 'Uptime', 1000, 's', 0)]}
+        out['adv'] = _adv('0303AAFE1116AAFE20000BB8158000003039000027100A0AF4', flags=None, tx=-12,
+                          sd=[{'uuid': '0xFEAA', 'name': 'Eddystone', 'hex': '20000BB8158000003039000027100A0A'}],
+                          services=[{'uuid': '0xFEAA', 'name': 'Eddystone'}])
+        out['data_adv'] = dict(out['adv'], ago=9)
+        out['adv'] = _adv('0303AAFE1516AAFE00F4A0A1A2A3A4A5A6A7A8A9AAABACADAEAF', sd=[{'uuid': '0xFEAA', 'name': 'Eddystone', 'hex': '00F4A0A1A2A3A4A5A6A7A8A9AAABACADAEAF'}])
+    elif m == 'F7:01:2C:90:3D:5A':    # iBeacon
+        ident.update(what='iBeacon', category='beacon')
+        out['beacon'] = {'type': 'ibeacon', 'words': 'iBeacon', 'uuid': '11111111-1111-1111-1111-111111111111', 'major': 1, 'minor': 2, 'power': -59}
+        out['adv'] = _adv('0201061AFF4C000215111111111111111111111111111111110001000' + '2C5', flags=6,
+                          mf=[{'company': '0x004C', 'vendor': 'Apple', 'hex': '0215111111111111111111111111111111110001000' + '2C5'}])
+    elif m == '7C:C6:B6:61:0A:2D':    # a Shelly BLU H&T, encrypted, no key on this gateway
+        ident.update(what='Shelly BLU H&T', category='sensor')
+        out['readings'] = {'source': 'bthome', 'source_words': 'BTHome v2', 'model': 'Shelly BLU H&T', 'encryption': 'BTHome', 'key_on_gateway': False,
+                           'state': 'encrypted', 'counter': 261}
+        out['adv'] = _adv('0201060A09534248542D303033431316D2FC41A1B2C3D4E5F605010000DEADBEEF', name='SBHT-003C', flags=6,
+                          sd=[{'uuid': '0xFCD2', 'name': 'BTHome', 'hex': '41A1B2C3D4E5F605010000DEADBEEF'}])
+    elif m == 'A4:C1:38:5B:2E:10':    # a MiBeacon thermometer, plain (ATC-flashed): ZIGMon has it
+        ident.update(what='Thermometer (Xiaomi LYWSD03MMC)', category='sensor')
+        out['readings'] = {'source': 'mibeacon', 'source_words': 'Xiaomi MiBeacon', 'model': 'LYWSD03MMC', 'state': 'plain', 'values': [
+            _v('temperature', 'Temperature', 21.4, '°C', 1), _v('humidity', 'Humidity', 48.0, '%', 1)]}
+        out['adv'] = _adv('151695FE5030', name='Kitchen sensor', sd=[{'uuid': '0xFE95', 'name': 'MiBeacon', 'hex': '5030'}])
+    else:
+        hexs = '020106' + ''.join('%02X' % b for b in (d.get('name') or 'x').encode()[:20])
+        out['adv'] = _adv(hexs, flags=6)
+        if d['kind'] in ('apple', 'airpods', 'airtag', 'findmy'):
+            out['apple'] = ['Nearby info'] if d['kind'] == 'apple' else ['Find My'] if d['kind'] in ('airtag', 'findmy') else ['Proximity pairing (AirPods / Beats)']
+            out['adv']['manufacturer'] = [{'company': '0x004C', 'vendor': 'Apple', 'hex': '1005031C' + 'A1B2C3'}]
+    return out

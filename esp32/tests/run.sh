@@ -239,11 +239,22 @@ echo
 # (1.11.0, PROTOCOL.md 23) the Bluetooth sniffer: what an advertisement is (AirTag, Find My, iBeacon, Eddystone, Fast Pair,
 # Swift Pair, SmartTag, Tile, MiBeacon, BTHome, Shelly...), the address kinds, the table, the detectors (a tracker
 # following, popup spam, an advertising flood, impersonation of a name ZIGMon knows), the hold, the rate limit, the
-# history, the pcap writer (link type 251); ble_known's name check
+# history, the pcap writer (link type 251); ble_known's name check; (PROTOCOL.md 23.7) the device sheet's decoders (every
+# sensor format, Ruuvi, Inkbird, Eddystone, iBeacon, the AD structures) and decryption only with the key set here
 echo
 "$CXX" -std=gnu++17 -O1 $WARN -Werror -g $SAN \
-  "$here/test_blesniff.cpp" "$sketch/core_blesniffdb.cpp" "$sketch/ble_adv.cpp" "$sketch/ble_known.cpp" -o "$out/blesniff"
-"$out/blesniff"
+  "$here/test_blesniff.cpp" "$sketch/core_blesniffdb.cpp" "$sketch/ble_adv.cpp" "$sketch/ble_known.cpp" "$sketch/ble_decode.cpp" \
+  "$sketch/ble_ident.cpp" "$sketch/blesense_parse.cpp" "$sketch/blepresence_logic.cpp" "$sketch/core_aesccm.cpp" -o "$out/blesniff"
+# (PROTOCOL.md 23.7) the device sheet's JSON, as the test wrote it for each kind of device: valid JSON, no key in it
+"$out/blesniff" "$out/blesniff_detail.json"
+python3 - "$out/blesniff_detail.json" <<'PY'
+import json, sys
+docs = json.load(open(sys.argv[1]))
+assert isinstance(docs, list) and len(docs) >= 8, 'the device sheets the test wrote: %r' % len(docs)
+for d in docs:
+    assert isinstance(d.get('decoded'), dict) and 'adv' in d['decoded'], d
+print('the device sheet JSON: %d documents, all valid' % len(docs))
+PY
 # (EFR32) the second radio: both sides of PROTOCOL.md 14, the bootloader, the spectrum, the backend
 echo
 for f in zr_app zr_ext zr_frame zr_pins; do

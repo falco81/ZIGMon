@@ -99,7 +99,16 @@ struct Device {
   uint32_t checkS;         // when the ZIGMon checks (known, the name) last ran
   uint32_t adverts, advAtTick;
   float rate;              // adverts per second, smoothed (tick)
+  // (PROTOCOL.md 23.7) the device sheet decodes these when it is opened (ble_decode.h): the last advertisement as
+  // heard, and the last that carried readings or a beacon frame (a sensor alternating frames keeps its reading)
+  uint8_t rawLen, dataLen;
+  uint8_t raw[bleadv::ADV_MAX];
+  uint8_t data[bleadv::ADV_MAX];
+  uint32_t dataS;          // when that one was heard (monotonic s)
 };
+// The device's kept advertisements as Adverts (its address and type with them); false when it has none of that one.
+bool lastAdvert(const Device& d, bleadv::Advert* out);
+bool dataAdvert(const Device& d, bleadv::Advert* out);
 inline bool discoverable(const Device& d) { return d.flags >= 0 && (d.flags & 0x03); }
 
 // ---- alerts (B.4) --------------------------------------------------------------------------------------------

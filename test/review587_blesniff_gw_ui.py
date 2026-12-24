@@ -6,19 +6,23 @@ its CSP). The page half is test/review587_blesniff_gw_ui.js (ZIGMon's own side: 
   * the nav entry "Bluetooth sniffer" (the bluetooth icon) right after the Wi-Fi sniffer's, its dot green when on and
     quiet, red with a recent critical alert;
   * Devices: the table sorted by signal (strongest first, the other way round on a click), the filter, the separated
-    AirTag marked red, a row's sheet with everything heard and its Trust switch posting x/trust;
+    AirTag marked red, a row's sheet with everything heard and its Trust switch posting x/trust; (23.8) the "Yours" and
+    "Trusted" tags (a device ZIGMon has, with ZIGMon's name; a sensor set up here), All / Yours / Others; (23.7) a reading
+    in the Kind column; the sheet's sections (Readings as tiles, Beacon, Identity, Signal, Raw advertisements) for a BTHome
+    thermometer, a Ruuvi, an Eddystone TLM, an iBeacon, one ZIGMon has, and an encrypted one without a key (nothing decoded);
   * Trackers: the trackers only, the separated AirTag "following" with its bar full, the trusted one without an alert;
   * Activity: the two 60-minute charts, the kinds as bars (trackers amber), the scan duty, the EFR32 feeding the scanner;
   * Security: the counters, the alerts newest first, Clear (posts x/clear_alerts);
   * Export: the pcap with the admin password (a one-time link) and the device table as CSV made in the browser;
-  * Settings: the schema form in groups, saved (posts /m/blesniff/settings);
+  * Settings: the schema form in groups, saved (posts /m/blesniff/settings); (23.8) "Your devices from ZIGMon" by kind,
+    heard now, Refresh now (posts x/known_refresh), and "not received yet" without a list;
   * off and not running: the chip, the banner, Settings still there; a board without PSRAM: no capture;
   * a phone (390 px): every tab without a horizontal page scroll; no page error anywhere.
 Screenshots (deviceScaleFactor 2) go to SHOTS=dir (default: a temporary directory).
 
     python3 test/review587_blesniff_gw_ui.py < /dev/null
 
-Ports 21880-21883 (webmock). Every name and address is made up.
+Ports 21880-21884 (webmock). Every name and address is made up.
 """
 import json
 import os
@@ -32,7 +36,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent.parent
 W = Path(tempfile.mkdtemp(prefix='zigmon-blesniff-gw-ui-'))
-STATES = {'blesniff': 21880, 'blesniff-off': 21881, 'blesniff-wait': 21882, 'blesniff-nopsram': 21883}
+STATES = {'blesniff': 21880, 'blesniff-off': 21881, 'blesniff-wait': 21882, 'blesniff-nopsram': 21883, 'blesniff-empty': 21884}
 bad = []
 
 

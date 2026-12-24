@@ -31,7 +31,7 @@ command line for testing:
 """
 
 # Bumped by hand with every change to this file.
-__version__ = '5.87.0'
+__version__ = '5.87.1'
 # (5.44) the level of the system parts this version needs install.sh to have
 # put in - the same number as SYSTEM_LEVEL in install.sh, which writes it to
 # /etc/zigmon-system.json. Raised by a release whose system parts must be put
@@ -15193,6 +15193,10 @@ class EspGateways(object):
                     elif isinstance(one, dict) and one.get('what') == 'wifi_own_wanted':
                         # (5.67, gateway 1.3.5) "Ask ZIGMon now" on its sniffer's Settings: UniFi read and sent again
                         self.esp_wifiown_wanted(row)
+                    elif isinstance(one, dict) and one.get('what') == 'known_wanted':
+                        # (gateway 1.11.0, PROTOCOL.md 23.8) "Refresh now" on its Bluetooth sniffer's Settings: the list of
+                        # what ZIGMon has sent again now, even if nothing changed
+                        self.esp_known_wanted(row)
                     elif isinstance(one, dict) and str(one.get('what') or '').endswith('_received'):
                         # (5.60, PROTOCOL.md 11.5) a code its IR or 433 MHz receiver heard: a press of
                         # the module's receiver, for the Buttons editor (and its state, when it says one)
@@ -15345,6 +15349,24 @@ class EspGateways(object):
                   known_kept=kept if isinstance(kept, int) and not isinstance(kept, bool) else None,
                   known_map={e['mac']: dev for e, dev in pairs})
         return True
+
+    ESP_KNOWN_ASKED_S = 20          # (gateway 1.11.0) a gateway's "Refresh now" taken at most this often
+
+    def esp_known_wanted(self, row, now=None):
+        """(gateway 1.11.0, PROTOCOL.md 23.8) A gateway asked for the list of what ZIGMon has now ("Refresh now" on its
+        Bluetooth sniffer's Settings): sent at once, whatever was sent last - at most every ESP_KNOWN_ASKED_S. True when
+        it was sent."""
+        rt = self._esp_rt_of(row['id'])
+        now = time.time() if now is None else now
+        if now - float(rt.get('known_asked') or 0) < self.ESP_KNOWN_ASKED_S:
+            return False
+        rt['known_asked'] = now
+        if rt.get('known_api') is False:
+            rt['known_api'] = None               # it asked: it has the call after all (a firmware updated meanwhile)
+        rt['known_try'] = 0
+        rt['known_sig'] = None                   # sent again even if nothing changed
+        log('ESP32 gateway %s asked for the list of what ZIGMon has: sent again' % (row.get('name') or row['id']), 'debug')
+        return self._esp_known_push_safe(row, rt)
 
     def _esp_known_push_safe(self, row, rt):
         try:

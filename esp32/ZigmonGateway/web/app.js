@@ -7628,9 +7628,9 @@
     function makeRow(k) {
       const tr = h('tr.ws-row', { tabindex: '0' });
       const cells = cols.map((c) => {
-        const v = h('span.v'), s = c.sub ? h('span.s') : null;
-        tr.appendChild(h('td' + (c.r ? '.r' : '') + (c.hp ? '.hide-phone' : '') + (c.mono ? '.mo' : '') + (c.td ? '.' + c.td : ''), v, s));
-        return { v, s };
+        const v = h('span.v'), s = c.sub ? h('span.s') : null, g = c.tags ? h('span.own-tags') : null;
+        tr.appendChild(h('td' + (c.r ? '.r' : '') + (c.hp ? '.hide-phone' : '') + (c.mono ? '.mo' : '') + (c.td ? '.' + c.td : ''), v, g, s));
+        return { v, s, g };
       });
       const e = { tr, cells, dt: null, dc: null };
       const toggle = () => { if (opt && opt.open) { if (e.r) opt.open(e.r); return; } if (!detail) return; if (ws.open.has(k)) ws.open.delete(k); else ws.open.add(k); draw(last, true); };
@@ -7646,6 +7646,11 @@
         const cls = 'v' + (c.cls ? ' ' + (c.cls(r) || '') : '');
         if (x.v.className !== cls) x.v.className = cls;
         if (x.s) patch(x.s, c.sub(r) || '');
+        if (x.g) {   // (23.8) the tags: drawn again only when they change
+          const tg = c.tags(r) || [], key = JSON.stringify(tg);
+          if (x.g.dataset.k !== key) { x.g.dataset.k = key; clear(x.g); add(x.g, tg.map((t) => ownTag(t[0], t[1], t[2]))); }
+          x.g.hidden = !tg.length;
+        }
       });
       const open = detail && ws.open.has(k);
       e.tr.classList.toggle('open', !!open);
@@ -7661,7 +7666,8 @@
       const q = filter.value.trim().toLowerCase();
       const c = cols.find((x) => x.k === srt.k) || def;
       const val = (r) => (c.sort ? c.sort(r) : String(c.text(r)).toLowerCase());
-      const shown = last.filter((r) => !q || cols.some((cc) => String(cc.text(r)).toLowerCase().includes(q) || (cc.sub && String(cc.sub(r) || '').toLowerCase().includes(q))));
+      const shown = last.filter((r) => !q || cols.some((cc) => String(cc.text(r)).toLowerCase().includes(q) || (cc.sub && String(cc.sub(r) || '').toLowerCase().includes(q))
+        || (cc.tags && (cc.tags(r) || []).some((t) => String(t[1]).toLowerCase().includes(q)))));
       shown.sort((a, b) => { const x = val(a), y = val(b); return (x < y ? -1 : x > y ? 1 : 0) * srt.dir || (keyOf(a) < keyOf(b) ? -1 : 1); });
       patch(count, q ? shown.length + ' of ' + last.length : String(last.length));
       const keep = new Set();
@@ -7685,8 +7691,24 @@
   }
   function wsAgo(s) { return s < 5 ? 'now' : s < 60 ? s + ' s' : s < 3600 ? Math.floor(s / 60) + ' min' : Math.floor(s / 3600) + ' h'; }
   function wsSsid(a) { return a.hidden ? (a.ssid ? a.ssid + ' (hidden)' : '(hidden network)') : a.ssid; }
-  // (PROTOCOL.md 18.5) your network as ZIGMon read it from UniFi: an access point of yours, and the line saying what came
-  function wsYours(a) { return 'yours · UniFi' + (a.own_ap ? ' ' + a.own_ap : ''); }
+  // (PROTOCOL.md 23.8) a device of yours, and one the user trusts, as a tag: a pill with an icon (both sniffers' tables,
+  // the Bluetooth sniffer's sheet and tracker cards). kind 'yours' | 'trusted'; title: where it comes from.
+  function ownTag(kind, text, title) {
+    return h('span.own-tag.' + kind, { title: title || '' }, icon(kind === 'yours' ? 'home' : 'shield'), h('span', text));
+  }
+  // (PROTOCOL.md 18.5) your network as ZIGMon read it from UniFi: an access point of yours, and the line saying what came;
+  // (23.8) one ZIGMon has (a Shelly's or a gateway's soft AP)
+  function wsApTags(a) {
+    const t = [];
+    if (a.own) t.push(['yours', 'Yours', 'Your access point, from ZIGMon (UniFi)' + (a.own_ap ? ': ' + a.own_ap : '')]);
+    else if (a.zigmon) t.push(['yours', 'Yours', a.zigmon.text || 'In ZIGMon']);
+    if (a.trusted && !a.own) t.push(['trusted', 'Trusted', 'Marked trusted by you']);
+    return t;
+  }
+  function wsApSub(a) {
+    return [a.own ? 'UniFi' + (a.own_ap ? ' ' + a.own_ap : ' AP') : '', !a.own && a.zigmon ? 'in ZIGMon: ' + a.zigmon.name : '',
+      a.vendor || (a.random ? 'randomised address' : ''), a.own || a.trusted ? '' : a.watched ? 'not trusted' : ''].filter(Boolean).join(' · ');
+  }
   function wsOwnText(o) {
     if (!o || !o.have) return '';
     const n = (v, one, many) => (v || 0) + ' ' + (v === 1 ? one : many);
@@ -7719,7 +7741,7 @@
   }
   function wsApsView(ctx) {
     const t = wsTable(ctx, 'access points', [
-      { k: 'ssid', label: 'Network', text: wsSsid, sub: (a) => [a.own ? wsYours(a) : '', a.vendor || (a.random ? 'randomised address' : ''), a.own ? '' : a.trusted ? 'trusted' : a.watched ? 'not trusted' : ''].filter(Boolean).join(' · '), cls: (a) => a.watched && !a.trusted ? 'warn-t' : a.hidden ? 'dim' : '' },
+      { k: 'ssid', label: 'Network', text: wsSsid, tags: wsApTags, sub: wsApSub, cls: (a) => a.watched && !a.trusted ? 'warn-t' : a.hidden ? 'dim' : '' },
       { k: 'bssid', label: 'BSSID', mono: true, hp: true, text: (a) => a.bssid },
       { k: 'ch', label: 'Ch', r: true, text: (a) => a.ch || '-', sort: (a) => a.ch },
       { k: 'rssi', label: 'Signal', r: true, def: true, desc: true, text: (a) => dbm(a.rssi), sort: (a) => a.rssi, sub: (a) => a.min + ' / ' + a.max },
@@ -7743,12 +7765,13 @@
       ['Security', a.sec + (a.ent ? ', Enterprise (802.1X)' : '') + (a.pmf ? ', PMF ' + a.pmf : ', no PMF')], ['Standard', '802.11' + a.std + (a.streams ? ', ' + a.streams + ' spatial stream' + (a.streams > 1 ? 's' : '') : '')],
       ['Signal', dbm(a.rssi) + ' (min ' + a.min + ', max ' + a.max + ')'], ['Beacon interval', a.bi + ' TU (' + Math.round(a.bi * 1.024) + ' ms), ' + fmtNum(a.bps, 1) + ' heard per second'],
       ['Country', a.cc], ['Stations', a.clients + ' seen' + (a.bss_sta !== undefined ? ', ' + a.bss_sta + ' by its BSS Load' : '') + (a.bss_util !== undefined ? ', channel ' + a.bss_util + ' % busy by its own count' : '')],
-      ['First seen', wsAgo(a.seen) + ' ago'], ['Yours', a.own ? 'by your network from ZIGMon (UniFi)' + (a.own_ap ? ': access point ' + a.own_ap : '') : ''],
+      ['First seen', wsAgo(a.seen) + ' ago'], ['Yours', a.own ? 'by your network from ZIGMon (UniFi)' + (a.own_ap ? ': access point ' + a.own_ap : '') : a.zigmon ? a.zigmon.text || a.zigmon.name : ''],
       ['Watched', a.watched ? (a.own ? 'one of your networks, your access point' : a.trusted ? 'one of your networks, trusted' : 'one of your networks, NOT trusted') : '']]), trust);
   }
   function wsClientsView(ctx) {
     const t = wsTable(ctx, 'clients', [
-      { k: 'mac', label: 'Station', mono: true, text: (c) => c.mac, sub: (c) => c.random ? 'randomised address' : c.vendor || '' },
+      { k: 'mac', label: 'Station', mono: true, text: (c) => c.mac, tags: (c) => c.zigmon ? [['yours', 'Yours', c.zigmon.text || 'In ZIGMon']] : [],
+        sub: (c) => [c.zigmon ? 'in ZIGMon: ' + c.zigmon.name : '', c.random ? 'randomised address' : c.vendor || ''].filter(Boolean).join(' · ') },
       { k: 'net', label: 'Network', text: (c) => c.ssid || (c.bssid ? c.bssid : 'not associated'), cls: (c) => c.bssid ? '' : 'dim' },
       { k: 'rssi', label: 'Signal', r: true, desc: true, text: (c) => c.rssi ? dbm(c.rssi) : '-', sort: (c) => c.rssi || -200 },
       { k: 'fps', label: 'Frames/s', r: true, desc: true, def: true, text: (c) => fmtNum(c.fps, 1), sort: (c) => c.fps },
@@ -8133,14 +8156,34 @@
     ['Alerts', 'shield', ['tracker_minutes', 'tracker_gap', 'spam_threshold', 'flood_threshold', 'alert_hold', 'learn', 'new_alerts', 'alerts_zigmon']],
     ['Privacy and capture', 'lock', ['share_macs', 'pcap', 'trusted']]];
   function bzUuid(u) { const k = '0x' + String(u || '').replace(/^0x/i, '').toUpperCase(); return BZ_UUID[k] || k; }
-  function bzName(d) { return d.name || '(no name)'; }
+  function bzName(d) { return d.name || (d.zigmon && d.zigmon.name) || (d.configured && d.configured.name) || '(no name)'; }
   function bzRandom(d) { return d.addr === 'rpa' || d.addr === 'nrpa'; }
   function bzIsTracker(d) { return !!d.tracker || BZ_TRACKERS.indexOf(d.kind) >= 0; }
-  function bzKindCls(d) { return 'badge ' + (d.separated ? 'crit' : bzIsTracker(d) ? (d.trusted || d.zigmon ? 'ok' : 'warn') : 'plain'); }
+  function bzKindCls(d) { return 'badge ' + (d.separated ? 'crit' : bzIsTracker(d) ? (bzMine(d) ? 'ok' : 'warn') : 'plain'); }
   function bzKindText(d) { return (d.kind_words || d.kind || 'Bluetooth device') + (d.separated ? ' · separated' : ''); }
   function bzVendor(d) { return d.vendor || (d.company !== undefined && d.company !== null && d.company !== 0xFFFF ? 'Company 0x' + Number(d.company).toString(16).toUpperCase().padStart(4, '0') : ''); }
+  // (PROTOCOL.md 23.8) one of yours: a device ZIGMon has, or a sensor set up in BLE sensors here; trusted: the user's list
+  function bzYours(d) { return !!(d.zigmon || d.configured); }
+  function bzMine(d) { return bzYours(d) || !!d.trusted; }
+  const BZ_VIA = { zigbee: 'Zigbee', shelly: 'Shelly Wi-Fi', ble: 'Bluetooth', gateway: 'gateway' };
+  function bzYoursText(d) {
+    if (d.zigmon) return d.zigmon.text || ('In ZIGMon as ' + d.zigmon.name);
+    if (d.configured) return 'Your BLE sensor on this gateway: ' + d.configured.name;
+    return '';
+  }
+  function bzTags(d) {
+    const t = [];
+    if (bzYours(d)) t.push(['yours', 'Yours', bzYoursText(d)]);
+    if (d.trusted) t.push(['trusted', 'Trusted', 'Marked trusted by you: never a tracker alert']);
+    return t;
+  }
+  function bzWhere(d) {
+    if (d.zigmon) return 'in ZIGMon' + (d.zigmon.name !== d.name ? ': ' + d.zigmon.name : '') + (BZ_VIA[d.zigmon.via] ? ' (' + BZ_VIA[d.zigmon.via] + ')' : '');
+    if (d.configured) return 'BLE sensor here: ' + d.configured.name;
+    return '';
+  }
   function bzSub(d) {
-    return [bzVendor(d), d.kind_words || '', bzRandom(d) ? 'randomised address' : '', d.zigmon ? 'yours' + (d.zigmon.name ? ': ' + d.zigmon.name : '') : '', d.trusted ? 'trusted' : ''].filter(Boolean).join(' · ');
+    return [bzWhere(d), bzVendor(d), d.kind_words || '', bzRandom(d) ? 'randomised address' : ''].filter(Boolean).join(' · ');
   }
   // how long a device has been near (first heard ... last heard), in seconds
   function bzNear(d) { return Math.max(0, (d.first || 0) - (d.last || 0)); }
@@ -8261,50 +8304,178 @@
     t.stats.trackers.el.classList.toggle('bz-hot', !!st.trackers);
     t.box.hidden = !run;
   }
+  // (23.8) which devices the table shows: all, yours (ZIGMon's, a sensor set up here, trusted) or the others
+  const BZ_WHO = [['all', 'All'], ['yours', 'Yours'], ['others', 'Others']];
   function bzDevicesView(ctx) {
     const state = bzState(ctx);
     const t = wsTable(ctx, 'devices', [
-      { k: 'name', label: 'Device', td: 'bz-dev', text: bzName, sub: bzSub, cls: (d) => d.separated ? 'crit-t' : bzIsTracker(d) && !d.trusted && !d.zigmon ? 'warn-t' : d.name ? '' : 'dim' },
+      { k: 'name', label: 'Device', td: 'bz-dev', text: bzName, tags: bzTags, sub: bzSub,
+        cls: (d) => d.separated ? 'crit-t' : bzIsTracker(d) && !bzMine(d) ? 'warn-t' : d.name || bzYours(d) ? '' : 'dim' },
       { k: 'mac', label: 'Address', mono: true, hp: true, text: (d) => d.mac, sub: (d) => ({ public: 'public', static: 'random static', rpa: 'randomised', nrpa: 'randomised' })[d.addr] || '' },
-      { k: 'kind', label: 'Kind', hp: true, text: bzKindText, cls: bzKindCls },
+      { k: 'kind', label: 'Kind', hp: true, td: 'bz-kindc', text: bzKindText, cls: bzKindCls, sub: (d) => d.reading || '' },
       { k: 'rssi', label: 'Signal', r: true, def: true, desc: true, text: (d) => dbm(d.rssi), sort: (d) => d.rssi, sub: (d) => d.rssi_min + ' / ' + d.rssi_max },
       { k: 'rate', label: 'Adv/s', r: true, hp: true, desc: true, text: (d) => fmtNum(d.rate, 1), sort: (d) => d.rate, sub: (d) => d.adverts + ' heard' },
       { k: 'svc', label: 'Services', hp: true, td: 'bz-svc', text: (d) => (d.services || []).map(bzUuid).join(', ') || '-', cls: () => 'dim' },
       { k: 'last', label: 'Last seen', r: true, text: (d) => wsAgo(d.last), sort: (d) => d.last, sub: (d) => 'first ' + wsAgo(d.first) },
-    ], (d) => d.mac, null, () => bzEmpty(ctx, 'No Bluetooth device heard yet.'), { open: (d) => bzDetail(ctx, d) });
-    const note = h('div.help.ws-note', icon('info'), ' Phones, watches and earbuds use a randomised address that changes every few minutes: one device can show up as several. Click a row for everything heard of it.');
+    ], (d) => d.mac, null, () => bzEmpty(ctx, ctx.ws.who === 'yours' ? 'None of yours heard now.' : 'No Bluetooth device heard yet.'), { open: (d) => bzDetail(ctx, d) });
+    ctx.ws.who = ctx.ws.who || 'all';
+    const who = h('div.seg.bz-who', { role: 'group', 'aria-label': 'Show' });
+    let last = {};
+    const counts = {};
+    for (const [k, label] of BZ_WHO) {
+      counts[k] = h('span.bz-who-n');
+      const b = h('button', { type: 'button', 'data-v': k }, k === 'yours' ? icon('home') : null, label, counts[k]);
+      b.addEventListener('click', () => { ctx.ws.who = k; mark(); draw(true); });
+      who.appendChild(b);
+    }
+    const mark = () => { for (const b of who.children) b.classList.toggle('on', b.dataset.v === ctx.ws.who); };
+    const draw = (force) => {
+      const all = bzWhy(ctx) ? [] : last.items || [];
+      const n = { all: all.length, yours: all.filter(bzMine).length };
+      n.others = n.all - n.yours;
+      for (const [k] of BZ_WHO) patch(counts[k], String(n[k]));
+      t.draw(all.filter((d) => ctx.ws.who === 'yours' ? bzMine(d) : ctx.ws.who === 'others' ? !bzMine(d) : true), force);
+    };
+    mark();
+    t.bar.insertBefore(who, t.bar.firstChild.nextSibling);
+    const note = h('div.help.ws-note', icon('info'), ' Phones, watches and earbuds use a randomised address that changes every few minutes: one device can show up as several. ',
+      h('b', 'Yours'), ': a device ZIGMon has (Zigbee, Shelly, Bluetooth, the gateways) or a sensor set up in BLE sensors here; ', h('b', 'Trusted'), ': marked by you. Click a row for everything heard of it.');
     const el = h('div', state.el, h('div.card.ws-card', t.bar, t.wrap, note));
-    return { el, update: (d) => { state.update(); t.draw(bzWhy(ctx) ? [] : d.items || []); } };
+    return { el, update: (d) => { state.update(); last = d; draw(); } };
   }
-  // the sheet of one device: everything heard, and its Trust switch (POST trust)
+  // ---- (23.7) the sheet of one device: everything its advertisements say (x/device), its Trust switch ----------------
+  // a reading's icon by its key
+  const BZ_QIC = { temperature: 'thermo', dew_point: 'thermo', humidity: 'drop', moisture: 'leaf', battery: 'bolt', voltage: 'bolt', power: 'bolt',
+    energy: 'bolt', current: 'bolt', illuminance: 'sun', uv: 'sun', light_level: 'sun', pressure: 'gauge', co2: 'cloud', tvoc: 'cloud', pm25: 'cloud',
+    pm10: 'cloud', conductivity: 'leaf', mass: 'gauge', mass_lb: 'gauge', speed: 'wave', accel_x: 'wave', accel_y: 'wave', accel_z: 'wave', accel: 'wave',
+    gyro: 'wave', rotation: 'refresh', tx_power: 'radio', movement: 'wave', adverts: 'history', uptime: 'clock', duration: 'clock', count: 'history',
+    volume: 'drop', water: 'drop', gas: 'flame', precipitation: 'drop', rpm: 'fan', distance_mm: 'target', distance_m: 'target' };
+  const BZ_PRESS = { press: 'press', double_press: 'double press', triple_press: 'triple press', long_press: 'long press', long_double_press: 'long double press',
+    long_triple_press: 'long triple press', hold_press: 'hold', none: 'no event', rotate_left: 'turned left', rotate_right: 'turned right' };
+  function bzFmt(v, d) {
+    if (v === null || v === undefined) return '-';
+    const n = Number(v);
+    return (Math.abs(n) >= 100000 ? Math.round(n).toLocaleString('en-US') : n.toFixed(Math.max(0, Math.min(3, d || 0)))).replace(/^-/, '\u2212');
+  }
+  // a reading's colour by what it measures
+  const BZ_QTONE = { temperature: 'q-heat', dew_point: 'q-heat', humidity: 'q-water', moisture: 'q-water', volume: 'q-water', water: 'q-water', precipitation: 'q-water',
+    battery: 'q-power', voltage: 'q-power', power: 'q-power', energy: 'q-power', current: 'q-power', illuminance: 'q-light', uv: 'q-light', light_level: 'q-light',
+    pressure: 'q-air', co2: 'q-air', tvoc: 'q-air', pm25: 'q-air', pm10: 'q-air', gas: 'q-heat' };
+  function bzTile(ic, label, value, unit, tone, sub) {
+    return h('div.bz-tile' + (tone ? '.' + tone : ''), h('span.bz-tile-ic', icon(ic)),
+      h('div.bz-tile-b', h('div.bz-tile-l', label), h('div.bz-tile-v', h('b', value), unit ? h('span.bz-tile-u', unit) : null), sub ? h('div.bz-tile-s', sub) : null));
+  }
+  function bzSec(ic, title, ...kids) { return h('section.bz-sec', h('h3.bz-sec-h', icon(ic), title), ...kids); }
+  function bzValTiles(vals) {
+    return h('div.bz-tiles', (vals || []).map((v) => bzTile(BZ_QIC[v.k] || 'sensor', v.label, v.k === 'uptime' ? dur(Math.round(v.v)) : bzFmt(v.v, v.d), v.k === 'uptime' ? '' : v.unit,
+      BZ_QTONE[v.k] || '')));
+  }
+  function bzHex(hex) {   // "0A1B2C..." in groups of two, wrapped
+    return h('code.bz-hex', String(hex || '').replace(/(..)/g, '$1 ').trim() || '(empty)');
+  }
+  function bzAdvSec(title, a) {
+    if (!a) return null;
+    const rows = [];
+    for (const x of a.service_data || []) rows.push(h('div.bz-ad', h('span.bz-ad-k', 'Service data ' + x.uuid + (x.name ? ' · ' + x.name : '')), bzHex(x.hex)));
+    for (const x of a.manufacturer || []) rows.push(h('div.bz-ad', h('span.bz-ad-k', 'Manufacturer ' + x.company + (x.vendor ? ' · ' + x.vendor : '')), bzHex(x.hex)));
+    for (const x of a.other || []) rows.push(h('div.bz-ad', h('span.bz-ad-k', 'AD type ' + x.type), bzHex(x.hex)));
+    const facts = [a.len + ' bytes', a.ago !== undefined ? 'heard ' + (a.ago < 5 ? 'just now' : wsAgo(a.ago) + ' ago') : '',
+      a.flags ? 'flags 0x' + Number(a.flags.v).toString(16).toUpperCase().padStart(2, '0') + (a.flags.words && a.flags.words.length ? ' (' + a.flags.words.join(', ') + ')' : '') : ''].filter(Boolean).join(' · ');
+    return h('div.bz-raw', h('div.bz-raw-h', h('b', title), h('span.dim.small', facts)), bzHex(a.hex), rows.length ? h('div.bz-ads', rows) : null);
+  }
+  function bzReadings(r) {
+    if (!r) return null;
+    const meta = [r.source_words, r.model, r.packet_id !== undefined ? 'packet ' + r.packet_id : '', r.fw ? 'firmware ' + r.fw : '', r.device_type ? 'device type ' + r.device_type : '',
+      r.counter !== undefined ? 'counter ' + r.counter : '', r.text ? '“' + r.text + '”' : ''].filter(Boolean);
+    const kids = [];
+    if (r.state === 'encrypted') {
+      kids.push(h('div.bz-enc', icon('lock'), h('div', h('b', 'Encrypted (' + r.encryption + ') – no key on this gateway'),
+        h('div.dim.small', 'Nothing of it is decoded. If it is yours, add it in BLE sensors with its key (the BTHome key or the Xiaomi bindkey); other people\'s encrypted data stays encrypted.'))));
+    } else if (r.state === 'key_failed') {
+      kids.push(h('div.bz-enc.warn', icon('alert'), h('div', h('b', 'Encrypted (' + r.encryption + ') – the key set here does not fit'),
+        h('div.dim.small', 'Check its key in BLE sensors. Nothing of it is decoded.'))));
+    } else if (r.state === 'unreadable') {
+      kids.push(h('div.bz-enc', icon('lock'), h('div', h('b', 'Encrypted (' + (r.encryption || 'a scheme without a key to set') + ') – not readable'))));
+    }
+    if (r.state === 'decrypted') kids.push(h('div.bz-dec', icon('unlock'), 'Decrypted with the key set for it in BLE sensors on this gateway'));
+    if ((r.values || []).length) kids.push(bzValTiles(r.values));
+    if ((r.binary || []).length) kids.push(h('div.bz-tiles', r.binary.map((b) => bzTile(b.on ? 'check' : 'x', b.label, b.on ? 'On' : 'Off', '', b.on ? 'on' : ''))));
+    if ((r.events || []).length) kids.push(h('div.bz-evs', r.events.map((e) => h('span.chip', icon(e.k === 'dimmer' ? 'refresh' : 'bolt'),
+      (e.k === 'button' ? 'Button ' + e.n : e.k === 'dimmer' ? 'Dimmer' : 'Command') + ': ' + (BZ_PRESS[e.v] || e.v) + (e.k === 'dimmer' && e.steps ? ' (' + e.steps + ' steps)' : '')))));
+    if (r.state === 'plain' || r.state === 'decrypted') if (!(r.values || []).length && !(r.binary || []).length && !(r.events || []).length) kids.push(h('div.dim.small', 'No readings in its last frame.'));
+    kids.push(h('div.bz-meta', meta.join(' · ')));
+    return bzSec('thermo', 'Readings', ...kids);
+  }
+  function bzBeacon(b) {
+    if (!b) return null;
+    let body;
+    if (b.type === 'ibeacon') body = kv([['UUID', h('span.mono', b.uuid)], ['Major', String(b.major)], ['Minor', String(b.minor)], ['Measured power', dbm(b.power) + ' at 1 m']]);
+    else if (b.type === 'eddystone_uid') body = kv([['Namespace', h('span.mono', b.namespace)], ['Instance', h('span.mono', b.instance)], ['TX power', dbm(b.tx0) + ' at 0 m']]);
+    else if (b.type === 'eddystone_url') body = kv([['URL', h('span.mono', b.url)], ['TX power', dbm(b.tx0) + ' at 0 m']]);
+    else if (b.type === 'eddystone_tlm') body = bzValTiles(b.values);
+    else if (b.type === 'eddystone_eid') body = kv([['Ephemeral id', h('span.mono', b.eid)], ['TX power', dbm(b.tx0) + ' at 0 m']]);
+    else if (b.type === 'eddystone_etlm') body = h('div.bz-enc', icon('lock'), h('div', h('b', 'Encrypted telemetry – not readable')));
+    return bzSec('radio', 'Beacon · ' + (b.words || b.type), body);
+  }
   function bzDetail(ctx, d) {
     openSheet((p, close) => {
+      p.classList.add('bz-wide');
       const sw = h('input.toggle', { type: 'checkbox', checked: !!d.trusted, 'aria-label': 'Trusted' });
-      const swHelp = h('div.help', d.trusted ? 'Trusted: never a tracker alert for it, marked "trusted" in the lists.' : 'Trust a tracker of your own (or one of your household\'s): no tracker alert for it, marked "trusted".');
+      const swHelp = h('div.help', d.trusted ? 'Trusted: never a tracker alert for it, tagged "Trusted" in the lists.' : 'Trust a tracker of your own (or one of your household\'s): no tracker alert for it, tagged "Trusted".');
+      const tags = h('span.own-tags');
+      const drawTags = (x) => { clear(tags); add(tags, bzTags(x).map((t) => ownTag(t[0], t[1], t[2]))); };
       sw.addEventListener('change', async () => {
         const want = sw.checked;
         sw.disabled = true;
         try {
           await api('/m/blesniff/x/trust', { mac: d.mac, trusted: want });
           d.trusted = want;
-          patch(swHelp, want ? 'Trusted: never a tracker alert for it, marked "trusted" in the lists.' : 'No longer trusted.');
+          drawTags(d);
+          patch(swHelp, want ? 'Trusted: never a tracker alert for it, tagged "Trusted" in the lists.' : 'No longer trusted.');
           toast((want ? 'Trusted: ' : 'No longer trusted: ') + (d.name || d.mac), 'ok');
         } catch (e) { fail(e); sw.checked = !want; } finally { sw.disabled = false; }
       });
-      const near = bzNear(d), tm = ((ctx.d || {}).settings || {}).tracker_minutes || 20;
-      const svc = (d.services || []).map((u) => { const w = bzUuid(u), k = '0x' + String(u).replace(/^0x/i, '').toUpperCase(); return w === k ? k : w + ' (' + k + ')'; }).join(', ');
-      add(p, [h('div.bz-sh-head', h('span.bz-ic' + (d.separated ? '.crit' : bzIsTracker(d) ? '.warn' : ''), icon(bzIsTracker(d) ? 'tag' : 'bluetooth')),
-        h('div', { style: 'min-width:0;flex:1' }, h('h2', { style: 'margin:0' }, d.name || d.kind_words || bzName(d)), h('div.bz-sh-sub', h('span.' + bzKindCls(d).replace(' ', '.'), bzKindText(d)), d.trusted ? badge('trusted', 'ok') : null, d.zigmon ? badge('yours', 'info') : null))),
-        d.separated ? banner('crit', 'alert', h('b', 'Separated from its owner. '), 'An AirTag away from its iPhone says so in its advertisement. Near you for ' + dur(near) + (bzIsTracker(d) && !d.trusted ? ': if you do not know it, look in your bag, your coat and your car.' : '.')) : null,
-        kv([['Address', h('span.mono', d.mac)], ['Address kind', BZ_ADDR[d.addr] || d.addr], ['Name', d.name || 'none sent' + (bzOn(ctx) && !(ctx.d.settings || {}).active ? ' (an active scan in Settings asks for it)' : '')],
-          ['Vendor', bzVendor(d) || 'not sent'], ['Kind', bzKindText(d)],
-          ['Signal', dbm(d.rssi) + ' (min ' + d.rssi_min + ', max ' + d.rssi_max + ')'], ['TX power', d.tx !== undefined && d.tx !== null ? d.tx + ' dBm (sent by the device)' : ''],
-          ['Advertising', d.adverts + ' heard, ' + fmtNum(d.rate, 1) + ' a second' + (d.discoverable ? ', discoverable' : '')], ['Services', svc],
-          ['First heard', wsAgo(d.first) + (d.first >= 5 ? ' ago' : '')], ['Last heard', wsAgo(d.last) + (d.last >= 5 ? ' ago' : '')],
-          ['Near for', bzIsTracker(d) ? dur(near) + ' of the ' + tm + ' min a tracker alert waits for' : ''],
-          ['ZIGMon', d.zigmon ? (d.zigmon.text || d.zigmon.name) : '']]),
+      drawTags(d);
+      const body = h('div.bz-sh-body', h('div.bz-loading.dim', 'Reading what it sends\u2026'));
+      add(p, [h('div.bz-sh-head', h('span.bz-ic' + (d.separated ? '.crit' : bzIsTracker(d) && !bzMine(d) ? '.warn' : bzYours(d) ? '.ok' : ''), icon(bzIsTracker(d) ? 'tag' : bzYours(d) ? 'home' : 'bluetooth')),
+        h('div', { style: 'min-width:0;flex:1' }, h('h2', { style: 'margin:0' }, d.name || (d.zigmon && d.zigmon.name) || d.kind_words || bzName(d)),
+          h('div.bz-sh-sub', h('span.' + bzKindCls(d).replace(' ', '.'), bzKindText(d)), tags))),
+        d.separated ? banner('crit', 'alert', h('b', 'Separated from its owner. '), 'An AirTag away from its iPhone says so in its advertisement. Near you for ' + dur(bzNear(d)) + (bzIsTracker(d) && !bzMine(d) ? ': if you do not know it, look in your bag, your coat and your car.' : '.')) : null,
+        body,
         h('label.field.switch.bz-trust', sw, h('span', 'Trusted'), swHelp),
         h('div.actions', h('button', { type: 'button', onclick: () => { close(); bzTick(ctx); } }, 'Close'))]);
+      const fill = (x, dec, why) => {
+        clear(body);
+        const near = bzNear(x), tm = ((ctx.d || {}).settings || {}).tracker_minutes || 20;
+        const id = (dec && dec.ident) || {}, adv = (dec && dec.adv) || {};
+        const svc = (x.services || []).map((u) => { const w = bzUuid(u), k = '0x' + String(u).replace(/^0x/i, '').toUpperCase(); return w === k ? k : w + ' (' + k + ')'; }).join(', ');
+        const s128 = ((dec && (dec.data_adv || dec.adv) || {}).services128 || []).concat(adv.services128 || []).filter((v, i, a) => a.indexOf(v) === i);
+        add(body, [
+          why ? h('div.help', icon('info'), ' ', why) : null,
+          bzReadings(dec && dec.readings),
+          bzBeacon(dec && dec.beacon),
+          bzSec('bluetooth', 'Identity', kv([['Address', h('span.mono', x.mac)], ['Address kind', BZ_ADDR[x.addr] || x.addr],
+            ['Name', x.name || 'none sent' + (bzOn(ctx) && !((ctx.d || {}).settings || {}).active ? ' (an active scan in Settings asks for it)' : '')],
+            ['Yours', bzYoursText(x)], ['Vendor', bzVendor(x) || id.maker || 'not sent'], ['Kind', bzKindText(x) + (id.what && id.what !== x.kind_words ? ' · ' + id.what : '')],
+            ['Category', id.category && id.category !== 'unknown' ? cap(id.category) : ''], ['Appearance', id.appearance || (adv.appearance && adv.appearance.words) || ''],
+            ['Apple messages', (dec && dec.apple || []).join(', ')], ['Services', svc], ['128-bit services', s128.length ? h('span.mono.small', s128.join(', ')) : '']])),
+          bzSec('wave', 'Signal', h('div.bz-tiles',
+            bzTile('radio', 'Signal now', fmtNum(x.rssi_last !== undefined ? x.rssi_last : x.rssi, 0), 'dBm', '', 'average ' + fmtNum(x.rssi, 0) + ' dBm'),
+            bzTile('target', 'Strongest', fmtNum(x.rssi_max, 0), 'dBm', '', 'weakest ' + fmtNum(x.rssi_min, 0) + ' dBm'),
+            bzTile('history', 'Adverts', fmtNum(x.rate, 1), '/s', '', x.adverts + ' heard'),
+            x.tx !== undefined && x.tx !== null ? bzTile('bolt', 'TX power', fmtNum(x.tx, 0), 'dBm', '', 'sent by the device') : null,
+            bzTile('clock', 'First heard', wsAgo(x.first), x.first >= 5 ? 'ago' : '', '', 'last ' + (x.last < 5 ? 'just now' : wsAgo(x.last) + ' ago')),
+            bzIsTracker(x) ? bzTile('tag', 'Near for', dur(near), '', !bzMine(x) && near >= tm * 60 ? 'crit' : '', 'a tracker alert after ' + tm + ' min') : null),
+            h('div.bz-meta', [x.discoverable ? 'discoverable (it says so in its flags)' : 'not discoverable', BZ_ADDR[x.addr] || ''].filter(Boolean).join(' · '))),
+          dec ? bzSec('terminal', 'Raw advertisements', bzAdvSec('Last advertisement', dec.adv), bzAdvSec('Last advertisement with data', dec.data_adv)) : null]);
+      };
+      fill(d, null, '');
+      api('/m/blesniff/x/device', { mac: d.mac }).then((r) => {
+        if (!p.isConnected) return;
+        const x = r && r.device ? Object.assign({}, d, r.device) : d;
+        fill(x, x.decoded || null, x.decoded ? '' : 'Its advertisements could not be decoded here.');
+        drawTags(x);
+      }).catch(() => { if (p.isConnected) fill(d, null, 'Not heard any more (or this firmware has no device sheet): what the list had.'); });
     });
   }
   function bzTrackersView(ctx) {
@@ -8329,21 +8500,21 @@
       return { el, upd: (d) => {
         el._d = d;
         const tm = ((ctx.d || {}).settings || {}).tracker_minutes || 20, near = bzNear(d), pct = Math.min(100, Math.round(100 * near / 60 / tm));
-        const mine = d.trusted || !!d.zigmon, following = !mine && (near >= tm * 60);
+        const mine = bzMine(d), following = !mine && (near >= tm * 60);
         patch(name, d.name || d.kind_words || 'Tracker');
         patch(sub, [d.mac, BZ_ADDR[d.addr] || '', bzVendor(d)].filter(Boolean).join(' · '));
         clear(sig);
         add(sig, [bars(d.rssi), h('b', dbm(d.rssi))]);
         pill.className = bzKindCls(d);
         patch(pill, bzKindText(d));
-        mark.className = mine ? 'badge ok' : 'badge plain';
-        patch(mark, d.zigmon ? 'yours' : d.trusted ? 'trusted' : 'not trusted');
+        const tk = JSON.stringify(bzTags(d));
+        if (mark.dataset.k !== tk) { mark.dataset.k = tk; clear(mark); mark.className = 'own-tags'; add(mark, bzTags(d).length ? bzTags(d).map((x) => ownTag(x[0], x[1], x[2])) : badge('not yours', 'plain')); }
         bar.style.width = (mine ? 0 : pct) + '%';
         el.dataset.tone = following ? 'crit' : d.separated && !mine ? 'crit' : !mine && pct >= 50 ? 'warn' : mine ? 'ok' : '';
         patch(barT, mine ? 'no alert for it' : 'near for ' + Math.round(near / 60) + ' of ' + tm + ' min' + (following ? ' · following' : ''));
         clear(trust);
         add(trust, [icon(d.trusted ? 'x' : 'shield'), d.trusted ? 'Do not trust' : 'Trust']);
-        trust.hidden = !!d.zigmon;
+        trust.hidden = bzYours(d);
       } };
     };
     const el = h('div', state.el, h('div.card.ws-card', h('h2', icon('tag'), 'Trackers near the gateway'), head, grid));
@@ -8353,7 +8524,7 @@
       const tm = ((ctx.d || {}).settings || {}).tracker_minutes || 20;
       patch(head, 'AirTags and other Find My accessories, Samsung SmartTags, Tile and Chipolo. One that is not yours and stays near for ' + tm +
         ' minutes (no gap longer than ' + (((ctx.d || {}).settings || {}).tracker_gap || 10) + ' min) raises a critical alert; an AirTag separated from its owner counts at once. Trust your own.');
-      const list = bzWhy(ctx) ? [] : (d.items || []).filter(bzIsTracker).sort((a, b) => (!!b.separated - !!a.separated) || (!(a.trusted || a.zigmon) ? -1 : 0) - (!(b.trusted || b.zigmon) ? -1 : 0) || (bzNear(b) - bzNear(a)) || (b.rssi - a.rssi));
+      const list = bzWhy(ctx) ? [] : (d.items || []).filter(bzIsTracker).sort((a, b) => (!!b.separated - !!a.separated) || (!bzMine(a) ? -1 : 0) - (!bzMine(b) ? -1 : 0) || (bzNear(b) - bzNear(a)) || (b.rssi - a.rssi));
       const keep = new Set();
       let at = grid.firstChild;
       for (const x of list) {
@@ -8586,8 +8757,44 @@
         bzTick(ctx);
       });
     });
-    return { el: h('div.card.ws-card.bz-settings', h('h2', icon('cog'), 'Settings'),
-      h('div.help', { style: 'margin:0 0 6px' }, 'An active scan asks every device for its scan response (its name) and costs their batteries a little: passive is the default. Alerts never fire for a trusted tracker or a device ZIGMon knows.'), form) };
+    const zm = bzZigmonCard(ctx);
+    return { el: h('div', zm.el, h('div.card.ws-card.bz-settings', h('h2', icon('cog'), 'Settings'),
+      h('div.help', { style: 'margin:0 0 6px' }, 'An active scan asks every device for its scan response (its name) and costs their batteries a little: passive is the default. Alerts never fire for a trusted tracker or a device ZIGMon knows.'), form)),
+    update: (d, st) => zm.update(st.zigmon) };
+  }
+  // (PROTOCOL.md 23.8) "Your devices from ZIGMon": what ZIGMon told this gateway it has (by kind), when, how many are
+  // heard here now; "Refresh now" asks ZIGMon to send the list again (the gateway's event known_wanted)
+  function bzZigmonCard(ctx) {
+    const title = h('b'), sub = h('div.dim.small.bz-zm-sub'), kinds = h('div.bz-zm-kinds'), heard = h('div.bz-zm-heard');
+    const ask = h('button.small.ghost', { type: 'button', title: 'ZIGMon sends the list by itself after every change; this asks it to send it now' }, icon('refresh'), 'Refresh now');
+    ask.addEventListener('click', () => withBusy(ask, async () => {
+      await api('/m/blesniff/x/known_refresh', {});
+      toast('ZIGMon asked: it sends your devices within a minute', 'ok');
+      setTimeout(() => bzTick(ctx), 15000);
+    }));
+    const el = h('div.card.ws-card.bz-zm', h('div.bz-zm-top', h('span.bz-zm-ic', icon('home')), h('div', { style: 'min-width:0;flex:1' }, title, sub), ask), kinds, heard);
+    let k0 = '';
+    return { el, update: (z) => {
+      z = z || {};
+      const key = JSON.stringify(z);
+      if (key === k0) return;
+      k0 = key;
+      el.classList.toggle('none', !z.have);
+      patch(title, z.have ? 'Your devices from ZIGMon' : 'Your devices from ZIGMon: not received yet');
+      patch(sub, z.have ? (z.count || 0) + ' device' + (z.count === 1 ? '' : 's') + ', updated ' + (z.ago === undefined ? '-' : z.ago < 60 ? 'just now' : wsAgo(z.ago) + ' ago') +
+        '. Tagged "Yours" in Devices and Trackers, never a tracker alert.'
+        : 'ZIGMon sends the devices it already has (Zigbee, Shelly, Bluetooth sensors, the other gateways) by itself once this gateway is paired, and again after every change. Only addresses and names: nothing goes back.');
+      clear(kinds);
+      if (z.have) {
+        add(kinds, [['gateways', 'Gateways', 'eth'], ['zigbee', 'Zigbee', 'mesh'], ['shelly', 'Shelly', 'wifi'], ['ble', 'BLE sensors', 'bluetooth']].map(([k, l, ic]) =>
+          h('div.bz-zm-k' + (z[k] ? '' : '.zero'), icon(ic), h('b', String(z[k] || 0)), h('span', l))));
+      }
+      kinds.hidden = !z.have;
+      clear(heard);
+      if (z.have) add(heard, [h('span.chip.ok', icon('bluetooth'), (z.heard_now || 0) + ' of them heard over Bluetooth in the last minute'),
+        h('span.chip', icon('home'), (z.yours_now || 0) + ' of the devices heard now are yours')]);
+      heard.hidden = !z.have;
+    } };
   }
   // (1.3.0) "Add from heard devices": the stations the sniffer heard (x/clients - on this gateway only, for the admin;
   // nothing new goes to ZIGMon) to pick a tracked device from. A locally administered address (the second hex digit
