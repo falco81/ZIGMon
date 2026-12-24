@@ -104,8 +104,49 @@ fs.mkdirSync(cfg.shots, {recursive: true});
     const all = await p.evaluate(() => Array.from(document.querySelectorAll('#zmodal .espfw-gw')).map(r => r.className + ' ' + r.textContent));
     if (vw[2] === 'desktop') ok(all.some(r => / on/.test(r) && /Hall/.test(r) && /1\.0\.7 → 1\.0\.9/.test(r)), W + 'Hall in Update all: ' + all.join(' | '));
     ok(all.some(r => /Attic/.test(r) && / off/.test(r) && /remotely/.test(r)), W + 'the attic left out, said why: ' + all.join(' | '));
+    // (5.86.1) one gateway to update: no All at once switch
+    ok(await p.evaluate(() => !document.querySelector('#espfw-all-at-once')), W + 'All at once offered for one gateway');
     await modalShot('update-all-dialog');
     await p.evaluate(() => Array.from(document.querySelectorAll('#zmodal button')).find(b => /Cancel/.test(b.textContent)).click());
+    await wait(300);
+    // (5.86.1) two to update: All at once, off; on, the dialog says so and the daemon is asked so
+    await p.evaluate(() => {
+      window.__realPost = post; window.__sent = [];
+      post = function (what, body) {
+        if (what === 'esp-admin' && body && body.action === 'fw_update_all_plan')
+          return Promise.resolve({count: 2, plan: [{id: 'a', name: 'One', board: '', from: '1.0.1', to: '1.0.2', fw: 'x'},
+                                                   {id: 'b', name: 'Two', board: '', from: '1.0.1', to: '1.0.2', fw: 'x'}]});
+        if (what === 'esp-admin' && body && body.action === 'fw_update_all') { window.__sent.push(body); return Promise.resolve({message: 'queued', batches: []}); }
+        return window.__realPost.apply(this, arguments);
+      };
+      espFwUpdateAllDialog(false);
+    });
+    await p.waitForSelector('#espfw-all-at-once');
+    const sw0 = await p.evaluate(() => document.querySelector('#espfw-all-at-once input').checked);
+    ok(sw0 === false, W + 'the All at once switch, off by default: ' + sw0);
+    ok(/one at a time/.test(await p.evaluate(() => document.querySelector('#zmodal .espfw-seq').textContent)), W + 'two: one at a time by default');
+    await p.evaluate(() => { const s = document.querySelector('#espfw-all-at-once input'); s.checked = true; s.dispatchEvent(new Event('change')); });
+    ok(/all at once/.test(await p.evaluate(() => document.querySelector('#zmodal .espfw-seq').textContent)), W + 'the dialog does not say all at once');
+    await modalShot('update-all-at-once');
+    await p.evaluate(() => Array.from(document.querySelectorAll('#zmodal-foot button')).find(b => /Update all/.test(b.textContent)).click());
+    await wait(400);
+    await p.evaluate(() => { const b = Array.from(document.querySelectorAll('#zmodal button, .zconfirm button')).find(x => /^Update 2/.test(x.textContent.trim())); if (b) b.click(); });
+    await p.waitForFunction(() => window.__sent.length > 0, null, {timeout: 5000}).catch(() => {});
+    const sent = await p.evaluate(() => { post = window.__realPost; return window.__sent; });
+    ok(sent.length === 1 && sent[0].parallel === true, W + 'all at once asked of the daemon: ' + JSON.stringify(sent));
+    await p.evaluate(() => { if (typeof closeZModal === 'function') closeZModal(); });
+    await wait(300);
+    // (5.86.1) only what is being sent spins; one waiting its turn says so; a radio's update is not the firmware's
+    const bd = await p.evaluate(() => {
+      const base = {enabled: true, online: true, key_set: true};
+      const w = (g) => espGwBadges(Object.assign({}, base, g)).map((b) => b[0] + ':' + b[1]);
+      return {queued: w({fw: {job: {state: 'queued', done: false, kind: 'update'}}}),
+              sending: w({fw: {job: {state: 'sending', done: false, kind: 'update'}}}),
+              radioQ: w({fw: {job: {state: 'queued', done: false, kind: 'radio'}}, radio_fw: {job: {state: 'queued', done: false, kind: 'radio'}}}),
+              radioI: w({fw: {job: {state: 'installing', done: false, kind: 'radio'}}, radio_fw: {job: {state: 'installing', done: false, kind: 'radio'}}})};
+    });
+    ok(bd.queued.join() === 'wait:Update queued' && bd.sending.join() === 'busy:Updating' && bd.radioQ.join() === 'wait:Radio queued'
+      && bd.radioI.join() === 'busy:Radio updating', W + 'the update badges: ' + JSON.stringify(bd));
     await wait(300);
     // ---- Update...: the dialog, a downgrade warned, then the progress
     await p.click('#esp-fw-host .espfw-h .btn.primary');

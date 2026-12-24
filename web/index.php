@@ -6995,6 +6995,7 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .esp-gwb.crit{color:var(--crit);background:var(--crit-bg);border-color:rgba(248,81,73,.4)}
   .esp-gwb.info{color:var(--info);background:var(--info-bg);border-color:rgba(88,166,255,.4)}
   .esp-gwb.busy{color:var(--info);background:var(--info-bg);border-color:rgba(88,166,255,.4)}
+  .esp-gwb.wait{color:var(--tx-dim);background:var(--panel2);border-style:dashed}
   .esp-gwb.busy::before{content:'';width:7px;height:7px;border-radius:50%;border:1.5px solid var(--info);border-top-color:transparent;animation:esp-spin .8s linear infinite}
   .esp-gwt-mods{display:flex;align-items:center;gap:5px;height:26px;overflow:hidden;min-width:0}
   .esp-gwt-mod{width:26px;height:26px;border-radius:8px;display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;
@@ -48466,14 +48467,17 @@ function espGwBadges(g) {
   if (g.cert_bad) out.push(['crit', 'Certificate changed', 'It shows another certificate than the one paired with: nothing is sent to it', 'overview']);
   else if (g.enabled && g.online === false) out.push(['crit', 'Offline', g.error || 'ZIGMon cannot reach it', 'address']);
   if (!g.enabled) out.push(['dim', 'Switched off', 'Switched off in ZIGMon: nothing is asked of it', 'advanced']);
-  if (f.job && !f.job.done) out.push(['busy', 'Updating', 'Its firmware is being updated', 'firmware']);
+  // (5.86.1) only what is being sent spins: one that waits its turn says so; a radio's update is the radio badge's
+  var waits = function (j) { return j.state === 'queued' || j.state === 'waiting'; };
+  if (f.job && !f.job.done && f.job.kind !== 'radio' && f.job.kind !== 'rmode')
+    out.push(waits(f.job) ? ['wait', 'Update queued', 'Its firmware update waits for its turn', 'firmware'] : ['busy', 'Updating', 'Its firmware is being updated', 'firmware']);
   else if (f.update && f.api !== false) out.push(['info', 'Update ' + f.update, 'Firmware ' + f.update + ' is in the repository; it runs ' + (f.version || '?'), 'firmware']);
   if (rm && (rm.switch || (rm.job && !rm.job.done))) out.push(['busy', 'Switching radio', 'Its radio mode is being switched', 'radio']);
   else if (r2 && !espRadioOther(g) && (r2.state === 'no_answer' || r2.state === 'foreign' || r2.state === 'bootloader'))
     out.push(['warn', r2.state === 'no_answer' ? 'Radio not answering' : r2.state === 'foreign' ? 'Radio: other firmware' : 'Radio: bootloader only', 'EFR32: ' + ESP_R2_WORDS[r2.state], 'radio']);
   else if (rm && (rm.mode_state === 'needs_image' || rm.mode_state === 'bootloader' || rm.mode_state === 'no_answer'))
     out.push(['warn', 'Radio mode: ' + ESP_RMODE_TAG[rm.mode_state], ESP_RMODE_WORDS[rm.mode_state] || '', 'radio']);
-  if (rf.job && !rf.job.done) out.push(['busy', 'Radio updating', 'Its radio firmware is being updated', 'radio']);
+  if (rf.job && !rf.job.done) out.push(waits(rf.job) ? ['wait', 'Radio queued', 'Its radio update waits for its turn', 'radio'] : ['busy', 'Radio updating', 'Its radio firmware is being updated', 'radio']);
   else if (rf.update) out.push(['info', 'Radio ' + rf.update, 'Radio firmware ' + rf.update + ' is in the repository', 'radio']);
   if (g.enabled && !g.key_set) out.push(['warn', 'No key', 'No signing key is set for it', 'address']);
   // (5.63) it asked for an image on its own page while install requests from gateways are not allowed: Send now / Ignore
@@ -48760,7 +48764,14 @@ function espGwTile(g) {
   t.appendChild(mm);
   var ft = el('div', 'esp-gwt-f');
   var bw = el('div', 'esp-gwt-bs');
-  badges.filter(function (b) { return b[1] !== 'Switched off' && b[1] !== 'Offline' && b[1] !== 'Certificate changed'; }).forEach(function (b) { bw.appendChild(espGwBadge(b)); });
+  // (5.86.1) the first one whole and how many more (they were cut off side by side); all of them in its title
+  var shown = badges.filter(function (b) { return b[1] !== 'Switched off' && b[1] !== 'Offline' && b[1] !== 'Certificate changed'; });
+  if (shown.length) bw.appendChild(espGwBadge(shown[0]));
+  if (shown.length > 1) {
+    var more = el('span', 'esp-gwb esp-gwb-more', '+' + (shown.length - 1));
+    more.title = shown.slice(1).map(function (b) { return b[1]; }).join(' · ');
+    bw.appendChild(more);
+  }
   if (!bw.children.length && stt[0] === 'on') bw.appendChild(el('span', 'esp-gwt-fine', 'All good'));
   else if (!bw.children.length) bw.appendChild(el('span', 'esp-gwt-fine dim', g.error ? g.error : stt[1]));
   ft.appendChild(bw);
@@ -50986,7 +50997,7 @@ function espFwUpdateDialog(pre) {
 }
 /* (5.86) Update all: what each gateway (or its radio) would get - the newest firmware for its own hardware - then one click */
 function espFwUpdateAllDialog(radio) {
-  var gen, plan = null;
+  var gen, plan = null, together = false;   // (5.86.1) all at once: off unless chosen
   var paint = function (body) {
     body.innerHTML = '';
     body.classList.add('espfw-dlg');
@@ -51006,7 +51017,14 @@ function espFwUpdateAllDialog(radio) {
     });
     if (!(plan.plan || []).length) list.appendChild(el('p', 'note', radio ? 'No gateway has a radio it updates.' : 'No gateways.'));
     body.appendChild(list);
-    body.appendChild(el('p', 'note espfw-seq', plan.count ? plan.count + (plan.count === 1 ? ' will be updated' : ' will be updated, one at a time') + (radio
+    if (plan.count > 1) {
+      var sw = zSwitch(together);
+      sw.id = 'espfw-all-at-once';
+      sw.input.onchange = function () { together = sw.input.checked; paint(body); };
+      body.appendChild(zRow('All at once', 'Every gateway together instead of one after another: quicker, but they are all '
+        + (radio ? 'without their radio' : 'restarting') + ' at the same moment. Off: one at a time, each started when the one before is done.', sw));
+    }
+    body.appendChild(el('p', 'note espfw-seq', plan.count ? plan.count + (plan.count === 1 ? ' will be updated' : ' will be updated, ' + (together ? 'all at once' : 'one at a time')) + (radio
       ? '. The gateway stays up; only its radio restarts, and a radio that does not answer gets the one it ran back.'
       : '. Each restarts into its new firmware and goes back to the one it ran if that does not start.') : 'Nothing to update.'));
   };
@@ -51015,7 +51033,7 @@ function espFwUpdateAllDialog(radio) {
       if (!plan || !plan.count) { zmodalSaid(new Error('nothing to update'), gen); return; }
       espGo('Update ' + plan.count + (radio ? ' radio' : ' gateway') + (plan.count === 1 ? '' : 's'), '', function () {
         zbusy(b, true);
-        return post('esp-admin', {action: 'fw_update_all', radio: radio}).then(function (r) {
+        return post('esp-admin', {action: 'fw_update_all', radio: radio, parallel: together}).then(function (r) {
           zbusy(b, false);
           if (r.batches && r.batches[0]) espFwProgressDialog(r.batches[0].id);
           api('esp-admin').then(function (d) { ESP.d = d; drawEsp(); }, function () {});

@@ -443,6 +443,39 @@ try:
     code, out = esp({'action': 'fw_update_all', 'radio': True})
     check(code == 409 and 'nothing to update' in json.dumps(out), 'update all with nothing to do: %s %r' % (code, out))
 
+    # (5.86.1) Update all, all at once: every gateway of the batches asked so at the same time, the batches ended together
+    print('update all: all at once')
+    real_one = d._esp_fw_one
+    spans = {}
+
+    def slow_one(b, it):
+        spans[it['gw']] = [time.time()]
+        time.sleep(0.6)
+        spans[it['gw']].append(time.time())
+        it['state'] = 'done'
+    d._esp_fw_one = slow_one
+    try:
+        q = d._esp_fwq()
+        mk = lambda gw: {'gw': gw, 'name': gw, 'state': 'queued', 'progress': 0, 'from': '', 'to': '', 'error': ''}
+        bs = [{'id': 'p1', 'kind': 'update', 'items': [mk('g1'), mk('g2')], 'cancel': False, 'done': False, 'parallel': True,
+               'origin': 'test', 'version': ''},
+              {'id': 'p2', 'kind': 'update', 'items': [mk('g3')], 'cancel': False, 'done': False, 'parallel': True,
+               'origin': 'test', 'version': ''}]
+        q['batches'].extend(bs)
+        d._esp_fw_parallel()
+        starts = [v[0] for v in spans.values()]
+        ends = [v[1] for v in spans.values()]
+        check(len(spans) == 3 and max(starts) < min(ends), 'all three at the same time: %r' % spans)
+        check(all(b['done'] for b in bs) and all(it['state'] == 'done' for b in bs for it in b['items']), 'the batches ended')
+        for b in bs:
+            q['batches'].remove(b)
+    finally:
+        d._esp_fw_one = real_one
+    src = (HERE / 'web' / 'index.php').read_text(encoding='utf-8')
+    check("parallel: together" in src and "parallel=body.get('parallel') is True" in (HERE / 'zigmon.py').read_text(encoding='utf-8'),
+          'the switch reaches the daemon')
+    check("'esp-gwb esp-gwb-more', '+' + (shown.length - 1)" in src, 'a tile shows its first badge whole and how many more (they were cut off)')
+
     print('install requests from the gateway')
     since = len(events())
     hall.fw_request_install('1.0.5')

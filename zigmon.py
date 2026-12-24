@@ -31,7 +31,7 @@ command line for testing:
 """
 
 # Bumped by hand with every change to this file.
-__version__ = '5.86.0'
+__version__ = '5.86.1'
 # (5.44) the level of the system parts this version needs install.sh to have
 # put in - the same number as SYSTEM_LEVEL in install.sh, which writes it to
 # /etc/zigmon-system.json. Raised by a release whose system parts must be put
@@ -15976,7 +15976,8 @@ class EspGateways(object):
                                      downgrade=body.get('downgrade') is True)
         if act in ('fw_update_all', 'fw_update_all_plan'):
             # (5.86) every gateway (or its radio) to the newest firmware for its own hardware, one click
-            return self.esp_fw_update_all(body.get('radio') is True, by or 'the dashboard', start=act == 'fw_update_all')
+            return self.esp_fw_update_all(body.get('radio') is True, by or 'the dashboard', start=act == 'fw_update_all',
+                                          parallel=body.get('parallel') is True)
         if act == 'rmode_switch':
             # (esp32 PROTOCOL.md 14.8) gateways switched to a radio mode image of the repository, one at a time; the typed
             # REPLACE first (it replaces what the EFR32 runs: ZIGMon's radio features stop in another mode)
@@ -16781,7 +16782,7 @@ class EspGateways(object):
     def esp_fw_busy(self):
         return any(not b['done'] for b in self._esp_fwq()['batches'])
 
-    def esp_fw_start(self, gwids, fid, origin, downgrade=False, kind='update'):
+    def esp_fw_start(self, gwids, fid, origin, downgrade=False, kind='update', parallel=False):
         """Queue an update (or a roll back) of these gateways: each one checked now, run in turn."""
         fw = None
         if kind == 'update' and any(f['id'] == fid for f in self.esp_rfw_repo()):
@@ -16878,7 +16879,8 @@ class EspGateways(object):
                  'target': fw.get('target', '') if fw else '',
                  'board': fw['board'] if fw else '',
                  'origin': esp_words(origin, 100), 'at': int(time.time()), 'downgrade': bool(lower),
-                 'items': items, 'cancel': False, 'done': False}
+                 'items': items, 'cancel': False, 'done': False,
+                 'parallel': bool(parallel)}   # (5.86.1) Update all, all at once: every gateway of it together
         if kind == 'rmode':                                    # (14.8) what the gateways switch to, for the page
             batch.update(mode=fw['mode'], mode_label=ESP_RMODE_LABELS[fw['mode']], variant=fw['variant'],
                          variant_label=fw['variant_label'], product=fw['product'])
@@ -16900,9 +16902,10 @@ class EspGateways(object):
         self.bump()
         return {'ok': True, 'batch': self._esp_fw_batch_view(batch),
                 'message': '%s for %s - %s' % (what, ', '.join(i['name'] for i in items),
-                                               'one at a time' if len(items) > 1 else 'started')}
+                                               ('all at once' if parallel else 'one at a time') if len(items) > 1
+                                               else 'started')}
 
-    def esp_fw_update_all(self, radio, origin, start=True):
+    def esp_fw_update_all(self, radio, origin, start=True, parallel=False):
         """(5.86) Update all: each gateway (radio=False) or its second radio (radio=True) gets the repository's newest
         firmware for its own hardware - its chip and board, or its radio chip and board - when that is newer than what it
         runs. Never a downgrade, never another board's image, never a radio running another mode (that is a switch, chosen
@@ -16954,7 +16957,8 @@ class EspGateways(object):
                 'radio' if radio else 'gateway'), 409)
         batches = []
         for fid, gwids in plan.items():
-            batches.append(self.esp_fw_start(gwids, fid, origin, kind='radio' if radio else 'update')['batch'])
+            batches.append(self.esp_fw_start(gwids, fid, origin, kind='radio' if radio else 'update',
+                                             parallel=parallel)['batch'])
         out.update(batches=batches, message='%d %s queued, each with the firmware of its own hardware' % (
             out['count'], ('radio' if radio else 'gateway') + ('' if out['count'] == 1 else 's')))
         return out
@@ -17024,6 +17028,9 @@ class EspGateways(object):
                 if batch is None:
                     q['thread'] = None           # esp_fw_start makes another, under the same lock
                     return
+            if batch.get('parallel'):
+                self._esp_fw_parallel()
+                continue
             for it in batch['items']:
                 if it['state'] != 'queued':
                     continue
@@ -17052,6 +17059,37 @@ class EspGateways(object):
             batch['done'] = True
             batch['ended'] = int(time.time())
             self.bump()
+
+    def _esp_fw_parallel(self):
+        """(5.86.1) Update all, all at once: every queued gateway of the batches asked so (one per firmware, started
+        together) is updated at the same time, each in its own thread; the batches end when all of theirs have."""
+        q = self._esp_fwq()
+        time.sleep(1.0)                                  # the other batches of the same Update all are being queued
+        with self._esp_lock:
+            group = [b for b in q['batches'] if not b['done'] and b.get('parallel')]
+
+        def one(b, it):
+            try:
+                if b['cancel']:
+                    it['state'], it['error'], it['ended'] = 'cancelled', 'cancelled by %s' % b['cancel'], int(time.time())
+                    return
+                self._esp_fw_one(b, it)
+            except Exception as e:                       # noqa: BLE001 - the others go on
+                log('ESP32 gateway %s: the update: %s%s' % (it['name'], type(e).__name__, fault_where(e)), 'warn')
+                if it['state'] not in ('done', 'failed', 'rolled_back', 'cancelled', 'skipped'):
+                    self._esp_fw_end(b, it, 'failed', 'ZIGMon could not go on (%s)' % type(e).__name__)
+            finally:
+                self.bump()
+        threads = [threading.Thread(target=one, args=(b, it), name='esp-fw-%s' % it['gw'][-4:], daemon=True)
+                   for b in group for it in b['items'] if it['state'] == 'queued']
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        for b in group:
+            b['done'] = True
+            b['ended'] = int(time.time())
+        self.bump()
 
     def _esp_fw_end(self, batch, it, state, error=''):
         keep = it.pop('_keep', None)                     # (5.85.0) the chunks' kept connection, closed however it ends
