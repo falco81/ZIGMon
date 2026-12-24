@@ -282,7 +282,7 @@
    "license": "ZIGMon's licence; TI SimpleLink SDK parts: TI BSD-3-Clause"
   }
  ],
- "source": {
+ "source_zip": {
   "file": "ZigmonGateway-1.11.0.zip",
   "size": 8411247,
   "sha256": "fbefd9a49d69a4b9a3c052d4de9cb58513254e013a863216d4f118ce53b4ab47",

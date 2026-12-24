@@ -665,6 +665,7 @@ def src_zip_entries(sketch):
 
 
 WEB_DIR = 'web/'                  # the sketch's web pages (embedded into web_assets.h by tools/esp32-embed-web.py)
+SRC_OLD_MOST = 8 * 1024 * 1024   # (1.11.0) the most ZIGMon up to 5.86 accepts under firmware.json 'source'
 WEB_FOLDER = 'web-sources'        # ... in the source package: once, beside the board folders
 
 
@@ -864,8 +865,15 @@ def write_manifest(dist, sketch, version, built_with, builds, radios=()):
     ti = [ti_entry(e) for e in ti_pins(Path(sketch).resolve().parent)]   # (1.8.0) the SLZB-06U's Z-Stack images
     if ti:
         out['radio_ti'] = ti
-    out['source'] = _file_entry(dist / ('%s-%s.zip' % (NAME, version)))
-    out['source']['download_as'] = NAME + '.zip'
+    # (1.11.0) the source package grew past the 8 MiB that ZIGMon up to 5.86 accepts under 'source' - and a
+    # 'source' it rejects makes that ZIGMon refuse the whole manifest (no firmware update from GitHub at all).
+    # So it is always under 'source_zip' (ZIGMon 5.87+, up to 32 MiB), and under 'source' too only while it
+    # still fits the old limit: an older ZIGMon then just offers no source download.
+    src = _file_entry(dist / ('%s-%s.zip' % (NAME, version)))
+    src['download_as'] = NAME + '.zip'
+    if src['size'] <= SRC_OLD_MOST:
+        out['source'] = dict(src)
+    out['source_zip'] = src
     out['built_with'] = built_with
     out['sources_sha256'] = sources_sha256(sketch)
     out['built_at'] = int(time.time())
@@ -969,7 +977,11 @@ def check(dist=DIST, sketch=SKETCH):
         # (1.7.2) every build has its factory image: ZIGMon's Flash over USB writes it from the browser
         if not isinstance(e.get('factory'), dict):
             bad.append('the build for %s/%s has no factory image (Flash over USB needs one)' % key)
-    src = m.get('source') or {}
+    src = m.get('source_zip') or m.get('source') or {}
+    if m.get('source') and m.get('source') != {k: v for k, v in src.items()}:
+        bad.append("firmware.json: 'source' and 'source_zip' describe different packages")
+    if m.get('source') and int(m['source'].get('size') or 0) > SRC_OLD_MOST:
+        bad.append("firmware.json: 'source' is over 8 MiB - ZIGMon up to 5.86 would refuse the whole manifest")
     factories = [dict(e['factory'], _app=e) for e in entries + others if isinstance(e.get('factory'), dict)]
     for e in entries + others + [src] + factories:
         name = str(e.get('file') or '')

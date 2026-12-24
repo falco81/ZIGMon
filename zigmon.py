@@ -12213,7 +12213,7 @@ def esp_fw_inspect(data):
 # describes them. Redirects never leave the host asked (or GitHub's own hosts).
 ESP_GH_MANIFEST_MOST = 16384
 ESP_GH_SIG_MOST = 4096
-ESP_GH_SRC_MOST = 8 * 1024 * 1024
+ESP_GH_SRC_MOST = 32 * 1024 * 1024   # (5.87) firmware.json 'source_zip'; 'source' (up to 5.86) was 8 MiB
 ESP_GH_HOSTS = frozenset(('github.com', 'raw.githubusercontent.com', 'objects.githubusercontent.com',
                           'codeload.github.com', 'api.github.com'))
 ESP_GH_FILE_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$')
@@ -12380,7 +12380,8 @@ def esp_gh_manifest(data):
         builds.append({'chip': b['chip'], 'board': board, 'file': b['file'], 'size': b['size'],
                        'sha256': b['sha256'].lower(), 'build': b.get('build') if isinstance(b.get('build'), int) else None,
                        'factory': fac})
-    src = m.get('source') if isinstance(m.get('source'), dict) else None
+    # (5.87) 'source_zip' first: the package outgrew the 8 MiB older ZIGMons accept under 'source'
+    src = next((m[k] for k in ('source_zip', 'source') if isinstance(m.get(k), dict)), None)
     if src is not None:
         if not (isinstance(src.get('file'), str) and ESP_GH_FILE_RE.match(src['file']) and src['file'].endswith('.zip')
                 and isnum(src.get('size'), ESP_GH_SRC_MOST) and sha(src.get('sha256'))):

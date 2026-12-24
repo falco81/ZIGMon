@@ -127,8 +127,10 @@ except ValueError as e:
 # the release's firmware.json stays readable by every ZIGMon since 5.61: its source package within their 8 MB (five board
 # folders took it to 8.7 MB until the web pages' sources went into it once)
 fwj = json.loads((HERE / 'esp32' / 'dist' / 'firmware.json').read_text())
-check(fwj['source']['size'] <= 8 * 1024 * 1024 and zigmon.ESP_GH_SRC_MOST == 8 * 1024 * 1024,
-      'the source package: %d bytes, over what ZIGMon 5.61-5.82 take' % fwj['source']['size'])
+# (5.87.0) the package is now under 'source_zip' (ZIGMon 5.87+ takes up to 32 MiB), and under 'source' only while it fits
+check(fwj.get('source') is None or fwj['source']['size'] <= 8 * 1024 * 1024,
+      'firmware.json "source": %r, over what ZIGMon 5.61-5.86 take' % fwj.get('source'))
+check(fwj['source_zip']['size'] <= zigmon.ESP_GH_SRC_MOST, 'the source package: %d bytes' % fwj['source_zip']['size'])
 check(len(zigmon.esp_gh_manifest((HERE / 'esp32' / 'dist' / 'firmware.json').read_bytes())['builds']) == 5,
       'firmware.json not read with its five builds')
 

@@ -173,9 +173,9 @@ static void testReleasedImage(const char* path) {
   while ((c = fgetc(f)) != EOF) m.b.push_back((uint8_t)c);
   fclose(f);
   const size_t fileSize = m.b.size();
-  m.b.resize(0x300000, 0xFF);                            // in its 3 MB slot (app3M_fat9M_16MB)
+  m.b.resize(0x600000, 0xFF);                            // in its 6 MB slot (partitions.csv: app0/app1 0x600000)
   CHECK(fileSize > 100000);
-  CHECK(imageSize(memRead, &m, 0x300000) == fileSize);
+  CHECK(imageSize(memRead, &m, 0x600000) == fileSize);
   printf("  released image %zu bytes: size from its headers OK (%d reads)\n", fileSize, m.reads);
 }
 
