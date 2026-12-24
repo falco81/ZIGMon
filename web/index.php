@@ -48766,6 +48766,11 @@ function espGwTile(g) {
   var bw = el('div', 'esp-gwt-bs');
   // (5.86.1) the first one whole and how many more (they were cut off side by side); all of them in its title
   var shown = badges.filter(function (b) { return b[1] !== 'Switched off' && b[1] !== 'Offline' && b[1] !== 'Certificate changed'; });
+  // the one shown whole is the one that matters most: what wants you first, then what runs, then an update on offer
+  var RANK = {crit: 0, warn: 1, busy: 2, wait: 3, info: 4, dim: 5};
+  shown = shown.map(function (b, i) { return [b, i]; }).sort(function (a, b) {
+    return ((RANK[a[0][0]] == null ? 9 : RANK[a[0][0]]) - (RANK[b[0][0]] == null ? 9 : RANK[b[0][0]])) || a[1] - b[1];
+  }).map(function (x) { return x[0]; });
   if (shown.length) bw.appendChild(espGwBadge(shown[0]));
   if (shown.length > 1) {
     var more = el('span', 'esp-gwb esp-gwb-more', '+' + (shown.length - 1));

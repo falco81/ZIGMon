@@ -14817,7 +14817,7 @@ class EspGateways(object):
         # another one to the same gateway is out goes on a connection of its own (the kept one is not shared)
         keep = rt.setdefault('keep_cmd', EspKeep())
         lock = rt.setdefault('keep_cmd_lock', threading.Lock())
-        mine = lock.acquire(blocking=False)
+        mine = rt.get('online') is not False and lock.acquire(blocking=False)
         try:
             if mine and keep.conn is not None and time.time() - getattr(keep, 'last', 0) > self.ESP_KEEP_IDLE_S:
                 keep.close()                             # idle long enough for the gateway to have let it go
@@ -14994,6 +14994,12 @@ class EspGateways(object):
         rt = self._esp_rt_of(row['id'])
         was, was_kind = rt.get('online'), rt.get('kind')
         rt['error'], rt['kind'] = error, kind
+        if not online:
+            # (5.86.1) offline or another certificate: the kept connections go - a connection made before keeps
+            # nothing of what the pin was checked against, and the next request is made anew (pin checked again)
+            for k in ('keep_cmd', 'keep_ev'):
+                if rt.get(k) is not None:
+                    rt[k].close()
         if was == online:
             if not online and kind == 'cert' and was_kind != 'cert':
                 # offline already, and now another certificate where it was: that is news of its own
@@ -24525,17 +24531,18 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
     # (5.86.1) "this message is the broker's retained replay" belongs to the thread handling that message: set as a
     # plain attribute by the broker's thread, a press from an ESP32 gateway, a webhook or a poll on another thread in
     # those same milliseconds (the retained flood after a reconnect) was taken for a replay and dropped
-    @property
-    def _retained_msg(self):
+    def _retained_get(self):
         tl = self.__dict__.get('_retained_tl')
         return bool(getattr(tl, 'v', False)) if tl is not None else False
 
-    @_retained_msg.setter
-    def _retained_msg(self, value):
+    def _retained_set(self, value):
         tl = self.__dict__.get('_retained_tl')
         if tl is None:
             tl = self.__dict__.setdefault('_retained_tl', threading.local())
         tl.v = bool(value)
+
+    _retained_msg = property(_retained_get, _retained_set)
+
     def __init__(self, storage=None):
         open_log()
         # every line from here on is written by a thread of its own, so that
