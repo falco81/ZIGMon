@@ -12401,6 +12401,8 @@ def esp_gh_manifest(data):
 # says so in its hello ("radio_fw"), over /zigmon/v1/radio-firmware*, with the same locks, permissions, batches, the
 # automatic window (its own switch) and install requests as the gateway firmware.
 ESP_RADIO_TARGETS = {'slzb-06mg26u': 'efr32mg26', 'slzb-06u': 'cc2652p'}      # board -> its radio chip
+# (5.88) the states an update of one gateway ends in
+ESP_FW_ITEM_ENDED = ('done', 'failed', 'rolled_back', 'cancelled', 'skipped')
 ESP_RADIO_NAMES = {'efr32mg26': 'EFR32MG26', 'cc2652p': 'CC2652P'}
 # (5.85, gateway 1.10.0) the SLZB-06U's CC2652P: its modes' images are firmware.json's "radio_ti" pins (whole-flash .bin,
 # esp32/ti_images.json) under the EFR32's mode names; ZIGMon radio for it is built into the gateway firmware. A pin with
@@ -17167,7 +17169,7 @@ class EspGateways(object):
                     self._esp_fw_one(batch, it)
                 except Exception as e:                   # noqa: BLE001 - the queue goes on
                     log('ESP32 gateway %s: the update: %s%s' % (it['name'], type(e).__name__, fault_where(e)), 'warn')
-                    if it['state'] not in ('done', 'failed', 'rolled_back', 'cancelled', 'skipped'):
+                    if it['state'] not in ESP_FW_ITEM_ENDED:
                         self._esp_fw_end(batch, it, 'failed', 'ZIGMon could not go on (%s)' % type(e).__name__)
                 self.bump()
             batch['done'] = True
@@ -18596,8 +18598,10 @@ class EspGateways(object):
                 continue
             it = next((x for x in b['items'] if x['gw'] == row['id']), None)
             if it is not None:
+                # (5.88) its own item ended is enough: in an Update all at once the batches are marked done only when every
+                # gateway of every batch is, and one installed long before kept saying Updating on its card
                 job = dict(self._esp_fw_batch_view(dict(b, items=[it]))['items'][0], batch=b['id'], kind=b['kind'],
-                           done=b['done'], version=b['version'])
+                           done=bool(b['done'] or it.get('state') in ESP_FW_ITEM_ENDED), version=b['version'])
                 break
         return {'target': target, 'target_name': ESP_RADIO_NAMES.get(target, target), 'version': cur,
                 'firmware': (st.get('running') or {}).get('firmware'), 'label': (st.get('running') or {}).get('label'),
@@ -18790,8 +18794,10 @@ class EspGateways(object):
                 continue
             it = next((x for x in b['items'] if x['gw'] == row['id']), None)
             if it is not None:
+                # (5.88) its own item ended is enough: in an Update all at once the batches are marked done only when every
+                # gateway of every batch is, and one installed long before kept saying Updating on its card
                 job = dict(self._esp_fw_batch_view(dict(b, items=[it]))['items'][0], batch=b['id'], kind=b['kind'],
-                           done=b['done'], version=b['version'])
+                           done=bool(b['done'] or it.get('state') in ESP_FW_ITEM_ENDED), version=b['version'])
                 break
         return {'version': cur, 'chip': chip, 'board': board, 'board_name': esp_board_name(board),   # (5.61)
                 'api': rt.get('fw_api'), 'state': st.get('state'),

@@ -136,6 +136,25 @@ fs.mkdirSync(cfg.shots, {recursive: true});
     ok(sent.length === 1 && sent[0].parallel === true, W + 'all at once asked of the daemon: ' + JSON.stringify(sent));
     await p.evaluate(() => { if (typeof closeZModal === 'function') closeZModal(); });
     await wait(300);
+    // (5.88) Update all made three batches (one per chip and board): the progress dialog shows every one, not the first
+    const dl = await p.evaluate(async () => {
+      const it = (n) => ({id: n, name: n, from: '1.0.1', to: '1.0.2', state: 'sending', done: false, sent: 1000, size: 10000});
+      const mk = (id, chip) => ({id: id, kind: 'update', version: '1.0.2', chip: chip, by: 'pin', done: false, items: [it('GW-' + id)]});
+      ESP.d.firmware.batches = [mk('b1', 'esp32s3'), mk('b2', 'esp32c5'), mk('b3', 'esp32s3')];
+      window.__realApi = api;
+      api = function (w) { return w === 'esp-admin' ? new Promise(function () {}) : window.__realApi.apply(this, arguments); };
+      espFwProgressDialog(['b1', 'b2', 'b3']);
+      await new Promise((r) => setTimeout(r, 300));
+      const out = {boxes: document.querySelectorAll('#zmodal-body .espfw-batch, #zmodal-body .espfw-dlg > *').length,
+                   text: document.querySelector('#zmodal-body').textContent, wide: document.querySelector('#zmodal-box').className};
+      api = window.__realApi;
+      return out;
+    });
+    ok(/GW-b1/.test(dl.text) && /GW-b2/.test(dl.text) && /GW-b3/.test(dl.text), W + 'Update all dialog shows every batch: ' + dl.text.slice(0, 300));
+    ok(/large/.test(dl.wide), W + 'several batches get the large dialog: ' + dl.wide);
+    await modalShot('update-all-progress');
+    await p.evaluate(() => { if (typeof closeZModal === 'function') closeZModal(); });
+    await wait(300);
     // (5.86.1) only what is being sent spins; one waiting its turn says so; a radio's update is not the firmware's
     const bd = await p.evaluate(() => {
       const base = {enabled: true, online: true, key_set: true};

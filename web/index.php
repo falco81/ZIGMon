@@ -51224,7 +51224,7 @@ function espFwUpdateAllDialog(radio) {
         zbusy(b, true);
         return post('esp-admin', {action: 'fw_update_all', radio: radio, parallel: together}).then(function (r) {
           zbusy(b, false);
-          if (r.batches && r.batches[0]) espFwProgressDialog(r.batches[0].id);
+          if (r.batches && r.batches.length) espFwProgressDialog(r.batches.map(function (x) { return x.id; }));   // (5.88) every batch of an Update all, not the first
           api('esp-admin').then(function (d) { ESP.d = d; drawEsp(); }, function () {});
           return r.message;
         }, function (e) { zbusy(b, false); zmodalSaid(e, gen); throw {stopped: true, message: ''}; });
@@ -51236,22 +51236,25 @@ function espFwUpdateAllDialog(radio) {
     plan = r; paint($('zmodal-body'));
   }, function (e) { if (ZM.gen === gen) zmodalSaid(e, gen); });
 }
-/* the live progress of one update, in the dialog it was started from */
+/* the live progress of one update - or (5.88) of every batch an Update all started, all in one dialog */
 function espFwProgressDialog(bid) {
+  var ids = Array.isArray(bid) ? bid : [bid];
   var gen;
+  var mine = function (all) { return ids.map(function (id) { return (all || []).filter(function (x) { return x.id === id; })[0]; }).filter(Boolean); };
   var paint = function (body) {
-    var b = (espFwData().batches || []).filter(function (x) { return x.id === bid; })[0];
+    var bs = mine(espFwData().batches);
     body.innerHTML = '';
     body.classList.add('espfw-dlg');
-    if (!b) { body.appendChild(el('p', 'note', 'Waiting for the first word…')); return; }
-    body.appendChild(espFwBatchBox(b, true));
-    if (b.done) {
-      var ok = b.items.filter(function (i) { return i.state === 'done'; }).length;
-      body.appendChild(el('p', 'note ' + (ok === b.items.length ? 'good' : 'warn'), ok + ' of ' + b.items.length + (b.kind === 'rmode' ? ' switched' : ' updated') + '. Each outcome is in the events too.'));
+    if (!bs.length) { body.appendChild(el('p', 'note', 'Waiting for the first word…')); return; }
+    bs.forEach(function (b) { body.appendChild(espFwBatchBox(b, true)); });
+    if (bs.length === ids.length && bs.every(function (b) { return b.done; })) {
+      var items = [].concat.apply([], bs.map(function (b) { return b.items; }));
+      var ok = items.filter(function (i) { return i.state === 'done'; }).length;
+      body.appendChild(el('p', 'note ' + (ok === items.length ? 'good' : 'warn'), ok + ' of ' + items.length + (bs[0].kind === 'rmode' ? ' switched' : ' updated') + '. Each outcome is in the events too.'));
     }
   };
-  var b0 = (espFwData().batches || []).filter(function (x) { return x.id === bid; })[0];
-  zmodal(b0 && b0.kind === 'rmode' ? 'Switching radios' : 'Updating', function (body) { paint(body); }, [{words: 'Close', close: true}], 'medium');
+  var b0 = mine(espFwData().batches)[0];
+  zmodal(b0 && b0.kind === 'rmode' ? 'Switching radios' : 'Updating', function (body) { paint(body); }, [{words: 'Close', close: true}], ids.length > 1 ? 'large' : 'medium');
   gen = ZM.gen;
   var tickIt = function () {
     if (ZM.gen !== gen) return;
@@ -51259,8 +51262,8 @@ function espFwProgressDialog(bid) {
       if (ZM.gen !== gen) return;
       ESP.d = d; drawEsp();
       paint($('zmodal-body'));
-      var b = (d.firmware.batches || []).filter(function (x) { return x.id === bid; })[0];
-      if (!b || !b.done) setTimeout(tickIt, 900);
+      var bs = mine(d.firmware.batches);
+      if (bs.length < ids.length || !bs.every(function (b) { return b.done; })) setTimeout(tickIt, 900);
     }, function () { setTimeout(tickIt, 2000); });
   };
   setTimeout(tickIt, 500);
