@@ -2572,3 +2572,13 @@ heads and buttons; only the chip's words differ (CC2652P, the TI ROM bootloader,
   children (end devices) and its router neighbours, named. `GET /m/efr32radio/x/around`; on the SLZB-06U the coordinator
   is told by the chip's IEEE address, on the EFR32 by ZIGMon's one coordinator. Thread RCP and ZIGMon radio: no map.
 
+## 27. The Bluetooth sniffer (1.11.0, ZIGMon 5.87)
+
+Module `blesniff` (off by default; PROTOCOL.md 23): a listener of the shared passive BLE scanner (and of the EFR32's
+adverts where a ZIGMon radio feeds it). Its tables are in PSRAM - 384 devices with 8 MB, 192 with 2 MB, 48 without
+PSRAM - and freed when it is switched off; a 64 KB advert ring for the pcap download (link type 251) with PSRAM only.
+It recognises the kind of device (AirTag and its "separated" state, Find My, SmartTag, Tile, Chipolo, iBeacon,
+Eddystone, Fast Pair, Swift Pair, MiBeacon, BTHome, Shelly BLU, ...) and the vendor, and raises `tracker_following`,
+`ble_spam`, `impersonation` (crit) and `adv_flood` (warn) to ZIGMon as `ble_alert` gateway events. The page: Devices,
+Trackers, Activity, Security, Export, Settings. `blescan::MAX_LISTENERS` is 6 (was 4), and each listener asks for an
+active scan on its own (`setActiveBy`).
