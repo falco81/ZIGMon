@@ -38,7 +38,8 @@ public sealed class ServerAddress : IEquatable<ServerAddress>
         if (what is not ("hello" or "sensors" or "wait" or "update" or "download" or "sms" or "contacts" or "sms-send"
             or "contacts-save" or "contacts-export" or "tv" or "tv-do" or "topic" or "topic-ack" or "topic-switch" or "topic-hush"
             or "rotate"     // (1.7.0) the key rotated: POST, the new key in its header
-            or "topic-detail" or "topic-rename"))   // (1.8.0) a device's details, its name: POST
+            or "topic-detail" or "topic-rename"     // (1.8.0) a device's details, its name: POST
+            or "audio" or "audio-do" or "audio-live"))   // (ZIGMon 5.90) the gateways' audio: the list, a command (POST), live
             throw new ArgumentOutOfRangeException(nameof(what));
         string q = "api=notifier&do=" + what + (string.IsNullOrEmpty(extraQuery) ? "" : "&" + extraQuery);
         return new Uri(Base + "/index.php?" + q, UriKind.Absolute);

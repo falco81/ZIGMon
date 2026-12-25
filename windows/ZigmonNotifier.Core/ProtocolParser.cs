@@ -71,7 +71,7 @@ public static partial class ProtocolParser
         return new HelloInfo(api, "zigmon", Str(root, "version", 24), Str(root, "house", NameMax), key,
             Boot(root), Seq(root)) { AdvertisesApp = advertises, AppVersion = appVersion, Sms = SmsPerms(root), Remote = RemotePerms(root),
               Overview = Overview(root), Topics = TopicPerms(root), Controls = ControlPerms(root),
-              Rotate = Rotation(root), Perms = PermsMark(root) };
+              Rotate = Rotation(root), Perms = PermsMark(root), Audio = AudioPerms(root) };
     }
 
     /// <summary>

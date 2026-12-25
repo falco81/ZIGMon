@@ -26586,6 +26586,160 @@ class AudioMixin(object):
             log('%s: audio: %s' % (origin, words), 'warn')
             self.store.add_event('audio', '%s: %s' % (origin, words), 'warn')
 
+    # -- (5.90) the desktop app and the Stream Deck: play a sound on the outputs chosen, stop, the siren on and off, and
+    # (the desktop app) listen live. Each a permission of its own, off unless granted - a key's "audio" block, the deck's
+    # capability "audio" (held by default) - and nothing at all while the Audio tab is off. Names only, never an address.
+    NOTIFIER_AUDIO_FLAGS = ('play', 'siren', 'listen')
+
+    @classmethod
+    def notifier_audio_flags(cls, key):
+        got = (key or {}).get('audio')
+        got = got if isinstance(got, dict) else {}
+        return {f: got.get(f) is True for f in cls.NOTIFIER_AUDIO_FLAGS}
+
+    def _ntf_clean_audio(self, v):
+        if v in (None, ''):
+            return {f: False for f in self.NOTIFIER_AUDIO_FLAGS}
+        if not isinstance(v, dict):
+            raise ValueError('audio is an object: {"play": true|false, "siren": ..., "listen": ...}')
+        unknown = [k for k in v if k not in self.NOTIFIER_AUDIO_FLAGS]
+        if unknown:
+            raise ValueError('audio.%s is not a permission (play, siren, listen)' % str(unknown[0])[:20])
+        out = {}
+        for f in self.NOTIFIER_AUDIO_FLAGS:
+            one = v.get(f, False)
+            if not isinstance(one, bool):
+                raise ValueError('audio.%s is true or false' % f)
+            out[f] = one
+        return out
+
+    def _ntf_audio_said(self, key):
+        on = [f for f, v in self.notifier_audio_flags(key).items() if v]
+        return '; audio: %s' % ', '.join(on) if on else ''
+
+    def _ntf_audio_hello(self, key):
+        f = self.notifier_audio_flags(key)
+        return dict(f, on=self.audio_enabled(), ready=self.audio_enabled() and any(f.values()) and bool(self.audio_rows()))
+
+    def _ntf_audio_refusal(self, key, need):
+        f = self.notifier_audio_flags(key)
+        if not self.audio_enabled():
+            return 403, {'ok': False, 'off': True, 'error': 'the Audio tab is off in ZIGMon (Settings - Diagnostics)'}
+        if not any(f.get(n) for n in need):
+            return 403, {'ok': False, 'allowed': False, 'error': 'This desktop app may not %s - an administrator allows it in '
+                         'ZIGMon under Settings - Messages - Desktop app (Audio).' % {'play': 'play sounds', 'siren': 'sound the siren',
+                                                                                      'listen': 'listen live'}[need[0]]}
+        return None
+
+    def notifier_audio(self, key):
+        """GET /api/notifier/audio: the sounds, the outputs and inputs (names only), the siren - (status, answer)."""
+        no = self._ntf_audio_refusal(key, ('play', 'siren', 'listen'))
+        if no:
+            return no
+        rows = self.audio_rows()
+        return 200, {'ok': True, 'allowed': self.notifier_audio_flags(key), 'siren': self.audio_siren_on(),
+                     'sounds': [{'id': s['id'], 'name': self.deck_scrub(s['name'], 60), 'len_ms': s['len_ms'], 'builtin': s['builtin']}
+                                for s in self.audio_sounds()],
+                     'gateways': [{'id': r['id'], 'name': self.deck_scrub(r.get('name') or r['id'], 60), 'out': self._aud_may_out(r),
+                                   'online': bool(self._esp_rt_of(r['id']).get('online'))} for r in rows]}
+
+    def notifier_audio_do(self, key, body):
+        """POST /api/notifier/audio/do {action: play|stop|siren|listen_stop, ...} - (status, answer)."""
+        body = body if isinstance(body, dict) else {}
+        act = str(body.get('action') or '')
+        need = {'play': ('play',), 'stop': ('play', 'siren'), 'siren': ('siren',), 'listen_stop': ('listen',)}.get(act)
+        if need is None:
+            return 400, {'ok': False, 'error': 'action is play, stop, siren or listen_stop'}
+        no = self._ntf_audio_refusal(key, need)
+        if no:
+            return no
+        origin = "desktop app '%s'" % (key.get('name') or '?')
+        gws = body.get('gateways')
+        gws = '*' if gws in (None, '*', []) else gws
+        if gws != '*' and not (isinstance(gws, list) and all(isinstance(g, str) for g in gws)):
+            return 400, {'ok': False, 'error': 'gateways is a list of gateway ids, or "*"'}
+        try:
+            if act == 'play':
+                prio = body.get('priority', 1)
+                if prio == 3 and not self.notifier_audio_flags(key)['siren']:
+                    return 403, {'ok': False, 'allowed': False, 'error': 'priority 3 is the siren\u2019s - not granted to this desktop app'}
+                out = self.audio_play(body.get('sound'), gws, body.get('volume'), prio, body.get('repeat') or 'once', origin=origin)
+            elif act == 'stop':
+                out = self.audio_stop(None if gws == '*' else gws, origin=origin)
+            elif act == 'siren':
+                out = self.audio_siren(body.get('on') is True, None if gws == '*' else gws, origin=origin)
+            else:
+                out = self.audio_capture_stop(body.get('gw'), origin=origin)
+        except (EspError, ValueError) as e:
+            return 400, {'ok': False, 'error': (getattr(e, 'words', None) or str(e))[:200]}
+        return 200, dict(out, ok=True, siren=self.audio_siren_on())
+
+    def notifier_audio_live(self, key, q):
+        """GET /api/notifier/audio/live?gw=&after=: what a gateway hears, for the app to play - a live listen started
+        (nothing recorded) when none goes on; it ends by itself when the app stops asking."""
+        no = self._ntf_audio_refusal(key, ('listen',))
+        if no:
+            return no
+        gw = str(q.get('gw') or '').strip().lower()
+        try:
+            self._aud_row(gw)
+            after = max(0, int(q.get('after') or 0))
+        except ValueError as e:
+            return 400, {'ok': False, 'error': str(e)[:200]}
+        st = self._aud()
+        with st['lock']:
+            going = any(c['gw'] == gw and not c['ended'] for c in st['caps'].values())
+        if not going:
+            try:
+                self.audio_capture(gw, 600, live=True, record=False, trigger='live',
+                                   origin="desktop app '%s'" % (key.get('name') or '?'))
+            except (EspError, ValueError) as e:
+                return 409, {'ok': False, 'error': (getattr(e, 'words', None) or str(e))[:200]}
+        return 200, self.audio_live(gw, after, 8.0)
+
+    # the Stream Deck: items under the capability "audio" (held by default) - the siren as a switch, Stop and each sound run
+    # as a scene is (so the plugin's Control and Scene keys take them as they are)
+    def _deck_audio_items(self, rooms):
+        if not self.audio_enabled():
+            return []
+        rows = self.audio_rows()
+        if not rows:
+            return []
+        on = self.audio_siren_on()
+        online = any(self._esp_rt_of(r['id']).get('online') for r in rows)
+
+        def state(v, text):
+            return {'on': v, 'value': None, 'value_text': text, 'attrs': {}, 'online': online, 'battery': None, 'at': None}
+        out = [{'id': 'audio:siren', 'name': 'Siren', 'room': None, 'kind': 'switch', 'icon': 'alarm', 'cap': 'audio',
+                'actions': ['toggle', 'on', 'off'], 'attrs': [], 'state': state(on, 'Sounding' if on else 'Ready'),
+                '_target': 'audio:siren', '_do': 'audio', '_new': True},
+               {'id': 'audio:stop', 'name': 'Stop the sound', 'room': None, 'kind': 'scene', 'icon': 'stop', 'cap': 'audio',
+                'actions': ['on'], 'attrs': [], 'state': state(None, ''), '_target': 'audio:stop', '_do': 'audio', '_new': True}]
+        for s in self.audio_sounds():
+            out.append({'id': 'audio:sound:' + s['id'], 'name': self.deck_scrub(s['name'], 60), 'room': None, 'kind': 'scene',
+                        'icon': 'play', 'cap': 'audio', 'actions': ['on'], 'attrs': [], 'state': state(None, audio_ms_words(s['len_ms'])),
+                        '_target': 'audio:sound:' + s['id'], '_do': 'audio', '_new': True})
+        return out
+
+    def _deck_audio_do(self, inst, mine, item, action, body):
+        origin = "Stream Deck '%s'" % (inst.get('name') or 'Stream Deck')
+        gws = body.get('outputs')
+        gws = '*' if gws in (None, '*', []) or not isinstance(gws, list) else [str(g) for g in gws][:16]
+        try:
+            if item['id'] == 'audio:siren':
+                want = (not self.audio_siren_on()) if action == 'toggle' else action == 'on'
+                self.audio_siren(want, None if gws == '*' else gws, origin=origin)
+                said = 'sounded the siren' if want else 'stopped the siren'
+            elif item['id'] == 'audio:stop':
+                self.audio_stop(None if gws == '*' else gws, origin=origin)
+                said = 'stopped the sound'
+            else:
+                self.audio_play(item['id'][len('audio:sound:'):], gws, None, 1, 'once', origin=origin)
+                said = 'played %s' % item['name']
+        except (EspError, ValueError) as e:
+            return 409, {'ok': False, 'error': (getattr(e, 'words', None) or str(e))[:200]}
+        return self._deck_said(inst, mine, item['id'], item, said)
+
 
 class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, DeckExtras, MqttExplorerMixin, AudioMixin):
     # (5.86.1) "this message is the broker's retained replay" belongs to the thread handling that message: set as a
@@ -29178,6 +29332,9 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
             if tv['control']:
                 # (5.62) the TV remote (keys, typing) - only when granted, so a key without is as it was
                 row['tv'] = tv
+            au = self.notifier_audio_flags(r)
+            if any(au.values()):
+                row['audio'] = au                   # (5.90) play, the siren, listen - only when granted
             topics = self.notifier_topic_flags(r)
             if topics['view']:
                 # (5.63) the topic windows - only when granted, the same way
@@ -29552,6 +29709,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
             tv = self._ntf_clean_tv(body.get('tv')) if 'tv' in body else None          # (5.62)
             topics = self._ntf_clean_topics(body.get('topics')) if 'topics' in body else None   # (5.63)
             controls = self._ntf_clean_controls(body.get('controls')) if 'controls' in body else None
+            audio = self._ntf_clean_audio(body.get('audio')) if 'audio' in body else None      # (5.90)
             key = 'zmn_' + secrets.token_urlsafe(30)
             kid = secrets.token_hex(6)
             row = {'id': kid, 'name': name, 'devices': devs, 'created': time.time(), 'by': by or '',
@@ -29565,6 +29723,8 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                 row['topics'] = topics
             if controls is not None and (controls['switch'] or controls['hush']):
                 row['controls'] = controls
+            if audio is not None and any(audio.values()):
+                row['audio'] = audio
             if self._ntf_clean_overview(body.get('overview')):                  # (5.63)
                 row['overview'] = True
             rows.append(row)
@@ -29573,7 +29733,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                 self._ntf_link_decks(row, decks, by)
             self.store.add_event('control', "%s made the desktop notifier key '%s' (%s)"
                                  % (by or 'somebody', name, said(devs) + self._ntf_sms_said(row) + self._ntf_tv_said(row)
-                                    + self._ntf_topics_said(row) + self._ntf_controls_said(row)
+                                    + self._ntf_topics_said(row) + self._ntf_controls_said(row) + self._ntf_audio_said(row)
                                     + ('; overview in the tray' if row.get('overview') else '')),
                                  'info')
             return {'key': key, 'id': kid, 'message': "the key '%s' is made" % name}
@@ -29607,6 +29767,8 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                 mine['topics'] = self._ntf_clean_topics(body.get('topics'))
             if 'controls' in body:                                           # (the native windows)
                 mine['controls'] = self._ntf_clean_controls(body.get('controls'))
+            if 'audio' in body:                                              # (5.90)
+                mine['audio'] = self._ntf_clean_audio(body.get('audio'))
             if 'overview' in body:                                           # (5.63)
                 if self._ntf_clean_overview(body.get('overview')):
                     mine['overview'] = True
@@ -29708,6 +29870,8 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                 # (the native windows) what it may do from them - switch sockets, hush the alerts - and the windows
                 # only the app opens (offline, alerts); a ZIGMon without it has neither
                 'controls': self._ntf_controls_hello(key),
+                # (5.90) the gateways' audio: what it may do (play, the siren, listen) and whether there is any
+                'audio': self._ntf_audio_hello(key),
                 # (5.63) the tray's overview - only for a key granted it; absent, the app shows none
                 **({'overview': self.notifier_overview()} if self.notifier_overview_flag(key) else {})}
 
@@ -31905,7 +32069,8 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                  'unlock',                   # (for Stream Deck 1.3.6) a lock's unlock and open: two presses
                  # a switch each, off until granted: the house's power with today's kWh and cost, the ESP32
                  # gateways' health, hushing the alert notifications from the Security alerts key
-                 'energy', 'gateways', 'alerts_mute')
+                 'energy', 'gateways', 'alerts_mute',
+                 'audio')                    # (5.90) the gateways' audio: a sound, stop, the siren - held by default
     # the capabilities that are a switch alone (no list of things, no hold of their own)
     DECK_SIMPLE_CAPS = ('status', 'energy', 'gateways', 'alerts_mute')
     DECK_CAP_WORDS = {'view': 'see states and readings', 'switch': 'switch sockets, lights and relays',
@@ -31922,7 +32087,8 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                       'unlock': 'unlock and open the locks (with two presses on the key)',
                       'energy': 'see the house\u2019s power, today\u2019s energy and its cost',
                       'gateways': 'see the health of the ESP32 gateways and their radios',
-                      'alerts_mute': 'hush the alert notifications for an hour'}
+                      'alerts_mute': 'hush the alert notifications for an hour',
+                      'audio': 'play sounds on the gateways, stop them and sound the siren'}
     DECK_TYPES = {0: ('Stream Deck', 'Stream Deck'), 1: ('Stream Deck Mini', 'Mini'), 2: ('Stream Deck XL', 'XL'),
                   3: ('Stream Deck Mobile', 'Mobile'), 4: ('Corsair G-Keys', 'G-Keys'), 5: ('Stream Deck Pedal', 'Pedal'),
                   6: ('Corsair Voyager', 'Voyager'), 7: ('Stream Deck +', '+'), 8: ('SCUF controller', 'SCUF'),
@@ -32067,7 +32233,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
             elif c == 'view':
                 out[c] = {'on': True, 'all': True, 'targets': []}
             else:
-                out[c] = {'on': False, 'all': False, 'targets': [], 'hold': c in ('system', 'locks')}
+                out[c] = {'on': False, 'all': False, 'targets': [], 'hold': c in ('system', 'locks', 'audio')}
         return out
 
     def _deck_clean_caps(self, given, was=None):
@@ -34411,7 +34577,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
         rooms = self._ntf_rooms()
         out = []
         for part in (self._deck_house_items, self._deck_zb_items, self._deck_reading_items, self._deck_esp_items,
-                     self._deck_tv_items, self._deck_remote_items):
+                     self._deck_tv_items, self._deck_remote_items, self._deck_audio_items):
             try:
                 out.extend(part(rooms))
             except Exception as e:                           # noqa: BLE001
@@ -35042,6 +35208,8 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
             return self._deck_sms_do(inst, mine, item, body)          # (5.59.4) handed to the desktop app
         if item.get('_do') == 'tv':
             return self._deck_tv_do(inst, mine, item, action, body)   # a Samsung TV: done at once
+        if item.get('_do') == 'audio':
+            return self._deck_audio_do(inst, mine, item, action, body)   # (5.90) the gateways' audio
         if item.get('_do') == 'remote':
             return self._deck_remote_do(inst, mine, item, action, body)   # (5.63) a gateway's Bluetooth remote
         was_on = item['state'].get('on')
@@ -73554,17 +73722,18 @@ class ApiHandler(BaseHTTPRequestHandler):
         secret is, against the address the request really came from."""
         who = self._caller()
         if which not in ('hello', 'sensors', 'wait', 'update', 'download', 'sms', 'contacts', 'sms/send',
-                         'contacts/export', 'tv', 'tv/do', 'topic/ack', 'topic/switch', 'topic/hush', 'rotate') \
+                         'contacts/export', 'tv', 'tv/do', 'topic/ack', 'topic/switch', 'topic/hush', 'rotate',
+                         'audio', 'audio/do', 'audio/live') \
                 and not re.match(r'^topic/[a-z]{1,20}$', which):
             return self._error(400, 'hello, sensors, wait, update, download, sms, contacts, contacts/export, sms/send, '
                                     'tv, tv/do, topic/<name>, topic/ack, topic/switch, topic/hush, topic/detail or topic/rename')
         # (5.59.4) a message is sent by POST, and only that is - and (5.60) a change to the
         # contacts, by POST to contacts, whose GET is still the read
         if which in ('sms/send', 'tv/do', 'topic/ack', 'topic/switch', 'topic/hush', 'topic/detail', 'topic/rename',
-                     'rotate') and method != 'POST':
+                     'rotate', 'audio/do') and method != 'POST':
             return self._error(405, '%s is asked by POST' % which)
         if which not in ('sms/send', 'contacts', 'tv/do', 'topic/ack', 'topic/switch', 'topic/hush', 'topic/detail',
-                         'topic/rename', 'rotate') and method != 'GET':
+                         'topic/rename', 'rotate', 'audio/do') and method != 'GET':
             return self._error(405, '%s is asked by GET' % which)
         if not d.notifier_enabled():
             # (5.59.1) switched off: every road says so, the app's own update too
@@ -73634,6 +73803,13 @@ class ApiHandler(BaseHTTPRequestHandler):
             return self._send(200, d.notifier_contacts_for(key))
         if which == 'sms/send':
             status, out = d.notifier_sms_send(key, body)
+            return self._send(status, out)
+        if which in ('audio', 'audio/do', 'audio/live'):
+            # (5.90) the gateways' audio: a key granted audio.play / siren / listen - each time; off with the Audio tab
+            if int(self.headers.get('Content-Length') or 0) > 4096:
+                return self._error(413, 'an audio request is at most 4 KB')
+            status, out = (d.notifier_audio(key) if which == 'audio' else d.notifier_audio_do(key, body) if which == 'audio/do'
+                           else d.notifier_audio_live(key, q))
             return self._send(status, out)
         if which in ('tv', 'tv/do'):
             # (5.62) the TV remote: a key granted tv.control (and tv.text to type) - each time

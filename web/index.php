@@ -1319,7 +1319,8 @@ if (isset($_GET['api'])) {
                    || $do === 'topic-ack'                                             /* (5.63) a standing alert seen */
                    || $do === 'topic-switch' || $do === 'topic-hush'                 /* a socket switched, the alerts hushed */
                    || $do === 'topic-detail' || $do === 'topic-rename'               /* (5.68) a device's details, its name */
-                   || $do === 'rotate');                                             /* (5.67) the app's new key */
+                   || $do === 'rotate'                                               /* (5.67) the app's new key */
+                   || $do === 'audio-do');                                           /* (5.90) a sound, stop, the siren */
         if ($byPost ? $method !== 'POST' : $method !== 'GET') {
             http_response_code(405);
             echo json_encode(['ok' => false, 'error' => $byPost ? $do . ' is asked by POST'
@@ -1328,11 +1329,11 @@ if (isset($_GET['api'])) {
         }
         if (!in_array($do, ['hello', 'sensors', 'wait', 'update', 'download', 'sms', 'contacts', 'sms-send',
                             'contacts-save', 'contacts-export', 'tv', 'tv-do', 'topic', 'topic-ack', 'topic-switch',
-                            'topic-hush', 'rotate', 'topic-detail', 'topic-rename'], true)) {
+                            'topic-hush', 'rotate', 'topic-detail', 'topic-rename', 'audio', 'audio-do', 'audio-live'], true)) {
             http_response_code(400);
             echo json_encode(['ok' => false, 'error' => 'do is hello, sensors, wait, update, download, sms, contacts, '
                               . 'sms-send, contacts-save, contacts-export, tv, tv-do, topic, topic-ack, topic-switch, '
-                              . 'topic-hush, topic-detail, topic-rename or rotate']);
+                              . 'topic-hush, topic-detail, topic-rename, audio, audio-do, audio-live or rotate']);
             exit;
         }
         $key = substr(preg_replace('/[^A-Za-z0-9_-]/', '', (string) ($_SERVER['HTTP_X_ZIGMON_NOTIFIER'] ?? '')), 0, 80);
@@ -1416,6 +1417,26 @@ if (isset($_GET['api'])) {
             } else {
                 zigmon_relay('/api/notifier/topic/' . $road, 'POST', $in, 15.0, ['X-Zigmon-Notifier: ' . $key]);
             }
+            exit;
+        }
+        if ($do === 'audio' || $do === 'audio-do' || $do === 'audio-live') {
+            /* (5.90) the gateways' audio: the sounds and outputs, one command, what a gateway hears - each a permission
+               of the key, checked there; only a gateway id and a number go into the address */
+            if ($do === 'audio-do') {
+                $raw = (string) file_get_contents('php://input', false, null, 0, 4097);
+                $in = strlen($raw) > 4096 ? null : ($raw === '' ? [] : json_decode($raw, true));
+                if (!is_array($in)) {
+                    http_response_code(400);
+                    echo json_encode(['ok' => false, 'error' => 'The app sent something ZIGMon cannot read (not a JSON object).']);
+                    exit;
+                }
+                zigmon_relay('/api/notifier/audio/do', 'POST', $in, 30.0, ['X-Zigmon-Notifier: ' . $key]);
+                exit;
+            }
+            $ask = $do === 'audio-live' ? '?gw=' . preg_replace('/[^0-9a-f]/', '', substr((string) ($_GET['gw'] ?? ''), 0, 12))
+                                         . '&after=' . max(0, (int) ($_GET['after'] ?? 0)) : '';
+            zigmon_relay('/api/notifier/' . ($do === 'audio' ? 'audio' : 'audio/live') . $ask, 'GET', null, 25.0,
+                         ['X-Zigmon-Notifier: ' . $key]);
             exit;
         }
         if ($do === 'topic') {
@@ -45488,6 +45509,7 @@ function ntfRow(k) {
   r.appendChild(a);
   r.appendChild(ntfSmsRow(k));         /* (5.59.4) what it may do with SMS, and the Stream Decks */
   r.appendChild(ntfTvRow(k));          /* (5.62) the TV remote: control, type text */
+  if (AUD.settingOn || k.audio) r.appendChild(ntfAudioRow(k));   /* (5.90) the gateways' audio: play, the siren, listen */
   r.appendChild(ntfTopicsRow(k));      /* (5.63) the topic windows a Stream Deck key opens */
   r.appendChild(ntfOverviewRow(k));    /* (5.63) the overview in the tray, and the alerts as cards */
   r.appendChild(ntfConds(k));          /* (5.58) its conditions on any sensor */
@@ -46079,6 +46101,32 @@ function ntfTvRow(k) {
     !flags.control ? 'no TV remote' : n ? n + ' TV' + (n === 1 ? '' : 's') + ' or remote' + (n === 1 ? '' : 's') : 'every TV and remote'));
   return row;
 }
+/* (5.90) A key's row: the gateways' audio - play a sound, the siren, listen live - as three switches, saved at once; each off
+   until switched on here, and nothing at all while the Audio tab is off. */
+function ntfAudioRow(k) {
+  var row = el('div', 'ntf-smsrow ntf-audiorow');
+  row.appendChild(el('span', 'ntf-smsrow-k', '\ud83d\udd0a Audio'));
+  var flags = Object.assign({play: false, siren: false, listen: false}, k.audio || {});
+  [['play', 'play sounds'], ['siren', 'siren'], ['listen', 'listen live']].forEach(function (f) {
+    var sw = makeSwitch(flags[f[0]], function (on, box) {
+      box.disabled = true;
+      var want = {play: flags.play, siren: flags.siren, listen: flags.listen};
+      want[f[0]] = on;
+      ntfAsk({action: 'update', id: k.id, audio: want}, null).then(function (x) { if (x.message) toast(x.message, true); },
+        function (e) { box.checked = !on; box.disabled = false; zoops(e); });
+    }, {small: true, title: {play: 'The app may play a sound of the library on the gateways chosen, and stop it',
+                             siren: 'The app may sound the siren on every output (priority 3) and stop it',
+                             listen: 'The app may listen live to what a gateway hears (nothing is recorded)'}[f[0]]});
+    sw.input.dataset.audio = f[0];
+    var lab = el('span', 'ntf-smsflag' + (flags[f[0]] ? ' on' : ''));
+    lab.appendChild(sw);
+    lab.appendChild(el('span', '', f[1]));
+    row.appendChild(lab);
+  });
+  row.appendChild(el('span', 'ntf-smsdecks' + (flags.play || flags.siren || flags.listen ? '' : ' none'),
+    AUD.settingOn ? (flags.play || flags.siren || flags.listen ? 'every audio gateway' : 'no audio') : 'the Audio tab is off'));
+  return row;
+}
 /* (5.63) A key's row: the topic windows - opening them, acknowledging from them - as two switches, saved at once. */
 function ntfTopicsRow(k) {
   var row = el('div', 'ntf-smsrow ntf-topicsrow');
@@ -46197,10 +46245,13 @@ var DK_CAPS = {
     + 'and on a press which one and why - by its name, never its address.', ''],
   alerts_mute: ['🔕', 'Hush the alerts', 'A long press on the Security alerts key hushes the alert notifications (text, push, '
     + 'Telegram) for an hour, and again lets them be heard. The alerts are still recorded. Its count follows ZIGMon’s health.', ''],
+  /* (5.90) the gateways' audio: off until granted, held by default (a siren should not sound by a brush of the key) */
+  audio: ['\ud83d\udd0a', 'Audio', 'The gateways\u2019 audio: the Siren key (on and off), Stop the sound, and a key for each sound of '
+    + 'the library - played on every output, or the outputs set on the key. Nothing while the Audio tab is off. Held to confirm by default.', 'sound'],
   sms: ['💬', 'SMS via the desktop app', 'Latest SMS and New SMS keys: ZIGMon Notifier on this computer shows the newest text '
     + 'or opens a new one. ZIGMon sends nothing by itself - the app does, if its own key may.', 'SMS key']
 };
-var DK_ORDER = ['view', 'switch', 'dim', 'climate', 'cover', 'locks', 'unlock', 'tv', 'scenes', 'automations', 'messages', 'sms', 'system',
+var DK_ORDER = ['view', 'switch', 'dim', 'climate', 'cover', 'locks', 'unlock', 'tv', 'audio', 'scenes', 'automations', 'messages', 'sms', 'system',
                 'status', 'energy', 'gateways', 'alerts_mute'];
 /* a switch alone, nothing to choose under it: ZIGMon's health and the three keys of its own health */
 var DK_SIMPLE = {status: 1, energy: 1, gateways: 1, alerts_mute: 1};

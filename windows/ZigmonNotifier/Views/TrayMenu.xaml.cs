@@ -107,7 +107,7 @@ public partial class TrayMenu : Window
         SensorsRow.IsEnabled = _app.Settings.HasConnection;
         // (1.4.4) the rows TrayMenuModel lists: Connection… only until set up and connected, the update row only with one
         var rows = TrayMenuModel.Rows(_app.Settings.HasConnection, s.State == ConnectionState.Connected, _app.Update,
-            remoteOffered: _app.Remote.Offered);
+            remoteOffered: _app.Remote.Offered, audioOffered: _app.Audio.Offered);
         ConnectionRow.Visibility = rows.Contains(TrayMenuRow.Connection) ? Visibility.Visible : Visibility.Collapsed;
 
         var sms = _app.Sms;
@@ -140,6 +140,12 @@ public partial class TrayMenu : Window
         RemoteNote.Text = _app.Settings.Remote.Hotkey ? RemoteHotkeys.For(_app.Settings.Remote.HotkeyId).Label : "";
         RemoteRow.ToolTip = remoteWhy ?? (_app.Remote.Text ? "Control the TVs and type on them from this computer"
             : "Control the TVs from this computer");
+
+        // (ZIGMon 5.90) the gateways' audio: dimmed, saying why, when ZIGMon does not allow it
+        AudioRow.Visibility = rows.Contains(TrayMenuRow.Audio) ? Visibility.Visible : Visibility.Collapsed;
+        string? audioWhy = _app.Audio.LockedReason();
+        AudioRow.Opacity = audioWhy is null ? 1 : 0.55;
+        AudioRow.ToolTip = audioWhy ?? (_app.ListeningTo is not null ? "Listening live - open to stop" : "The siren, stop the sound, a sound, listen live");
 
         bool paused = _app.IsPaused;
         PauseWords.Text = paused ? "Alerts paused" : "Pause alerts";
@@ -275,6 +281,38 @@ public partial class TrayMenu : Window
     private void OnMessages(object sender, RoutedEventArgs e) => Then(() => _app.RunTrayAction(TrayAction.Messages));
     private void OnContacts(object sender, RoutedEventArgs e) => Then(() => _app.RunTrayAction(TrayAction.Contacts));
     private void OnRemote(object sender, RoutedEventArgs e) => Then(() => _app.RunTrayAction(TrayAction.Remote));
+
+    // ---- (ZIGMon 5.90) Audio ›: a menu beside the row - the siren, stop, each sound (on every output), listening live
+    private async void OnAudioRow(object sender, RoutedEventArgs e)
+    {
+        if (_app.Audio.LockedReason() is { } why) { Then(() => NoticeWindow.ShowInfo("Audio", "Not allowed", why)); return; }
+        var list = await _app.RefreshAudioAsync();
+        var menu = new System.Windows.Controls.ContextMenu { PlacementTarget = AudioRow, Placement = System.Windows.Controls.Primitives.PlacementMode.Right };
+        System.Windows.Controls.MenuItem Item(string header, Action go, bool enabled = true)
+        {
+            var mi = new System.Windows.Controls.MenuItem { Header = header, IsEnabled = enabled };
+            mi.Click += (_, _) => Then(go);
+            return mi;
+        }
+        if (_app.Audio.Siren)
+            menu.Items.Add(_app.SirenOn ? Item("Stop the siren", () => _app.Siren(false)) : Item("Sound the siren (every output)", () => _app.Siren(true)));
+        if (_app.Audio.Play || _app.Audio.Siren) menu.Items.Add(Item("Stop the sound", _app.StopSound));
+        if (_app.Audio.Play && list is not null && list.Sounds.Count > 0)
+        {
+            var play = new System.Windows.Controls.MenuItem { Header = "Play on every output" };
+            foreach (var s in list.Sounds) play.Items.Add(Item(s.Name, () => _app.PlaySound(s.Id, s.Name)));
+            menu.Items.Add(play);
+        }
+        if (_app.Audio.Listen && list is not null)
+        {
+            if (_app.ListeningTo is not null) menu.Items.Add(Item("Stop listening", () => _app.StopListening()));
+            var hear = new System.Windows.Controls.MenuItem { Header = "Listen live" };
+            foreach (var g in list.Gateways) hear.Items.Add(Item(g.Name, () => _app.ListenLive(g.Id), g.Online));
+            menu.Items.Add(hear);
+        }
+        if (menu.Items.Count == 0) menu.Items.Add(Item("Nothing ZIGMon allows here", () => { }, false));
+        menu.IsOpen = true;
+    }
 
     // ---- (1.6.0) Windows ›: every window, in a panel beside the menu; a click opens it (or closes it, when it was in front)
 

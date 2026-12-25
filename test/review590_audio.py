@@ -449,6 +449,67 @@ try:
     check(d.target_label('audio:*') == 'every audio output' and 'Garage gateway' in d.target_label('audio:' + GW2),
           'the labels: %r' % d.target_label('audio:' + GW2))
 
+    print('the desktop app: play, stop, the siren, listen - each granted')
+    d.notifier_post({'action': 'enable'}, 'owner')
+    plain = d.notifier_post({'action': 'create', 'name': 'Office PC', 'devices': []}, 'owner')['key']
+    full = d.notifier_post({'action': 'create', 'name': 'Desk PC', 'devices': [], 'audio': {'play': True, 'siren': True, 'listen': True}},
+                           'owner')['key']
+    try:
+        d.notifier_post({'action': 'create', 'name': 'Bad', 'devices': [], 'audio': {'shout': True}}, 'owner')
+        check(False, 'an unknown audio permission taken')
+    except ValueError:
+        pass
+
+    def ntf(which, key, body=None, q=''):
+        return call('/api/notifier/' + which + q, body, headers={'X-Zigmon-Notifier': key})
+    code, out = ntf('hello', plain)
+    check(code == 200 and out.get('audio', {}).get('play') is False and out['audio'].get('ready') is False, 'hello without audio: %r' % out.get('audio'))
+    code, out = ntf('audio', plain)
+    check(code == 403 and out.get('allowed') is False, 'a key without audio refused: %s %r' % (code, out))
+    code, out = ntf('audio/do', plain, {'action': 'siren', 'on': True})
+    check(code == 403, 'a key without audio may not sound the siren: %s' % code)
+    code, out = ntf('hello', full)
+    check(out.get('audio') == {'play': True, 'siren': True, 'listen': True, 'on': True, 'ready': True}, 'hello with audio: %r' % out.get('audio'))
+    code, out = ntf('audio', full)
+    check(code == 200 and any(s['id'] == 'b-ping' for s in out.get('sounds') or []) and {g['id'] for g in out.get('gateways') or []} == {GW1, GW2}
+          and not any('address' in g or 'key' in g for g in out['gateways']), 'the list for the app: %s %r' % (code, out))
+    n1 = len(hall.audio_plays)
+    code, out = ntf('audio/do', full, {'action': 'play', 'sound': 'b-doorbell', 'gateways': [GW1], 'priority': 2})
+    check(code == 200 and len(hall.audio_plays) == n1 + 1 and hall.audio_plays[-1]['title'] == 'Doorbell chime', 'the app played: %s %r' % (code, out))
+    check(any("desktop app 'Desk PC' plays \"Doorbell chime\"" in x for x in LOG), 'logged with the app\'s name')
+    code, out = ntf('audio/do', full, {'action': 'siren', 'on': True})
+    check(code == 200 and out.get('siren') is True and hall.audio_plays[-1].get('priority') == 3, 'the app sounded the siren: %r' % out)
+    code, out = ntf('audio/do', full, {'action': 'siren', 'on': False})
+    check(code == 200 and out.get('siren') is False, 'and stopped it: %r' % out)
+    d.audio_capture_stop(GW2)
+    nc = len(garage.audio_captures)
+    code, out = ntf('audio/live', full, q='?gw=%s&after=0' % GW2)
+    check(code == 200 and len(garage.audio_captures) == nc + 1 and garage.audio_captures[-1]['live'] is True, 'the app listens: %s %r' % (code, out))
+    lc = dict(garage.audio_captures[-1])
+    chunk(garage, lc, 0, pcm)
+    code, out = ntf('audio/live', full, q='?gw=%s&after=0' % GW2)
+    check(code == 200 and out.get('chunks') and out['chunks'][0]['n'] == 1, 'the app hears the pieces: %r' % {k: v for k, v in out.items() if k != 'chunks'})
+    code, out = ntf('audio/do', full, {'action': 'listen_stop', 'gw': GW2})
+    check(code == 200, 'the app stopped listening: %s %r' % (code, out))
+
+    print('the Stream Deck: the siren, stop, each sound - under "audio", held')
+    caps = d.deck_default_caps()
+    check(caps['audio'] == {'on': False, 'all': False, 'targets': [], 'hold': True}, 'off and held by default: %r' % caps.get('audio'))
+    items = {i['id']: i for i in d.deck_items(fresh=True)}
+    check(items.get('audio:siren', {}).get('cap') == 'audio' and items['audio:siren']['actions'] == ['toggle', 'on', 'off']
+          and 'audio:stop' in items and 'audio:sound:b-ping' in items and items['audio:sound:b-ping']['kind'] == 'scene',
+          'the deck items: %r' % [k for k in items if k.startswith('audio')])
+    check(not d.deck_allowed(caps, items['audio:siren']), 'not allowed to a deck not granted it')
+    inst = {'id': 'abcdef012345', 'name': 'Test deck', 'caps': dict(caps, audio={'on': True, 'all': True, 'targets': [], 'hold': True})}
+    mine = {'id': 'DECK1', 'type': 0, 'approved': True}
+    n2 = len(hall.audio_plays)
+    code, out = d._deck_audio_do(inst, mine, items['audio:sound:b-ping'], 'on', {'outputs': [GW1]})
+    check(code == 200 and len(hall.audio_plays) == n2 + 1 and hall.audio_plays[-1]['title'] == 'Notification ping', 'the deck played: %s %r' % (code, out))
+    code, out = d._deck_audio_do(inst, mine, items['audio:siren'], 'toggle', {})
+    check(code == 200 and d.audio_siren_on() and garage.audio_plays[-1]['priority'] == 3, 'the deck sounded the siren: %s %r' % (code, out))
+    code, out = d._deck_audio_do(inst, mine, items['audio:stop'], 'on', {})
+    check(code == 200 and not d.audio_siren_on(), 'the deck stopped it: %s %r' % (code, out))
+
     print('switched off: closed at once')
     d.save_config_overrides({'audio': 0})
     check(not d._aud()['caps'] and not d._aud()['tokens'], 'off: no capture, no token left')
