@@ -7099,6 +7099,7 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   @keyframes esp-gwt-slide{0%{transform:translateX(-100%)}100%{transform:translateX(340%)}}
   .esp-gwt-sp{flex:0 0 42px;text-align:right;font:11.5px var(--mono,ui-monospace,monospace);color:var(--tx-dim);font-variant-numeric:tabular-nums}
   .esp-gwt-sfill{flex:1 1 auto}
+  .esp-gwt-sl.busy .esp-gwt-sw,.esp-gwt-sl.wait .esp-gwt-sw{flex:0 0 112px}   /* the bars of two jobs start in one line */
   .esp-gwt-sbtn{flex:0 0 auto;font:inherit;font-size:11.5px;font-weight:650;padding:2px 10px;border-radius:999px;cursor:pointer;
     color:currentColor;background:transparent;border:1px solid currentColor;opacity:.9;transition:background .15s,opacity .15s}
   .esp-gwt-sbtn:hover,.esp-gwt-sbtn:focus-visible{opacity:1;background:rgba(255,255,255,.06);outline:none}
