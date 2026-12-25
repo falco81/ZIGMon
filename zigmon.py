@@ -24640,8 +24640,9 @@ MQX_LIST_PAYLOAD = 4096          # bytes of it sent in the list (searched throug
 MQX_HISTORY_MOST = 20            # earlier messages kept per topic
 MQX_HISTORY_PAYLOAD = 1024       # bytes of each of those
 MQX_HEX_MOST = 256               # bytes of a binary payload shown as hex
-MQX_SESSIONS_MOST = 3            # looks at once (one per filter); the oldest goes when a fourth is asked
+MQX_SESSIONS_MOST = 3            # looks at once (one per set of filters); the oldest goes when a fourth is asked
 MQX_FILTER_MOST = 256
+MQX_FILTERS_MOST = 3             # filters one look subscribes to at once (the page's chips; kept in step with it)
 
 
 def mqtt_filter_ok(filt):
@@ -24653,6 +24654,8 @@ def mqtt_filter_ok(filt):
         return 'the filter is longer than %d bytes' % MQX_FILTER_MOST
     if '\x00' in filt:
         return 'the filter holds a NUL'
+    if '\n' in filt or '\r' in filt:
+        return 'the filter holds a line break'
     levels = filt.split('/')
     for i, lv in enumerate(levels):
         if '#' in lv and (lv != '#' or i != len(levels) - 1):
@@ -24660,6 +24663,23 @@ def mqtt_filter_ok(filt):
         if '+' in lv and lv != '+':
             return '+ may only stand alone as a whole level'
     return None
+
+
+def mqx_filters(raw):
+    """(5.88.1) The filters of one look as the page asks for them - one a line, up to MQX_FILTERS_MOST - checked,
+    without repeats and in one order, so that the same set is the same look whatever order they were added in.
+    Returns (the look's key, the filters); a bad one raises ValueError with the reason."""
+    parts = [f for f in str(raw if raw is not None else '#').split('\n') if f != '']
+    if not parts:
+        parts = ['#']
+    out = sorted(set(parts))
+    if len(out) > MQX_FILTERS_MOST:
+        raise ValueError('at most %d filters at once' % MQX_FILTERS_MOST)
+    for f in out:
+        why = mqtt_filter_ok(f)
+        if why:
+            raise ValueError(why if len(out) == 1 else '%s: %s' % (f, why))
+    return '\n'.join(out), out
 
 
 def mqx_payload(raw, most, whole=None):
@@ -24694,7 +24714,8 @@ class MqttExplorer(object):
     """One look at the broker: a paho client of its own subscribed to one filter, and what it heard, by topic."""
 
     def __init__(self, filt, client_factory=None):
-        self.filter = filt
+        self.filter = filt                          # the look's key: its filters, one a line
+        self.filters = [f for f in filt.split('\n') if f] or ['#']
         self.sid = secrets.token_hex(6)
         self.lock = threading.Lock()
         self.topics = collections.OrderedDict()     # topic -> entry, the most recently changed last
@@ -24763,10 +24784,11 @@ class MqttExplorer(object):
         self.connected = True
         self.error = ''
         try:
-            client.subscribe(self.filter, 1)
+            for f in self.filters:
+                client.subscribe(f, 1)
             self.subscribed = True
         except Exception as e:                          # noqa: BLE001
-            self.error = 'subscribing to %s: %s' % (self.filter, e)
+            self.error = 'subscribing to %s: %s' % (', '.join(self.filters), e)
 
     def _mqx_disconnected(self, client, userdata, *rest):
         self.connected = False
@@ -24839,7 +24861,8 @@ class MqttExplorer(object):
     def look_status(self):
         port = int(CONFIG.get('mqtt_port') or 1883)
         return {'connected': bool(self.connected), 'broker': '%s:%d' % (CONFIG.get('mqtt_host') or '', port),
-                'tls': bool(CONFIG.get('mqtt_tls')), 'filter': self.filter, 'subscribed': bool(self.subscribed),
+                'tls': bool(CONFIG.get('mqtt_tls')), 'filter': self.filter, 'filters': list(self.filters),
+                'filters_most': MQX_FILTERS_MOST, 'subscribed': bool(self.subscribed),
                 'topics': len(self.topics), 'messages': self.msgs, 'rate': self.msg_rate(),
                 'truncated': self.dropped > 0, 'dropped': self.dropped, 'topics_most': MQX_TOPICS_MOST,
                 'since': self.started, 'error': self.error, 'lease_s': MQX_LEASE_S}
@@ -24900,7 +24923,7 @@ class MqttExplorerMixin(object):
                     gone.append(st['looks'].pop(oldest))
                 look = st['looks'][filt] = MqttExplorer(filt, self.MQX_CLIENT)
                 look.start()
-                log('the MQTT tab: looking at %s (%s)' % (filt, look.client_id), 'debug')
+                log('the MQTT tab: looking at %s (%s)' % (', '.join(look.filters), look.client_id), 'debug')
                 if st['reaper'] is None or not st['reaper'].is_alive():
                     st['reaper'] = threading.Thread(target=self._mqx_reaper, name='mqtt-explorer', daemon=True)
                     st['reaper'].start()
@@ -24919,7 +24942,7 @@ class MqttExplorerMixin(object):
             ended = [st['looks'].pop(k) for k in gone]
         for look in ended:
             look.close()
-            log('the MQTT tab: stopped looking at %s' % look.filter, 'debug')
+            log('the MQTT tab: stopped looking at %s' % ', '.join(look.filters), 'debug')
         return len(ended)
 
     def _mqx_reaper(self):
@@ -24946,10 +24969,7 @@ class MqttExplorerMixin(object):
     def mqx_poll(self, q):
         """GET /api/mqtt/explorer: what changed since the page's last ask (?since=&sid=), the look's state; with
         ?peek=1 (paused) only the state - the lease renewed either way."""
-        filt = str(q.get('filter') or '#')
-        why = mqtt_filter_ok(filt)
-        if why:
-            raise ValueError(why)
+        filt = mqx_filters(q.get('filter') or '#')[0]
         try:
             since = int(q.get('since') or 0)
         except ValueError:
@@ -24964,7 +24984,10 @@ class MqttExplorerMixin(object):
     def mqx_topic(self, q):
         """GET /api/mqtt/explorer/topic?filter=&topic=: one topic whole - its payload up to MQX_PAYLOAD_MOST and the
         messages before it. Asks nothing of the broker: answered from the look that is open, or not at all."""
-        filt = str(q.get('filter') or '#')
+        try:
+            filt = mqx_filters(q.get('filter') or '#')[0]
+        except ValueError:
+            return None
         look = self.mqx_get(filt, start=False)
         if look is None:
             return None
