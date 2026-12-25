@@ -106,15 +106,19 @@ fs.mkdirSync(cfg.shots, {recursive: true});
       const none = mk({fw: {}});
       const two = mk({fw: {job: {state: 'sending', progress: 38, done: false, kind: 'firmware'}}, radio_fw: {job: {state: 'sending', progress: 12, done: false}}});
       const four = mk({fw: {update: '1.11.3', api: true}, radio_fw: {update: '1.1.4'}, new_n: 2, key_set: false});
+      // the most a tile can say at once: seven lines
+      const most = mk({fw: {job: {state: 'sending', progress: 40, done: false, kind: 'firmware'}}, radio_fw: {job: {state: 'sending', progress: 5, done: false}},
+        radio2: {state: 'no_answer'}, key_set: false, req_pending: {words: 'radio 1.1.4', kind: 'radio'}, modules: [{id: 'ir', restarting: true}], new_n: 3});
       const unknown = mk({fw: {job: {state: 'sending', done: false, kind: 'firmware'}}});
-      [none, two, four, unknown].forEach(t => box.appendChild(t)); document.body.appendChild(box);
+      [none, two, four, unknown, most].forEach(t => box.appendChild(t)); document.body.appendChild(box);
       const lines = t => Array.from(t.querySelectorAll('.esp-gwt-sl')).map(l => l.className.replace('esp-gwt-sl ', '') + ':' + l.querySelector('.esp-gwt-sw').textContent
         + (l.querySelector('.esp-gwt-sp') ? '|' + l.querySelector('.esp-gwt-sp').textContent : '') + (l.querySelector('.esp-gwt-sbtn') ? '|' + l.querySelector('.esp-gwt-sbtn').textContent : ''));
-      const r = {h: [none, two, four, unknown].map(t => Math.round(t.getBoundingClientRect().height)),
-        sh: [none, two, four, unknown].map(t => Math.round(t.querySelector('.esp-gwt-st').getBoundingClientRect().height)),
-        none: lines(none), two: lines(two), four: lines(four), unknown: lines(unknown),
+      const r = {h: [none, two, four, unknown, most].map(t => Math.round(t.getBoundingClientRect().height)),
+        sh: [none, two, four, unknown, most].map(t => Math.round(t.querySelector('.esp-gwt-st').getBoundingClientRect().height)),
+        none: lines(none), two: lines(two), four: lines(four), unknown: lines(unknown), most: lines(most),
+        cut: [none, two, four, unknown, most].some(t => Array.from(t.querySelectorAll('.esp-gwt-sw')).some(w => w.scrollWidth > w.clientWidth + 1 || getComputedStyle(w).textOverflow === 'ellipsis')),
         fill: (two.querySelector('.esp-gwt-sb i') || {style: {}}).style.width,
-        over: [none, two, four].some(t => { const a = t.querySelector('.esp-gwt-st').getBoundingClientRect(), b = t.querySelector('.esp-gwt-f').getBoundingClientRect(); return a.bottom > b.top + 0.5; })};
+        over: [none, two, four, most].some(t => { const a = t.querySelector('.esp-gwt-st').getBoundingClientRect(), b = t.querySelector('.esp-gwt-f').getBoundingClientRect(); return a.bottom > b.top + 0.5; })};
       // the Open/Update button opens its section and not just the sheet
       const btn = four.querySelector('.esp-gwt-sbtn'); r.btnTitle = btn && btn.title;
       box.id = 'gwt-foot-test'; box.style.background = '#0d1117'; box.style.padding = '12px'; box.style.zIndex = 99999;
@@ -123,8 +127,9 @@ fs.mkdirSync(cfg.shots, {recursive: true});
     ok(foot.h.every(h => h === foot.h[0]) && foot.sh.every(h => h === foot.sh[0]), W + 'the tiles are not all as tall: ' + foot.h + ' / ' + foot.sh);
     ok(foot.none.length === 1 && /^fine:All good/.test(foot.none[0]), W + 'nothing to say: ' + foot.none);
     ok(foot.two.length === 2 && foot.two[0] === 'busy:Updating|38 %' && foot.two[1] === 'busy:Radio updating|12 %' && foot.fill === '38%', W + 'two jobs, a bar each: ' + foot.two + ' ' + foot.fill);
-    ok(foot.four.length === 3 && /^warn:No key\|Open$/.test(foot.four[0]) && foot.four[1] === 'info:Update 1.11.3|Update\u2026' && /^more:\+2 more/.test(foot.four[2]),
-       W + 'four things, two and how many more: ' + foot.four);
+    ok(foot.four.length === 4 && /^warn:No key\|Open$/.test(foot.four[0]) && foot.four[1] === 'info:Update 1.11.3|Update\u2026'
+       && foot.four[2] === 'info:Radio 1.1.4|Update\u2026' && /^info:3 new|^info:2 new/.test(foot.four[3]) && !foot.four.some(l => /more/.test(l)), W + 'four things, every one: ' + foot.four);
+    ok(foot.most.length === 7 && !foot.cut, W + 'the most a tile can say, all of it, none cut: ' + foot.most + ' cut=' + foot.cut);
     ok(foot.unknown.length === 1 && foot.unknown[0] === 'busy:Updating|', W + 'a job without a per cent: ' + foot.unknown);
     ok(!foot.over, W + 'the status block runs into the buttons');
     ok(/section/.test(foot.btnTitle || ''), W + 'the button: ' + foot.btnTitle);

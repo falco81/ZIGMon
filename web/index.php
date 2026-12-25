@@ -7082,17 +7082,17 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .esp-gwt-f{display:flex;align-items:center;gap:8px;margin:auto -15px 0;padding:0 15px;border-top:1px solid var(--line);min-width:0;height:38px;
     background:rgba(0,0,0,.1);border-radius:0 0 13px 13px}
   .esp-gwt-bs{display:flex;align-items:center;gap:5px;flex:1 1 auto;min-width:0;overflow:hidden}
-  /* (5.89.1) the status block: always room for three lines, so every tile is as tall */
+  /* (5.89.1) the status block: always room for its seven possible lines, so every tile is as tall */
   .esp-gwt-st{display:flex;flex-direction:column;gap:2px;margin:auto -15px 0;padding:6px 15px;border-top:1px solid var(--line);
-    height:calc(3 * 26px + 2 * 2px + 12px);box-sizing:border-box;min-width:0}
+    height:calc(7 * 24px + 6 * 2px + 12px);box-sizing:border-box;min-width:0}
   .esp-gwt-st + .esp-gwt-f{margin-top:0}
-  .esp-gwt-sl{display:flex;align-items:center;gap:8px;height:26px;min-width:0;font-size:12.5px;font-weight:600;color:var(--tx-dim)}
+  .esp-gwt-sl{display:flex;align-items:center;gap:8px;min-height:24px;min-width:0;font-size:12.5px;font-weight:600;color:var(--tx-dim)}
   .esp-gwt-sl.busy,.esp-gwt-sl.info{color:var(--info)} .esp-gwt-sl.warn{color:var(--warn)} .esp-gwt-sl.crit{color:var(--crit)}
   .esp-gwt-sl.wait{color:var(--tx-dim)} .esp-gwt-sl.fine{color:var(--ok)} .esp-gwt-sl.dimmed,.esp-gwt-sl.more{color:var(--tx-mut);font-weight:500}
   .esp-gwt-si{width:14px;height:14px;flex:0 0 14px;display:inline-grid;place-items:center}
   .esp-gwt-si.spin::before{content:'';width:9px;height:9px;border-radius:50%;border:2px solid currentColor;border-right-color:transparent;animation:esp-spin .8s linear infinite}
   .esp-gwt-si.dot::before{content:'';width:7px;height:7px;border-radius:50%;background:currentColor}
-  .esp-gwt-sw{flex:0 1 auto;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .esp-gwt-sw{flex:0 1 auto;min-width:0;line-height:1.3;overflow-wrap:anywhere}   /* never cut: a long one wraps */
   .esp-gwt-sb{flex:1 1 40px;min-width:40px;height:5px;border-radius:3px;background:rgba(255,255,255,.07);overflow:hidden;margin-left:4px}
   .esp-gwt-sb i{display:block;height:100%;border-radius:3px;background:currentColor;transition:width .4s}
   .esp-gwt-sb.idle i{width:30% !important;opacity:.55;animation:esp-gwt-slide 1.4s ease-in-out infinite}
@@ -50205,7 +50205,9 @@ function espGwOpenOn(node, g) {
   node.onclick = function () { espGwOpen(g.id); };
   node.onkeydown = function (ev) { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); espGwOpen(g.id); } };
 }
-var ESP_GWT_ROWS = 3;   // (5.89.1) the status lines a gateway's tile always keeps room for
+// (5.89.1) the status lines a gateway's tile always keeps room for: the most espGwBadges can give at once (its firmware,
+// its radio's state, its radio's firmware, no key, an image asked for, restarting, new things) - every tile is that tall
+var ESP_GWT_ROWS = 7;
 var ESP_GWT_IC = {firmware: 'layers', radio: 'radio', modules: 'chip', address: 'key'};
 /* (5.89.1) one line of a tile's status block: [class, words, title, section, per cent] */
 function espGwStLine(g, b) {
@@ -50290,23 +50292,14 @@ function espGwTile(g) {
   else mm.appendChild(el('span', 'esp-gwt-off', on.length + ' on' + (off ? ' · ' + off + ' off' : '')));
   t.appendChild(mm);
   // (5.89.1) design B: what wants attention, one line each - a running job with its bar and per cent, an update or a
-  // warning with a button to its section - in a block of a fixed height (ESP_GWT_ROWS lines), so every tile is as tall
+  // warning with a button to its section - all of them, whole, in a block of a fixed height (ESP_GWT_ROWS lines)
   var st = el('div', 'esp-gwt-st');
   var shown = badges.filter(function (b) { return b[1] !== 'Switched off' && b[1] !== 'Offline' && b[1] !== 'Certificate changed'; });
   var RANK = {crit: 0, warn: 1, busy: 2, wait: 3, info: 4, dim: 5};
   shown = shown.map(function (b, i) { return [b, i]; }).sort(function (a, b) {
     return ((RANK[a[0][0]] == null ? 9 : RANK[a[0][0]]) - (RANK[b[0][0]] == null ? 9 : RANK[b[0][0]])) || a[1] - b[1];
   }).map(function (x) { return x[0]; });
-  var fit = shown.length > ESP_GWT_ROWS ? shown.slice(0, ESP_GWT_ROWS - 1) : shown;
-  fit.forEach(function (b) { st.appendChild(espGwStLine(g, b)); });
-  if (shown.length > fit.length) {
-    var rest = shown.slice(fit.length);
-    var mr = el('div', 'esp-gwt-sl more');
-    mr.appendChild(el('span', 'esp-gwt-si'));
-    mr.appendChild(el('span', 'esp-gwt-sw', '+' + rest.length + ' more'));
-    mr.title = rest.map(function (b) { return b[1]; }).join(' · ');
-    st.appendChild(mr);
-  }
+  shown.forEach(function (b) { st.appendChild(espGwStLine(g, b)); });   // (5.89.1) every one, whole: never cut, never '+N more'
   if (!shown.length) {
     var ok = el('div', 'esp-gwt-sl ' + (stt[0] === 'on' ? 'fine' : 'dimmed'));
     ok.appendChild(el('span', 'esp-gwt-si dot'));
