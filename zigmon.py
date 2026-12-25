@@ -25881,7 +25881,8 @@ class AudioMixin(object):
             total_ms = one_ms * max(1, min(100, int(m.group(2))))
         else:
             total_ms = 1000 * max(1, min(3600, int(m.group(3))))
-        rows = self.audio_rows() if gws in ('*', None, ['*']) else [self._aud_row(g) for g in gws]
+        rows = [r for r in self.audio_rows() if self._aud_may_out(r)] if gws in ('*', None, ['*']) \
+            else [self._aud_row(g) for g in gws]
         if not rows:
             raise ValueError('no gateway with the audio module to play on')
         st = self._aud()
@@ -25927,6 +25928,18 @@ class AudioMixin(object):
         log('audio: %s plays %s' % (origin or '?', words))
         self.store.add_event('audio', '%s plays %s' % (origin or '?', words), 'warn' if bad else 'info')
         return {'id': pid, 'results': dict(play['results']), 'urls': len(urls)}
+
+    def _aud_may_out(self, row):
+        """Whether "every output" includes this gateway: not when its last status says it only hears (a WROOM-32 as
+        headphones, a microphone alone, audio off); a gateway not asked yet is tried (it refuses what it cannot)."""
+        with self._aud()['lock']:
+            s = (self._aud()['status'].get(row['id']) or {}).get('status')
+        if not isinstance(s, dict):
+            return True
+        caps = s.get('caps') if isinstance(s.get('caps'), dict) else {}
+        if caps and not (caps.get('a2dp_source') or caps.get('i2s_out')):
+            return False
+        return s.get('role') not in ('headphones', 'microphone', 'off')
 
     def _aud_gw_name(self, gwid):
         row = self.esp_row(gwid) or {}
@@ -26005,6 +26018,19 @@ class AudioMixin(object):
             if one and isinstance(one.get('status'), dict):
                 one['status']['volume'] = volume
         return {'volume': volume}
+
+    def audio_skip(self, gwid, origin=''):
+        """What plays now on one gateway stopped - the next in its queue plays (POST stop {id})."""
+        row = self._aud_row(gwid)
+        st = self._aud()
+        with st['lock']:
+            s = (st['status'].get(row['id']) or {}).get('status') or {}
+        pid = (s.get('playing') or {}).get('id') if isinstance(s.get('playing'), dict) else None
+        if not pid:
+            raise ValueError('nothing plays on %s' % (row.get('name') or row['id']))
+        self._aud_call(row, 'POST', 'stop', {'id': str(pid)[:40]})
+        log('audio: %s skipped "%s" on %s' % (origin or '?', esp_words((s.get('playing') or {}).get('title'), 60), row.get('name')))
+        return {'skipped': pid}
 
     def audio_siren_on(self):
         """Whether a siren (priority 3) plays now, as far as ZIGMon knows."""
@@ -26442,7 +26468,7 @@ class AudioMixin(object):
                      for p in st['plays'].values() if not p['stopped']
                      and (p['len_ms'] is None or time.time() - p['at'] < p['len_ms'] / 1000.0 + 2)]
         return {'ok': True, 'on': self.audio_enabled(), 'gateways': [self.audio_gw_view(r) for r in rows],
-                'plays': plays, 'siren': self.audio_siren_on()}
+                'plays': plays, 'siren': self.audio_siren_on(), 'now': round(time.time(), 2)}
 
     def audio_view(self):
         """GET /api/audio: everything the tab draws but the gateways' own state (audio_status_view)."""
@@ -26484,6 +26510,8 @@ class AudioMixin(object):
             return self.audio_stop(gws if isinstance(gws, list) else None, origin=origin)
         if act == 'volume':
             return self.audio_volume(body.get('gw'), body.get('volume'), origin)
+        if act == 'skip':
+            return self.audio_skip(body.get('gw'), origin)
         if act == 'capture':
             return self.audio_capture(body.get('gw'), body.get('seconds') or 60, live=body.get('live') is True,
                                       record=body.get('record', True) is not False,

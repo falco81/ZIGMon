@@ -808,6 +808,7 @@ class FakeGateway(object):
         self.audio_capture_stops = 0
         self.audio_paired = [{'mac': '11:22:33:44:55:66', 'name': 'Fake BT speaker'}] if audio == 'wroom32' else []
         self.audio_scan = {'running': False, 'found': []}
+        self.audio_peer = {'mac': '11:22:33:44:55:66', 'name': 'Fake BT speaker', 'rssi': -58} if audio == 'wroom32' else None
         self.audio_state = {'role': 'speaker' if audio == 'wroom32' else 'both', 'state': 'connected' if audio == 'wroom32'
                             else 'idle', 'volume': 60, 'playing': None, 'queue': [], 'capturing': None, 'last_error': ''}
         if audio:
@@ -822,7 +823,7 @@ class FakeGateway(object):
         with self.lock:
             s = dict(self.audio_state)
             s['caps'] = self.audio_caps()
-            s['peer'] = {'mac': '11:22:33:44:55:66', 'name': 'Fake BT speaker', 'rssi': -58} if self.audio == 'wroom32' else None
+            s['peer'] = dict(self.audio_peer) if self.audio_peer else None
             s['queue'] = list(s['queue'])
             return s
 
