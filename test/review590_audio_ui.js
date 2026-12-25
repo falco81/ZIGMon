@@ -235,6 +235,10 @@ let b = null;
       await p.click('#zmodal .btn.danger');
       await p.waitForFunction(n => document.querySelectorAll('#aud-rows .aud-tr').length === n - 1, before, {timeout: 8000}).catch(() => {});
       ok(await p.evaluate(n => document.querySelectorAll('#aud-rows .aud-tr').length === n - 1, before), V + 'a recording deleted after the question');
+      // the gateways' cards: the audio module's icon and state; the board's name
+      const card = await p.evaluate(() => ({ic: ESP_MOD_IC.audio, svg: !!ESP_SVG.speaker, st: espAudioState({entities: [{id: 'audio.state', state: {value: 'playing'}}]}),
+        about: ESP_MOD.audio || ''}));
+      ok(card.ic === 'speaker' && card.svg && card.st === 'playing' && /Audio tab/.test(card.about), V + 'the audio module on the cards: ' + JSON.stringify(card));
       // the rule editor's audio actions
       const ed = await p.evaluate(() => {
         const o = doOptionsFor(STATE.status, 'audio:*', '').map(x => x[0]);
