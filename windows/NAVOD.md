@@ -106,6 +106,12 @@ aktuální, červená chyba) a slovy pod řádkem.
    a ostatní; každý druh s vlastním vypínačem a zvukem, ve výchozím stavu
    vypnuté jako ostatní druhy. Okno Security ukáže u výstrahy „Bluetooth sniffer“.
 
+   **(1.11.0) Audio** (ZIGMon 5.90): v nabídce v oznamovací oblasti nový řádek
+   Audio – siréna na všech výstupech, zastavení zvuku, přehrání zvuku z knihovny
+   ZIGMonu a Listen live (živý poslech brány, třeba mikrofonu nebo zvuku z TV).
+   Každá z těch tří možností je ve výchozím stavu vypnutá; povolí je správce
+   v ZIGMonu (Settings → Messages → Desktop app).
+
    Záložka **ZIGMon alerts** totéž pro trvalá upozornění ZIGMonu podle druhu:
    zlé dvojče Wi-Fi, útoky na vaši Wi-Fi (deautentizace), rušení Wi-Fi, záplavy
    a ostatní Wi-Fi, kritické zprávy vašich pravidel, ostatní bezpečnostní
