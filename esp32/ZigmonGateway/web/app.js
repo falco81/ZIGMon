@@ -260,6 +260,663 @@
     return s;
   }
 
+  // ==== qsearch: the one search box of every list (as ZIGMon 5.89) ====================================================
+  // EVERY search or filter box over a list on these pages is this one, and a new one must be too - the same box as
+  // ZIGMon's own pages (test/qsearch_inputs.py fails on a box with a "Filter"/"Find"/"Search" placeholder or
+  // type=search here that is not given to qsAttach). A funnel and an x at the box's right edge; the funnel, or
+  // Ctrl+Space in the box, opens the suggestions (the columns, then what a column holds, most first); a space is AND,
+  // OR or | either, -word or NOT word not, ( ) a group, field:a,b any of them, * anything, "quoted words" as they are.
+  // The core and the box below are ZIGMon's, byte for byte (web/index.php, between the same marker lines):
+  // change them there and copy them here - test/qsearch_inputs.py fails while the two differ. Their look is in
+  // app.css (.qs-*), on this page's colours. Everything runs here in the browser: values are counted only while
+  // the suggestions are open, and capped.
+// ---- qsearch core (begin) ----
+function qsLex(s) {
+  var out = [], i = 0, n = s.length, c, sep = /[\s()|]/;
+  while (i < n) {
+    c = s.charAt(i);
+    if (/\s/.test(c)) { i++; continue; }
+    if (c === '(') { out.push({t: '('}); i++; continue; }
+    if (c === ')') { out.push({t: ')'}); i++; continue; }
+    if (c === '|') { while (s.charAt(i) === '|') i++; out.push({t: 'or'}); continue; }
+    if (c === '&' && (s.charAt(i + 1) === '&' || /\s/.test(s.charAt(i + 1)) || i + 1 >= n)) { while (s.charAt(i) === '&') i++; continue; }
+    var neg = false;
+    while (s.charAt(i) === '-' && i + 1 < n && !/[\s)|]/.test(s.charAt(i + 1))) {
+      if (neg) out.push({t: 'not'});                   // --word: not not
+      neg = true; i++;
+    }
+    if (neg && s.charAt(i) === '(') { out.push({t: 'not'}); continue; }
+    var raw = '', quoted = false;
+    while (i < n) {
+      c = s.charAt(i);
+      if (c === '"') {
+        var e = s.indexOf('"', i + 1);
+        if (e < 0) e = n;
+        raw += s.slice(i, Math.min(e + 1, n)); quoted = true; i = e + 1;
+        continue;
+      }
+      if (sep.test(c)) break;
+      raw += c; i++;
+    }
+    if (!quoted && raw === '-') continue;              // a minus with nothing after it yet
+    if (!neg && !quoted && (raw === 'OR')) { out.push({t: 'or'}); continue; }
+    if (!neg && !quoted && (raw === 'AND')) continue;
+    if (!neg && !quoted && (raw === 'NOT')) { out.push({t: 'not'}); continue; }
+    if (neg) out.push({t: 'not'});
+    var term = {t: 'term', raw: raw.replace(/"/g, ''), f: '', v: []};
+    var m = /^([A-Za-z_][\w.-]*):([\s\S]*)$/.exec(raw);
+    if (m) {
+      term.f = m[1].toLowerCase();
+      // a,b,"c,d" - the commas outside the quotes part them
+      var parts = [], cur = '', q = false;
+      for (var j = 0; j < m[2].length; j++) {
+        var ch = m[2].charAt(j);
+        if (ch === '"') { q = !q; continue; }
+        if (ch === ',' && !q) { parts.push(cur); cur = ''; continue; }
+        cur += ch;
+      }
+      parts.push(cur);
+      term.v = parts.filter(function (x) { return x !== ''; });
+    } else {
+      term.v = term.raw === '' ? [] : [term.raw];
+    }
+    if (!term.v.length && !term.f) continue;           // "" alone: nothing
+    out.push(term);
+  }
+  return out;
+}
+// The tree of what is typed: {t: 'and'|'or', c: [...]}, {t: 'not', c: node}, {t: 'term', f, v, raw} - or null for
+// nothing. Never throws: a bracket not closed is closed at the end, one too many is passed over, an OR or a
+// minus with nothing after it is left out (it is still being typed).
+function qsParse(text) {
+  var toks, at = 0;
+  try { toks = qsLex(String(text === null || text === undefined ? '' : text)); } catch (e) { return null; }
+  var both = function (t, parts) {
+    parts = parts.filter(Boolean);
+    return !parts.length ? null : parts.length === 1 ? parts[0] : {t: t, c: parts};
+  };
+  var unary = function () {
+    var tk = toks[at];
+    if (tk.t === 'not') {
+      at++;
+      if (at >= toks.length || toks[at].t === 'or' || toks[at].t === ')') return null;
+      var u = unary();
+      return u ? {t: 'not', c: u} : null;
+    }
+    if (tk.t === '(') {
+      at++;
+      var g = orx();
+      if (at < toks.length && toks[at].t === ')') at++;
+      return g;
+    }
+    at++;
+    return tk.t === 'term' ? tk : null;
+  };
+  var andx = function () {
+    var parts = [];
+    while (at < toks.length && toks[at].t !== 'or' && toks[at].t !== ')') parts.push(unary());
+    return both('and', parts);
+  };
+  var orx = function () {
+    var parts = [andx()];
+    while (at < toks.length && toks[at].t === 'or') { at++; parts.push(andx()); }
+    return both('or', parts);
+  };
+  try {
+    var res = orx();
+    while (at < toks.length) { at++; res = both('and', [res, orx()]); }   // a ")" too many
+    return res;
+  } catch (e) {
+    return both('and', String(text).split(/\s+/).filter(Boolean).map(function (w) { return {t: 'term', f: '', raw: w, v: [w]}; }));
+  }
+}
+function qsLower(s) { return String(s).toLowerCase(); }
+function qsList(v) {
+  if (v === null || v === undefined || v === false) return [];
+  if (Array.isArray(v)) {
+    var out = [];
+    v.forEach(function (x) { if (x !== null && x !== undefined && x !== '') out.push(String(x)); });
+    return out;
+  }
+  return v === '' ? [] : [String(v)];
+}
+function qsIp4(s) {
+  var m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(s);
+  if (!m || +m[1] > 255 || +m[2] > 255 || +m[3] > 255 || +m[4] > 255) return null;
+  return ((+m[1] * 16777216) + (+m[2] << 16) + (+m[3] << 8) + (+m[4])) >>> 0;
+}
+// one value looked for: as a piece of the text, as a pattern with * in it (the whole value), as a subnet
+function qsPattern(v, norm) {
+  var cidr = /^(\d{1,3}(?:\.\d{1,3}){3})\/(\d{1,2})$/.exec(v);
+  if (cidr && qsIp4(cidr[1]) !== null && +cidr[2] <= 32) {
+    var bits = +cidr[2], mask = bits ? (0xffffffff << (32 - bits)) >>> 0 : 0, net = (qsIp4(cidr[1]) & mask) >>> 0;
+    return {cidr: true, test: function (x) {
+      var all = String(x).match(/\d{1,3}(?:\.\d{1,3}){3}/g) || [];
+      for (var i = 0; i < all.length; i++) {
+        var ip = qsIp4(all[i]);
+        if (ip !== null && ((ip & mask) >>> 0) === net) return true;
+      }
+      return false;
+    }};
+  }
+  var lv = norm(v);
+  if (v.indexOf('*') >= 0) {
+    if (/^\*+$/.test(v)) return {any: true, test: function (x) { return x !== ''; }};
+    var re = new RegExp('^' + lv.split('*').map(function (p) { return p.replace(/[.+?^${}()|[\]\\]/g, '\\$&'); }).join('[^\\n]*') + '$', 'm');
+    return {glob: true, test: function (x) { return re.test(x); }};
+  }
+  return {test: function (x) { return x.indexOf(lv) >= 0; }};
+}
+// A function that says whether a row is wanted, or null when nothing is asked (the list is shown whole).
+function qsCompile(text, spec) {
+  spec = spec || {};
+  var ast = typeof text === 'object' && text !== null ? text : qsParse(text);
+  if (!ast) return null;
+  var norm = spec.norm || qsLower;
+  var byKey = {};
+  (spec.fields || []).forEach(function (f) {
+    byKey[f.k.toLowerCase()] = f;
+    (f.also || []).forEach(function (a) { byKey[String(a).toLowerCase()] = f; });
+  });
+  var fields = spec.fields || [];
+  // phrase: a list that always read what was typed as one piece of text keeps doing so for plain words
+  // ("field gw 05" is not "Field gw 005"); the moment a word of the syntax is in it, it is read as the rest are
+  if (spec.phrase && typeof text === 'string' && !/["*()|]/.test(text)) {
+    var plain = (ast.t === 'term' ? [ast] : ast.t === 'and' ? ast.c : []).every(function (n) {
+      return n.t === 'term' && (!n.f || !byKey[n.f]) && n.v.length === 1;
+    });
+    if (plain && (ast.t === 'term' || ast.t === 'and')) {
+      var whole = text.trim();
+      ast = {t: 'term', f: '', raw: whole, v: [whole]};
+    }
+  }
+  var valsOf = function (ctx, f) {
+    var k = f.k;
+    if (!ctx.vals[k]) {
+      var fn = f.norm || norm;
+      ctx.vals[k] = qsList(f.get(ctx.row)).map(function (x) { return fn(x); });
+    }
+    return ctx.vals[k];
+  };
+  var hayOf = function (ctx) {
+    if (ctx.hay === undefined) {
+      if (spec.text) ctx.hay = norm(String(spec.text(ctx.row) || ''));
+      else {
+        var all = [];
+        fields.forEach(function (f) { if (f.any !== false) all = all.concat(qsList(f.get(ctx.row))); });
+        ctx.hay = norm(all.join('\n'));
+      }
+    }
+    return ctx.hay;
+  };
+  var build = function (node) {
+    if (node.t === 'and' || node.t === 'or') {
+      var kids = node.c.map(build);
+      return node.t === 'and'
+        ? function (ctx) { for (var i = 0; i < kids.length; i++) if (!kids[i](ctx)) return false; return true; }
+        : function (ctx) { for (var i = 0; i < kids.length; i++) if (kids[i](ctx)) return true; return false; };
+    }
+    if (node.t === 'not') { var inner = build(node.c); return function (ctx) { return !inner(ctx); }; }
+    var f = node.f ? byKey[node.f] : null;
+    if (f) {
+      if (!node.v.length) return function () { return true; };       // "room:" - still being typed
+      var pats = node.v.map(function (v) { return qsPattern(v, f.norm || norm); });
+      return function (ctx) {
+        var vals = valsOf(ctx, f);
+        for (var p = 0; p < pats.length; p++) {
+          for (var i = 0; i < vals.length; i++) if (pats[p].test(vals[i])) return true;
+        }
+        return false;
+      };
+    }
+    // a word, or a field this list has not: the whole of it, looked for anywhere
+    var word = node.f ? node.raw : node.v[0];
+    var pat = qsPattern(word, norm);
+    var lw = norm(word);
+    return function (ctx) {
+      if (spec.word && spec.word(ctx.row, word, lw)) return true;
+      if (!pat.glob && !pat.cidr && !pat.any) return hayOf(ctx).indexOf(lw) >= 0;
+      if (pat.test(hayOf(ctx))) return true;
+      for (var i = 0; i < fields.length; i++) {
+        var vals = valsOf(ctx, fields[i]);
+        for (var j = 0; j < vals.length; j++) if (pat.test(vals[j])) return true;
+      }
+      return false;
+    };
+  };
+  var fn;
+  try { fn = build(ast); } catch (e) {
+    var words = String(text).toLowerCase().split(/\s+/).filter(Boolean);
+    fn = function (ctx) { var h = hayOf(ctx); return words.every(function (w) { return h.indexOf(w) >= 0; }); };
+  }
+  return function (row) {
+    try { return !!fn({row: row, vals: {}, hay: undefined}); } catch (e) { return true; }
+  };
+}
+// the words looked for (not those after a minus): what a list may mark in what it shows
+function qsWords(text) {
+  var out = [];
+  var walk = function (n, neg) {
+    if (!n) return;
+    if (n.t === 'not') return walk(n.c, !neg);
+    if (n.c) return n.c.forEach(function (x) { walk(x, neg); });
+    if (!neg) n.v.forEach(function (v) { if (v.indexOf('*') < 0) out.push(v.toLowerCase()); });
+  };
+  walk(typeof text === 'object' ? text : qsParse(text), false);
+  return out;
+}
+// ---- qsearch core (end) ----
+// ---- qsearch box (begin) ----
+var QS = {pop: null, input: null, spec: null, sel: -1, items: [], cache: {}, cacheRows: null, timer: 0, watch: 0};
+var QS_SVG = {
+  funnel: '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16l-6.2 7.4V18l-3.6 2v-7.6z"/></svg>',
+  close: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/></svg>'
+};
+function qsIsOpen() { return !!(QS.pop && !QS.pop.hidden && QS.input); }
+function qsEl(tag, cls, text) {
+  var e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined && text !== null) e.textContent = String(text);
+  return e;
+}
+// Wraps the box (where it stands, if it stands anywhere) and returns what to put on the page in its place.
+function qsAttach(input, spec) {
+  if (!input) return input;
+  spec = spec || {};
+  if (input._qs) { input._qs.spec = spec; return input._qs.wrap; }
+  var wrap = qsEl('span', 'qs');
+  var btns = qsEl('span', 'qs-btns');
+  var x = qsEl('button', 'qs-x');
+  x.type = 'button'; x.tabIndex = -1; x.innerHTML = QS_SVG.close;
+  x.title = 'Clear'; x.setAttribute('aria-label', 'Clear the search');
+  var f = qsEl('button', 'qs-f');
+  f.type = 'button'; f.tabIndex = -1; f.innerHTML = QS_SVG.funnel;
+  f.title = 'What to search by, and how (Ctrl+Space)'; f.setAttribute('aria-label', 'Search help and suggestions');
+  btns.appendChild(x); btns.appendChild(f);
+  if (input.parentNode) input.parentNode.replaceChild(wrap, input);
+  wrap.appendChild(input);
+  wrap.appendChild(btns);
+  input.classList.add('qs-in');
+  input.setAttribute('autocomplete', 'off');
+  input.setAttribute('aria-autocomplete', 'list');
+  if (!input.title) input.title = 'A space is AND, OR either, -word not, field:value - Ctrl+Space or the funnel shows what there is';
+  var me = {wrap: wrap, input: input, spec: spec, prev: input.value || '', fitted: false};
+  input._qs = me;
+  var mark = function () {
+    x.hidden = !input.value;
+    wrap.classList.toggle('qs-has', !!input.value);
+  };
+  mark();
+  me.mark = mark;
+  // the box keeps the size and place it had on the row: what its own rules gave it goes to the wrap
+  var fit = function () {
+    if (me.fitted || !wrap.isConnected || !window.getComputedStyle) return me.fitted;
+    if (!wrap.getClientRects().length) return false;
+    me.fitted = true;
+    try {
+      wrap.classList.add('qs-m');                      // measured as it stood, without the wrap
+      var live = getComputedStyle(input), p = wrap.parentNode, ps = getComputedStyle(p), cs = {};
+      ['display', 'flexGrow', 'flexShrink', 'flexBasis', 'alignSelf', 'order', 'minWidth', 'maxWidth', 'paddingRight',
+       'marginTop', 'marginRight', 'marginBottom', 'marginLeft'].forEach(function (k) { cs[k] = live[k]; });
+      var flexy = /flex|grid/.test(ps.display);
+      var wide = input.getBoundingClientRect().width;
+      var room = p.clientWidth - (parseFloat(ps.paddingLeft) || 0) - (parseFloat(ps.paddingRight) || 0);
+      var block = /^(block|flex|grid)$/.test(cs.display) || (!flexy && room > 0 && wide >= room - 1);
+      var s = wrap.style;
+      wrap.classList.remove('qs-m');
+      s.display = block && !flexy ? 'flex' : '';
+      if (block && !flexy) s.width = '100%';
+      if (flexy) { s.flexGrow = cs.flexGrow; s.flexShrink = cs.flexShrink; s.flexBasis = cs.flexBasis; s.alignSelf = cs.alignSelf; s.order = cs.order; }
+      if (cs.minWidth && cs.minWidth !== 'auto') s.minWidth = cs.minWidth;
+      if (cs.maxWidth && cs.maxWidth !== 'none') s.maxWidth = cs.maxWidth;
+      ['marginTop', 'marginRight', 'marginBottom', 'marginLeft'].forEach(function (k) { if (parseFloat(cs[k])) s[k] = cs[k]; });
+      // a box that had a width of its own keeps it (and may still shrink); one that grew, grows
+      var across = /flex/.test(ps.display) && !/column/.test(ps.flexDirection);
+      if (across && cs.flexBasis === 'auto' && !(parseFloat(cs.flexGrow) > 0) && wide) s.flexBasis = wide + 'px';
+      if (flexy && !across && block) s.width = 'auto';
+      if (!flexy && !block && wide) s.width = wide + 'px';
+      var is = input.style;
+      is.margin = '0'; is.minWidth = '0'; is.maxWidth = 'none'; is.width = '100%'; is.flex = '1 1 auto';
+      var coarse = window.matchMedia && window.matchMedia('(pointer:coarse)').matches;
+      is.paddingRight = ((parseFloat(cs.paddingRight) || 0) + (coarse ? 62 : 46)) + 'px';
+    } catch (e) { wrap.classList.remove('qs-m'); }
+    return true;
+  };
+  if (!fit() && typeof ResizeObserver === 'function') {
+    var ro = new ResizeObserver(function () { if (fit()) ro.disconnect(); });
+    ro.observe(wrap);
+  }
+  x.addEventListener('mousedown', function (e) { e.preventDefault(); });
+  x.addEventListener('click', function (e) {
+    e.preventDefault(); e.stopPropagation();
+    input.value = ''; qsChanged(input);
+    qsClose();
+    try { input.focus(); } catch (er) {}
+  });
+  f.addEventListener('mousedown', function (e) { e.preventDefault(); });
+  f.addEventListener('click', function (e) {
+    e.preventDefault(); e.stopPropagation();
+    if (qsIsOpen() && QS.input === input) { qsClose(); return; }
+    try { input.focus(); } catch (er) {}
+    qsOpen(input);
+  });
+  input.addEventListener('keydown', function (e) {
+    if ((e.key === ' ' || e.code === 'Space') && (e.ctrlKey || e.metaKey) && !e.altKey) {
+      e.preventDefault(); e.stopImmediatePropagation();
+      qsOpen(input);
+      return;
+    }
+    if (!qsIsOpen() || QS.input !== input) return;
+    var k = e.key, stop = function () { e.preventDefault(); e.stopImmediatePropagation(); };
+    if (k === 'ArrowDown' || k === 'ArrowUp') {
+      stop();
+      var pick = qsPickable();
+      if (!pick.length) return;
+      var at = pick.indexOf(QS.sel);
+      at = k === 'ArrowDown' ? (at < 0 ? 0 : Math.min(pick.length - 1, at + 1)) : (at <= 0 ? 0 : at - 1);
+      qsSelect(pick[at], true);
+    } else if (k === 'Escape') {
+      stop(); qsClose();
+    } else if (k === 'Tab' && !e.shiftKey) {
+      var pk = qsPickable();
+      if (!pk.length) { qsClose(); return; }
+      stop(); qsTake(QS.sel >= 0 ? QS.sel : pk[0]);
+    } else if (k === 'Enter') {
+      if (QS.sel >= 0 && QS.items[QS.sel] && QS.items[QS.sel].take) { stop(); qsTake(QS.sel); }
+      else qsClose();
+    }
+  }, true);
+  input.addEventListener('keyup', function (e) { if (e.key === ' ' && e.ctrlKey) e.preventDefault(); });
+  input.addEventListener('input', function (e) {
+    var was = me.prev;
+    me.prev = input.value;
+    mark();
+    if (qsIsOpen() && QS.input === input) { qsSoon(); return; }
+    if (document.activeElement !== input || !e || e.isTrusted === false) return;
+    // a first letter typed into an empty box, or a column's name and its colon: what there is, at once
+    // (a whole word put in at once - pasted, or filled in - is left alone)
+    if (!was && input.value.length === 1) { qsOpen(input); return; }
+    if (e.data === ':' && qsTokenAt(input).field) qsOpen(input);
+  });
+  input.addEventListener('keyup', function (e) {
+    if (qsIsOpen() && QS.input === input && /^(ArrowLeft|ArrowRight|Home|End)$/.test(e.key)) qsSoon();
+  });
+  input.addEventListener('focus', function () {
+    // drawn again under the hand (a list that redraws its own box): the suggestions go with it
+    if (qsIsOpen() && QS.input !== input && !QS.input.isConnected && QS.input.dataset.keep
+        && QS.input.dataset.keep === input.dataset.keep) { QS.input = input; QS.spec = input._qs.spec; qsPlace(); }
+  });
+  input.addEventListener('blur', function () {
+    setTimeout(function () {
+      if (QS.input === input && document.activeElement !== input) qsClose();
+    }, 120);
+  });
+  input.addEventListener('click', function () { if (qsIsOpen() && QS.input === input) qsSoon(); });
+  return wrap;
+}
+// what is typed was changed here: the list hears it as it hears typing
+function qsChanged(input) {
+  if (input._qs) { input._qs.prev = input.value; input._qs.mark(); }
+  var ev;
+  try { ev = new Event('input', {bubbles: true}); } catch (e) { ev = document.createEvent('Event'); ev.initEvent('input', true, true); }
+  input.dispatchEvent(ev);
+}
+// the word the cursor is in: where it starts and ends, a minus before it, a column named in it
+function qsTokenAt(input) {
+  var v = input.value || '', caret = input.selectionStart === null || input.selectionStart === undefined ? v.length : input.selectionStart;
+  var start = 0, q = false, i, c;
+  for (i = 0; i < caret; i++) {
+    c = v.charAt(i);
+    if (c === '"') q = !q;
+    else if (!q && /[\s()|]/.test(c)) start = i + 1;
+  }
+  var end = caret;
+  for (i = caret; i < v.length; i++) {
+    c = v.charAt(i);
+    if (c === '"') q = !q;
+    else if (!q && /[\s()|]/.test(c)) break;
+    end = i + 1;
+  }
+  var tok = v.slice(start, end), neg = '', body = tok;
+  if (/^-/.test(body)) { neg = '-'; body = body.slice(1); }
+  var out = {start: start, end: end, neg: neg, word: body.replace(/"/g, ''), field: null, vstart: start + neg.length};
+  var m = /^([A-Za-z_][\w.-]*):([\s\S]*)$/.exec(body);
+  var spec = input._qs && input._qs.spec;
+  if (m && spec) {
+    var key = m[1].toLowerCase();
+    var f = (spec.fields || []).filter(function (x) { return x.k.toLowerCase() === key || (x.also || []).map(qsLower).indexOf(key) >= 0; })[0];
+    if (f) {
+      var rest = m[2], seg = 0, qq = false;
+      for (i = 0; i < rest.length; i++) {
+        c = rest.charAt(i);
+        if (c === '"') qq = !qq;
+        else if (c === ',' && !qq) seg = i + 1;
+      }
+      out.field = f;
+      out.vstart = start + neg.length + m[1].length + 1 + seg;
+      out.word = rest.slice(seg).replace(/"/g, '');
+    }
+  }
+  return out;
+}
+function qsQuote(v) {
+  v = String(v);
+  return /[\s,()"|]/.test(v) || v === 'OR' || v === 'AND' || v === 'NOT' || /^-/.test(v) ? '"' + v.replace(/"/g, '') + '"' : v;
+}
+// a column's values in what is shown, most first; worked out once per opening
+function qsValues(spec, f) {
+  var seen = {}, list = [], rows = [];
+  try { rows = (spec.rows && spec.rows()) || []; } catch (e) { rows = []; }
+  // what is shown has changed under it (a list asked again of the daemon): counted afresh
+  if (rows !== QS.cacheRows) { QS.cache = {}; QS.cacheRows = rows; }
+  if (QS.cache[f.k]) return QS.cache[f.k];
+  for (var i = 0; i < rows.length && list.length < 5000; i++) {
+    var vals;
+    try { vals = qsList(f.get(rows[i])); } catch (e) { vals = []; }
+    var once = {};
+    for (var j = 0; j < vals.length; j++) {
+      var v = vals[j].trim();
+      if (!v || v.length > 120) continue;
+      var key = v.toLowerCase();
+      if (once[key]) continue;
+      once[key] = 1;
+      if (seen[key]) seen[key].n++;
+      else { seen[key] = {v: v, n: 1, lc: key}; list.push(seen[key]); }
+    }
+  }
+  list.sort(function (a, b) { return b.n - a.n || (a.lc < b.lc ? -1 : a.lc > b.lc ? 1 : 0); });
+  QS.cache[f.k] = list;
+  return list;
+}
+function qsOpen(input) {
+  var me = input._qs;
+  if (!me) return;
+  if (me.spec.off && me.spec.off()) return;
+  if (!QS.pop) {
+    QS.pop = qsEl('div', 'qs-pop');
+    QS.pop.hidden = true;
+    QS.pop.setAttribute('role', 'listbox');
+    QS.pop.addEventListener('mousedown', function (e) { e.preventDefault(); });
+    document.body.appendChild(QS.pop);
+    document.addEventListener('mousedown', function (e) {
+      if (!qsIsOpen()) return;
+      if (QS.pop.contains(e.target) || (QS.input._qs && QS.input._qs.wrap.contains(e.target))) return;
+      qsClose();
+    }, true);
+    var again = function () { if (qsIsOpen()) qsPlace(); };
+    window.addEventListener('resize', again);
+    document.addEventListener('scroll', again, true);
+  }
+  if (!qsIsOpen() || QS.input !== input) QS.cache = {};
+  QS.input = input; QS.spec = me.spec;
+  me.wrap.classList.add('qs-on');
+  input.setAttribute('aria-expanded', 'true');
+  QS.pop.hidden = false;
+  qsPaint();
+  clearInterval(QS.watch);
+  // a box taken off the page (its list drawn anew without it) takes its suggestions with it
+  QS.watch = setInterval(function () {
+    if (!qsIsOpen()) { clearInterval(QS.watch); return; }
+    if (!QS.input.isConnected || !QS.input.getClientRects().length) {
+      var keep = QS.input.dataset.keep, now = keep && document.activeElement && document.activeElement._qs
+        && document.activeElement.dataset.keep === keep ? document.activeElement : null;
+      if (now) { QS.input = now; QS.spec = now._qs.spec; qsPlace(); } else qsClose();
+    }
+  }, 300);
+}
+function qsClose() {
+  clearTimeout(QS.timer);
+  clearInterval(QS.watch);
+  if (QS.input && QS.input._qs) { QS.input._qs.wrap.classList.remove('qs-on'); QS.input.setAttribute('aria-expanded', 'false'); }
+  if (QS.pop) { QS.pop.hidden = true; QS.pop.textContent = ''; }
+  QS.input = null; QS.items = []; QS.sel = -1;
+}
+function qsSoon() {
+  clearTimeout(QS.timer);
+  QS.timer = setTimeout(function () { if (qsIsOpen()) qsPaint(); }, 60);
+}
+function qsPickable() {
+  var out = [];
+  QS.items.forEach(function (it, i) { if (it.take) out.push(i); });
+  return out;
+}
+function qsSelect(i, scroll) {
+  QS.sel = i;
+  Array.prototype.forEach.call(QS.pop.querySelectorAll('.qs-row'), function (r) {
+    var on = +r.dataset.i === i;
+    r.classList.toggle('on', on);
+    r.setAttribute('aria-selected', on ? 'true' : 'false');
+    if (on && scroll && r.scrollIntoView) r.scrollIntoView({block: 'nearest'});
+  });
+}
+function qsHit(text, word) {
+  var s = qsEl('span', 'qs-val');
+  var at = word ? String(text).toLowerCase().indexOf(word.toLowerCase()) : -1;
+  if (at < 0) { s.textContent = text; return s; }
+  s.appendChild(document.createTextNode(text.slice(0, at)));
+  s.appendChild(qsEl('mark', '', text.slice(at, at + word.length)));
+  s.appendChild(document.createTextNode(text.slice(at + word.length)));
+  return s;
+}
+function qsPaint() {
+  var input = QS.input, spec = QS.spec, pop = QS.pop;
+  if (!input || !pop) return;
+  var t = qsTokenAt(input), fields = spec.fields || [];
+  var items = [], head = '', note = '';
+  var word = t.word, lw = word.toLowerCase();
+  if (t.field) {
+    var f = t.field;
+    head = 'What ' + f.label + ' holds' + (spec.partial ? ' in what is shown' : '') + ', most first \u2014 ' + f.k + ':';
+    if (f.suggest === false) note = 'Type what to look for in ' + f.label + (f.ex ? ' \u2014 e.g. ' + f.ex : '');
+    else {
+      var vals = qsValues(spec, f).filter(function (x) { return !lw || x.lc.indexOf(lw) >= 0; });
+      vals.slice(0, 200).forEach(function (x) { items.push({value: x, take: true}); });
+      if (!vals.length) note = lw ? 'Nothing shown has \u201c' + word + '\u201d in ' + f.label + ' \u2014 it is looked for all the same'
+        : 'Nothing shown has a ' + f.label + ' yet';
+    }
+  } else {
+    head = 'The columns of this list \u2014 or type a word to find it anywhere';
+    fields.forEach(function (x) {
+      if (!lw || x.k.toLowerCase().indexOf(lw) === 0 || String(x.label).toLowerCase().indexOf(lw) >= 0
+          || (x.also || []).some(function (a) { return String(a).toLowerCase().indexOf(lw) === 0; })) items.push({field: x, take: true});
+    });
+    if (lw && lw.length >= 1) {
+      var more = [];
+      fields.forEach(function (x) {
+        if (x.suggest === false) return;
+        qsValues(spec, x).forEach(function (v) { if (v.lc.indexOf(lw) >= 0 && more.length < 400) more.push({field: x, value: v, take: true}); });
+      });
+      more.sort(function (a, b) {
+        var pa = a.value.lc.indexOf(lw) === 0 ? 0 : 1, pb = b.value.lc.indexOf(lw) === 0 ? 0 : 1;
+        return pa - pb || b.value.n - a.value.n;
+      });
+      if (more.length) {
+        items.push({head: 'Columns that hold \u201c' + word + '\u201d, most first'});
+        items = items.concat(more.slice(0, 12));
+      }
+      if (!items.length) note = 'Enter looks for \u201c' + word + '\u201d anywhere in a row';
+    }
+  }
+  QS.items = items;
+  pop.textContent = '';
+  pop.appendChild(qsEl('div', 'qs-head', head));
+  var list = qsEl('div', 'qs-list');
+  items.forEach(function (it, i) {
+    if (it.head) { list.appendChild(qsEl('div', 'qs-head qs-sub', it.head)); return; }
+    var r = qsEl('div', 'qs-row' + (it.value ? ' qs-v' : ''));
+    r.dataset.i = i;
+    r.setAttribute('role', 'option');
+    if (it.field && !it.value) {
+      r.appendChild(qsEl('b', 'qs-k', it.field.k + ':'));
+      r.appendChild(qsEl('span', 'qs-l', it.field.label));
+      if (it.field.ex) r.appendChild(qsEl('span', 'qs-ex', it.field.ex));
+    } else {
+      if (it.field) r.appendChild(qsEl('b', 'qs-k', it.field.k + ':'));
+      r.appendChild(qsHit(it.value.v, word));
+      r.appendChild(qsEl('span', 'qs-n', it.value.n));
+    }
+    r.addEventListener('click', function () { qsTake(i); });
+    list.appendChild(r);
+  });
+  pop.appendChild(list);
+  if (note) pop.appendChild(qsEl('div', 'qs-none', note));
+  var foot = qsEl('div', 'qs-foot');
+  [[['field:a,b'], ' any of them'], [['-field:value'], ' not'], [['*'], ' anything'], [['(a OR b)'], ' either'],
+   [['\u2191\u2193', ' and ', 'Tab', ' or ', 'Enter'], ' take one'], [['Esc'], ' closes'], [['Ctrl+Space'], ' opens it']]
+    .forEach(function (p, i) {
+      var s = qsEl('span', 'qs-tip' + (i >= 4 ? ' qs-kb' : ''));
+      if (i) foot.appendChild(qsEl('span', 'qs-dot' + (i >= 4 ? ' qs-kb' : ''), '\u00b7'));
+      p[0].forEach(function (w, j) { s.appendChild(j % 2 ? document.createTextNode(w) : qsEl(i < 4 ? 'code' : 'kbd', '', w)); });
+      s.appendChild(document.createTextNode(p[1]));
+      foot.appendChild(s);
+    });
+  pop.appendChild(foot);
+  // the first of them is the one Enter takes - unless a word is being typed, which Enter keeps as it is
+  var pick = qsPickable();
+  QS.sel = pick.length && (t.field || !lw) ? pick[0] : -1;
+  qsSelect(QS.sel, false);
+  qsPlace();
+}
+function qsPlace() {
+  var input = QS.input, pop = QS.pop;
+  if (!input || !pop || !input._qs) return;
+  var r = input._qs.wrap.getBoundingClientRect();
+  if (!r.width && !r.height) return;
+  var vw = window.innerWidth || document.documentElement.clientWidth, vh = window.innerHeight || document.documentElement.clientHeight;
+  var w = Math.min(vw - 16, Math.max(r.width, 380));
+  var left = Math.max(8, Math.min(r.left, vw - 8 - w));
+  pop.style.width = w + 'px';
+  pop.style.left = left + 'px';
+  var below = vh - r.bottom - 10, above = r.top - 10;
+  var up = below < 220 && above > below;
+  var room = Math.max(140, Math.min(440, up ? above : below));
+  pop.style.maxHeight = room + 'px';
+  if (up) { pop.style.top = ''; pop.style.bottom = (vh - r.top + 4) + 'px'; }
+  else { pop.style.bottom = ''; pop.style.top = (r.bottom + 4) + 'px'; }
+}
+function qsTake(i) {
+  var it = QS.items[i], input = QS.input;
+  if (!it || !it.take || !input) return;
+  var t = qsTokenAt(input), v = input.value;
+  var put, from, to = t.end, close = false;
+  if (it.field && !it.value) {
+    from = t.start; put = t.neg + it.field.k + ':';
+  } else if (t.field && !it.field) {
+    from = t.vstart; put = qsQuote(it.value.v); close = true;
+  } else {
+    from = t.start; put = t.neg + it.field.k + ':' + qsQuote(it.value.v); close = true;
+  }
+  var after = v.slice(to);
+  if (close && !/^\s/.test(after)) put += ' ';
+  input.value = v.slice(0, from) + put + after;
+  var caret = from + put.length;
+  try { input.setSelectionRange(caret, caret); } catch (e) {}
+  qsChanged(input);
+  if (close) qsClose(); else qsPaint();
+  try { input.focus(); } catch (e) {}
+}
+// ---- qsearch box (end) ----
+
   // ---- state and API -----------------------------------------------------------------------
   const S = { session: null, csrf: '', modules: [], poll: null, jobs: {}, pageToken: 0, fmt: { date: 'dmy', h12: false, tz_off: 0 }, pendTimer: null };
 
@@ -3479,21 +4136,24 @@
       const name = textIn(u ? u.name : '', { maxlength: 32, placeholder: 'Living room' });
       const proto = h('select', { 'aria-label': 'Brand / protocol' }, h('option', { value: '' }, 'Loading...'));
       const filter = textIn('', { placeholder: 'Filter: gree, daikin, mitsu...', 'aria-label': 'Filter the brands' });
+      // the brands searched as they always were (letters and digits only, GREE_YAA = "gree yaa" = "greeyaa"), by the one search box
+      const fqs = { phrase: true, rows: () => all, norm: (x) => String(x).toLowerCase().replace(/[^a-z0-9*\n]/g, ''), text: (x) => x,
+        fields: [{ k: 'brand', label: 'Brand / protocol', also: ['protocol'], ex: 'GREE, DAIKIN, MIDEA', get: (x) => x.replace(/_/g, ' ') }] };
       const model = numIn(u ? u.model : -1, -1, 99);
       const tmin = numIn(u ? u.min : 16, 10, 30), tmax = numIn(u ? u.max : 30, 16, 35);
       const form = h('div.form-grid',
         h('div.wide', fld('Name', name)),
-        h('label.field.wide', h('span', 'Brand / protocol'), h('div.inline', filter, proto), h('div.help', 'Not sure? Learn a button of its remote below: the capture shows the protocol (e.g. GREE, DAIKIN, MIDEA).')),
+        h('label.field.wide', h('span', 'Brand / protocol'), h('div.inline', qsAttach(filter, fqs), proto), h('div.help', 'Not sure? Learn a button of its remote below: the capture shows the protocol (e.g. GREE, DAIKIN, MIDEA).')),
         fld('Model', model, '-1 = the protocol\'s default. Some protocols have models (Panasonic, Fujitsu, Gree, LG, Whirlpool...): the number of the library\'s model list.'),
         h('div.inline', fld('Min °C', tmin), fld('Max °C', tmax)));
       const ok = h('button.primary', { type: 'button' }, u ? 'Save' : 'Add');
       add(p, [form, h('div.actions', h('button', { type: 'button', onclick: close }, 'Cancel'), ok)]);
       let all = [];
       const fill = () => {
-        const q = filter.value.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+        const q = qsCompile(filter.value, fqs);
         const cur = proto.value || (u ? u.protocol : '');
         clear(proto);
-        const list = all.filter((x) => !q || x.replace(/_/g, '').includes(q));
+        const list = q ? all.filter(q) : all;
         for (const x of list) proto.appendChild(h('option', { value: x }, x.replace(/_/g, ' ')));
         if (!list.length) proto.appendChild(h('option', { value: '' }, 'No match'));
         if (list.includes(cur)) proto.value = cur;
@@ -7624,6 +8284,8 @@
     }
     function mark() { for (const c of cols) { c.th.classList.toggle('sorted', c.k === srt.k); c.th.dataset.dir = c.k === srt.k ? (srt.dir > 0 ? 'asc' : 'desc') : ''; } }
     mark();
+    filter.dataset.keep = 'ws-' + name;
+    const qs = wsQs(cols, () => last);
     filter.addEventListener('input', () => { ws.filter[name] = filter.value; draw(last, true); });
     function makeRow(k) {
       const tr = h('tr.ws-row', { tabindex: '0' });
@@ -7663,11 +8325,10 @@
     function draw(list, force) {
       last = list || [];
       if (!force && isBusy(wrap)) return;           // a pointer, a selection or a button in the table: next tick
-      const q = filter.value.trim().toLowerCase();
+      const q = qsCompile(filter.value, qs);
       const c = cols.find((x) => x.k === srt.k) || def;
       const val = (r) => (c.sort ? c.sort(r) : String(c.text(r)).toLowerCase());
-      const shown = last.filter((r) => !q || cols.some((cc) => String(cc.text(r)).toLowerCase().includes(q) || (cc.sub && String(cc.sub(r) || '').toLowerCase().includes(q))
-        || (cc.tags && (cc.tags(r) || []).some((t) => String(t[1]).toLowerCase().includes(q)))));
+      const shown = q ? last.filter(q) : last.slice();
       shown.sort((a, b) => { const x = val(a), y = val(b); return (x < y ? -1 : x > y ? 1 : 0) * srt.dir || (keyOf(a) < keyOf(b) ? -1 : 1); });
       patch(count, q ? shown.length + ' of ' + last.length : String(last.length));
       const keep = new Set();
@@ -7687,7 +8348,27 @@
       else if (emptyRow.parentNode) emptyRow.remove();
     }
     const bar = h('div.ws-bar', h('label.ws-search', icon('search'), filter), count);
+    qsAttach(filter, qs);
     return { bar, wrap, draw, filter };
+  }
+  // the search spec of a wsTable: its columns are the fields (k, the label's first word too), a column's text its
+  // value (qget: a list of them instead), its tags a field of their own; a plain word is looked for in a cell's text,
+  // its second line and its tags, as one piece of text, as the filter always did. ex: the commonest values shown.
+  function wsQs(cols, rows) {
+    const spec = { phrase: true, rows, fields: [] };
+    const tagsOf = (r) => [].concat(...cols.map((c) => (c.tags ? (c.tags(r) || []).map((t) => t[1]) : [])));
+    spec.text = (r) => cols.map((c) => String(c.text(r)) + (c.sub ? '\n' + (c.sub(r) || '') : '')).concat(tagsOf(r)).join('\n');
+    const field = (f, ex) => {
+      Object.defineProperty(f, 'ex', { get: () => ex || qsValues(spec, f).slice(0, 3).map((x) => x.v).join(', ') });
+      spec.fields.push(f);
+    };
+    for (const c of cols) {
+      if (c.qs === false) continue;
+      const w = (String(c.label).toLowerCase().match(/^[a-z]+/) || [''])[0];
+      field({ k: c.k, label: c.label, also: w && w !== c.k ? [w] : [], get: c.qget || c.text }, c.ex);
+    }
+    if (cols.some((c) => c.tags)) field({ k: 'tag', label: 'Tag', get: tagsOf }, 'Yours, Trusted');
+    return spec;
   }
   function wsAgo(s) { return s < 5 ? 'now' : s < 60 ? s + ' s' : s < 3600 ? Math.floor(s / 60) + ' min' : Math.floor(s / 3600) + ' h'; }
   function wsSsid(a) { return a.hidden ? (a.ssid ? a.ssid + ' (hidden)' : '(hidden network)') : a.ssid; }
@@ -7776,7 +8457,7 @@
       { k: 'rssi', label: 'Signal', r: true, desc: true, text: (c) => c.rssi ? dbm(c.rssi) : '-', sort: (c) => c.rssi || -200 },
       { k: 'fps', label: 'Frames/s', r: true, desc: true, def: true, text: (c) => fmtNum(c.fps, 1), sort: (c) => c.fps },
       { k: 'bytes', label: 'Volume', r: true, hp: true, desc: true, text: (c) => c.bytes < 1024 ? c.bytes + ' B' : bytes(c.bytes), sort: (c) => c.bytes, sub: (c) => c.frames + ' frames' },
-      { k: 'probes', label: 'Searches for', hp: true, text: (c) => (c.probes || []).join(', '), cls: () => 'dim' },
+      { k: 'probes', label: 'Searches for', hp: true, text: (c) => (c.probes || []).join(', '), qget: (c) => c.probes || [], cls: () => 'dim' },
       { k: 'ago', label: 'Last seen', r: true, text: (c) => wsAgo(c.ago), sort: (c) => c.ago },
     ], (c) => c.mac, null, 'No stations heard yet.');
     const note = h('div.help.ws-note', icon('info'), ' Phones and laptops use a randomised address per network (and change it): one device can show up as several. The volume counts the frames\' lengths only; no payload is read.');
@@ -8315,7 +8996,7 @@
       { k: 'kind', label: 'Kind', hp: true, td: 'bz-kindc', text: bzKindText, cls: bzKindCls, sub: (d) => d.reading || '' },
       { k: 'rssi', label: 'Signal', r: true, def: true, desc: true, text: (d) => dbm(d.rssi), sort: (d) => d.rssi, sub: (d) => d.rssi_min + ' / ' + d.rssi_max },
       { k: 'rate', label: 'Adv/s', r: true, hp: true, desc: true, text: (d) => fmtNum(d.rate, 1), sort: (d) => d.rate, sub: (d) => d.adverts + ' heard' },
-      { k: 'svc', label: 'Services', hp: true, td: 'bz-svc', text: (d) => (d.services || []).map(bzUuid).join(', ') || '-', cls: () => 'dim' },
+      { k: 'svc', label: 'Services', hp: true, td: 'bz-svc', text: (d) => (d.services || []).map(bzUuid).join(', ') || '-', qget: (d) => (d.services || []).map(bzUuid), cls: () => 'dim' },
       { k: 'last', label: 'Last seen', r: true, text: (d) => wsAgo(d.last), sort: (d) => d.last, sub: (d) => 'first ' + wsAgo(d.first) },
     ], (d) => d.mac, null, () => bzEmpty(ctx, ctx.ws.who === 'yours' ? 'None of yours heard now.' : 'No Bluetooth device heard yet.'), { open: (d) => bzDetail(ctx, d) });
     ctx.ws.who = ctx.ws.who || 'all';
@@ -8807,6 +9488,17 @@
     const n = c.vendor || c.ssid || (c.probes || [])[0] || '';
     return n.length > 32 ? n.slice(0, 32).trim() : n;
   }
+  // its search: a word in the address, vendor, network or probes (all the words), or by field
+  const WS_PICK_QS = (rows) => ({ rows,
+    text: (c) => [c.mac, c.vendor, c.ssid, c.bssid].concat(c.probes || []).filter(Boolean).join(' '),
+    fields: [
+      { k: 'mac', label: 'Address', also: ['address'], ex: '00:00:5E:00:53', get: (c) => c.mac, suggest: false },
+      { k: 'vendor', label: 'Vendor', ex: 'Brother, Sonos', get: (c) => c.vendor },
+      { k: 'ssid', label: 'Network', also: ['network', 'net'], ex: 'Home Wi-Fi', get: (c) => c.ssid || (c.bssid ? '' : 'not associated') },
+      { k: 'bssid', label: 'Access point', also: ['ap'], get: (c) => c.bssid, suggest: false },
+      { k: 'probes', label: 'Searches for', also: ['searches', 'probe'], get: (c) => c.probes || [] },
+      { k: 'ch', label: 'Channel', also: ['channel'], ex: '1, 6, 11', get: (c) => c.ch ? String(c.ch) : '' },
+      { k: 'addr', label: 'Address kind', ex: 'stable, random', get: (c) => wsRandomMac(c) ? 'random' : 'stable' }] });
   function wsPickSheet(ctx, tracked, maxTracks, pick) {
     openSheet((p, close) => {
       const have = new Map();
@@ -8819,18 +9511,19 @@
       const list = h('div.list.learn-list.ws-pick');
       const refresh = h('button', { type: 'button' }, icon('refresh'), 'Refresh');
       let items = [], probesShown = false, armed = '';
+      const pqs = WS_PICK_QS(() => items);
       add(p, [h('h2', 'Add from heard devices'),
         h('p.lead', 'The stations this sniffer has heard. Pick a fixed device (a TV, a printer, a console); it fills a row below, and Save settings keeps it.'),
         h('div.help.ws-pick-why', icon('info'), ' Addresses whose second hex digit is 2, 6, A or E are locally administered: phones and laptops make up such a private address per network and change it, so they cannot be tracked. Shown on this gateway only - nothing here is sent to ZIGMon.'),
         full ? banner('warn', 'alert', maxTracks + ' tracked devices at most: remove one first.') : null,
-        h('div.ws-bar.ws-pick-bar', h('label.ws-search', icon('search'), q), sort),
+        h('div.ws-bar.ws-pick-bar', h('label.ws-search', icon('search'), qsAttach(q, pqs)), sort),
         h('label.learn-filter', hide, h('span', 'Hide those already tracked')),
         status, list, h('div.actions', refresh, h('button.primary', { type: 'button', onclick: close }, 'Done'))]);
       const draw = () => {
-        const words = q.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+        const m = qsCompile(q.value, pqs);
         const key = sort.value;
         let shown = items.filter((c) => !(hide.checked && have.has(wsMacKey(c.mac))));
-        if (words.length) shown = shown.filter((c) => { const t = [c.mac, c.vendor, c.ssid, c.bssid].concat(c.probes || []).filter(Boolean).join(' ').toLowerCase(); return words.every((w) => t.includes(w)); });
+        if (m) shown = shown.filter(m);
         const byAgo = (a, b) => (a.ago || 0) - (b.ago || 0), byRssi = (a, b) => (b.rssi || -200) - (a.rssi || -200);
         shown.sort(key === 'rssi' ? byRssi : key === 'ago' ? byAgo : (a, b) => (wsRandomMac(a) - wsRandomMac(b)) || byAgo(a, b));
         clear(list);
