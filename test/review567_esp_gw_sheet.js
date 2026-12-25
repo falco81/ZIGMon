@@ -47,9 +47,11 @@ const N = cfg.names, I = cfg.ids;
                   link: t.querySelector('.esp-gwt-c.link').textContent, use: t.querySelector('.esp-gwt-c.use .v').textContent,
                   radio: t.querySelector('.esp-gwt-r').textContent, mods: t.querySelectorAll('.esp-gwt-mod').length,
                   modsWords: (t.querySelector('.esp-gwt-off') || {}).textContent || '',
-                  badges: Array.from(t.querySelectorAll('.esp-gwt-f .esp-gwb')).map((x) => x.className.replace('esp-gwb ', '') + ':' + x.textContent),
+                  // (5.90, design B) the status rows over the foot: each "kind:words"
+                  badges: Array.from(t.querySelectorAll('.esp-gwt-f .esp-gwb')).map((x) => x.className.replace('esp-gwb ', '') + ':' + x.textContent)
+                    .concat(Array.from(t.querySelectorAll('.esp-gwt-st .esp-gwt-sl')).map((x) => x.className.replace('esp-gwt-sl ', '') + ':' + x.querySelector('.esp-gwt-sw').textContent)),
                   // nothing of the details: no device, no switch, no firmware or radio block, no button
-                  heavy: t.querySelectorAll('.esp-ent, .sw, input, button:not(.esp-identify), .esp-mod-sec, .espfw-row, .esp-rmode, .esp-led, .esp-fact, .esp-mtile').length,
+                  heavy: t.querySelectorAll('.esp-ent, .sw, input, button:not(.esp-identify):not(.esp-gwt-sbtn), .esp-mod-sec, .espfw-row, .esp-rmode, .esp-led, .esp-fact, .esp-mtile').length,
                   ident: !!t.querySelector('.esp-gwt-f .esp-identify')};
         };
         const hs = tiles.map((t) => Math.round(t.getBoundingClientRect().height));

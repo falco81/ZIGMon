@@ -53,7 +53,7 @@ const N = cfg.names, I = cfg.ids;
 
       // ---- the tiles: no radio update badge on a router; the ZIGMon radio gateway still has one ----
       const tb = await p.evaluate((c) => {
-        const bs = (id) => Array.from(document.querySelectorAll('#esp-host [data-gw="' + id + '"] .esp-gwb')).map((x) => x.textContent);
+        const bs = (id) => Array.from(document.querySelectorAll('#esp-host [data-gw="' + id + '"] .esp-gwb, #esp-host [data-gw="' + id + '"] .esp-gwt-sl .esp-gwt-sw')).map((x) => x.textContent);
         const rr = (id) => (document.querySelector('#esp-host [data-gw="' + id + '"] .esp-gwt-r') || {}).textContent || '';
         return {r64: bs(c.ids.r64), zr: bs(c.ids.zr), r64r: rr(c.ids.r64)};
       }, cfg);

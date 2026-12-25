@@ -71,8 +71,10 @@ d.make_src_zip(d.SKETCH, work / 'src.zip')
 with zipfile.ZipFile(work / 'src.zip') as z:
     names = z.namelist()
     check(sorted(names) == d.expected_zip_names(), 'the source zip is not exactly the sketch folder')
-    for f in FOLDERS:
-        check(f + '/ZigmonGateway/partitions.csv' in names and z.read(f + '/ZigmonGateway/partitions.csv') == csv.read_bytes(),
+    for f, board in ((v[0], v[2]) for v in d.VARIANTS):
+        # (1.12.0) the WROOM-32's folder holds its own table (the updater and one app slot) as partitions.csv
+        want_csv = (d.SKETCH / d.LAYOUTS[board]['table']).read_bytes() if board in d.LAYOUTS else csv.read_bytes()
+        check(f + '/ZigmonGateway/partitions.csv' in names and z.read(f + '/ZigmonGateway/partitions.csv') == want_csv,
               'the source zip does not hold %s/ZigmonGateway/partitions.csv as the sketch has it' % f)
         # next to the .ino, where Arduino IDE (core 3.x, {build.source.path}) looks for it
         check(f + '/ZigmonGateway/ZigmonGateway.ino' in names, 'the source zip has no %s/ZigmonGateway/ZigmonGateway.ino' % f)
@@ -180,17 +182,25 @@ sh = (ROOT / 'tools' / 'build-firmware.sh').read_text()
 r = subprocess.run(['bash', '-c', 'eval "$(sed -n "/^BUILDS=(/,/^)/p" "$1")"; printf "%s\\n" "${BUILDS[@]}"', '-',
                     str(ROOT / 'tools' / 'build-firmware.sh')], capture_output=True, text=True)
 rows = [x.split('|', 3) for x in r.stdout.splitlines() if x]
-check(r.returncode == 0 and len(rows) == 5 and all(len(x) == 4 for x in rows),   # (5.80) the ESP32-C5's two, (5.83) the SLZB-06U
-      'build-firmware.sh: the five builds: %s %r' % (r.returncode, [x[:2] for x in rows]))
+# (5.80) the ESP32-C5's two, (5.83) the SLZB-06U, (5.90) the ESP32-WROOM-32
+check(r.returncode == 0 and len(rows) == 6 and all(len(x) == 4 for x in rows),
+      'build-firmware.sh: the six builds: %s %r' % (r.returncode, [x[:2] for x in rows]))
+check(['esp32', 'esp32-wroom32'] in [x[:2] for x in rows], 'build-firmware.sh: no ESP32-WROOM-32 build')
 for chip, prof, fqbn, ide in (x for x in rows if len(x) == 4):
     words = json.loads(ide)
+    if prof == 'esp32-wroom32':
+        # its own table, put in place of partitions.csv for that build, on a 4 MB flash
+        check(words.get('partition_scheme', '').startswith('Custom (this folder') and 'updater' in words.get('partition_scheme', ''),
+              '%s: the Arduino IDE words do not say Custom, its own partitions.csv: %r' % (prof, words.get('partition_scheme')))
+        check('PartitionScheme=custom' in fqbn and 'FlashSize=4M' in fqbn and 'PSRAM=disabled' in fqbn, '%s: %s' % (prof, fqbn))
+        continue
     check(words.get('partition_scheme') == "Custom (the sketch's partitions.csv: 2 x 6 MB app slots)",
           '%s: the Arduino IDE words do not say Custom, the sketch\'s partitions.csv: %r' % (prof, words.get('partition_scheme')))
     # boards.txt (core 3.3.13): PartitionScheme.custom has build.partitions empty, upload.maximum_size 16 MB
     check('PartitionScheme=custom' in fqbn and 'app3M' not in fqbn and 'FlashSize=16M' in fqbn, '%s: %s' % (prof, fqbn))
 check('app3M_fat9M_16MB' not in sh.split('BUILDS=(')[1].split('\n)')[0], 'build-firmware.sh: a build keeps app3M_fat9M_16MB')
 check('esp32_fw_dist.py" app-size' in sh, 'build-firmware.sh does not check the app image against 6 MB')
-check('cmp -s "$SKETCH/partitions.csv" "$WORK/build-$tag/partitions.csv"' in sh,
+check('want_pt="$SKETCH/partitions.csv"' in sh and 'cmp -s "$want_pt" "$WORK/build-$tag/partitions.csv"' in sh,
       'build-firmware.sh does not check the build took the sketch\'s partitions.csv')
 
 # ---- the docs ---------------------------------------------------------------------------------------

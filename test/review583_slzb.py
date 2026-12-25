@@ -131,8 +131,8 @@ fwj = json.loads((HERE / 'esp32' / 'dist' / 'firmware.json').read_text())
 check(fwj.get('source') is None or fwj['source']['size'] <= 8 * 1024 * 1024,
       'firmware.json "source": %r, over what ZIGMon 5.61-5.86 take' % fwj.get('source'))
 check(fwj['source_zip']['size'] <= zigmon.ESP_GH_SRC_MOST, 'the source package: %d bytes' % fwj['source_zip']['size'])
-check(len(zigmon.esp_gh_manifest((HERE / 'esp32' / 'dist' / 'firmware.json').read_bytes())['builds']) == 5,
-      'firmware.json not read with its five builds')
+check(len(zigmon.esp_gh_manifest((HERE / 'esp32' / 'dist' / 'firmware.json').read_bytes())['builds']) == 6,
+      'firmware.json not read with its six builds (5.90: the ESP32-WROOM-32\'s)')
 
 print('the SLZB-06U: its name, its radio on the card')
 check(zigmon.esp_board_name('slzb-06u') == 'SMLIGHT SLZB-06U', 'its name')

@@ -29580,6 +29580,10 @@ var SETTINGS_LAYOUT = [
      + 'machine\u2019s own address on the way to the gateway (https, its certificate pinned by the gateway). Set it when the gateways '
      + 'reach ZIGMon by another name or port - and for an ESP32-WROOM-32, which has no PSRAM for an encrypted stream beside '
      + 'Bluetooth: an <code>http://</code> address that reaches index.php there (every call is still signed and its token used once)'],
+    ['audio_http_port', 'Plain-HTTP port for a WROOM-32',
+     'With the address above empty, an ESP32-WROOM-32 is sent to <code>http://</code> this machine on this port, the nginx '
+     + 'server block of deploy/nginx-zigmon.conf that passes only the two signed audio calls with a one-use token. Open it '
+     + 'in the firewall to the gateways’ network only'],
   ]],
   ['The performance meter in the header', [
     ['perf_meter', 'The performance meter in the header',
@@ -56515,7 +56519,7 @@ var AUD_REPEATS = [['once', 'once', 'ONCE'], ['n2', '2\u00d7', '2 TIMES'], ['n3'
                    ['s10', '10 s', 'LOOP 10 s'], ['s30', '30 s', 'LOOP 30 s'], ['s60', '60 s', 'LOOP 60 s'],
                    ['s300', '5 min', 'LOOP 5 min'], ['loop', '\u221e', 'UNTIL STOPPED']];
 var AUD_PRIOS = [['0', 'Background'], ['1', 'Normal'], ['2', 'Important'], ['3', 'Siren']];
-var AUD_PAD = {siren: ['rd', 'siren'], alarm: ['or', 'beep'], bell: ['ye', 'bell'], ping: ['bl', 'ping'], timer: ['gr', 'cd'],
+var AUD_PAD = {siren: ['rd', 'siren'], alarm: ['or', 'beep'], bell: ['ye', 'dbell'], ping: ['bl', 'ping'], timer: ['gr', 'cd'],
                file: ['up', 'file'], music: ['up', 'music']};
 var AUD_SVG = {
   spk: '<path d="M11 5 6 9H3v6h3l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/>',
@@ -56533,7 +56537,7 @@ var AUD_SVG = {
   loop: '<path d="M17 2l3 3-3 3"/><path d="M4 11V9a4 4 0 0 1 4-4h12M7 22l-3-3 3-3"/><path d="M20 13v2a4 4 0 0 1-4 4H4"/>',
   chip: '<rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/>',
   rec: '<circle cx="12" cy="12" r="6" fill="currentColor"/>',
-  bell: '<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9M10.3 21a1.9 1.9 0 0 0 3.4 0"/>',
+  dbell: '<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9M10.3 21a1.9 1.9 0 0 0 3.4 0"/>',
   beep: '<path d="M12 9v4M12 17h.01"/><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/>',
   ping: '<circle cx="12" cy="12" r="3" fill="currentColor"/><path d="M6.3 6.3a8 8 0 0 0 0 11.4M17.7 6.3a8 8 0 0 1 0 11.4"/>',
   cd: '<circle cx="12" cy="13" r="8"/><path d="M12 9v4l2 2M10 2h4"/>',
