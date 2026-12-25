@@ -1,4 +1,13 @@
 {
+ "audio": {
+  "files": [
+   "audio_logic.cpp",
+   "audio_logic.h",
+   "mod_audio.cpp"
+  ],
+  "sha": "cfa183dda40d5b58",
+  "version": "1.0.0"
+ },
  "blehid": {
   "files": [
    "mod_blehid.cpp"
@@ -19,8 +28,8 @@
    "blepresence_logic.h",
    "mod_blepresence.cpp"
   ],
-  "sha": "e95c2fbced887f1d",
-  "version": "1.0.0"
+  "sha": "f27705a6df6f1e8d",
+  "version": "1.0.1"
  },
  "bleproxy": {
   "files": [
@@ -28,8 +37,8 @@
    "bleproxy_api.h",
    "mod_bleproxy.cpp"
   ],
-  "sha": "20401e315adb4b75",
-  "version": "1.0.0"
+  "sha": "73e91c2d8cde4de9",
+  "version": "1.0.1"
  },
  "blesense": {
   "files": [
@@ -37,8 +46,8 @@
    "blesense_parse.h",
    "mod_blesense.cpp"
   ],
-  "sha": "761ecb80be50919c",
-  "version": "1.2.0"
+  "sha": "dfcb4d4d96fddfa6",
+  "version": "1.2.1"
  },
  "blesniff": {
   "files": [
@@ -51,8 +60,8 @@
    "core_blesniffdb.h",
    "mod_blesniff.cpp"
   ],
-  "sha": "d0b668fad79158d0",
-  "version": "1.1.0"
+  "sha": "1dd8ff5a6ef6576a",
+  "version": "1.1.1"
  },
  "button": {
   "files": [
@@ -133,8 +142,8 @@
    "led_write.h",
    "mod_led.cpp"
   ],
-  "sha": "2e1145b1115ee394",
-  "version": "1.0.0"
+  "sha": "aa70c8eba8cd6627",
+  "version": "1.0.1"
  },
  "lightremote": {
   "files": [
@@ -213,15 +222,15 @@
    "tuyalock_proto.cpp",
    "tuyalock_proto.h"
   ],
-  "sha": "222a6830e3715b01",
-  "version": "1.2.0"
+  "sha": "3c553c633d4b763c",
+  "version": "1.2.1"
  },
  "wifisniff": {
   "files": [
    "mod_wifisniff.cpp"
   ],
-  "sha": "55d7474dbae3e42f",
-  "version": "1.1.0"
+  "sha": "3be598f40416f49b",
+  "version": "1.1.1"
  },
  "yeelock": {
   "files": [
@@ -235,8 +244,8 @@
    "yeelock_proto.cpp",
    "yeelock_proto.h"
   ],
-  "sha": "3786b05a963b0c32",
-  "version": "1.1.0"
+  "sha": "a2d4e0db978ba7d1",
+  "version": "1.1.1"
  },
  "zbmon": {
   "files": [

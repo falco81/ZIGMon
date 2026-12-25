@@ -1926,3 +1926,69 @@ button.ident.on svg{color:#ffd866;animation:identPulse .25s steps(2,end) infinit
   .qs-ex { flex-basis: 100%; text-align: left; }
   .qs-foot { font-size: 11px; }
 }
+
+/* ---- (1.12.0) the audio module ------------------------------------------------------------------------------------ */
+.au-wrap { display: flex; flex-direction: column; gap: var(--gap); }
+.au-hero { display: flex; flex-direction: column; gap: 16px;
+  background: radial-gradient(120% 140% at 0% 0%, rgba(88, 166, 255, .10), transparent 55%), var(--panel); }
+.au-hero-head { display: flex; align-items: center; gap: 14px; }
+.au-hero-t { font-size: 18px; font-weight: 650; letter-spacing: -.01em; overflow-wrap: anywhere; }
+.au-hero-s { color: var(--dim); font-size: 13px; margin-top: 3px; line-height: 1.45; overflow-wrap: anywhere; }
+.au-ring { position: relative; width: 56px; height: 56px; border-radius: 50%; display: grid; place-items: center; flex: none;
+  background: var(--panel2); color: var(--dim); border: 1px solid var(--line); }
+.au-ring svg { width: 26px; height: 26px; }
+.au-ring.connected, .au-ring.playing { background: rgba(63, 185, 80, .12); color: var(--ok); border-color: rgba(63, 185, 80, .35); }
+.au-ring.connecting, .au-ring.capturing { background: rgba(88, 166, 255, .14); color: var(--info); border-color: rgba(88, 166, 255, .4); }
+.au-ring.error { background: rgba(248, 81, 73, .1); color: var(--crit); border-color: rgba(248, 81, 73, .35); }
+.au-ring.playing::after, .au-ring.capturing::after, .au-ring.connecting::after { content: ""; position: absolute; inset: -5px; border-radius: 50%;
+  border: 2px solid currentColor; opacity: .55; animation: gpRing 1.6s ease-out infinite; }
+.au-roles { flex-wrap: wrap; }
+.au-roles button { flex: 1 1 130px; white-space: normal; height: auto; min-height: 46px; padding: 6px 10px; line-height: 1.25;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px; text-align: center; }
+.au-roles .seg-main { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; }
+.au-roles .seg-main svg { width: 16px; height: 16px; }
+.au-vol-v { font-size: 20px; font-variant-numeric: tabular-nums; color: var(--text); }
+.au-slider svg { width: 18px; height: 18px; color: var(--dim); flex: none; }
+.au-slider input[type=range] { height: 34px; }
+.au-now-t { font-size: 17px; font-weight: 650; overflow-wrap: anywhere; }
+.au-now-s { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 12px; min-height: 26px; align-items: center; font-size: 13px; }
+.au-prog { height: 8px; border-radius: 5px; background: var(--bg); border: 1px solid var(--line); overflow: hidden; }
+.au-prog i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, #3fb950, #58a6ff); border-radius: 5px; transition: width .9s linear; }
+.au-prog.live i { background: repeating-linear-gradient(90deg, rgba(88, 166, 255, .65) 0 14px, rgba(88, 166, 255, .25) 14px 28px);
+  background-size: 56px 100%; animation: auLive 1.2s linear infinite; }
+@keyframes auLive { from { background-position: 0 0; } to { background-position: 56px 0; } }
+.au-prog-t { display: flex; justify-content: space-between; font-size: 12px; color: var(--dim); font-variant-numeric: tabular-nums; margin-top: 4px; min-height: 16px; }
+.au-q-h { margin-top: 16px; margin-bottom: 8px; }
+.au-queue .item, .au-found .item, .au-paired .item { min-height: 52px; padding: 10px 14px; }
+.au-q-n { width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; flex: none; background: var(--panel2);
+  border: 1px solid var(--line); font-size: 12px; }
+.au-dev { flex-wrap: wrap; row-gap: 8px; }
+.au-dev .ent-icon { width: 40px; height: 40px; }
+.au-dev .ent-icon svg { width: 20px; height: 20px; }
+.au-dev-txt { flex: 1 1 180px; min-width: 0; }
+.au-dev-n { font-weight: 600; overflow-wrap: anywhere; }
+.au-dev .s { overflow-wrap: anywhere; }
+.au-bars { display: inline-flex; align-items: flex-end; gap: 2px; height: 18px; flex: none; }
+.au-bars i { width: 4px; border-radius: 1px; background: var(--line2); }
+.au-bars i:nth-child(1) { height: 25%; } .au-bars i:nth-child(2) { height: 50%; } .au-bars i:nth-child(3) { height: 75%; } .au-bars i:nth-child(4) { height: 100%; }
+.au-bars i.on { background: var(--ok); }
+.au-bar { flex-wrap: wrap; }
+.au-bar .learn-filter { margin-top: 0; }
+.au-level-v { font-size: 15px; font-variant-numeric: tabular-nums; color: var(--text); }
+.au-meter { position: relative; height: 22px; border-radius: 7px; background: var(--bg); border: 1px solid var(--line); overflow: visible; margin: 6px 0 22px; }
+.au-meter-fill { position: absolute; left: 0; top: 0; bottom: 0; width: 0; border-radius: 6px; transition: width .25s var(--ease);
+  background: linear-gradient(90deg, #3fb950 0%, #3fb950 60%, #d29922 82%, #f85149 100%); background-size: 100vw 100%; }
+.au-meter.hot .au-meter-fill { box-shadow: 0 0 10px rgba(248, 81, 73, .55); }
+.au-meter-peak { position: absolute; top: -3px; bottom: -3px; width: 2px; margin-left: -1px; background: var(--text); border-radius: 1px; transition: left .25s; }
+.au-meter-scale { position: absolute; left: 0; right: 0; top: 26px; display: flex; justify-content: space-between; font-size: 11px; color: var(--dim);
+  font-variant-numeric: tabular-nums; }
+.au-wire { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 14px; }
+.au-wire-g { padding: 12px 14px; border-radius: 12px; background: var(--bg); border: 1px solid var(--line); }
+.au-wire-t { font-weight: 600; margin-bottom: 10px; }
+.au-wire-pins { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+.au-pin { display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 8px 4px; border-radius: 9px; background: var(--panel2);
+  border: 1px solid var(--line); text-align: center; }
+.au-pin span { font-size: 11px; color: var(--dim); letter-spacing: .05em; }
+.au-pin b { font-size: 13px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.au-pin.none b { color: var(--dim); font-weight: 500; }
+@media (max-width: 560px) { .au-wire-pins { grid-template-columns: repeat(2, minmax(0, 1fr)); } }

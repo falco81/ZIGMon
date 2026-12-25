@@ -8,4 +8,5 @@ class WiFiClientSecure : public WiFiClient {
   int connect(const char* host, uint16_t port, int32_t timeout_ms) override;
   void setInsecure();
   void setHandshakeTimeout(unsigned long handshake_timeout_s);
+  bool verify(const char* fingerprint, const char* domain_name);   // (1.12.0) the audio module's pin
 };

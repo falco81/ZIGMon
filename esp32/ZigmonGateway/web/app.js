@@ -244,6 +244,11 @@
     // (1.3.0) downloads, the core dump
     download: 'M12 4v12M7 11l5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4',
     bug: 'M8 8a4 4 0 0 1 8 0v6a4 4 0 0 1-8 0zM8 12H3M21 12h-5M5 6l3 2M19 6l-3 2M5 19l3-2M19 19l-3-2M12 4v16',
+    // (1.12.0) audio
+    speaker: 'M4 9h4l5-4v14l-5-4H4zM16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12',
+    mic: 'M12 3a3 3 0 0 1 3 3v6a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3zM5 11a7 7 0 0 0 14 0M12 18v3M8 21h8',
+    stop: 'M6 6h12v12H6z',
+    wave2: 'M3 12h2M7 8v8M11 5v14M15 9v6M19 7v10',
   };
   function icon(name) {
     const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -2845,6 +2850,7 @@ function qsTake(i) {
   // The update as the browser sends it: begin, 16 KB chunks in order, finish (the gateway reboots).
   async function sendImage(file, buf, info, sha, onProgress) {
     const b = await api('/fw/begin', { size: buf.length, sha256: sha, version: info.version, chip: info.chip, downgrade: info.downgrade });
+    if (b.updater) return sendViaUpdater(buf, info, b, onProgress);   // (1.12.0) one app slot: the updater takes it
     const chunk = b.chunk || 16384;
     let off = 0, tries = 0;
     S.fwSending = { size: buf.length, received: 0, version: info.version, cancel: false };
@@ -2862,6 +2868,50 @@ function qsTake(i) {
       }
       onProgress(buf.length, buf.length, true);
       await api('/fw/finish', {});
+    } finally {
+      S.fwSending = null;
+    }
+  }
+
+  // (1.12.0, PROTOCOL.md 24.7) A board with one app slot (the ESP32-WROOM-32) restarts into its updater: the same address
+  // and certificate, its own small API under /upd/ - the chunks go there with the token the app handed over.
+  async function sendViaUpdater(buf, info, b, onProgress) {
+    S.fwSending = { size: buf.length, received: 0, version: info.version, cancel: false };
+    const post = async (path, bytes) => {
+      let r;
+      try {
+        r = await fetch(path, { method: 'POST', cache: 'no-store', body: bytes || new Uint8Array(0),
+          headers: { 'Content-Type': 'application/octet-stream', 'X-Upd-Token': b.token || '' } });
+      } catch (e) { return { status: 0, body: {} }; }
+      let j = null;
+      try { j = await r.json(); } catch (e) { j = null; }
+      return { status: r.status, body: j || {} };
+    };
+    try {
+      // the updater answers once it is up (the restart takes 5-15 s)
+      const t0 = Date.now();
+      for (;;) {
+        await sleep(2000);
+        let st = null;
+        try { const r = await fetch('/upd/status', { cache: 'no-store' }); if (r.ok) st = await r.json(); } catch (e) { st = null; }
+        if (st && st.updater) break;
+        if (Date.now() - t0 > 90000) throw new Error('the updater did not answer in 90 s: open this page again (it shows the updater\'s own page)');
+      }
+      const chunk = 16384;
+      let off = 0, tries = 0;
+      while (off < buf.length) {
+        if (S.fwSending.cancel) { await post('/upd/abort'); throw new Error('upload cancelled'); }
+        const r = await post('/upd/chunk?offset=' + off, buf.subarray(off, off + chunk));
+        if (r.status === 200) { off = r.body.received; tries = 0; }
+        else if (r.status === 409 && typeof r.body.expect === 'number') off = r.body.expect;
+        else if (r.status === 0 || r.status >= 500) { if (++tries > 6) throw new Error(r.body.error || 'the updater stopped answering'); await sleep(1500); }
+        else throw new ApiError(r.status, r.body);
+        S.fwSending.received = off;
+        onProgress(off, buf.length);
+      }
+      onProgress(buf.length, buf.length, true);
+      const f = await post('/upd/finish');
+      if (f.status !== 200) throw new ApiError(f.status, f.body);
     } finally {
       S.fwSending = null;
     }
@@ -3212,6 +3262,8 @@ function qsTake(i) {
     radiohist: { keys: [], page: radiohistPage, draw: () => {}, refresh: radiohistRefresh, poll: 30000 },
     rangetest: { keys: [], page: rangetestPage, draw: () => {}, refresh: rangetestRefresh, poll: 700 },
     blehid: { keys: [], page: hidPage, draw: (ctx) => hidDraw(ctx, true), refresh: hidRefresh, poll: 2000 },
+    // (1.12.0) audio: the output, what plays, Bluetooth (scan, pair, forget) or the I2S wiring, the input's level; the settings below
+    audio: { keys: ['role', 'volume', 'bt_target'], page: audioPage, draw: () => {}, refresh: audioRefresh, poll: 1000 },
   };
   // (1.3.0) A board without a WS2812 (the SLZB-06Mg26U): its own LEDs, by name, at their fixed pins.
   const LINK_HELP = {
@@ -6117,6 +6169,355 @@ function qsTake(i) {
   const HID_KEYS = [['back', 'Back'], ['home', 'Home'], ['menu', 'Menu'], ['volup', 'Vol +'], ['voldown', 'Vol −'], ['mute', 'Mute'],
     ['prev', 'Prev'], ['playpause', 'Play ‖'], ['next', 'Next'], ['chup', 'CH +'], ['chdown', 'CH −'], ['power', 'Power']];
   const HID_REPEAT = { up: 1, down: 1, left: 1, right: 1, volup: 1, voldown: 1, chup: 1, chdown: 1 };
+  // ---- (1.12.0) the audio module: what plays and how loud, Bluetooth (scan, pair, forget) or the I2S wiring, the level --------
+  // One status call (x/status) every second (every 300 ms while the input is measured): the cards are built once and
+  // patched in place, the scan's list through the shared search box (qsAttach), as every list here.
+  const AU_STATE = {
+    idle: ['plain', 'Idle'], connecting: ['info', 'Connecting'], connected: ['ok', 'Connected'], playing: ['ok', 'Playing'],
+    capturing: ['info', 'Capturing'], error: ['crit', 'Error'],
+  };
+  const AU_PRIO = ['Music', 'Notification', 'Alert', 'Siren'];
+  const AU_PRIO_KIND = ['plain', 'info', 'warn', 'crit'];
+  const auMs = (ms) => { const s = Math.max(0, Math.round((ms || 0) / 1000)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
+  const auDb = (v) => (v === null || v === undefined ? '-' : fmtNum(v, 1) + ' dBFS');
+  // a scan result's kind from its Class of Device (Bluetooth Assigned Numbers: major class 4 = audio/video)
+  function auKind(f) {
+    const major = (f.cod >> 8) & 0x1f, minor = (f.cod >> 2) & 0x3f;
+    if (major === 4) return { 1: 'Headset', 2: 'Hands-free', 4: 'Microphone', 5: 'Loudspeaker', 6: 'Headphones', 7: 'Portable audio', 8: 'Car audio', 10: 'Hi-Fi audio', 12: 'Video camera', 15: 'TV / display' }[minor] || 'Audio device';
+    return { 1: 'Computer', 2: 'Phone', 3: 'Network', 5: 'Keyboard / mouse', 6: 'Imaging', 7: 'Wearable', 8: 'Toy', 9: 'Health' }[major] || 'Other';
+  }
+  const AU_QS = (rows) => ({ rows,
+    text: (f) => [f.name, f.mac, auKind(f)].filter(Boolean).join(' '),
+    fields: [
+      { k: 'name', label: 'Name', ex: 'JBL Flip, Soundbar', get: (f) => f.name },
+      { k: 'mac', label: 'Address', also: ['address'], ex: '00:00:5E:00:53:01', get: (f) => f.mac, suggest: false },
+      { k: 'kind', label: 'Kind', also: ['type'], ex: 'Loudspeaker, Headphones', get: (f) => auKind(f) },
+      { k: 'audio', label: 'Audio', ex: 'yes, no', get: (f) => (f.audio ? 'yes' : 'no') },
+      { k: 'paired', label: 'Paired', ex: 'yes, no', get: (f) => (f.paired ? 'yes' : 'no') }] });
+  function auBars(rssi) {
+    const n = rssi >= -60 ? 4 : rssi >= -70 ? 3 : rssi >= -80 ? 2 : rssi > -127 ? 1 : 0;
+    const el = h('span.au-bars', { title: rssi > -127 ? rssi + ' dBm' : 'no signal reading', 'aria-label': rssi > -127 ? rssi + ' dBm' : 'no signal reading' });
+    for (let i = 1; i <= 4; i++) el.appendChild(h('i' + (i <= n ? '.on' : '')));
+    return el;
+  }
+  function audioPage(page, ctx) {
+    ctx.au = { st: null, ui: null, found: [], foundKey: '', pairedKey: '', paired: [], volBusy: 0, fast: 0 };
+    ctx.auTop = h('div.au-wrap');
+    add(page, ctx.auTop);
+    audioRefresh(ctx, true);
+  }
+  async function audioRefresh(ctx, force) {
+    const st = await api('/m/audio/x/status').catch(() => null);
+    if (!st || ctx.token !== S.pageToken) return;
+    ctx.au.st = st;
+    auDraw(ctx, force);
+    // the paired devices: every 5 s on a Bluetooth board (a TV that paired by itself shows up)
+    if (st.caps.bt_classic && (force || !ctx.au.pairedAt || Date.now() - ctx.au.pairedAt > 5000)) {
+      ctx.au.pairedAt = Date.now();
+      api('/m/audio/x/bt_paired').then((d) => { ctx.au.paired = d.paired || []; auDrawPaired(ctx); }).catch(() => {});
+    }
+    // the level and the scan move fast: a quicker look while they run
+    const fast = !!(st.capturing || st.scanning);
+    if (fast && !ctx.au.fast) {
+      ctx.au.fast = setInterval(() => { if (ctx.token !== S.pageToken) { clearInterval(ctx.au.fast); ctx.au.fast = 0; return; } auQuick(ctx); }, 350);
+    } else if (!fast && ctx.au.fast) { clearInterval(ctx.au.fast); ctx.au.fast = 0; }
+  }
+  async function auQuick(ctx) {
+    const st = await api('/m/audio/x/status').catch(() => null);
+    if (!st || ctx.token !== S.pageToken) return;
+    ctx.au.st = st;
+    auDraw(ctx, false);
+    if (st.scanning || (ctx.au.ui && ctx.au.ui.scanWas)) auScanLoad(ctx);
+  }
+  async function auPost(ctx, call, body, btn, words) {
+    await withBusy(btn, async () => {
+      const r = await api('/m/audio/x/' + call, body || {});
+      if (words) toast(words, 'ok');
+      await audioRefresh(ctx, true);
+      return r;
+    });
+  }
+  async function auScanLoad(ctx) {
+    const d = await api('/m/audio/x/bt_scan').catch(() => null);
+    if (!d || ctx.token !== S.pageToken) return;
+    ctx.au.found = d.found || [];
+    const ui = ctx.au.ui;
+    if (ui) {
+      if (ui.scanWas && !d.running) { ui.scanWas = false; toast(ctx.au.found.length + ' device' + (ctx.au.found.length === 1 ? '' : 's') + ' found', 'ok'); }
+      ui.scanRunning = !!d.running;
+      auDrawFound(ctx);
+    }
+  }
+  // the hero: the state, the role, the peer
+  function auHeroCard(ctx, ui) {
+    const st = ctx.au.st, bt = !!st.caps.bt_classic;
+    ui.ring = h('div.au-ring');
+    ui.title = h('div.au-hero-t');
+    ui.sub = h('div.au-hero-s');
+    ui.badge = h('span.badge.plain');
+    ui.roles = h('div.tabs.seg.au-roles', { role: 'group', 'aria-label': 'Role' });
+    const roles = bt ? [['speaker', 'speaker', 'Speaker', 'plays to a Bluetooth speaker'], ['headphones', 'headphones', 'Headphones', 'a TV sends its sound here'], ['off', 'power', 'Off', 'Bluetooth idle']]
+      : [['speaker', 'speaker', 'Speaker', 'the amplifier'], ['headphones', 'mic', 'Microphone', 'records, measures'], ['both', 'wave2', 'Both', 'amplifier and microphone'], ['off', 'power', 'Off', 'nothing runs']];
+    ui.roleBtns = {};
+    for (const [k, ic, name, sub] of roles) {
+      const b = h('button', { type: 'button', 'data-role': k, onclick: async () => {
+        if (b.classList.contains('on')) return;
+        if (bt && ctx.au.st.state === 'playing' && !await confirmSheet('Change the role?', 'What plays now stops: the gateway leaves its speaker or its TV and starts again as ' + name.toLowerCase() + '.', 'Change', 'primary')) return;
+        await withBusy(b, async () => { await api('/m/audio/settings', { role: k }); toast('Role: ' + name, 'ok'); await audioRefresh(ctx, true); });
+      } }, h('span.seg-main', icon(ic), ' ', name), h('span.seg-sub', sub));
+      ui.roleBtns[k] = b;
+      ui.roles.appendChild(b);
+    }
+    ui.err = h('div', { hidden: true });
+    ui.kv = liveKv([['peer', bt ? 'Connected to' : 'Output'], ['target', 'Paired speaker'], ['visible', 'Visible to TVs as'], ['input', 'Input'], ['heap', 'Free internal RAM']]);
+    return h('div.card.au-hero', h('div.au-hero-head', ui.ring, h('div', { style: 'min-width:0;flex:1' }, ui.title, ui.sub), ui.badge), ui.roles, ui.err, ui.kv.el);
+  }
+  // the volume, Stop, the test sound
+  function auVolumeCard(ctx, ui) {
+    ui.vol = h('input', { type: 'range', min: 0, max: 100, step: 1, 'aria-label': 'Volume' });
+    ui.volV = h('b.au-vol-v');
+    ui.volNote = h('div.help');
+    let timer = 0;
+    const send = () => {
+      clearTimeout(timer);
+      timer = setTimeout(async () => {
+        ctx.au.volBusy = Date.now();
+        try { await api('/m/audio/x/volume', { volume: Number(ui.vol.value) }); } catch (e) { fail(e); }
+        ctx.au.volBusy = Date.now();
+      }, 180);
+    };
+    ui.vol.addEventListener('input', () => { setText(ui.volV, ui.vol.value + ' %'); ctx.au.volBusy = Date.now(); send(); });
+    ui.test = h('button', { type: 'button', onclick: (e) => auPost(ctx, 'test', {}, e.currentTarget, 'Test sound') }, icon('play'), 'Test sound');
+    ui.stop = h('button.danger', { type: 'button', onclick: (e) => auPost(ctx, 'stop', {}, e.currentTarget, 'Stopped') }, icon('stop'), 'Stop all');
+    return h('div.card.au-volume', h('h2', icon('speaker'), 'Volume', h('span.right', ui.volV)),
+      h('div.slider.au-slider', icon('minus'), ui.vol, icon('plus')), ui.volNote,
+      foot(h('div.left', ui.stop), ui.test));
+  }
+  // what plays, what waits, what was paused for an alert
+  function auNowCard(ctx, ui) {
+    ui.nowT = h('div.au-now-t');
+    ui.nowS = h('div.au-now-s');
+    ui.prog = h('div.au-prog', h('i'));
+    ui.progT = h('div.au-prog-t', h('span'), h('span'));
+    ui.queue = h('div.list.au-queue');
+    ui.ducked = h('div.help', { hidden: true });
+    ui.stopOne = h('button', { type: 'button', hidden: true, onclick: (e) => { const p = ctx.au.st.playing; if (p) auPost(ctx, 'stop', { id: p.id }, e.currentTarget, 'Skipped'); } }, icon('x'), 'Skip');
+    return h('div.card.au-now', h('h2', icon('play'), 'Now playing', h('span.right', ui.stopOne)), ui.nowT, ui.nowS, ui.prog, ui.progT,
+      ui.ducked, h('div.sub-h.au-q-h', 'Waiting'), ui.queue);
+  }
+  // the input: its level, a test without ZIGMon
+  function auInputCard(ctx, ui, bt) {
+    ui.meter = h('div.au-meter', h('i.au-meter-fill'), h('i.au-meter-peak'), h('div.au-meter-scale', ['-60', '-40', '-20', '-10', '0'].map((t) => h('span', t))));
+    ui.levelV = h('b.au-level-v', '-');
+    ui.inNote = h('div.help');
+    ui.mon = h('button.primary', { type: 'button', onclick: (e) => auPost(ctx, 'monitor', { seconds: 15 }, e.currentTarget, 'Listening for 15 s') }, icon(bt ? 'headphones' : 'mic'), 'Test the input');
+    ui.monStop = h('button', { type: 'button', hidden: true, onclick: (e) => auPost(ctx, 'capture_stop', {}, e.currentTarget, 'Stopped') }, icon('stop'), 'Stop');
+    ui.capKv = liveKv([['rec', 'Recording for ZIGMon'], ['left', 'Time left'], ['sent', 'Sent'], ['lost', 'Lost (the network was slow)']]);
+    return h('div.card.au-input', h('h2', icon(bt ? 'headphones' : 'mic'), bt ? 'Sound from the TV' : 'Microphone', h('span.right', ui.levelV)),
+      ui.meter, ui.inNote, ui.capKv.el, foot(h('div.left', ui.monStop), ui.mon));
+  }
+  // Bluetooth: the scan, its list (the shared search box), pair; the paired devices, forget
+  function auBtCard(ctx, ui) {
+    ui.scan = h('button.primary', { type: 'button', onclick: async (e) => {
+      const b = e.currentTarget;
+      await withBusy(b, async () => { await api('/m/audio/x/bt_scan', {}); ui.scanWas = true; ui.scanRunning = true; ctx.au.found = []; auDrawFound(ctx); await audioRefresh(ctx, true); });
+    } }, icon('search'), 'Scan for speakers');
+    ui.scanNote = h('div.help', 'Put the speaker in pairing mode (usually: hold its Bluetooth button until it blinks), then Scan. The scan takes 10 s.');
+    ui.q = h('input', { type: 'search', placeholder: 'Filter: name, address, kind', 'aria-label': 'Filter the devices found', autocomplete: 'off', spellcheck: 'false' });
+    ui.qs = AU_QS(() => ctx.au.found);
+    ui.q.addEventListener('input', () => auDrawFound(ctx, true));
+    ui.audioOnly = h('input.toggle', { type: 'checkbox', checked: true, 'aria-label': 'Audio devices only' });
+    ui.audioOnly.addEventListener('change', () => auDrawFound(ctx, true));
+    ui.foundCount = h('span.dim.small');
+    ui.list = h('div.list.au-found');
+    ui.paired = h('div.list.au-paired');
+    return h('div.card.au-bt', h('h2', icon('bt'), 'Bluetooth devices', h('span.right', ui.foundCount)), ui.scanNote,
+      h('div.ws-bar.au-bar', h('label.ws-search', icon('search'), qsAttach(ui.q, ui.qs)), h('label.learn-filter', ui.audioOnly, h('span', 'Audio devices only'))),
+      ui.list, h('div.sub-h', 'Paired'), ui.paired, foot(h('div.left'), ui.scan));
+  }
+  function auDrawFound(ctx, force) {
+    const ui = ctx.au.ui, st = ctx.au.st;
+    if (!ui || !ui.list) return;
+    const m = qsCompile(ui.q.value, ui.qs);
+    let shown = ctx.au.found.filter((f) => !ui.audioOnly.checked || f.audio);
+    if (m) shown = shown.filter(m);
+    shown.sort((a, b) => (b.audio - a.audio) || (b.rssi - a.rssi));
+    const key = JSON.stringify([shown, st && st.bt_target, ui.scanRunning]);
+    patch(ui.foundCount, ctx.au.found.length ? shown.length + ' of ' + ctx.au.found.length : '');
+    if (!force && key === ctx.au.foundKey) return;
+    if (!force && isBusy(ui.list)) return;
+    ctx.au.foundKey = key;
+    clear(ui.list);
+    if (!shown.length) {
+      ui.list.appendChild(h('div.item', h('span.dim', ui.scanRunning ? 'Looking for devices...' : ctx.au.found.length ? 'Nothing matches the filter.' : 'Nothing found yet: Scan.')));
+      return;
+    }
+    for (const f of shown) {
+      const target = st && st.bt_target === f.mac;
+      const pair = h('button' + (target ? '' : '.primary'), { type: 'button', disabled: target, onclick: (e) => auPost(ctx, 'bt_pair', { mac: f.mac }, e.currentTarget, 'Pairing with ' + (f.name || f.mac) + ': confirm on the speaker if it asks') },
+        icon(target ? 'check' : 'link'), target ? 'Paired' : 'Pair');
+      ui.list.appendChild(h('div.item.au-dev', h('div.ent-icon' + (f.audio ? '.on' : ''), icon(f.audio ? 'speaker' : 'bt')),
+        h('div.au-dev-txt', h('div.au-dev-n', f.name || '(no name yet)'), h('div.s.mono', f.mac + ' · ' + auKind(f) + (f.paired ? ' · paired before' : ''))),
+        auBars(f.rssi), pair));
+    }
+  }
+  function auDrawPaired(ctx) {
+    const ui = ctx.au.ui, st = ctx.au.st;
+    if (!ui || !ui.paired) return;
+    const list = ctx.au.paired || [];
+    const key = JSON.stringify([list, st && st.bt_target, st && st.peer]);
+    if (key === ctx.au.pairedKey || isBusy(ui.paired)) return;
+    ctx.au.pairedKey = key;
+    clear(ui.paired);
+    if (!list.length) { ui.paired.appendChild(h('div.item', h('span.dim', 'No device paired yet.'))); return; }
+    for (const d of list) {
+      const conn = st && st.peer && st.peer.connected && st.peer.mac === d.mac;
+      const forget = h('button.danger', { type: 'button', title: 'Forget', 'aria-label': 'Forget ' + (d.name || d.mac), onclick: async (e) => {
+        const b = e.currentTarget;
+        if (!await confirmSheet('Forget ' + (d.name || d.mac) + '?', 'The gateway deletes its pairing. To use it again, pair it again (on a TV: remove "' + (st.bt_name || 'the gateway') + '" from its Bluetooth list too).', 'Forget', 'danger')) return;
+        await auPost(ctx, 'bt_forget', { mac: d.mac }, b, 'Forgotten');
+        const p = await api('/m/audio/x/bt_paired').catch(() => null);
+        if (p) { ctx.au.paired = p.paired || []; auDrawPaired(ctx); }
+      } }, icon('trash'));
+      const use = d.target || st.role !== 'speaker' ? null : h('button', { type: 'button', onclick: (e) => auPost(ctx, 'bt_pair', { mac: d.mac }, e.currentTarget, 'Playing to ' + (d.name || d.mac)) }, icon('speaker'), 'Use');
+      ui.paired.appendChild(h('div.item.au-dev', h('div.ent-icon' + (conn ? '.on' : ''), icon(conn ? 'link' : 'bt')),
+        h('div.au-dev-txt', h('div.au-dev-n', d.name || d.mac), h('div.s.mono', d.mac + (d.target ? ' · plays here' : '') + (conn ? ' · connected' : ''))),
+        conn ? badge('Connected', 'ok') : d.target ? badge('Speaker', 'info') : null, use, forget));
+    }
+  }
+  // I2S: the wiring, from the settings
+  function auWiringCard(ctx, ui) {
+    ui.wire = h('div.au-wire');
+    return h('div.card.au-wiring', h('h2', icon('chip'), 'Wiring', h('span.right.dim.small', 'pins in the settings below')), ui.wire,
+      h('div.help', 'MAX98357A: VIN to 5 V (louder) or 3.3 V, GND, a 4-8 ohm speaker on its + and -. INMP441: VDD to 3.3 V, GND, its L/R pin to GND (the left channel). Keep the I2S wires short (under 20 cm).'));
+  }
+  function auDrawWiring(ctx) {
+    const ui = ctx.au.ui, s = ctx.au.st.pins || {};
+    const rows = [['Amplifier (MAX98357A)', [['BCLK', s.i2s_bclk], ['LRC', s.i2s_lrclk], ['DIN', s.i2s_dout], ['SD', s.amp_sd]]],
+      ['Microphone (INMP441)', [['SCK', s.mic_sck], ['WS', s.mic_ws], ['SD', s.mic_sd], ['L/R', 'GND']]]];
+    const key = JSON.stringify(rows);
+    if (key === ui.wireKey) return;
+    ui.wireKey = key;
+    clear(ui.wire);
+    for (const [title, pins] of rows) {
+      ui.wire.appendChild(h('div.au-wire-g', h('div.au-wire-t', title),
+        h('div.au-wire-pins', pins.map(([n, v]) => h('div.au-pin' + (v === -1 || v === undefined ? '.none' : ''), h('span', n), h('b', v === -1 || v === undefined ? 'none' : typeof v === 'number' ? 'GPIO ' + v : v))))));
+    }
+  }
+  function auDraw(ctx, force) {
+    const st = ctx.au.st;
+    if (!st || !ctx.auTop) return;
+    const bt = !!st.caps.bt_classic;
+    if (!ctx.au.ui) {
+      const ui = ctx.au.ui = {};
+      clear(ctx.auTop);
+      add(ctx.auTop, [h('div.grid.g2.au-top', auHeroCard(ctx, ui), auVolumeCard(ctx, ui)),
+        h('div.grid.g2.au-mid', auNowCard(ctx, ui), auInputCard(ctx, ui, bt)),
+        bt ? auBtCard(ctx, ui) : auWiringCard(ctx, ui)]);
+      if (bt) auScanLoad(ctx);
+    }
+    const ui = ctx.au.ui;
+    const [kind, word] = AU_STATE[st.state] || ['plain', st.state];
+    ui.badge.className = 'badge ' + kind;
+    setText(ui.badge, word);
+    ui.ring.className = 'au-ring ' + st.state;
+    clear(ui.ring);
+    ui.ring.appendChild(icon(st.role === 'headphones' ? (bt ? 'headphones' : 'mic') : st.role === 'off' ? 'power' : 'speaker'));
+    for (const k in ui.roleBtns) ui.roleBtns[k].classList.toggle('on', k === st.role);
+    const peer = st.peer;
+    let title, sub;
+    if (st.state === 'error') { title = 'Something is wrong'; sub = st.last_error || 'See the log on the System page.'; }
+    else if (bt && st.role === 'speaker') {
+      title = peer && peer.connected ? (peer.name || peer.mac) : st.bt_target ? (st.bt_target_name || st.bt_target) : 'No speaker paired';
+      sub = peer && peer.connected ? (st.playing ? 'Playing' : 'Connected, ready') + (st.abs_volume ? ' · the speaker\'s own volume' : ' · volume by the gateway') :
+        st.bt_target ? (st.state === 'connecting' ? 'Connecting...' : 'Not connected: is it on and in range? The gateway tries again by itself.') : 'Scan below, then Pair.';
+    } else if (bt && st.role === 'headphones') {
+      title = peer && peer.connected ? (peer.name || peer.mac) + ' sends its sound' : 'Waiting for a TV';
+      sub = peer && peer.connected ? 'Its sound can be recorded and listened to live from ZIGMon.' : 'On the TV or the phone, open the Bluetooth settings and pick "' + (st.bt_name || ctx.d.settings.bt_name || 'the gateway\'s name + Audio') + '".';
+    } else if (st.role === 'off') { title = 'Audio is idle'; sub = 'Pick a role above.'; }
+    else {
+      title = st.caps.i2s_out && st.caps.i2s_in ? 'Amplifier and microphone' : st.caps.i2s_out ? 'Amplifier' : st.caps.i2s_in ? 'Microphone' : 'Nothing wired yet';
+      sub = st.caps.i2s_out || st.caps.i2s_in ? (st.playing ? 'Playing' : st.capturing ? 'Recording' : 'Ready') : 'Set the I2S pins in the settings below (the wiring card shows them).';
+    }
+    patch(ui.title, title);
+    patch(ui.sub, sub);
+    clear(ui.err);
+    if (st.last_error && st.state !== 'error') add(ui.err, banner('warn', 'alert', h('b', 'Last problem: '), st.last_error, st.last_error_at ? ' (' + ago(st.last_error_at) + ')' : ''));
+    showEl(ui.err, !!st.last_error && st.state !== 'error');
+    ui.kv.set('peer', bt ? (peer && peer.connected ? (peer.name ? peer.name + ' · ' : '') + peer.mac : '') : st.caps.i2s_out ? 'I2S amplifier' : '');
+    ui.kv.set('target', bt && st.role === 'speaker' && st.bt_target ? (st.bt_target_name ? st.bt_target_name + ' · ' : '') + st.bt_target : '');
+    ui.kv.set('visible', bt && st.role === 'headphones' ? (st.bt_name || ctx.d.settings.bt_name || '') : '');
+    ui.kv.set('input', !bt ? (st.caps.i2s_in ? 'I2S microphone, 16 kHz' : '') : st.role === 'headphones' ? 'A2DP, 16 kHz mono to ZIGMon' : '');
+    ui.kv.set('heap', st.heap_internal ? Math.round(st.heap_internal / 1024) + ' KB' : '');
+    // the volume (not while the slider is being moved)
+    if (Date.now() - (ctx.au.volBusy || 0) > 1500 && document.activeElement !== ui.vol) ui.vol.value = st.volume;
+    setText(ui.volV, (document.activeElement === ui.vol ? ui.vol.value : st.volume) + ' %');
+    setText(ui.volNote, (st.max_volume < 100 ? 'At most ' + st.max_volume + ' % (Highest volume, below). ' : '') +
+      (bt ? (st.abs_volume ? 'The speaker takes the volume itself (AVRCP): its buttons move this slider too.' : 'The gateway scales the sound: set the speaker itself loud enough.') : 'The gateway scales the sound before the amplifier.') +
+      (st.ducking ? ' Music pauses while an alert plays.' : ''));
+    const canPlay = st.role === 'speaker' || st.role === 'both';
+    ui.test.disabled = !canPlay || (bt ? !st.bt_target : !st.caps.i2s_out);
+    ui.test.title = ui.test.disabled ? (bt ? 'Pair a speaker first (role Speaker)' : 'Set the amplifier\'s pins first') : 'Three short beeps';
+    ui.stop.disabled = !st.playing && !(st.queue || []).length && !st.capturing;
+    // what plays
+    const p = st.playing;
+    patch(ui.nowT, p ? (p.title || p.id) : 'Nothing plays');
+    clear(ui.nowS);
+    if (p) add(ui.nowS, [badge(AU_PRIO[p.priority] || 'Priority ' + p.priority, AU_PRIO_KIND[p.priority] || 'plain'),
+      p.loop === -1 ? badge('Loops until stopped', 'plain') : p.loop > 1 ? badge('Play ' + (p.played + 1) + ' of ' + p.loop, 'plain') : null]);
+    else add(ui.nowS, h('span.dim', canPlay ? 'ZIGMon plays its sounds here; Test sound tries it.' : 'This role does not play.'));
+    showEl(ui.stopOne, !!p);
+    const pct = p && p.len_ms ? Math.min(100, (p.pos_ms % Math.max(1, p.len_ms)) / p.len_ms * 100) : 0;
+    ui.prog.firstChild.style.width = (p ? (p.len_ms ? pct : 100) : 0) + '%';
+    ui.prog.classList.toggle('live', !!(p && !p.len_ms));
+    patch(ui.progT.firstChild, p ? auMs(p.len_ms ? p.pos_ms % Math.max(1, p.len_ms) : p.pos_ms) : '');
+    patch(ui.progT.lastChild, p && p.len_ms ? auMs(p.len_ms) : '');
+    const d = st.ducked;
+    showEl(ui.ducked, !!d);
+    if (d) setText(ui.ducked, 'Paused for this: ' + (d.title || d.id) + ' (goes on afterwards)');
+    const q = st.queue || [];
+    const qk = JSON.stringify(q);
+    if (qk !== ui.qKey) {
+      ui.qKey = qk;
+      clear(ui.queue);
+      if (!q.length) ui.queue.appendChild(h('div.item', h('span.dim', 'Nothing waits.')));
+      q.forEach((x, i) => ui.queue.appendChild(h('div.item.au-q', h('b.au-q-n', String(i + 1)), h('div.au-dev-txt', h('div.au-dev-n', x.title || x.id), h('div.s.mono', x.id)),
+        badge(AU_PRIO[x.priority] || String(x.priority), AU_PRIO_KIND[x.priority] || 'plain'),
+        h('button', { type: 'button', title: 'Remove', 'aria-label': 'Remove ' + (x.title || x.id), onclick: (e) => auPost(ctx, 'stop', { id: x.id }, e.currentTarget, 'Removed') }, icon('x')))));
+    }
+    // the input's level: a bar from -60 to 0 dBFS
+    const lv = st.level_db, c = st.capturing;
+    const lvPct = lv === null || lv === undefined ? 0 : Math.max(0, Math.min(100, (lv + 60) / 60 * 100));
+    ui.meter.firstChild.style.width = lvPct + '%';
+    ui.meter.classList.toggle('hot', lv !== null && lv !== undefined && lv > -6);
+    if (lv !== null && lv !== undefined) { ui.peak = Math.max(ui.peak === undefined ? -96 : ui.peak - 1.5, lv); } else ui.peak = undefined;
+    ui.meter.children[1].style.left = (ui.peak === undefined ? 0 : Math.max(0, Math.min(100, (ui.peak + 60) / 60 * 100))) + '%';
+    ui.meter.children[1].hidden = ui.peak === undefined;
+    setText(ui.levelV, auDb(lv));
+    const canIn = st.role === 'headphones' || st.role === 'both';
+    ui.mon.disabled = !canIn || (bt ? false : !st.caps.i2s_in) || !!(c && c.upload);
+    ui.mon.title = !canIn ? (bt ? 'Set the role to Headphones first' : 'Set the role to Microphone or Both first') : '';
+    showEl(ui.monStop, !!c);
+    showEl(ui.mon, !c);
+    setText(ui.inNote, !canIn ? (bt ? 'In the Headphones role a TV sends its sound here: ZIGMon records it or plays it live.' : 'In the Microphone or Both role the microphone records for ZIGMon and measures the noise (audio.level).')
+      : c ? (c.upload ? (c.live ? 'Live listening on ZIGMon.' : 'Recording for ZIGMon.') : 'Testing: make a sound.') + ' Stops by itself after ' + c.seconds + ' s.'
+        : bt ? (peer && peer.connected ? 'The bar follows the TV\'s sound.' : 'Pair a TV first: the level shows once it sends sound.') : 'The bar shows the noise around the microphone (every 5 s also as audio.level for ZIGMon).');
+    ui.capKv.set('rec', c && c.upload ? c.id + (c.live ? ' (live)' : '') : '');
+    ui.capKv.set('left', c ? auMs(Math.max(0, c.seconds * 1000 - c.elapsed_ms)) : '');
+    ui.capKv.set('sent', c && c.upload ? Math.round(c.sent / 1024) + ' KB in ' + c.chunks + ' pieces' : '');
+    ui.capKv.set('lost', c && c.dropped ? Math.round(c.dropped / 16) + ' ms' : '');
+    if (bt) {
+      ui.scan.disabled = !!st.scanning || st.role === 'headphones';
+      ui.scan.title = st.role === 'headphones' ? 'In the Headphones role the TV pairs with the gateway: no scan needed' : '';
+      clear(ui.scan);
+      add(ui.scan, st.scanning ? [icon('refresh'), 'Scanning...'] : [icon('search'), 'Scan for speakers']);
+      if (st.scanning) ui.scanWas = true;
+      auDrawFound(ctx, force);
+      auDrawPaired(ctx);
+    } else {
+      auDrawWiring(ctx);
+    }
+  }
   function hidPage(page, ctx) {
     ctx.hid = { st: null, ui: null, hostsKey: '' };
     ctx.hidTop = h('div');
