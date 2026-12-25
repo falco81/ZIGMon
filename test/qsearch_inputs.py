@@ -5,6 +5,10 @@ one (type=search, or a placeholder that starts "Find", "Filter" or "Search") and
 here, so a new list cannot come with a search of its own. The navigators are not lists and are left out: the
 header's "Find anything" (#app-find), Settings' own find (#ctl-find) and the "/" finder (#findinput).
 
+The gateway's own pages (esp32/ZigmonGateway/web/app.js) too: every box there that looks like one is qsAttach's and
+searched with qsCompile, and the core and the box there are web/index.php's byte for byte (between the same
+"qsearch core" / "qsearch box" marker lines), with their look (.qs-*) in its app.css.
+
     python3 test/qsearch_inputs.py
 
 Reads the file only; nothing is run.
@@ -69,6 +73,43 @@ for need in ('function qsParse(', 'function qsCompile(', 'function qsAttach(', '
              '// ---- qsearch core (end) ----'):
     if need not in PAGE:
         bad.append('missing: ' + need)
+
+# ---- the gateway's own pages (esp32/ZigmonGateway/web/app.js): the same box, the same core, byte for byte
+GW = (HERE / 'esp32' / 'ZigmonGateway' / 'web' / 'app.js').read_text()
+GW_CSS = (HERE / 'esp32' / 'ZigmonGateway' / 'web' / 'app.css').read_text()
+gw_seen = []
+for a, b in (('// ---- qsearch core (begin) ----', '// ---- qsearch core (end) ----'),
+             ('// ---- qsearch box (begin) ----', '// ---- qsearch box (end) ----')):
+    if a not in GW or b not in GW:
+        bad.append('the gateway page has no %s ... %s' % (a, b))
+    elif PAGE[PAGE.index(a):PAGE.index(b)] != GW[GW.index(a):GW.index(b)]:
+        bad.append('the gateway\'s copy between "%s" and "%s" differs from web/index.php\'s: copy it over unchanged' % (a, b))
+if 'EVERY search or filter box over a list on these pages is this one' not in GW:
+    bad.append('the comment over the gateway\'s qsAttach that says every list\'s search must use it has gone')
+for need in ('.qs-pop', '.qs-btns', '.qs-foot', '.qs-row.on'):
+    if need not in GW_CSS:
+        bad.append('the gateway\'s app.css has no ' + need)
+gw_lines = GW.split('\n')
+# a box: an input made with type search, or with a placeholder that starts Find / Filter / Search (h() or textIn())
+gw_box = re.compile(r"\bconst\s+(\w+)\s*=\s*(?:h\('input[^']*'|textIn\([^,]*),\s*\{[^}]*(?:type:\s*'search'|placeholder:\s*'(?:find|filter|search))", re.I)
+gw_any = re.compile(r"(?:type:\s*'search'|placeholder:\s*'(?:find|filter|search))", re.I)
+for i, text in enumerate(gw_lines):
+    if skip.match(text):
+        continue
+    m = gw_box.search(text)
+    if not m:
+        if gw_any.search(text) and 'input' in text:
+            bad.append('gateway line %d: a search box the test cannot name (write it as const box = h(\'input\', {...}))' % (i + 1))
+        continue
+    var = m.group(1)
+    gw_seen.append('%s (app.js line %d)' % (var, i + 1))
+    if not re.search(r'qsAttach\(%s\b' % re.escape(var), '\n'.join(gw_lines[i:i + 90])):
+        bad.append('gateway line %d: %s is a search box that is not qsAttach\'s' % (i + 1, var))
+    if not re.search(r'qsCompile\(%s\.value\b' % re.escape(var), '\n'.join(gw_lines[i:i + 90])):
+        bad.append('gateway line %d: %s is not searched with qsCompile' % (i + 1, var))
+print('%d search boxes on the gateway\'s pages: %s' % (len(gw_seen), ', '.join(gw_seen)))
+if len(gw_seen) < 3:
+    bad.append('only %d search boxes found on the gateway\'s pages - the test has stopped seeing them' % len(gw_seen))
 
 print('%d search boxes looked at: %s' % (len(seen), ', '.join(seen)))
 for b in bad:
