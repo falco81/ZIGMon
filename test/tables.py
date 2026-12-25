@@ -38,6 +38,9 @@ inner |= {'take', '_reader', '_fill', 'start'}
 # gateway backup and a remote restore each run their work in a function of
 # their own, as the thing commands are done in theirs
 inner |= {'done', 'work'}
+# (5.89) the search query (qs_sql) turns its tree into SQL in a function of its
+# own, as the blocked-history search builds its pieces in theirs
+inner |= {'build'}
 dupes = [n for n, c in Counter(names).items() if c > 1 and n not in inner]
 print('%-16s %3d methods%s' % ('classes', len(names), '' if not dupes else '  <-- defined twice: ' + ', '.join(dupes)))
 if bad or dupes:

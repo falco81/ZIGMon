@@ -513,6 +513,16 @@ var QS_SVG = {
   close: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/></svg>'
 };
 function qsIsOpen() { return !!(QS.pop && !QS.pop.hidden && QS.input); }
+// one set of page-wide listeners for the one suggestion box, put on once here
+function qsOutside(e) {
+  if (!qsIsOpen()) return;
+  if (QS.pop.contains(e.target) || (QS.input._qs && QS.input._qs.wrap.contains(e.target))) return;
+  qsClose();
+}
+function qsAgain() { if (qsIsOpen()) qsPlace(); }
+document.addEventListener('mousedown', qsOutside, true);
+window.addEventListener('resize', qsAgain);
+document.addEventListener('scroll', qsAgain, true);
 function qsEl(tag, cls, text) {
   var e = document.createElement(tag);
   if (cls) e.className = cls;
@@ -738,14 +748,6 @@ function qsOpen(input) {
     QS.pop.setAttribute('role', 'listbox');
     QS.pop.addEventListener('mousedown', function (e) { e.preventDefault(); });
     document.body.appendChild(QS.pop);
-    document.addEventListener('mousedown', function (e) {
-      if (!qsIsOpen()) return;
-      if (QS.pop.contains(e.target) || (QS.input._qs && QS.input._qs.wrap.contains(e.target))) return;
-      qsClose();
-    }, true);
-    var again = function () { if (qsIsOpen()) qsPlace(); };
-    window.addEventListener('resize', again);
-    document.addEventListener('scroll', again, true);
   }
   if (!qsIsOpen() || QS.input !== input) QS.cache = {};
   QS.input = input; QS.spec = me.spec;
