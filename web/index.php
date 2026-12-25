@@ -57076,7 +57076,7 @@ function audStripUpdate(s, g) {
   var listening = AUD.listen && AUD.listen.gw === g.id, rec = g.capture && g.capture.record;
   if (s.kind === 'both') {
     var busy = !!(g.playing || plays.length);
-    s.k1.querySelector('span').textContent = busy ? 'Stop' : 'Test';
+    if (s.k1._busy !== busy) { s.k1._busy = busy; s.k1.innerHTML = audSvg(busy ? 'stop' : 'play', 13); s.k1.appendChild(el('span', '', busy ? 'Stop' : 'Test')); }
     s.k1.className = 'aud-key' + (busy ? ' on' : '');
     s.k1.disabled = !audCanOut(g);
     s.k2.className = 'aud-key' + (rec ? ' on' : ''); s.k2.disabled = !audCanIn(g);
