@@ -61,7 +61,9 @@ const N = cfg.names, I = cfg.ids;
                 wide: document.documentElement.scrollWidth > window.innerWidth + 1,
                 past: Array.from(document.querySelectorAll('#esp-card *')).filter((x) => x.getBoundingClientRect().right > window.innerWidth + 1 && x.getBoundingClientRect().width > 0).length};
       }, cfg);
-      ok(ov.n === 3 && Math.max(...ov.hs) - Math.min(...ov.hs) <= 1, W + 'the tiles are not of one height: ' + JSON.stringify(ov.hs));
+      // (5.90.1) the tiles of one row as tall as its tallest (on a phone each is a row of its own)
+      if (desk) ok(ov.n === 3 && Math.max(...ov.hs) - Math.min(...ov.hs) <= 1, W + 'the tiles of a row are not of one height: ' + JSON.stringify(ov.hs));
+      else ok(ov.n === 3, W + 'the tiles: ' + ov.n);
       if (desk) ok(ov.slzb.top === ov.esp.top && ov.esp.top === ov.gone.top && ov.slzb.w === ov.esp.w && ov.esp.w === ov.gone.w,
         W + 'the tiles not lined up in a row of equal widths: ' + JSON.stringify([ov.slzb, ov.esp, ov.gone].map((x) => [x.left, x.top, x.w])));
       else ok(ov.slzb.left === ov.esp.left && ov.slzb.w === ov.esp.w && ov.esp.top > ov.slzb.top, W + 'the tiles not one column: ' + JSON.stringify([ov.slzb, ov.esp].map((x) => [x.left, x.top, x.w])));

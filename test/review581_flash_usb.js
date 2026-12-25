@@ -106,7 +106,11 @@ export class ESPLoader {
   constructor(o) { this.o = o; S.baud = o.baudrate; this.chip = {CHIP_NAME: C.chip,
     getChipDescription: async () => C.chip + ' (revision v1.0)', getChipFeatures: async () => ['Wi-Fi 6', 'BT 5 (LE)', 'Embedded PSRAM 8MB'],
     readMac: async () => 'c0:ff:ee:58:1a:a1'}; }
-  async main() { this.o.terminal.writeLine('Chip is ' + C.chip + ' (revision v1.0)'); return C.chip; }
+  async main(mode) {
+    S.modes = (S.modes || []).concat([mode || 'default_reset']);
+    // (5.90.1) a board whose DTR/RTS reset does not catch the bootloader: only a chip held there by BOOT answers, with no reset
+    if (C.resetDeaf && mode !== 'no_reset') throw new Error('Failed to connect with the device');
+    this.o.terminal.writeLine('Chip is ' + C.chip + ' (revision v1.0)'); return C.chip; }
   async detectFlashSize() { return C.flash; }
   async readFlash(addr, size, cb) {
     S.reads = (S.reads || []).concat([[addr, size]]);

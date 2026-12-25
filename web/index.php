@@ -7223,7 +7223,7 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .esp-gwsel[hidden]{display:none}
   .esp-gwd button{display:inline-flex;align-items:center;justify-content:center;padding:0 10px;min-height:32px}
   .esp-gwcount{font-size:12px;color:var(--tx-mut);margin:-6px 0 10px}
-  .esp-gwgrid.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,320px),1fr));grid-auto-rows:1fr;gap:12px}
+  .esp-gwgrid.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,320px),1fr));align-items:stretch;gap:12px}   /* (5.90.1) a row as tall as its tallest tile */
   .esp-gwt{display:flex;flex-direction:column;gap:11px;padding:14px 15px 0;border-radius:14px;border:1px solid var(--line);background:var(--panel);min-width:0;
     cursor:pointer;outline:0;transition:border-color .15s,transform .15s,box-shadow .15s}
   .esp-gwt:hover{border-color:#3a4354;box-shadow:0 8px 24px rgba(0,0,0,.3);transform:translateY(-1px)}
@@ -7278,7 +7278,7 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .esp-gwt-bs{display:flex;align-items:center;gap:5px;flex:1 1 auto;min-width:0;overflow:hidden}
   /* (5.89.1) the status block: always room for its seven possible lines, so every tile is as tall */
   .esp-gwt-st{display:flex;flex-direction:column;gap:2px;margin:auto -15px 0;padding:6px 15px;border-top:1px solid var(--line);
-    height:calc(7 * 24px + 6 * 2px + 12px);box-sizing:border-box;min-width:0}
+    box-sizing:border-box;min-width:0}   /* (5.90.1) as tall as its lines; at the foot of a tile stretched to its row */
   .esp-gwt-st + .esp-gwt-f{margin-top:0}
   .esp-gwt-sl{display:flex;align-items:center;gap:8px;min-height:24px;min-width:0;font-size:12.5px;font-weight:600;color:var(--tx-dim)}
   .esp-gwt-sl.busy,.esp-gwt-sl.info{color:var(--info)} .esp-gwt-sl.warn{color:var(--warn)} .esp-gwt-sl.crit{color:var(--crit)}
@@ -29582,8 +29582,8 @@ var SETTINGS_LAYOUT = [
      + 'Bluetooth: an <code>http://</code> address that reaches index.php there (every call is still signed and its token used once)'],
     ['audio_http_port', 'Plain-HTTP port for a WROOM-32',
      'With the address above empty, an ESP32-WROOM-32 is sent to <code>http://</code> this machine on this port, the nginx '
-     + 'server block of deploy/nginx-zigmon.conf that passes only the two signed audio calls with a one-use token. Open it '
-     + 'in the firewall to the gateways’ network only'],
+     + 'server block of deploy/nginx-zigmon.conf that passes only the two signed audio calls with a one-use token. While zigmon looks '
+     + 'after the firewall it lets this port in by itself, from those gateways’ own addresses only'],
   ]],
   ['The performance meter in the header', [
     ['perf_meter', 'The performance meter in the header',
@@ -38825,7 +38825,7 @@ function drawFwBody(d) {
   h2.appendChild(el('span', 'tag dim', n.name || ''));
   body.appendChild(h2);
   body.appendChild(el('p', 'note', 'Worked out from what is set up, and changed with it: the page lists above, the broker, '
-    + 'pushes from battery sensors switched on, the TVs’ answers to a search, the ESP32 gateways that tell ZIGMon their address.'));
+    + 'pushes from battery sensors switched on, the TVs’ answers to a search, the ESP32 gateways that tell ZIGMon their address, the audio port of an ESP32-WROOM-32.'));
   var grid = el('div', 'fw-auto');
   (n.auto || []).forEach(function (item) {
     var card = el('div', 'fw-auto-card' + (item.on ? '' : ' off'));
@@ -50707,9 +50707,7 @@ function espGwOpenOn(node, g) {
   node.onclick = function () { espGwOpen(g.id); };
   node.onkeydown = function (ev) { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); espGwOpen(g.id); } };
 }
-// (5.89.1) the status lines a gateway's tile always keeps room for: the most espGwBadges can give at once (its firmware,
-// its radio's state, its radio's firmware, no key, an image asked for, restarting, new things) - every tile is that tall
-var ESP_GWT_ROWS = 7;
+// (5.90.1) a tile is as tall as its lines (every one whole); the tiles of one row take the tallest one's height
 var ESP_GWT_IC = {firmware: 'layers', radio: 'radio', modules: 'chip', address: 'key'};
 /* (5.89.1) one line of a tile's status block: [class, words, title, section, per cent] */
 function espGwStLine(g, b) {
@@ -50795,7 +50793,7 @@ function espGwTile(g) {
   else mm.appendChild(el('span', 'esp-gwt-off', on.length + ' on' + (off ? ' · ' + off + ' off' : '')));
   t.appendChild(mm);
   // (5.89.1) design B: what wants attention, one line each - a running job with its bar and per cent, an update or a
-  // warning with a button to its section - all of them, whole, in a block of a fixed height (ESP_GWT_ROWS lines)
+  // warning with a button to its section - all of them, whole (5.90.1: the tile as tall as they need, its row as its tallest)
   var st = el('div', 'esp-gwt-st');
   var shown = badges.filter(function (b) { return b[1] !== 'Switched off' && b[1] !== 'Offline' && b[1] !== 'Certificate changed'; });
   var RANK = {crit: 0, warn: 1, busy: 2, wait: 3, info: 4, dim: 5};
@@ -54146,6 +54144,28 @@ function flLoad() {
   if (!FL.mod) FL.mod = import('./' + FL_ESPTOOL);
   return FL.mod;
 }
+/* (5.90.1) Into the ESP's bootloader: first the usual reset over DTR/RTS (twice, a short and a long hold); when that
+   finds nothing, once more without touching DTR/RTS - for a board whose reset lines do not reach the chip as esptool
+   expects (an old ESP32-WROOM-32 DevKit with a CP2102: its auto-reset does not catch the bootloader, or the reset
+   throws a chip already waiting there, put in with BOOT and RESET, back out of it). A chip held in the bootloader by its
+   buttons answers then. On the same port, a new transport each time. */
+function flMain(mine, m) {
+  function once(mode) {
+    mine.transport = new m.Transport(mine.port, true);
+    mine.loader = new m.ESPLoader({transport: mine.transport, baudrate: 921600, romBaudrate: 115200,
+      terminal: {clean: function () {}, writeLine: function (s) { flLog(s); }, write: function (s) { flLog(s); }}});
+    return mine.loader.main(mode);
+  }
+  return once('default_reset').catch(function (e) {
+    if (!/Failed to connect/i.test(String((e && e.message) || e))) throw e;
+    flLog('No answer after a reset over DTR/RTS - asking once more without one (a chip held in its bootloader by BOOT answers now)');
+    var t = mine.transport;
+    mine.transport = null;
+    return Promise.resolve(t && t.disconnect()).catch(function () {}).then(function () { return flDelay(200); })
+      .then(function () { return once('no_reset'); })
+      .catch(function () { throw e; });
+  });
+}
 
 /* ---- 1. Connect ---- */
 function flConnectStep(err) {
@@ -54205,10 +54225,7 @@ function flTalk(b) {
   var mine = FL;
   flLoad().then(function (m) {
     mine.esptool = m;
-    mine.transport = new m.Transport(mine.port, true);
-    mine.loader = new m.ESPLoader({transport: mine.transport, baudrate: 921600, romBaudrate: 115200,
-      terminal: {clean: function () {}, writeLine: function (s) { flLog(s); }, write: function (s) { flLog(s); }}});
-    return mine.loader.main();
+    return flMain(mine, m);
   }).then(function () {
     var L = mine.loader, c = L.chip;
     mine.chipName = c.CHIP_NAME;
@@ -54230,7 +54247,8 @@ function flTalk(b) {
     flBusy(false);
     flRelease(mine).then(function () {
       flConnectStep(new Error('It did not answer as an ESP in its bootloader (' + String((e && e.message) || e).slice(0, 160)
-        + '). Hold BOOT, press RESET, let go of BOOT, and choose the port again.'));
+        + '). Hold BOOT down, press and let go of RESET (EN), keep BOOT down and choose the port again - let go of BOOT once '
+        + 'the console says "Detecting chip type". An old ESP32-WROOM-32 DevKit often needs this.'));
     });
   });
 }
@@ -55611,10 +55629,7 @@ function flUsbUpdate(bd, r) {
     return Promise.resolve(rd && rd.cancel().catch(function () {})).then(function () { return flDelay(150); })
       .then(function () { return mine.port.readable || mine.port.writable ? mine.port.close().catch(function () {}) : null; });
   }).then(function () { return flLoad(); }).then(function (m) {
-    mine.transport = new m.Transport(mine.port, true);
-    mine.loader = new m.ESPLoader({transport: mine.transport, baudrate: 921600, romBaudrate: 115200,
-      terminal: {clean: function () {}, writeLine: function (s) { flLog(s); }, write: function (s) { flLog(s); }}});
-    return mine.loader.main();
+    return flMain(mine, m);
   }).then(function () {
     var name = mine.loader.chip.CHIP_NAME;
     if (FL_CHIPS[name] !== st.chip) throw new Error('its bootloader says ' + name + ', the gateway said ' + st.chip + ' - nothing written');

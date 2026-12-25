@@ -31,7 +31,7 @@ command line for testing:
 """
 
 # Bumped by hand with every change to this file.
-__version__ = '5.90.0'
+__version__ = '5.90.1'
 # (5.44) the level of the system parts this version needs install.sh to have
 # put in - the same number as SYSTEM_LEVEL in install.sh, which writes it to
 # /etc/zigmon-system.json. Raised by a release whose system parts must be put
@@ -43300,6 +43300,31 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                                  % (('gateway', 's', 'its', '', 'it') if len(ann) == 1 else
                                     ('gateways', '', 'their', 'es', 'them')),
                           'rules': both('tcp', '443', 'ESP32 gateway announce', hosts) if hosts else []})
+        # (5.90.1) the audio of an ESP32-WROOM-32 (no TLS beside Bluetooth): nginx's plain-HTTP server on
+        # audio_http_port, from each such gateway's own address only - while the Audio tab is on and no
+        # audio_url of one's own says another way
+        if CONFIG.get('audio') and not str(CONFIG.get('audio_url') or '').strip():
+            hosts = []
+            for r in gws:
+                if r.get('enabled', True) is False:
+                    continue
+                try:
+                    if not self._aud_plain(r):
+                        continue
+                    host = esp_address(r.get('address'))[0]
+                    hosts.append(str(ipaddress.ip_address(host.split('%', 1)[0])))
+                except (ValueError, TypeError, AttributeError, KeyError):
+                    continue                    # known by a name: no address to let in
+            hosts = list(dict.fromkeys(hosts))
+            if hosts:
+                port = str(int(CONFIG.get('audio_http_port') or 8008))
+                items.append({'key': 'audiohttp', 'title': 'Audio over plain HTTP (ESP32-WROOM-32)',
+                              'why': 'tcp %s from the %s with no room for TLS beside Bluetooth, at the address%s '
+                                     'known now: nginx\'s audio-only server, which takes signed calls with a '
+                                     'one-use token and nothing else' % (
+                                         port, 'gateway' if len(hosts) == 1 else '%d gateways' % len(hosts),
+                                         '' if len(hosts) == 1 else 'es'),
+                              'rules': both('tcp', port, 'ESP32 audio', hosts)})
         for item in items:
             item['fixed'] = False
             item['on'] = item['key'] not in off

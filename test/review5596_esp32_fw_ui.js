@@ -98,7 +98,7 @@ fs.mkdirSync(cfg.shots, {recursive: true});
     // (5.86) the tile says the whole hardware model on a line of its own
     const model = await p.evaluate(() => Array.from(document.querySelectorAll('#esp-host .esp-gwt .esp-gwt-model')).map(e => e.textContent));
     ok(model.length >= 2 && model.every(m => /ESP32/.test(m)) && model.indexOf('ESP32-S3 (generic board)') >= 0, W + 'the models on the tiles: ' + model);
-    // (5.89.1) design B: a line per thing in a block of a fixed height - every tile as tall, whatever it says
+    // (5.89.1) design B: a line per thing; (5.90.1) a tile as tall as its lines, the tiles of one row as tall as its tallest
     const foot = await p.evaluate(() => {
       const base = {enabled: true, online: true, key_set: true, address: '10.0.0.9', modules: [], hello: {net: 'eth'}};
       const mk = extra => { const t = espGwTile(Object.assign({id: 'x' + Math.random(), name: 'Test'}, base, extra)); t.style.width = '380px'; return t; };
@@ -121,10 +121,21 @@ fs.mkdirSync(cfg.shots, {recursive: true});
         over: [none, two, four, most].some(t => { const a = t.querySelector('.esp-gwt-st').getBoundingClientRect(), b = t.querySelector('.esp-gwt-f').getBoundingClientRect(); return a.bottom > b.top + 0.5; })};
       // the Open/Update button opens its section and not just the sheet
       const btn = four.querySelector('.esp-gwt-sbtn'); r.btnTitle = btn && btn.title;
+      // the same five in the page's tile grid, one row: each as tall as the tallest
+      const grid = document.createElement('div'); grid.className = 'esp-gwgrid tiles';
+      grid.style.cssText = 'position:absolute;left:0;top:900px;width:1960px;grid-template-columns:repeat(5,380px)';
+      const again = [{fw: {}}, {fw: {update: '1.11.3', api: true}, radio_fw: {update: '1.1.4'}, new_n: 2, key_set: false}].map(mk)
+        .concat([mk({fw: {}}), mk({fw: {}})]);
+      again.forEach(t => { t.style.width = ''; grid.appendChild(t); }); document.body.appendChild(grid);
+      r.gridH = again.map(t => Math.round(t.getBoundingClientRect().height));
+      r.gridFoot = again.map(t => Math.round(t.querySelector('.esp-gwt-f').getBoundingClientRect().bottom - t.getBoundingClientRect().bottom));
+      grid.remove();
       box.id = 'gwt-foot-test'; box.style.background = '#0d1117'; box.style.padding = '12px'; box.style.zIndex = 99999;
       return r;
     });
-    ok(foot.h.every(h => h === foot.h[0]) && foot.sh.every(h => h === foot.sh[0]), W + 'the tiles are not all as tall: ' + foot.h + ' / ' + foot.sh);
+    ok(foot.h[0] < foot.h[2] && foot.h[2] < foot.h[4] && foot.sh[0] < foot.sh[4], W + 'a tile is not as tall as its lines: ' + foot.h + ' / ' + foot.sh);
+    ok(foot.gridH.every(h => h === foot.gridH[0]) && foot.gridFoot.every(d => d === foot.gridFoot[0]),
+      W + 'the tiles of one row not as tall as the tallest, or their foot not at the bottom: ' + foot.gridH + ' / ' + foot.gridFoot);
     ok(foot.none.length === 1 && /^fine:All good/.test(foot.none[0]), W + 'nothing to say: ' + foot.none);
     ok(foot.two.length === 2 && foot.two[0] === 'busy:Updating|38 %' && foot.two[1] === 'busy:Radio updating|12 %' && foot.fill === '38%', W + 'two jobs, a bar each: ' + foot.two + ' ' + foot.fill);
     ok(foot.four.length === 4 && /^warn:No key\|Open$/.test(foot.four[0]) && foot.four[1] === 'info:Update 1.11.3|Update\u2026'

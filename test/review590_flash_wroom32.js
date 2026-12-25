@@ -48,8 +48,16 @@ const ESPTOOL = FAKE_ESPTOOL.replace("['Wi-Fi 6', 'BT 5 (LE)', 'Embedded PSRAM 8
       await p.click('#zmodal-foot .btn.primary');
       await p.waitForSelector(until);
     };
+    // ---- (5.90.1) an old WROOM-32 DevKit with a CP2102 whose DTR/RTS reset does not reach the bootloader: asked again with no reset ----
+    await p.evaluate(() => { window.__fl.modes = []; });
+    await again({chip: 'ESP32', flash: '4MB', vid: 0x10c4, resetDeaf: true}, '#zmodal .fl-board');
+    const deaf = await p.evaluate(() => ({modes: window.__fl.modes, log: (window.FL && FL.lines || []).join('\n')}));
+    ok(JSON.stringify(deaf.modes) === JSON.stringify(['default_reset', 'no_reset']) && /without one/.test(deaf.log),
+       'a reset that does not reach the chip: asked again without one: ' + JSON.stringify(deaf.modes) + ' ' + deaf.log.slice(-200));
+    await p.evaluate(() => { window.__fl.C.resetDeaf = false; window.__fl.modes = []; });
     // ---- a new classic ESP32, 4 MB ----
     await again({chip: 'ESP32', flash: '4MB', vid: 0x10c4}, '#zmodal .fl-board');
+    ok(JSON.stringify(await p.evaluate(() => window.__fl.modes)) === JSON.stringify(['default_reset']), 'a board that resets as usual: asked once');
     const s2 = await p.evaluate(() => ({chip: document.querySelector('#zmodal .fl-chip-t > b').textContent,
       facts: Array.from(document.querySelectorAll('#zmodal .fl-fact')).map((f) => f.textContent),
       feats: Array.from(document.querySelectorAll('#zmodal .fl-feats .esp-tag')).map((f) => f.textContent),
