@@ -38,8 +38,14 @@ struct BeginArgs {
   const char* version;     // x.y.z
   bool downgrade;
   const char* chip;        // optional ("" or nullptr)
+  const char* url = nullptr;   // (1.12.0) By::GitHub: where the image is, for the updater (an updater board)
 };
 int beginUpdate(By by, const BeginArgs& a, String& err, bool* downgradeRequired);
+// (1.12.0, PROTOCOL.md 24.7) A board with one app slot and an updater (the WROOM-32): beginUpdate() checked the update,
+// wrote the updater's ticket and restarts into the updater (in about 1.5 s) - nothing more is sent to the app. True
+// then; *token (33 bytes) gets a web upload's token for the updater ("" otherwise).
+bool handedOff(char* token = nullptr);
+bool updaterLayout();          // this flash has the updater (a factory app) and one app slot
 // The raw bytes at offset. On 409 for a wrong offset *expect is set (else UINT32_MAX); on
 // 429 *retryS; on success *received.
 int chunk(By by, uint32_t offset, const uint8_t* data, size_t len, String& err, uint32_t* received,

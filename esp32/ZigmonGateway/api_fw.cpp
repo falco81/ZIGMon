@@ -57,6 +57,13 @@ void beginFw(JsonObjectConst in, ota::By by, https::Response& r) {
   JsonDocument d(jsonAlloc());
   d["ok"] = true;
   d["chunk"] = GW_OTA_CHUNK;
+  char token[33];
+  if (ota::handedOff(token)) {
+    // (1.12.0, PROTOCOL.md 24.7) one app slot: the updater takes the image - the gateway restarts into it now
+    d["updater"] = true;
+    d["restart_s"] = 2;
+    if (by == ota::By::Web) d["token"] = token;
+  }
   serializeJson(d, r.body);
 }
 
