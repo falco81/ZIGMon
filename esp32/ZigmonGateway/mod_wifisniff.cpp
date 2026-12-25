@@ -306,7 +306,10 @@ bool pcapOpen(char* name, size_t cap, uint32_t* len, String& err) {
     time_t t = (time_t)nowUnix();
     struct tm tmv;
     gmtime_r(&t, &tmv);
-    strftime(when, sizeof when, "-%Y%m%d-%H%M%S", &tmv);
+    // (1.12.0) not strftime(): on a classic ESP32 libc's strftime sits in IRAM (3 KB), which Bluetooth Classic needs
+    snprintf(when, sizeof when, "-%04u%02u%02u-%02u%02u%02u", (unsigned)(tmv.tm_year + 1900) % 10000u,
+             (unsigned)(tmv.tm_mon + 1) % 100u, (unsigned)tmv.tm_mday % 100u, (unsigned)tmv.tm_hour % 100u,
+             (unsigned)tmv.tm_min % 100u, (unsigned)tmv.tm_sec % 100u);
   }
   snprintf(name, cap, "%s-wifi%s.pcap", config::net().hostname, when);
   return true;
@@ -335,7 +338,7 @@ class Sniff : public Module {
  public:
   const char* id() const override { return MOD; }
   const char* name() const override { return "Wi-Fi sniffer"; }
-  const char* version() const override { return "1.1.0"; }
+  const char* version() const override { return "1.1.1"; }
   const char* icon() const override { return "wifi"; }
   const char* description() const override {
     return "The Wi-Fi radio as a monitor while Ethernet carries the network: access points, stations, channel load, "

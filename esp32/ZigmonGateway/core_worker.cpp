@@ -36,6 +36,7 @@ static volatile bool g_alive = false;    // the transient task exists
 static volatile bool g_running = false;
 static bool g_psram = false;
 
+#if GW_WORKER_PSRAM   // (1.12.0) only where it is used: a classic ESP32 build has no PSRAM stacks (no unused-function warning)
 static void persistentTask(void*) {
   for (;;) {
     Item it;
@@ -45,6 +46,7 @@ static void persistentTask(void*) {
     g_running = false;
   }
 }
+#endif
 
 static void transientTask(void*) {
   for (;;) {

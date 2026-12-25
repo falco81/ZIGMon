@@ -1,6 +1,8 @@
 // ZIGMon ESP32 Gateway - the shared passive BLE scanner (see core_blescan.h).
 #include "core_blescan.h"
 
+#include "gw_config.h"
+#if GW_WITH_NIMBLE
 #include <NimBLEDevice.h>
 #include "core_nimble.h"
 
@@ -337,3 +339,34 @@ void tick() {
 
 }  // namespace blescan
 }  // namespace gw
+
+#else  // GW_WITH_NIMBLE: (1.12.0) no BLE radio in this image (the WROOM-32): no listener ever hears an advertisement
+
+namespace gw {
+namespace blescan {
+
+bool subscribe(Listener*, uint16_t, uint16_t) { return false; }
+void unsubscribe(Listener*) {}
+void learn(uint16_t, bool) {}
+uint32_t learnLeftS() { return 0; }
+void setActive(bool) {}
+void setActiveBy(uint8_t, bool) {}
+void setFullDuty(bool) {}
+bool fullDuty() { return false; }
+DutyNow dutyNow() { return DutyNow{0, 0, 0, "no BLE in this image"}; }
+void setLinkUp(bool) {}
+Stats stats() {
+  Stats s;
+  memset(&s, 0, sizeof s);
+  return s;
+}
+bool inject(const bleadv::Advert&) { return false; }
+void setEspScan(bool) {}
+uint32_t idleWaitMs() { return 0xFFFFFFFFu; }
+void tick() {}
+void beforeJob() {}
+
+}  // namespace blescan
+}  // namespace gw
+
+#endif  // GW_WITH_NIMBLE

@@ -51,6 +51,7 @@ const Profile kGeneric = {
     -1, 0, "",
     nullptr, 0,
     "",
+    false, -1, false, false,     // (1.12.0) no PSRAM, the user LED, on the console's TX, Bluetooth Classic
 };
 
 // (1.7.0) the Waveshare ESP32-C5-WIFI6-KIT: its schematic (ESP32-C5-WIFI6-KIT-NXRX) - GPIO 6 the battery's voltage
@@ -83,6 +84,7 @@ const Profile kWsC5 = {
     "the red power LED (3.3 V) and the red charge LED (the ETA6098 charger)",
     kWsC5Fixed, sizeof kWsC5Fixed / sizeof kWsC5Fixed[0],
     "Waveshare ESP32-C5-WIFI6-KIT-NXRX schematic; the SDK's esp32c5 spi_pins.h, uart_pins.h, io_mux_reg.h",
+    false, -1, false, false,     // (1.12.0) no PSRAM, the user LED, on the console's TX, Bluetooth Classic
 };
 
 const Profile kSlzb = {
@@ -110,6 +112,7 @@ const Profile kSlzb = {
     -1, 0, "",
     kSlzbFixed, sizeof kSlzbFixed / sizeof kSlzbFixed[0],
     "SMLIGHT slzb-esphome hw_defs/06xu/r1_73.yaml; ostaninkf/slzb-06mu-bridge main/board.h (read over JTAG)",
+    false, -1, false, false,     // (1.12.0) no PSRAM, the user LED, on the console's TX, Bluetooth Classic
 };
 
 // (1.8.0) the SLZB-06U: the same board, a TI CC2652P on the same UART and lines (hw_defs/06xu/r1_73.yaml: one radio on
@@ -147,6 +150,42 @@ const Profile kSlzbU = {
     -1, 0, "",
     kSlzbUFixed, sizeof kSlzbUFixed / sizeof kSlzbUFixed[0],
     "SMLIGHT slzb-esphome hw_defs/06xu/r1_73.yaml; ostaninkf/slzb-06mu-bridge main/board.h (read over JTAG)",
+    false, -1, false, false,     // (1.12.0) no PSRAM, the user LED, on the console's TX, Bluetooth Classic
+};
+
+// (1.12.0) a classic ESP32-WROOM-32 DevKit (ESP32-DevKitC / "ESP32 DEVKIT V1" and the clones): ESP32-D0WDQ6 (rev 1 or
+// later), 4 MB of flash, no PSRAM. GPIO 6-11 are its flash (led_logic refuses them); 0 the BOOT button; 1/3 UART0 to the
+// USB-serial chip. The user LED of these boards varies (GPIO 2 on most DEVKIT V1, GPIO 1 on the ones whose blue LED is on
+// the TX line): GPIO 1 by default, a setting. On GPIO 1 it is lit only while it signals and the console keeps TX otherwise.
+const Reserved kWroomFixed[] = {
+    {0, "button (BOOT)"}, {3, "UART0 RX (the USB-serial chip)"},
+};
+
+const Profile kWroom32 = {
+    GW_BOARD_WROOM32,
+    "esp32-wroom32",
+    "ESP32-WROOM-32 DevKit",
+    false,                       // a W5500 can be wired: its pins are settings
+    {-1, -1, -1, -1, -1, -1},
+    20,
+    0,                           // Wi-Fi only
+    -1,                          // no WS2812
+    -1, false, 0,                // no fixed status LED: the user LED below is the led module's second LED
+    -1, false,
+    -1, false,
+    -1, false, -1,
+    0,                           // BOOT
+    true,                        // two 15/19-pin headers
+    0,                           // no PSRAM
+    false,
+    false,
+    false,                       // the CLI on UART0 (the board's USB socket, a CP2102 or a CH340)
+    -1, 0, "the red power LED (3.3 V)",
+    kWroomFixed, sizeof kWroomFixed / sizeof kWroomFixed[0],
+    "Espressif ESP32-WROOM-32 datasheet (GPIO 6-11 the flash, 34-39 input only); the DevKit's own LED: the user's board",
+    true,                        // no PSRAM
+    1, true,                     // the user LED: GPIO 1 by default (a setting), UART0 TX: lit only while it signals
+    true,                        // Bluetooth Classic audio (the audio module), no BLE
 };
 
 bool validKeyChars(const char* s) {
@@ -179,13 +218,16 @@ const Profile& current() {
   return kSlzbU;
 #elif GW_BOARD == GW_BOARD_WS_C5KIT
   return kWsC5;
+#elif GW_BOARD == GW_BOARD_WROOM32
+  return kWroom32;
 #else
   return kGeneric;
 #endif
 }
 
 const Profile& of(uint8_t id) {
-  return id == GW_BOARD_SLZB06MG26U ? kSlzb : id == GW_BOARD_SLZB06U ? kSlzbU : id == GW_BOARD_WS_C5KIT ? kWsC5 : kGeneric;
+  return id == GW_BOARD_SLZB06MG26U ? kSlzb : id == GW_BOARD_SLZB06U ? kSlzbU : id == GW_BOARD_WS_C5KIT ? kWsC5
+         : id == GW_BOARD_WROOM32 ? kWroom32 : kGeneric;
 }
 
 const Profile* byKey(const char* key) {
@@ -195,6 +237,7 @@ const Profile* byKey(const char* key) {
   if (strcmp(k, kSlzb.key) == 0) return &kSlzb;
   if (strcmp(k, kSlzbU.key) == 0) return &kSlzbU;
   if (strcmp(k, kWsC5.key) == 0) return &kWsC5;
+  if (strcmp(k, kWroom32.key) == 0) return &kWroom32;
   return nullptr;
 }
 
@@ -219,7 +262,7 @@ const char* linkLedName(const Profile& p) {
 }
 
 bool isBoardLed(const Profile& p, int pin) {
-  return pin >= 0 && (pin == p.statusLed || pin == p.linkLed);
+  return pin >= 0 && (pin == p.statusLed || pin == p.linkLed || pin == p.userLed);
 }
 
 const char* gpioProblem(const Profile& p, bool pinsSet) {
@@ -234,6 +277,7 @@ const char* gpioNote(const Profile& p) {
 }
 
 size_t scaled(const Profile& p, size_t full, size_t lo) {
+  if (p.noPsram) return lo < full ? lo : full;
   if (!p.smallPsram) return full;
   size_t s = full * 3 / 4;
   return s < lo ? lo : s;

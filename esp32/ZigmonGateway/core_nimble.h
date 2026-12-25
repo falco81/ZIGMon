@@ -6,6 +6,10 @@
 // Library Manager's current NimBLE-Arduino works as well as the 1.4 the firmware was written for.
 // (1.1.0) Also the passive scan: its callbacks, the advertisement bytes, starting it without waiting.
 #pragma once
+#include "gw_config.h"
+#if !GW_WITH_NIMBLE
+#  error "core_nimble.h: this image has no NimBLE (GW_WITH_NIMBLE 0, the WROOM-32)"
+#endif
 #include <NimBLEDevice.h>
 #include <stddef.h>
 #include <stdint.h>

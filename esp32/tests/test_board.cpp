@@ -125,12 +125,32 @@ static void testProfiles() {
   CHECK(&board::current() == &W);
   CHECK_STR(GW_BOARD_KEY, "ws-c5-wifi6-kit");
   CHECK(!GW_SMALL_PSRAM && !GW_WITH_EFR32);
+#elif GW_BOARD == GW_BOARD_WROOM32
+  // (1.12.0) the classic ESP32-WROOM-32 DevKit: Bluetooth Classic audio, no NimBLE, no PSRAM, 4 MB
+  CHECK(&board::current() == &board::of(GW_BOARD_WROOM32));
+  CHECK_STR(GW_BOARD_KEY, "esp32-wroom32");
+  CHECK(!GW_WITH_NIMBLE && GW_WITH_BT_CLASSIC && !GW_WITH_BLEHID && !GW_WITH_LIGHTREMOTE && !GW_WITH_EFR32 && !GW_WITH_TI);
+  CHECK(!GW_WITH_IR && !GW_WITH_RF433 && !GW_WITH_DATAFS && GW_WITH_AUDIO);
 #else
   CHECK(&board::current() == &G);
   CHECK_STR(GW_BOARD_KEY, "generic");
   CHECK(!GW_SMALL_PSRAM);
 #endif
   CHECK_STR(board::key(), GW_BOARD_KEY);
+#if GW_BOARD != GW_BOARD_WROOM32
+  CHECK(GW_WITH_NIMBLE && !GW_WITH_BT_CLASSIC && GW_WITH_AUDIO);   // (1.12.0) every other board: BLE, and I2S audio
+#endif
+  // (1.12.0) the WROOM-32 profile, whatever this build's board
+  const board::Profile& R = board::of(GW_BOARD_WROOM32);
+  CHECK_STR(R.key, "esp32-wroom32");
+  CHECK(board::byKey("esp32-wroom32") == &R && board::isWroom32(R) && !board::isWroom32(G));
+  CHECK(R.noPsram && R.btClassic && !R.ethernet && R.rgbLed == -1 && R.statusLed == -1 && R.button == 0 && R.gpioHeader);
+  CHECK(R.userLed == 1 && R.userLedOnConsole);
+  CHECK(board::isBoardLed(R, 1) && !board::isBoardLed(G, 1));   // GPIO 1 (UART0 TX) allowed for its LED only
+  CHECK(led::pinProblem(1, led::T_ESP32, board::isBoardLed(R, 1) ? 1 : -1) == nullptr);
+  CHECK(led::pinProblem(1, led::T_ESP32, -1) != nullptr);
+  CHECK(board::scaled(R, 16, 10) == 10 && board::scaled(G, 16, 10) == 16 && board::scaled(S, 16, 10) == 12);
+  CHECK(!G.noPsram && !G.btClassic && G.userLed == -1 && !S.noPsram && S.userLed == -1 && !W.btClassic);
   // the radio setting
   uint8_t r = 9;
   CHECK(board::parseRadio("reset", &r) && r == board::RADIO_RESET);

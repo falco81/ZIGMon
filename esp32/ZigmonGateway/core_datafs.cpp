@@ -1,6 +1,8 @@
 // ZIGMon ESP32 Gateway - the data partition (see core_datafs.h).
 #include "core_datafs.h"
 
+#include "gw_config.h"
+#if GW_WITH_DATAFS
 #include <FFat.h>
 #include <LittleFS.h>
 #include <Preferences.h>
@@ -532,3 +534,54 @@ size_t freeBytes() {
 
 }  // namespace datafs
 }  // namespace gw
+
+#else  // GW_WITH_DATAFS: (1.12.0) no data partition in this image (the WROOM-32's 4 MB): always off, nothing stored
+
+#include "core_config.h"
+#include "core_events.h"
+#include "core_sys.h"
+
+namespace gw {
+namespace datafs {
+
+void begin() {}
+void loop() {}
+bool enabled() { return false; }
+bool mounted() { return false; }
+const char* state() { return "off"; }
+const char* fsName() { return ""; }
+const char* label() { return ""; }
+int setEnabled(bool on, const char*, const char*, String& err) {
+  if (!on) return 0;
+  err = "this partition table has no data partition";
+  return 409;
+}
+void toJson(JsonObject o) {
+  o["label"] = "";
+  o["fs"] = "";
+  o["size"] = 0;
+  o["enabled"] = false;
+  o["state"] = "off";
+}
+void logLine(const char*) {}
+size_t logBytes() { return 0; }
+size_t logRead(size_t, uint8_t*, size_t) { return 0; }
+void logClear() {}
+saf::Queue* queue() { return nullptr; }
+void lock() {}
+void unlock() {}
+bool zigmonAway() {
+  if (!config::paired()) return false;
+  uint32_t p = events::lastPollS();
+  return (p ? monoS() - p : monoS()) > AWAY_S;
+}
+size_t queued() { return 0; }
+bool blobPut(const char*, const char*, const void*, size_t) { return false; }
+size_t blobGet(const char*, const char*, void*, size_t) { return 0; }
+bool blobRemove(const char*, const char*) { return false; }
+size_t freeBytes() { return 0; }
+
+}  // namespace datafs
+}  // namespace gw
+
+#endif  // GW_WITH_DATAFS
