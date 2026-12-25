@@ -639,6 +639,14 @@ DEFAULTS = {
     # (5.88) the MQTT tab: every topic on the broker, MQTT Wall's way, for an administrator - off until switched
     # on (Diagnostics); off, nothing connects, subscribes or is kept. On, only while the tab is open
     'mqtt_explorer': 0,
+    # (5.90) the Audio tab: the gateways' audio module - sounds played on them, what they hear recorded on this server
+    # only - for an administrator, off until switched on (Diagnostics); off, nothing is asked of a gateway
+    'audio': 0,
+    'audio_recordings_days': 30,  # recordings older than this deleted by themselves (0: kept)
+    'audio_upload_max_mb': 20,    # the largest file taken into the library
+    'audio_sound_max_s': 900,     # the longest sound taken into the library
+    'audio_record_max_s': 600,    # the longest recording one capture makes
+    'audio_url': '',              # how a gateway reaches this server (https://host); empty: this machine's own address
     # the way out to the web through an HTTP proxy (5.35, otp 1.0.166), off
     # until switched on (Control - Proxy) - not the server in front, whose
     # settings are the proxy_* ones
@@ -4571,6 +4579,8 @@ def valid_action(do):
         return 'box:%s' % boxed[0] + (':' + '.'.join(str(i) for i in boxed[1]) if boxed[1] is not None else '')
     if do.lower() in ESP_ACTION_WORDS:          # (5.59.4) an ESP32 gateway's entity: its own action
         return do.lower()
+    if re.match(r'^(sound:|record:|stop-sound$|siren:)', do.lower()):   # (5.90) a gateway's audio module
+        return audio_do_clean(do)
     tv_do = SamsungTVs.tv_valid_do(do)          # a Samsung TV: power:, key:, app:, volume:, channel:
     if tv_do:
         return tv_do
@@ -12315,7 +12325,8 @@ ESP_FW_BOARD = 'generic'
 ESP_FW_BOARD_RE = re.compile(r'^[a-z][a-z0-9-]{2,15}$')
 ESP_FW_BOARD_NAMES = {'generic': 'ESP32 board (generic)', 'slzb-06mg26u': 'SMLIGHT SLZB-06Mg26U',
                       'ws-c5-wifi6-kit': 'Waveshare ESP32-C5-WIFI6-KIT',   # (5.80)
-                      'slzb-06u': 'SMLIGHT SLZB-06U'}                      # (5.83) the same board with a TI CC2652P
+                      'slzb-06u': 'SMLIGHT SLZB-06U',                      # (5.83) the same board with a TI CC2652P
+                      'esp32-wroom32': 'ESP32-WROOM-32 (classic, 4 MB)'}   # (5.90) Bluetooth Classic audio, no BLE
 
 
 def esp_board(v):
@@ -25216,7 +25227,1339 @@ class MqttExplorerMixin(object):
         return look.detail(str(q.get('topic') or ''))
 
 
-class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, DeckExtras, MqttExplorerMixin):
+# ---------------------------------------------------------------------------
+# (5.90) Audio on the ESP32 gateways (esp32/PROTOCOL.md 24, module `audio`): a library of sounds (six made here
+# in Python, the rest uploaded and converted), played on one or more gateways at once, what the gateways hear
+# recorded on this server only, and listened to live. An administrator's, off until switched on (audio). Nothing
+# runs while nobody uses it: a gateway's status is asked only while the Audio tab asks (and at most every
+# AUDIO_STATUS_S), a live listen ends AUDIO_LISTEN_S after the page last asked for it, and the only thread that
+# stays is the hourly sweep of old recordings - which does nothing while the tab is off.
+#
+# To a gateway: raw PCM s16le mono 22 050 Hz (audio/L16;rate=22050;channels=1), which it fetches once from a URL
+# with a one-use token (AUDIO_TOKEN_S). A repeat ("3 times", "for 60 s", "until stopped") is served here as one
+# longer stream: a gateway without PSRAM cannot hold the sound to loop it, and the token is spent by the first GET.
+# From a gateway: raw PCM s16le mono 16 000 Hz POSTed in chunks of at most 8 KB to a URL with the capture's token,
+# each signed with the device key (audio_chunk_sig) - kept as WAV under the state directory.
+# ---------------------------------------------------------------------------
+import array as _aud_array
+
+AUDIO_RATE = 22050
+AUDIO_CAP_RATE = 16000
+AUDIO_TOKEN_S = 60.0
+AUDIO_PEAKS = 120
+AUDIO_STATUS_S = 2.0
+AUDIO_LISTEN_S = 20.0
+AUDIO_CAP_IDLE_S = 30.0
+AUDIO_LIVE_KEEP = 64
+AUDIO_CHUNK_MOST = 16384
+AUDIO_SWEEP_S = 3600.0
+AUDIO_ENDLESS_MOST_S = 3600
+AUDIO_NAME_MOST = 60
+AUDIO_SOUNDS_MOST = 200
+AUDIO_FFMPEG_TIMEOUT_S = 180
+AUDIO_PIECE_MOST = 4 * 1024 * 1024
+AUDIO_SOUND_RE = re.compile(r'^(?:b|u)-[a-z0-9-]{1,40}$')
+AUDIO_REC_RE = re.compile(r'^r-[0-9a-f]{12}$')
+AUDIO_UPLOAD_RE = re.compile(r'^up-[0-9a-f]{12}$')
+AUDIO_REPEAT_RE = re.compile(r'^(once|loop|n(\d{1,3})|s(\d{1,5}))$')
+AUDIO_PRIORITY_WORDS = ('background', 'normal', 'important', 'siren')
+# id, name, what it is (the pad's colour and icon on the page)
+AUDIO_BUILTINS = (('b-siren-wail', 'Siren wail', 'siren'), ('b-siren-yelp', 'Siren yelp', 'siren'),
+                  ('b-alarm', 'Alarm beep', 'alarm'), ('b-doorbell', 'Doorbell chime', 'bell'),
+                  ('b-ping', 'Notification ping', 'ping'), ('b-countdown', 'Countdown beeps', 'timer'))
+AUDIO_SIREN = 'b-siren-wail'
+_AUD_CTRL = re.compile('[\x00-\x1f\x7f\u200b-\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069\ufeff]')
+
+
+def _aud_s16(samples):
+    """Floats in -1..1 as s16le bytes."""
+    a = _aud_array.array('h', (int(max(-1.0, min(1.0, x)) * 32000) for x in samples))
+    if sys.byteorder != 'little':
+        a.byteswap()
+    return a.tobytes()
+
+
+def _aud_env(t, length, attack=0.01, release=0.03):
+    if t < attack:
+        return t / attack
+    if t > length - release:
+        return max(0.0, (length - t) / release)
+    return 1.0
+
+
+def audio_builtin_pcm(sid):
+    """(5.90) One of the built-in sounds, made here: s16le mono 22 050 Hz. No file is shipped for them."""
+    r = float(AUDIO_RATE)
+    two_pi = 2.0 * math.pi
+    out = []
+    if sid == 'b-siren-wail':          # a slow rise and fall, 650-1300 Hz, twice
+        n, ph = int(8.0 * r), 0.0
+        for i in range(n):
+            t = i / r
+            f = 650.0 + 650.0 * (0.5 - 0.5 * math.cos(two_pi * t / 4.0))
+            ph += two_pi * f / r
+            out.append(_aud_env(t, 8.0, 0.05, 0.2) * 0.55 * (math.sin(ph) + 0.25 * math.sin(3 * ph)))
+    elif sid == 'b-siren-yelp':        # the fast one: 700-1500 Hz every third of a second
+        n, ph = int(6.0 * r), 0.0
+        for i in range(n):
+            t = i / r
+            x = (t % 0.32) / 0.32
+            f = 700.0 + 800.0 * (x if x < 0.8 else (1.0 - x) * 4.0)
+            ph += two_pi * f / r
+            out.append(_aud_env(t, 6.0, 0.03, 0.15) * 0.55 * (math.sin(ph) + 0.25 * math.sin(3 * ph)))
+    elif sid == 'b-alarm':             # beep, beep, beep: 1250 Hz, 0.2 s on, 0.15 s off
+        n = int(5.0 * r)
+        for i in range(n):
+            t = i / r
+            k = t % 0.35
+            if k < 0.2:
+                ph = two_pi * 1250.0 * t
+                e = _aud_env(k, 0.2, 0.005, 0.02)
+                out.append(e * 0.5 * (math.sin(ph) + math.sin(3 * ph) / 3.0 + math.sin(5 * ph) / 5.0))
+            else:
+                out.append(0.0)
+    elif sid == 'b-doorbell':          # ding (E5) - dong (C5), a bell's partials dying away
+        n = int(4.0 * r)
+        for i in range(n):
+            t = i / r
+            v = 0.0
+            for at, f in ((0.0, 659.25), (0.75, 523.25)):
+                dt = t - at
+                if dt < 0:
+                    continue
+                d = math.exp(-dt / 0.9) * min(1.0, dt / 0.004)
+                v += d * (math.sin(two_pi * f * dt) + 0.4 * math.sin(two_pi * 2.0 * f * dt)
+                          + 0.15 * math.sin(two_pi * 3.0 * f * dt) + 0.06 * math.sin(two_pi * 4.2 * f * dt))
+            out.append(0.38 * v)
+    elif sid == 'b-ping':              # a short bright ping
+        n = int(1.0 * r)
+        for i in range(n):
+            t = i / r
+            d = math.exp(-t / 0.18) * min(1.0, t / 0.004)
+            out.append(0.6 * d * (math.sin(two_pi * 1568.0 * t) + 0.3 * math.sin(two_pi * 1568.0 * 2.76 * t)))
+    elif sid == 'b-countdown':         # nine short beeps a second apart, then a long high one
+        n = int(10.0 * r)
+        for i in range(n):
+            t = i / r
+            s, k = int(t), t - int(t)
+            if s < 9 and k < 0.12:
+                out.append(0.5 * _aud_env(k, 0.12, 0.004, 0.02) * math.sin(two_pi * 880.0 * t))
+            elif s == 9 and k < 0.7:
+                out.append(0.5 * _aud_env(k, 0.7, 0.004, 0.08) * math.sin(two_pi * 1760.0 * t))
+            else:
+                out.append(0.0)
+    else:
+        raise ValueError('no such built-in sound')
+    return _aud_s16(out)
+
+
+def _aud_samples(pcm):
+    a = _aud_array.array('h')
+    a.frombytes(pcm[:len(pcm) - len(pcm) % 2])
+    if sys.byteorder != 'little':
+        a.byteswap()
+    return a
+
+
+def _aud_bytes(a):
+    if sys.byteorder != 'little':
+        a = _aud_array.array('h', a)
+        a.byteswap()
+    return a.tobytes()
+
+
+def audio_resample(a, src, dst):
+    """s16 samples (array 'h') from src Hz to dst Hz, by linear interpolation."""
+    if src == dst or not len(a):
+        return _aud_array.array('h', a)
+    n = len(a)
+    m = max(1, int(n * dst / float(src)))
+    step = src / float(dst)
+    out = _aud_array.array('h', bytes(2 * m))
+    last = n - 1
+    pos = 0.0
+    for j in range(m):
+        i = int(pos)
+        if i >= last:
+            out[j] = a[last]
+        else:
+            f = pos - i
+            x0 = a[i]
+            out[j] = int(x0 + (a[i + 1] - x0) * f)
+        pos += step
+    return out
+
+
+def audio_wav_parse(data):
+    """(samples as array 'h', mono; rate) of a WAV file: PCM 8, 16, 24 or 32 bits, or 32/64-bit float, any rate and
+    any number of channels (averaged). ValueError in words for anything else."""
+    data = bytes(data or b'')
+    if len(data) < 12 or data[:4] not in (b'RIFF', b'RF64') or data[8:12] != b'WAVE':
+        raise ValueError('not a WAV file')
+    pos, fmt, body = 12, None, None
+    while pos + 8 <= len(data):
+        cid, size = data[pos:pos + 4], struct.unpack('<I', data[pos + 4:pos + 8])[0]
+        start = pos + 8
+        if cid == b'fmt ':
+            fmt = data[start:start + size]
+        elif cid == b'data':
+            if size == 0xFFFFFFFF or start + size > len(data):
+                size = len(data) - start                   # streamed WAVs write no length
+            body = data[start:start + size]
+            break
+        pos = start + size + (size & 1)
+    if fmt is None or len(fmt) < 16 or body is None:
+        raise ValueError('a WAV file without its format or its sound')
+    tag, ch, rate, _bps, align, bits = struct.unpack('<HHIIHH', fmt[:16])
+    if tag == 0xFFFE and len(fmt) >= 26:                   # WAVE_FORMAT_EXTENSIBLE: the real tag in its GUID
+        tag = struct.unpack('<H', fmt[24:26])[0]
+    if tag not in (1, 3) or not 1 <= ch <= 16 or not 1000 <= rate <= 384000:
+        raise ValueError('this WAV holds a kind of sound that is not PCM (format %d)' % tag)
+    width = bits // 8
+    if (tag == 1 and width not in (1, 2, 3, 4)) or (tag == 3 and width not in (4, 8)) or bits % 8:
+        raise ValueError('a WAV of %d bits is not one that is read here' % bits)
+    frame = width * ch
+    body = body[:len(body) - len(body) % frame]
+    count = len(body) // width
+    if tag == 3:
+        f = _aud_array.array('f' if width == 4 else 'd')
+        f.frombytes(body)
+        if sys.byteorder != 'little':
+            f.byteswap()
+        vals = _aud_array.array('h', (int(max(-1.0, min(1.0, x)) * 32767) for x in f))
+    elif width == 2:
+        vals = _aud_samples(body)
+    elif width == 1:
+        vals = _aud_array.array('h', ((b - 128) << 8 for b in body))
+    elif width == 3:
+        vals = _aud_array.array('h', (int.from_bytes(body[i + 1:i + 3], 'little', signed=True)
+                                      for i in range(0, count * 3, 3)))
+    else:
+        i32 = _aud_array.array('i')
+        i32.frombytes(body)
+        if sys.byteorder != 'little':
+            i32.byteswap()
+        vals = _aud_array.array('h', (x >> 16 for x in i32))
+    if ch > 1:
+        sums = [0] * (len(vals) // ch)
+        for c in range(ch):
+            sums = list(map(int.__add__, sums, vals[c::ch]))
+        vals = _aud_array.array('h', (s // ch for s in sums))
+    return vals, rate
+
+
+def audio_wav_bytes(pcm, rate):
+    """A WAV file around s16le mono PCM."""
+    return struct.pack('<4sI4s4sIHHIIHH4sI', b'RIFF', 36 + len(pcm), b'WAVE', b'fmt ', 16, 1, 1, rate, rate * 2, 2, 16,
+                       b'data', len(pcm)) + pcm
+
+
+def audio_peaks(pcm, n=AUDIO_PEAKS):
+    """The waveform: n columns, each the loudest sample in it as 0-100."""
+    a = _aud_samples(pcm)
+    if not len(a):
+        return [0] * n
+    out = []
+    per = len(a) / float(n)
+    for k in range(n):
+        i, j = int(k * per), max(int(k * per) + 1, int((k + 1) * per))
+        part = a[i:j:max(1, (j - i) // 400)]
+        top = max(max(part), -min(part)) if len(part) else 0
+        out.append(min(100, int(round(top * 100 / 32767.0))))
+    return out
+
+
+def audio_dbfs(pcm):
+    """The level of a piece, dBFS (RMS); -90 for silence."""
+    a = _aud_samples(pcm)
+    if not len(a):
+        return -90.0
+    step = max(1, len(a) // 2000)
+    part = a[::step]
+    rms = math.sqrt(sum(x * x for x in part) / float(len(part)))
+    return round(max(-90.0, 20.0 * math.log10(rms / 32767.0)) if rms > 0 else -90.0, 1)
+
+
+def audio_kind_of(data):
+    """What a file is by its first bytes: wav, mp3, ogg, flac, or None."""
+    head = bytes(data[:12])
+    if head[:4] in (b'RIFF', b'RF64') and head[8:12] == b'WAVE':
+        return 'wav'
+    if head[:3] == b'ID3' or (len(head) > 1 and head[0] == 0xFF and head[1] & 0xE0 == 0xE0):
+        return 'mp3'
+    if head[:4] == b'OggS':
+        return 'ogg'
+    if head[:4] == b'fLaC':
+        return 'flac'
+    return None
+
+
+def audio_ffmpeg():
+    """Where ffmpeg is, or None - looked at each time (it may be installed while the daemon runs)."""
+    return shutil.which('ffmpeg')
+
+
+def audio_decode(data):
+    """Any file the library takes as the gateways' sound: s16le mono 22 050 Hz bytes, and what it was. A WAV is
+    read here; mp3, ogg and flac (and a WAV this cannot read) need ffmpeg."""
+    kind = audio_kind_of(data)
+    if kind is None:
+        raise ValueError('this is not a WAV, MP3, OGG or FLAC file')
+    if kind == 'wav':
+        try:
+            vals, rate = audio_wav_parse(data)
+            return _aud_bytes(audio_resample(vals, rate, AUDIO_RATE)), kind
+        except ValueError:
+            if not audio_ffmpeg():
+                raise
+    tool = audio_ffmpeg()
+    if not tool:
+        raise ValueError('%s needs ffmpeg on this server to be converted - install it (dnf install ffmpeg) or upload '
+                         'a WAV' % kind.upper())
+    with tempfile.NamedTemporaryFile(suffix='.' + kind, delete=True) as f:
+        f.write(data)
+        f.flush()
+        try:
+            got = subprocess.run([tool, '-hide_banner', '-loglevel', 'error', '-nostdin', '-i', f.name, '-vn',
+                                  '-f', 's16le', '-acodec', 'pcm_s16le', '-ac', '1', '-ar', str(AUDIO_RATE), '-'],
+                                 capture_output=True, timeout=AUDIO_FFMPEG_TIMEOUT_S)
+        except subprocess.TimeoutExpired:
+            raise ValueError('ffmpeg took too long over it')
+    if got.returncode != 0 or not got.stdout:
+        raise ValueError('ffmpeg could not read it: %s' % (got.stderr.decode('utf-8', 'replace').strip()[-200:] or '?'))
+    return got.stdout, kind
+
+
+def audio_name(text):
+    """A sound's name as kept: no control or direction marks, spaces folded, no file extension, at most 60."""
+    s = _AUD_CTRL.sub(' ', str(text if text is not None else ''))
+    s = re.sub(r'\.(wav|wave|mp3|ogg|oga|opus|flac)$', '', s.strip(), flags=re.I)
+    s = re.sub(r'[\s_]+', ' ', s).strip(' .-')
+    return s[:AUDIO_NAME_MOST].strip() or 'Sound'
+
+
+def audio_chunk_sig(key, gwid, ts, nonce, audio_id, seq, end, body):
+    """(esp32 PROTOCOL.md 24) the signature of one capture chunk a gateway POSTs to ZIGMon."""
+    msg = 'zigmon-gw-audio-v1\n%s\n%s\n%s\n%s\n%s\n%s\n%s' % (gwid, ts, nonce, audio_id, seq, '1' if end else '0',
+                                                          esp_hash(body))
+    return hmac.new(key, msg.encode('utf-8'), hashlib.sha256).hexdigest()
+
+
+def audio_do_clean(do):
+    """(5.90) The audio actions as every editor writes them, in one form, or None:
+      sound:<id>[;v=0-100][;p=0-3][;r=once|nN|sN|loop]   play a sound (p=3 is the siren's priority)
+      record:<seconds>                                   record what a gateway hears
+      stop-sound                                         stop what plays (and the siren)"""
+    s = str(do or '').strip()
+    low = s.lower()
+    if low in ('stop-sound', 'siren:off'):
+        return 'stop-sound'
+    if low == 'siren:on':
+        return 'sound:%s;p=3;r=loop' % AUDIO_SIREN
+    m = re.match(r'^record:(\d{1,4})$', low)
+    if m:
+        secs = int(m.group(1))
+        return 'record:%d' % secs if 1 <= secs <= 3600 else None
+    if not low.startswith('sound:'):
+        return None
+    parts = [x.strip() for x in low[6:].split(';')]
+    sid = parts[0]
+    if not AUDIO_SOUND_RE.match(sid):
+        return None
+    vol, prio, rep = None, 1, 'once'
+    for kv in parts[1:]:
+        if not kv:
+            continue
+        k, _, v = kv.partition('=')
+        if k == 'v' and re.match(r'^\d{1,3}$', v) and int(v) <= 100:
+            vol = int(v)
+        elif k == 'p' and v in ('0', '1', '2', '3'):
+            prio = int(v)
+        elif k == 'r' and AUDIO_REPEAT_RE.match(v):
+            mm = AUDIO_REPEAT_RE.match(v)
+            if (mm.group(2) and not 1 <= int(mm.group(2)) <= 100) or (mm.group(3) and not 1 <= int(mm.group(3)) <= 3600):
+                return None
+            rep = v
+        else:
+            return None
+    return 'sound:%s%s;p=%d;r=%s' % (sid, '' if vol is None else ';v=%d' % vol, prio, rep)
+
+
+def audio_do_parts(do):
+    """sound:... read back: {'sound', 'volume', 'priority', 'repeat'}, or None."""
+    clean = audio_do_clean(do)
+    if not clean or not clean.startswith('sound:'):
+        return None
+    parts = clean[6:].split(';')
+    out = {'sound': parts[0], 'volume': None, 'priority': 1, 'repeat': 'once'}
+    for kv in parts[1:]:
+        k, _, v = kv.partition('=')
+        if k == 'v':
+            out['volume'] = int(v)
+        elif k == 'p':
+            out['priority'] = int(v)
+        elif k == 'r':
+            out['repeat'] = v
+    return out
+
+
+def audio_repeat_words(rep):
+    m = AUDIO_REPEAT_RE.match(str(rep or 'once'))
+    if not m or m.group(1) == 'once':
+        return 'once'
+    if m.group(1) == 'loop':
+        return 'until stopped'
+    if m.group(2):
+        return '%s times' % m.group(2)
+    return 'for %s' % human_span(int(m.group(3)))
+
+
+def audio_ms_words(ms):
+    s = int(round((ms or 0) / 1000.0))
+    return '%d:%02d' % (s // 60, s % 60)
+
+
+class AudioMixin(object):
+    """The Daemon's side of the Audio tab (5.90): the library, playing, recording, listening live."""
+
+    def audio_enabled(self):
+        return bool(int(CONFIG.get('audio') or 0))
+
+    def _aud(self):
+        st = self.__dict__.get('_aud_')
+        if st is None:
+            st = self.__dict__.setdefault('_aud_', {
+                'lock': threading.RLock(), 'cond': threading.Condition(threading.Lock()), 'tokens': {}, 'plays': {},
+                'caps': {}, 'status': {}, 'uploads': {}, 'builtin': {}, 'nonces': collections.deque(maxlen=512),
+                'watch': None, 'sweep': None, 'swept_at': 0.0, 'peaks': {}})
+        return st
+
+    # -- where things are kept --
+    @staticmethod
+    def _aud_dir(*names):
+        p = Path(CONFIG.get('state_dir') or STATE_DIR).joinpath('audio', *names)
+        return p
+
+    def _aud_mkdirs(self):
+        for sub in ('sounds', 'rec'):
+            d = self._aud_dir(sub)
+            d.mkdir(parents=True, exist_ok=True)
+            try:
+                os.chmod(str(d), 0o700)
+                os.chmod(str(d.parent), 0o700)
+            except OSError:
+                pass
+
+    # -- the gateways with the audio module --
+    def audio_rows(self):
+        out = []
+        for r in self.esp_rows():
+            if r.get('enabled', True) is False:
+                continue
+            mod = next((m for m in (r.get('described') or {}).get('modules') or []
+                        if isinstance(m, dict) and m.get('id') == 'audio'), None)
+            if mod is not None and mod.get('enabled', True) is not False:
+                out.append(r)
+        return out
+
+    def _aud_row(self, gwid):
+        row = next((r for r in self.audio_rows() if r['id'] == str(gwid or '').strip().lower()), None)
+        if row is None:
+            raise ValueError('no gateway with the audio module is called %s' % esp_words(gwid, 20))
+        return row
+
+    def _aud_call(self, row, method, path, obj=None, timeout=None):
+        return self._esp_call(row, method, '/m/audio/' + path, obj, timeout=timeout)
+
+    def _aud_url(self, row, road, token):
+        """The address a gateway reaches this server's road by: audio_url when set, else https:// and this
+        machine's own address on the way to the gateway (the one nginx serves the dashboard on)."""
+        base = str(CONFIG.get('audio_url') or '').strip().rstrip('/')
+        if not base:
+            ip = '127.0.0.1'
+            try:
+                host = esp_address(row['address'])[0]
+                s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                try:
+                    s.connect((host, 9))
+                    ip = s.getsockname()[0]
+                finally:
+                    s.close()
+            except (OSError, ValueError, KeyError):
+                pass
+            base = 'https://%s' % ip
+        if not base.endswith('.php'):
+            base += '/index.php'
+        return '%s?api=%s&t=%s' % (base, road, token)
+
+    # -- the library --
+    def _aud_builtin(self, sid):
+        st = self._aud()
+        with st['lock']:
+            got = st['builtin'].get(sid)
+        if got is not None:
+            return got
+        path = self._aud_dir('sounds', sid + '.pcm')
+        pcm = None
+        try:
+            pcm = path.read_bytes()
+        except OSError:
+            pass
+        if not pcm:
+            pcm = audio_builtin_pcm(sid)
+            try:
+                self._aud_mkdirs()
+                tmp = path.with_suffix('.tmp')
+                tmp.write_bytes(pcm)
+                os.replace(str(tmp), str(path))
+            except OSError as e:
+                log('audio: the built-in sound %s is not kept on disk: %s' % (sid, e), 'debug')
+        with st['lock']:
+            st['builtin'][sid] = pcm
+            st['peaks'][sid] = audio_peaks(pcm)
+        return pcm
+
+    def _aud_uploads(self):
+        out = []
+        d = self._aud_dir('sounds')
+        try:
+            names = sorted(os.listdir(str(d)))
+        except OSError:
+            return out
+        for n in names:
+            if not (n.startswith('u-') and n.endswith('.json')):
+                continue
+            try:
+                m = json.loads((d / n).read_text(encoding='utf-8'))
+            except (OSError, ValueError):
+                continue
+            if isinstance(m, dict) and AUDIO_SOUND_RE.match(str(m.get('id') or '')):
+                out.append(m)
+        out.sort(key=lambda m: m.get('added') or 0)
+        return out
+
+    def audio_sounds(self):
+        out = []
+        for i, (sid, name, kind) in enumerate(AUDIO_BUILTINS):
+            pcm = self._aud_builtin(sid)
+            out.append({'id': sid, 'name': name, 'kind': kind, 'builtin': True, 'n': i + 1,
+                        'len_ms': int(len(pcm) * 500 / AUDIO_RATE), 'bytes': len(pcm),
+                        'peaks': self._aud()['peaks'].get(sid) or audio_peaks(pcm)})
+        for j, m in enumerate(self._aud_uploads()):
+            out.append({'id': m['id'], 'name': m.get('name') or 'Sound', 'kind': 'music' if (m.get('len_ms') or 0) > 60000
+                        else 'file', 'builtin': False, 'n': len(AUDIO_BUILTINS) + j + 1, 'len_ms': m.get('len_ms') or 0,
+                        'bytes': m.get('bytes') or 0, 'peaks': m.get('peaks') or [], 'added': m.get('added'),
+                        'by': m.get('by') or '', 'src': m.get('src') or ''})
+        return out
+
+    def audio_sound(self, sid):
+        """(meta, pcm) of one sound, or ValueError."""
+        sid = str(sid or '').strip().lower()
+        b = next((x for x in AUDIO_BUILTINS if x[0] == sid), None)
+        if b is not None:
+            pcm = self._aud_builtin(sid)
+            return {'id': sid, 'name': b[1], 'len_ms': int(len(pcm) * 500 / AUDIO_RATE)}, pcm
+        if not AUDIO_SOUND_RE.match(sid) or not sid.startswith('u-'):
+            raise ValueError('no such sound')
+        try:
+            meta = json.loads(self._aud_dir('sounds', sid + '.json').read_text(encoding='utf-8'))
+            pcm = self._aud_dir('sounds', sid + '.pcm').read_bytes()
+        except (OSError, ValueError):
+            raise ValueError('no such sound')
+        return meta, pcm
+
+    def audio_upload(self, act, body, by=''):
+        st = self._aud()
+        now = time.time()
+        with st['lock']:
+            for k in [k for k, v in st['uploads'].items() if now - v['at'] > 900]:
+                st['uploads'].pop(k, None)                  # an upload left half-way: forgotten after 15 minutes
+        most = int(CONFIG.get('audio_upload_max_mb') or 20) * 1024 * 1024
+        if act == 'upload_begin':
+            size = body.get('size')
+            if not isinstance(size, int) or isinstance(size, bool) or size <= 0:
+                raise ValueError('size is the file\u2019s length in bytes')
+            if size > most:
+                raise ValueError('the file is %s - at most %d MB (Settings - The Audio tab)'
+                                 % (human_size(size), most // 1048576))
+            if len(self._aud_uploads()) >= AUDIO_SOUNDS_MOST:
+                raise ValueError('the library holds %d sounds already - delete one first' % AUDIO_SOUNDS_MOST)
+            up = 'up-' + secrets.token_hex(6)
+            with st['lock']:
+                if len(st['uploads']) >= 4:
+                    raise ValueError('four uploads are going on already')
+                st['uploads'][up] = {'name': audio_name(body.get('name')), 'size': size, 'buf': bytearray(), 'at': now,
+                                     'by': by}
+            return {'upload': up, 'piece': 3 * 1024 * 1024}
+        up = str(body.get('upload') or '')
+        with st['lock']:
+            job = st['uploads'].get(up) if AUDIO_UPLOAD_RE.match(up) else None
+        if job is None:
+            raise ValueError('that upload is not going on - start again')
+        if act == 'upload_piece':
+            off = body.get('offset')
+            try:
+                data = base64.b64decode(str(body.get('data') or ''), validate=True)
+            except ValueError:
+                raise ValueError('a piece is BASE64')
+            if off != len(job['buf']):
+                raise ValueError('the piece at %r is not the next one (%d)' % (off, len(job['buf'])))
+            if len(data) > AUDIO_PIECE_MOST or len(job['buf']) + len(data) > job['size']:
+                raise ValueError('more than the file\u2019s length')
+            job['buf'] += data
+            job['at'] = now
+            return {'received': len(job['buf'])}
+        if act == 'upload_abort':
+            with st['lock']:
+                st['uploads'].pop(up, None)
+            return {'aborted': True}
+        # upload_end
+        with st['lock']:
+            st['uploads'].pop(up, None)
+        if len(job['buf']) != job['size']:
+            raise ValueError('only %d of %d bytes arrived' % (len(job['buf']), job['size']))
+        pcm, kind = audio_decode(bytes(job['buf']))
+        secs = len(pcm) / 2.0 / AUDIO_RATE
+        if secs < 0.05:
+            raise ValueError('there is no sound in it')
+        longest = int(CONFIG.get('audio_sound_max_s') or 900)
+        if secs > longest:
+            raise ValueError('it is %s long - at most %s (Settings - The Audio tab)' % (human_span(int(secs)),
+                                                                                      human_span(longest)))
+        sid = 'u-' + secrets.token_hex(4)
+        meta = {'id': sid, 'name': job['name'], 'len_ms': int(secs * 1000), 'bytes': len(pcm), 'peaks': audio_peaks(pcm),
+                'added': int(time.time()), 'by': job['by'], 'src': kind}
+        self._aud_mkdirs()
+        self._aud_dir('sounds', sid + '.pcm').write_bytes(pcm)
+        self._aud_dir('sounds', sid + '.json').write_text(json.dumps(meta), encoding='utf-8')
+        log('audio: %s added the sound "%s" (%s, %s)' % (by or '?', meta['name'], kind, audio_ms_words(meta['len_ms'])))
+        self.store.add_event('audio', 'the sound "%s" added (%s, %s) by %s' % (meta['name'], kind.upper(),
+                                                                               audio_ms_words(meta['len_ms']), by or '?'))
+        return {'sound': sid}
+
+    def audio_rename(self, sid, name, by=''):
+        sid = str(sid or '').strip().lower()
+        if not sid.startswith('u-'):
+            raise ValueError('a built-in sound keeps its name')
+        meta, _pcm = self.audio_sound(sid)
+        meta['name'] = audio_name(name)
+        self._aud_dir('sounds', sid + '.json').write_text(json.dumps(meta), encoding='utf-8')
+        return {'sound': sid, 'name': meta['name']}
+
+    def audio_delete(self, sid, by=''):
+        sid = str(sid or '').strip().lower()
+        if not sid.startswith('u-'):
+            raise ValueError('a built-in sound cannot be deleted')
+        meta, _pcm = self.audio_sound(sid)
+        for ext in ('.pcm', '.json'):
+            try:
+                self._aud_dir('sounds', sid + ext).unlink()
+            except OSError:
+                pass
+        self.store.add_event('audio', 'the sound "%s" deleted by %s' % (meta.get('name'), by or '?'))
+        return {'deleted': sid}
+
+    # -- playing --
+    def audio_play(self, sid, gws, volume=None, priority=1, repeat='once', origin=''):
+        """Play a sound on one or more gateways (best effort at the same moment: one thread each). Each gets a
+        URL of its own with a one-use token. Returns {'id', 'results': {gw: 'ok' | why}}."""
+        meta, pcm = self.audio_sound(sid)
+        if not isinstance(priority, int) or isinstance(priority, bool) or not 0 <= priority <= 3:
+            raise ValueError('priority is 0 to 3 (3 is the siren)')
+        if volume is not None and (not isinstance(volume, int) or isinstance(volume, bool) or not 0 <= volume <= 100):
+            raise ValueError('volume is 0 to 100')
+        m = AUDIO_REPEAT_RE.match(str(repeat or 'once'))
+        if not m:
+            raise ValueError('repeat is once, nN (times), sN (seconds) or loop (until stopped)')
+        repeat = m.group(1)
+        one_ms = max(1, int(len(pcm) * 500 / AUDIO_RATE))
+        if repeat == 'once':
+            total_ms = one_ms
+        elif repeat == 'loop':
+            total_ms = None
+        elif m.group(2):
+            total_ms = one_ms * max(1, min(100, int(m.group(2))))
+        else:
+            total_ms = 1000 * max(1, min(3600, int(m.group(3))))
+        rows = self.audio_rows() if gws in ('*', None, ['*']) else [self._aud_row(g) for g in gws]
+        if not rows:
+            raise ValueError('no gateway with the audio module to play on')
+        st = self._aud()
+        pid = 'p-' + secrets.token_hex(4)
+        now = time.time()
+        play = {'id': pid, 'sound': meta['id'], 'title': meta.get('name') or meta['id'], 'priority': priority,
+                'volume': volume, 'repeat': repeat, 'len_ms': total_ms, 'at': now, 'origin': origin,
+                'gws': [r['id'] for r in rows], 'stopped': False, 'results': {}}
+        urls = {}
+        with st['lock']:
+            for k in [k for k, v in st['plays'].items() if v['stopped'] or now - v['at'] > AUDIO_ENDLESS_MOST_S]:
+                st['plays'].pop(k, None)
+            st['plays'][pid] = play
+            for r in rows:
+                tok = secrets.token_urlsafe(24)
+                st['tokens'][tok] = {'play': pid, 'gw': r['id'], 'exp': now + AUDIO_TOKEN_S, 'sound': meta['id'],
+                                     'total_ms': total_ms}
+                urls[r['id']] = self._aud_url(r, 'audio-fetch', tok)
+        self._aud_watch_start()
+
+        def send(r):
+            obj = {'id': pid, 'url': urls[r['id']], 'title': play['title'][:60], 'priority': priority}
+            if volume is not None:
+                obj['volume'] = volume
+            if total_ms is not None:
+                obj['len_ms'] = total_ms
+            try:
+                self._aud_call(r, 'POST', 'play', obj)
+                play['results'][r['id']] = 'ok'
+            except (EspError, OSError, ValueError) as e:
+                play['results'][r['id']] = getattr(e, 'words', None) or str(e)
+        threads = [threading.Thread(target=send, args=(r,), name='audio-play', daemon=True) for r in rows]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(self.ESP_TIMEOUT_S + 2)
+        names = ', '.join(r.get('name') or r['id'] for r in rows)
+        bad = {g: w for g, w in play['results'].items() if w != 'ok'}
+        words = '"%s" on %s (%s, %s)%s' % (play['title'], names, AUDIO_PRIORITY_WORDS[priority],
+                                           audio_repeat_words(repeat),
+                                           '' if not bad else ' - not on %s: %s' % (
+                                               ', '.join(self._aud_gw_name(g) for g in bad), '; '.join(bad.values())))
+        log('audio: %s plays %s' % (origin or '?', words))
+        self.store.add_event('audio', '%s plays %s' % (origin or '?', words), 'warn' if bad else 'info')
+        return {'id': pid, 'results': dict(play['results']), 'urls': len(urls)}
+
+    def _aud_gw_name(self, gwid):
+        row = self.esp_row(gwid) or {}
+        return row.get('name') or gwid
+
+    def audio_fetch_take(self, token):
+        """The one GET a play's token allows: (the play, the PCM, total ms or None), or None - spent, run out,
+        stopped or unknown. The token is gone after this whatever happens."""
+        st = self._aud()
+        with st['lock']:
+            t = st['tokens'].pop(str(token or ''), None)
+            play = st['plays'].get(t['play']) if t else None
+        if not t or play is None or play['stopped'] or time.time() > t['exp'] or not self.audio_enabled():
+            return None
+        try:
+            _meta, pcm = self.audio_sound(t['sound'])
+        except ValueError:
+            return None
+        return play, pcm, t['total_ms'], t['gw']
+
+    def audio_stream(self, play, pcm, total_ms):
+        """The bytes of a play as a gateway reads them: the sound, repeated to the play's length (or until stopped,
+        at most AUDIO_ENDLESS_MOST_S), in pieces of a fifth of a second."""
+        piece = AUDIO_RATE * 2 // 5
+        want = None if total_ms is None else int(total_ms * AUDIO_RATE / 1000) * 2
+        if want is None:
+            want = AUDIO_ENDLESS_MOST_S * AUDIO_RATE * 2
+        sent, n = 0, len(pcm)
+        if not n:
+            return
+        while sent < want and not play['stopped']:
+            at = sent % n
+            take = min(piece, n - at, want - sent)
+            yield pcm[at:at + take]
+            sent += take
+
+    def audio_stop(self, gws=None, origin=''):
+        """Stop what plays (and the queue) on the gateways named, every one by default."""
+        rows = self.audio_rows() if not gws or gws == '*' else [self._aud_row(g) for g in gws]
+        st = self._aud()
+        with st['lock']:
+            ids = {r['id'] for r in rows}
+            for p in st['plays'].values():
+                if set(p['gws']) & ids:
+                    p['gws'] = [g for g in p['gws'] if g not in ids]
+                    if not p['gws']:
+                        p['stopped'] = True
+            for k in [k for k, v in st['tokens'].items() if v['gw'] in ids]:
+                st['tokens'].pop(k, None)
+        results = {}
+
+        def stop(r):
+            try:
+                self._aud_call(r, 'POST', 'stop', {})
+                results[r['id']] = 'ok'
+            except (EspError, OSError, ValueError) as e:
+                results[r['id']] = getattr(e, 'words', None) or str(e)
+        threads = [threading.Thread(target=stop, args=(r,), name='audio-stop', daemon=True) for r in rows]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(self.ESP_TIMEOUT_S + 2)
+        log('audio: %s stopped the sound on %s' % (origin or '?', ', '.join(r.get('name') or r['id'] for r in rows) or '-'))
+        self.store.add_event('audio', '%s stopped the sound on %s' % (
+            origin or '?', ', '.join(r.get('name') or r['id'] for r in rows) or 'no gateway'))
+        return {'results': results}
+
+    def audio_volume(self, gwid, volume, origin=''):
+        if not isinstance(volume, int) or isinstance(volume, bool) or not 0 <= volume <= 100:
+            raise ValueError('volume is 0 to 100')
+        row = self._aud_row(gwid)
+        self._aud_call(row, 'POST', 'volume', {'volume': volume})
+        st = self._aud()
+        with st['lock']:
+            one = st['status'].get(row['id'])
+            if one and isinstance(one.get('status'), dict):
+                one['status']['volume'] = volume
+        return {'volume': volume}
+
+    def audio_siren_on(self):
+        """Whether a siren (priority 3) plays now, as far as ZIGMon knows."""
+        st = self._aud()
+        now = time.time()
+        with st['lock']:
+            return any(p['priority'] == 3 and not p['stopped'] and p['gws']
+                       and (p['len_ms'] is None or now - p['at'] < p['len_ms'] / 1000.0 + 2)
+                       for p in st['plays'].values())
+
+    def audio_siren(self, on, gws=None, origin=''):
+        if on:
+            return self.audio_play(AUDIO_SIREN, gws or '*', priority=3, repeat='loop', origin=origin)
+        return self.audio_stop(gws, origin=origin)
+
+    # -- recording, listening --
+    def audio_capture(self, gwid, seconds, live=False, record=True, trigger='manual', rule='', origin=''):
+        row = self._aud_row(gwid)
+        most = int(CONFIG.get('audio_record_max_s') or 600)
+        if not isinstance(seconds, int) or isinstance(seconds, bool) or seconds < 1:
+            raise ValueError('seconds is a whole number from 1')
+        seconds = min(seconds, most if record else max(most, 600))
+        st = self._aud()
+        now = time.time()
+        with st['lock']:
+            have = next((c for c in st['caps'].values() if c['gw'] == row['id'] and not c['ended']), None)
+            if have is not None:
+                if record and not have['record']:
+                    self._aud_rec_open(have, trigger, rule, origin)    # REC pressed while listening: from now on
+                    have['until'] = max(have['until'], now + seconds)
+                    return {'id': have['id'], 'joined': True}
+                if live and not have['live']:
+                    have['live'] = True
+                have['listen_at'] = now
+                return {'id': have['id'], 'joined': True}
+            rid = 'r-' + secrets.token_hex(6)
+            cap = {'id': rid, 'gw': row['id'], 'gw_name': row.get('name') or row['id'], 'token': secrets.token_urlsafe(24),
+                   'seq': 0, 'at': now, 'last': now, 'live': bool(live), 'record': False, 'trigger': trigger,
+                   'rule': rule, 'origin': origin, 'bytes': 0, 'fh': None, 'path': None, 'n': 0, 'secs': seconds,
+                   'ring': collections.deque(maxlen=AUDIO_LIVE_KEEP), 'level': None, 'listen_at': now,
+                   'ended': False, 'until': now + seconds, 'rec_at': None}
+            if record:
+                self._aud_rec_open(cap, trigger, rule, origin)
+            st['caps'][rid] = cap
+        url = self._aud_url(row, 'audio-chunk', cap['token'])
+        try:
+            self._aud_call(row, 'POST', 'capture', {'id': rid, 'seconds': seconds, 'live': bool(live), 'url': url})
+        except (EspError, OSError, ValueError):
+            with st['lock']:
+                st['caps'].pop(rid, None)
+            self._aud_rec_close(cap, keep=False)
+            raise
+        self._aud_watch_start()
+        what = 'records' if record else 'listens to'
+        log('audio: %s %s %s for %ds' % (origin or '?', what, cap['gw_name'], seconds))
+        self.store.add_event('audio', '%s %s %s (%s)' % (origin or '?', what, cap['gw_name'], human_span(seconds)))
+        return {'id': rid}
+
+    def _aud_rec_open(self, cap, trigger, rule, origin):
+        self._aud_mkdirs()
+        path = self._aud_dir('rec', cap['id'] + '.wav.part')
+        fh = open(str(path), 'wb')
+        fh.write(audio_wav_bytes(b'', AUDIO_CAP_RATE))
+        cap.update({'fh': fh, 'path': path, 'record': True, 'trigger': trigger, 'rule': rule, 'origin': origin,
+                    'rec_at': time.time(), 'rec_bytes': 0})
+
+    def _aud_rec_close(self, cap, keep=True):
+        fh, path = cap.get('fh'), cap.get('path')
+        cap['fh'] = None
+        if fh is None:
+            return None
+        try:
+            n = cap.get('rec_bytes') or 0
+            fh.seek(0)
+            fh.write(audio_wav_bytes(b'', AUDIO_CAP_RATE)[:4] + struct.pack('<I', 36 + n))
+            fh.seek(40)
+            fh.write(struct.pack('<I', n))
+            fh.close()
+        except (OSError, ValueError):
+            keep = False
+        if not keep or not (cap.get('rec_bytes') or 0):
+            try:
+                path.unlink()
+            except OSError:
+                pass
+            return None
+        final = path.with_name(cap['id'] + '.wav')
+        os.replace(str(path), str(final))
+        try:
+            pcm = final.read_bytes()[44:]
+        except OSError:
+            pcm = b''
+        meta = {'id': cap['id'], 'gw': cap['gw'], 'gw_name': cap['gw_name'], 'trigger': cap.get('trigger') or 'manual',
+                'rule': cap.get('rule') or '', 'by': cap.get('origin') or '', 'at': int(cap.get('rec_at') or cap['at']),
+                'len_ms': int(len(pcm) * 500 / AUDIO_CAP_RATE), 'bytes': len(pcm) + 44, 'peaks': audio_peaks(pcm)}
+        self._aud_dir('rec', cap['id'] + '.json').write_text(json.dumps(meta), encoding='utf-8')
+        log('audio: recorded %s on %s (%s)' % (audio_ms_words(meta['len_ms']), meta['gw_name'],
+                                               meta['rule'] and 'rule: ' + meta['rule'] or meta['trigger']))
+        self.store.add_event('audio', 'recorded %s on %s (%s%s)' % (
+            audio_ms_words(meta['len_ms']), meta['gw_name'], meta['trigger'],
+            (': ' + meta['rule']) if meta['rule'] else ''))
+        return meta
+
+    def audio_capture_stop(self, gwid, origin='', quiet=False):
+        row = self._aud_row(gwid)
+        st = self._aud()
+        with st['lock']:
+            caps = [c for c in st['caps'].values() if c['gw'] == row['id'] and not c['ended']]
+        try:
+            self._aud_call(row, 'POST', 'capture/stop', {})
+        except (EspError, OSError, ValueError) as e:
+            if not quiet:
+                log('audio: %s did not take the stop: %s' % (row.get('name'), getattr(e, 'words', None) or e), 'debug')
+        for c in caps:
+            self._aud_cap_end(c)
+        return {'stopped': [c['id'] for c in caps]}
+
+    def _aud_cap_end(self, cap):
+        st = self._aud()
+        with st['lock']:
+            if cap['ended']:
+                return None
+            cap['ended'] = True
+            st['caps'].pop(cap['id'], None)
+        meta = self._aud_rec_close(cap, keep=True)
+        with st['cond']:
+            st['cond'].notify_all()
+        return meta
+
+    def audio_chunk(self, heads, raw, token, came=''):
+        """POST /api/audio/chunk: one piece of what a gateway hears. (status, answer)."""
+        if not self.audio_enabled():
+            return 404, {'ok': False, 'error': 'audio is off'}
+        st = self._aud()
+        token = str(token or '')
+        with st['lock']:
+            cap = next((c for c in st['caps'].values() if hmac.compare_digest(c['token'], token)), None) if token else None
+        if cap is None or cap['ended']:
+            return 410, {'ok': False, 'error': 'no such capture - stop sending'}
+        gwid = str(heads.get('x-gw-id') or '').strip().lower()
+        ts = str(heads.get('x-gw-ts') or '').strip()
+        nonce = str(heads.get('x-gw-nonce') or '').strip().lower()
+        sig = str(heads.get('x-gw-sig') or '').strip().lower()
+        aid = str(heads.get('x-zigmon-audio-id') or '').strip()
+        seq = str(heads.get('x-zigmon-seq') or '').strip()
+        end = str(heads.get('x-zigmon-end') or '').strip() == '1'
+        if not (ESP_ID_RE.match(gwid) and re.match(r'^\d{1,10}$', ts) and re.match(r'^[0-9a-f]{32}$', nonce)
+                and re.match(r'^[0-9a-f]{64}$', sig) and re.match(r'^\d{1,9}$', seq)) or not isinstance(raw, bytes) \
+                or len(raw) > AUDIO_CHUNK_MOST or len(raw) % 2:
+            return 400, {'ok': False, 'error': 'not a capture chunk'}
+        row = self.esp_row(gwid)
+        if row is None or gwid != cap['gw'] or not row.get('key'):
+            return 403, {'ok': False, 'error': 'not accepted'}
+        key = bytes.fromhex(row['key'])
+        if not hmac.compare_digest(audio_chunk_sig(key, gwid, ts, nonce, aid, seq, end, raw), sig):
+            self.store.add_event('security', 'ESP32 gateway %s: a piece of a recording not signed with its key - refused '
+                                 '(from %s)' % (row.get('name') or gwid, esp_words(came, 60) or '?'), 'warn',
+                                 self.esp_device_id(gwid))
+            return 401, {'ok': False, 'error': 'not accepted'}
+        t = int(ts)
+        now = time.time()
+        if t >= 1700000000 and abs(now - t) > 300:
+            return 401, {'ok': False, 'error': 'its time is more than 5 minutes off'}
+        with st['lock']:
+            if nonce in st['nonces']:
+                return 401, {'ok': False, 'error': 'seen already'}
+            st['nonces'].append(nonce)
+            if aid != cap['id']:
+                return 400, {'ok': False, 'error': 'X-Zigmon-Audio-Id is not this capture\u2019s'}
+            n = int(seq)
+            if n < cap['seq']:
+                return 200, {'ok': True, 'dup': True, 'next': cap['seq']}
+            if n > cap['seq']:
+                return 409, {'ok': False, 'error': 'out of order', 'expect': cap['seq']}
+            cap['seq'] += 1
+            cap['last'] = now
+            cap['bytes'] += len(raw)
+            if raw:
+                if cap['fh'] is not None:
+                    try:
+                        cap['fh'].write(raw)
+                        cap['rec_bytes'] = (cap.get('rec_bytes') or 0) + len(raw)
+                    except OSError as e:
+                        log('audio: writing a recording: %s' % e, 'warn')
+                cap['n'] += 1
+                cap['level'] = audio_dbfs(raw)
+                cap['ring'].append((cap['n'], raw, cap['level']))
+        with st['cond']:
+            st['cond'].notify_all()
+        if end:
+            self._aud_cap_end(cap)
+        return 200, {'ok': True, 'next': int(seq) + 1}
+
+    def audio_live(self, gwid, after=0, wait=8.0):
+        """GET /api/audio/live: the pieces a capture has sent after `after` (the page's last), waiting up to `wait`
+        for one - the newest ones only when the page is new or far behind. Keeps a live listen going."""
+        st = self._aud()
+        gwid = str(gwid or '').strip().lower()
+        end = time.time() + max(0.0, min(10.0, float(wait)))
+        while True:
+            with st['lock']:
+                cap = next((c for c in st['caps'].values() if c['gw'] == gwid and not c['ended']), None)
+                if cap is not None:
+                    cap['listen_at'] = time.time()
+                    ring = list(cap['ring'])
+            if cap is None:
+                return {'ok': True, 'idle': True, 'n': 0, 'chunks': []}
+            newest = ring[-1][0] if ring else 0
+            if newest > after or time.time() >= end:
+                break
+            with st['cond']:
+                st['cond'].wait(min(0.5, max(0.01, end - time.time())))
+        got = [x for x in ring if x[0] > after]
+        if not after or (got and got[0][0] > after + 1):
+            got = got[-3:]                                  # new, or fallen behind: from the newest
+        return {'ok': True, 'idle': False, 'id': cap['id'], 'rate': AUDIO_CAP_RATE, 'n': newest,
+                'level': cap['level'], 'record': cap['record'], 'live': cap['live'], 'since': int(cap['at']),
+                'secs': cap['secs'], 'chunks': [{'n': n, 'pcm': base64.b64encode(pcm).decode('ascii'), 'level': lv}
+                                                for n, pcm, lv in got]}
+
+    # -- what keeps watch while something goes on: tokens run out, captures that went quiet, listens left --
+    def _aud_watch_start(self):
+        st = self._aud()
+        with st['lock']:
+            if st['watch'] is not None and st['watch'].is_alive():
+                return
+            st['watch'] = threading.Thread(target=self._aud_watch, name='audio-watch', daemon=True)
+            st['watch'].start()
+
+    def audio_watch_once(self, now=None):
+        st = self._aud()
+        now = time.time() if now is None else now
+        ending, leaving = [], []
+        with st['lock']:
+            for k in [k for k, v in st['tokens'].items() if now > v['exp']]:
+                st['tokens'].pop(k, None)
+            for c in list(st['caps'].values()):
+                if c['ended']:
+                    continue
+                if now - c['last'] > AUDIO_CAP_IDLE_S or now > c['until'] + AUDIO_CAP_IDLE_S:
+                    ending.append(c)
+                elif not c['record'] and now - c['listen_at'] > AUDIO_LISTEN_S:
+                    leaving.append(c)
+            busy = bool(st['tokens'] or st['caps'])
+        for c in ending:
+            log('audio: the capture on %s went quiet - closed' % c['gw_name'], 'debug')
+            self._aud_cap_end(c)
+        for c in leaving:
+            log('audio: nobody listens to %s any more - stopped' % c['gw_name'], 'debug')
+            try:
+                self.audio_capture_stop(c['gw'], quiet=True)
+            except ValueError:
+                self._aud_cap_end(c)
+        return busy
+
+    def _aud_watch(self):
+        while True:
+            time.sleep(1.0)
+            try:
+                if not self.audio_watch_once():
+                    break
+            except Exception as e:                          # noqa: BLE001
+                log('audio: %s' % e, 'debug')
+        st = self._aud()
+        with st['lock']:
+            st['watch'] = None
+
+    # -- recordings --
+    def audio_recordings(self):
+        out = []
+        d = self._aud_dir('rec')
+        try:
+            names = os.listdir(str(d))
+        except OSError:
+            return out
+        for n in names:
+            if not (n.startswith('r-') and n.endswith('.json')):
+                continue
+            try:
+                m = json.loads((d / n).read_text(encoding='utf-8'))
+            except (OSError, ValueError):
+                continue
+            if isinstance(m, dict) and AUDIO_REC_RE.match(str(m.get('id') or '')):
+                out.append(m)
+        out.sort(key=lambda m: -(m.get('at') or 0))
+        return out
+
+    def audio_rec_path(self, rid):
+        rid = str(rid or '').strip().lower()
+        if not AUDIO_REC_RE.match(rid):
+            return None
+        p = self._aud_dir('rec', rid + '.wav')
+        return p if p.is_file() else None
+
+    def audio_rec_delete(self, rid, by=''):
+        p = self.audio_rec_path(rid)
+        if p is None:
+            raise ValueError('no such recording')
+        try:
+            meta = json.loads(p.with_suffix('.json').read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            meta = {}
+        for one in (p, p.with_suffix('.json')):
+            try:
+                one.unlink()
+            except OSError:
+                pass
+        self.store.add_event('audio', 'a recording of %s (%s, %s) deleted by %s' % (
+            meta.get('gw_name') or '?', time.strftime('%Y-%m-%d %H:%M', time.localtime(meta.get('at') or 0)),
+            audio_ms_words(meta.get('len_ms')), by or '?'))
+        return {'deleted': str(rid)}
+
+    def audio_sweep(self, now=None):
+        """Recordings older than audio_recordings_days deleted (0: kept). Returns how many."""
+        days = int(CONFIG.get('audio_recordings_days') or 0)
+        if days <= 0:
+            return 0
+        now = time.time() if now is None else now
+        gone = 0
+        for m in self.audio_recordings():
+            if now - (m.get('at') or now) > days * 86400:
+                for ext in ('.wav', '.json'):
+                    try:
+                        self._aud_dir('rec', m['id'] + ext).unlink()
+                    except OSError:
+                        pass
+                gone += 1
+        if gone:
+            log('audio: %d recording%s older than %d days deleted' % (gone, '' if gone == 1 else 's', days))
+            self.store.add_event('audio', '%d recording%s older than %d days deleted' % (gone, '' if gone == 1 else 's',
+                                                                                         days))
+        self._aud()['swept_at'] = now
+        return gone
+
+    def audio_start(self):
+        """At start: the hourly sweep of old recordings (it does nothing while the Audio tab is off)."""
+        st = self._aud()
+        if st['sweep'] is not None:
+            return
+
+        def loop():
+            while True:
+                try:
+                    if self.audio_enabled():
+                        self.audio_sweep()
+                except Exception as e:                      # noqa: BLE001
+                    log('audio: the sweep: %s' % e, 'debug')
+                time.sleep(AUDIO_SWEEP_S)
+        st['sweep'] = threading.Thread(target=loop, name='audio-sweep', daemon=True)
+        st['sweep'].start()
+
+    def audio_stop_all_local(self):
+        """Switched off: every capture closed (kept as far as it got), every token gone."""
+        st = self._aud()
+        with st['lock']:
+            caps = list(st['caps'].values())
+            st['tokens'].clear()
+            for p in st['plays'].values():
+                p['stopped'] = True
+        for c in caps:
+            self._aud_cap_end(c)
+
+    # -- the views --
+    def _aud_status_refresh(self, row, wait=False):
+        st = self._aud()
+        with st['lock']:
+            one = st['status'].setdefault(row['id'], {'status': None, 'at': 0, 'error': '', 'busy': False})
+            if one['busy'] or time.time() - one['at'] < AUDIO_STATUS_S:
+                return None
+            one['busy'] = True
+
+        def ask():
+            try:
+                _s, data = self._aud_call(row, 'GET', 'status', timeout=5.0)
+                one.update({'status': data, 'error': '', 'at': time.time()})
+            except (EspError, OSError, ValueError) as e:
+                one.update({'error': getattr(e, 'words', None) or str(e), 'at': time.time()})
+            finally:
+                one['busy'] = False
+        if wait:
+            ask()
+            return None
+        t = threading.Thread(target=ask, name='audio-status', daemon=True)
+        t.start()
+        return t
+
+    def audio_gw_view(self, row, fresh=False):
+        st = self._aud()
+        rt = self._esp_rt_of(row['id'])
+        hello = dict(row.get('hello') or {}, **(rt.get('hello') or {}))
+        with st['lock']:
+            one = dict(st['status'].get(row['id']) or {})
+            cap = next((c for c in st['caps'].values() if c['gw'] == row['id'] and not c['ended']), None)
+            capv = None if cap is None else {
+                'id': cap['id'], 'since': int(cap['at']), 'secs': cap['secs'], 'live': cap['live'], 'record': cap['record'],
+                'level': cap['level'], 'bytes': cap['bytes'], 'listening': time.time() - cap['listen_at'] < AUDIO_LISTEN_S,
+                'trigger': cap['trigger'], 'rule': cap['rule']}
+        s = one.get('status') if isinstance(one.get('status'), dict) else {}
+        caps = s.get('caps') if isinstance(s.get('caps'), dict) else {}
+        board = self._esp_board(row)
+        return {'id': row['id'], 'name': row.get('name') or row['id'], 'board': board, 'board_name': esp_board_name(board),
+                'model': hello.get('model') or '', 'online': bool(rt.get('online')),
+                'caps': {k: caps.get(k) is True for k in ('bt_classic', 'a2dp_source', 'a2dp_sink', 'i2s_out', 'i2s_in')},
+                'out': caps.get('a2dp_source') is True or caps.get('i2s_out') is True,
+                'in': caps.get('a2dp_sink') is True or caps.get('i2s_in') is True,
+                'role': esp_words(s.get('role'), 20), 'state': esp_words(s.get('state'), 20) or ('' if s else 'unknown'),
+                'peer': {'mac': esp_words((s.get('peer') or {}).get('mac'), 20), 'name': esp_words((s.get('peer') or {}).get('name'), 60),
+                         'rssi': (s.get('peer') or {}).get('rssi') if isinstance((s.get('peer') or {}).get('rssi'), int) else None}
+                if isinstance(s.get('peer'), dict) else None,
+                'volume': s.get('volume') if isinstance(s.get('volume'), int) else None,
+                'max_volume': s.get('max_volume') if isinstance(s.get('max_volume'), int) else None,
+                'playing': {'id': esp_words(s['playing'].get('id'), 20), 'title': esp_words(s['playing'].get('title'), 60),
+                            'priority': s['playing'].get('priority'), 'pos_ms': s['playing'].get('pos_ms'),
+                            'len_ms': s['playing'].get('len_ms')} if isinstance(s.get('playing'), dict) else None,
+                'queue': [{'id': esp_words(q.get('id'), 20), 'title': esp_words(q.get('title'), 60), 'priority': q.get('priority')}
+                          for q in (s.get('queue') or [])[:8] if isinstance(q, dict)],
+                'capturing': bool(s.get('capturing')), 'level': s.get('level') if isinstance(s.get('level'), (int, float)) else None,
+                'last_error': esp_words(s.get('last_error'), 160), 'asked_at': int(one.get('at') or 0) or None,
+                'error': one.get('error') or '', 'capture': capv}
+
+    def audio_status_view(self, fresh=False):
+        rows = self.audio_rows()
+        waits = [self._aud_status_refresh(r, wait=False) for r in rows] if not fresh else []
+        if fresh:
+            threads = [threading.Thread(target=self._aud_status_refresh, args=(r, True), daemon=True) for r in rows]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(6.0)
+        del waits
+        st = self._aud()
+        with st['lock']:
+            plays = [{'id': p['id'], 'title': p['title'], 'priority': p['priority'], 'gws': list(p['gws']),
+                      'at': int(p['at']), 'len_ms': p['len_ms'], 'repeat': p['repeat'], 'origin': p['origin']}
+                     for p in st['plays'].values() if not p['stopped']
+                     and (p['len_ms'] is None or time.time() - p['at'] < p['len_ms'] / 1000.0 + 2)]
+        return {'ok': True, 'on': self.audio_enabled(), 'gateways': [self.audio_gw_view(r) for r in rows],
+                'plays': plays, 'siren': self.audio_siren_on()}
+
+    def audio_view(self):
+        """GET /api/audio: everything the tab draws but the gateways' own state (audio_status_view)."""
+        if time.time() - self._aud()['swept_at'] > AUDIO_SWEEP_S:
+            try:
+                self.audio_sweep()
+            except OSError:
+                pass
+        recs = self.audio_recordings()
+        return dict(self.audio_status_view(), sounds=self.audio_sounds(), recordings=recs,
+                    rec_bytes=sum(int(m.get('bytes') or 0) for m in recs), ffmpeg=bool(audio_ffmpeg()),
+                    formats=['wav', 'mp3', 'ogg', 'flac'] if audio_ffmpeg() else ['wav'],
+                    days=int(CONFIG.get('audio_recordings_days') or 0),
+                    upload_max_mb=int(CONFIG.get('audio_upload_max_mb') or 20),
+                    sound_max_s=int(CONFIG.get('audio_sound_max_s') or 900),
+                    record_max_s=int(CONFIG.get('audio_record_max_s') or 600), rate=AUDIO_RATE, cap_rate=AUDIO_CAP_RATE,
+                    builtin=[{'id': b[0], 'name': b[1], 'kind': b[2]} for b in AUDIO_BUILTINS])
+
+    def audio_post(self, body, by=''):
+        """POST /api/audio {action, ...}: everything the tab does."""
+        act = str(body.get('action') or '')
+        origin = by or 'the dashboard'
+        if act in ('upload_begin', 'upload_piece', 'upload_end', 'upload_abort'):
+            return self.audio_upload(act, body, by)
+        if act == 'rename':
+            return self.audio_rename(body.get('id'), body.get('name'), by)
+        if act == 'delete':
+            return self.audio_delete(body.get('id'), by)
+        if act == 'play':
+            gws = body.get('gateways')
+            if gws != '*' and not (isinstance(gws, list) and gws and all(isinstance(g, str) for g in gws)):
+                raise ValueError('gateways is a list of gateway ids, or "*"')
+            return self.audio_play(body.get('sound'), gws, body.get('volume'), body.get('priority', 1),
+                                   body.get('repeat') or 'once', origin=origin)
+        if act == 'siren':
+            return self.audio_siren(body.get('on') is True, body.get('gateways') or None, origin=origin)
+        if act == 'stop':
+            gws = body.get('gateways')
+            return self.audio_stop(gws if isinstance(gws, list) else None, origin=origin)
+        if act == 'volume':
+            return self.audio_volume(body.get('gw'), body.get('volume'), origin)
+        if act == 'capture':
+            return self.audio_capture(body.get('gw'), body.get('seconds') or 60, live=body.get('live') is True,
+                                      record=body.get('record', True) is not False,
+                                      trigger='live' if body.get('live') is True and body.get('record') is not False else 'manual',
+                                      origin=origin)
+        if act == 'capture_stop':
+            return self.audio_capture_stop(body.get('gw'), origin)
+        if act == 'rec_delete':
+            return self.audio_rec_delete(body.get('id'), by)
+        if act == 'status':
+            return self.audio_status_view(fresh=True)
+        raise ValueError('action is upload_begin, upload_piece, upload_end, rename, delete, play, siren, stop, volume, '
+                         'capture, capture_stop, rec_delete or status')
+
+    # -- the editors' targets and what they do --
+    def audio_targets(self):
+        """What the editors offer as a target while the Audio tab is on (switch_targets)."""
+        if not self.audio_enabled():
+            return []
+        rows = self.audio_rows()
+        if not rows:
+            return []
+        sounds = [{'id': s['id'], 'name': s['name'], 'len_ms': s['len_ms'], 'builtin': s['builtin']}
+                  for s in self.audio_sounds()]
+        out = [{'value': 'audio:*', 'key': 'audio', 'name': 'Every audio output', 'kind': 'audio', 'online': True,
+                'audio': {'sounds': sounds, 'gws': [r['id'] for r in rows]}}]
+        for r in rows:
+            out.append({'value': 'audio:' + r['id'], 'key': 'audio', 'name': (r.get('name') or r['id']) + ' (audio)',
+                        'kind': 'audio', 'online': bool(self._esp_rt_of(r['id']).get('online')),
+                        'audio': {'sounds': sounds, 'gws': [r['id']]}})
+        return out
+
+    def audio_valid_target(self, spec):
+        rest = spec[6:]
+        if rest == '*':
+            return 'audio:*'
+        ids = sorted({x.strip().lower() for x in rest.split(',') if x.strip()})
+        if not ids or len(ids) > 16 or not all(ESP_ID_RE.match(x) for x in ids):
+            return None
+        known = {r['id'] for r in self.esp_rows()}
+        return 'audio:' + ','.join(ids) if all(x in known for x in ids) else None
+
+    def audio_target_label(self, spec):
+        rest = str(spec)[6:]
+        if rest == '*':
+            return 'every audio output'
+        return ' + '.join(self._aud_gw_name(g) for g in rest.split(',') if g) + ' (audio)'
+
+    def audio_fire(self, which, do, origin):
+        """A rule, a button, a schedule or a scene: play, record or stop on audio:<gateways> / audio:*."""
+        if not self.audio_enabled():
+            log('%s: audio is off (Settings - The Audio tab) - nothing played' % origin, 'warn')
+            return
+        gws = '*' if which == '*' else [g for g in str(which).split(',') if g]
+        clean = audio_do_clean(do) or ''
+        rule = origin[6:].strip() if str(origin).startswith('rule: ') else ''
+        try:
+            if clean == 'stop-sound':
+                self.audio_stop(None if gws == '*' else gws, origin=origin)
+            elif clean.startswith('record:'):
+                rows = self.audio_rows() if gws == '*' else [self._aud_row(g) for g in gws]
+                for r in rows:
+                    self.audio_capture(r['id'], int(clean[7:]), live=False, record=True,
+                                       trigger='rule' if rule else 'action', rule=rule or origin, origin=origin)
+            elif clean.startswith('sound:'):
+                p = audio_do_parts(clean)
+                self.audio_play(p['sound'], gws, p['volume'], p['priority'], p['repeat'], origin=origin)
+            else:
+                log('%s: %r is not an audio action' % (origin, do), 'warn')
+        except (EspError, ValueError, OSError) as e:
+            words = getattr(e, 'words', None) or str(e)
+            log('%s: audio: %s' % (origin, words), 'warn')
+            self.store.add_event('audio', '%s: %s' % (origin, words), 'warn')
+
+
+class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, DeckExtras, MqttExplorerMixin, AudioMixin):
     # (5.86.1) "this message is the broker's retained replay" belongs to the thread handling that message: set as a
     # plain attribute by the broker's thread, a press from an ESP32 gateway, a webhook or a poll on another thread in
     # those same milliseconds (the retained flood after a reconnect) was taken for a replay and dropped
@@ -34934,6 +36277,9 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
         'perf_meter': (0, 1),
         # (5.88) the MQTT tab
         'mqtt_explorer': (0, 1),
+        # (5.90) the Audio tab
+        'audio': (0, 1), 'audio_recordings_days': (0, 3650), 'audio_upload_max_mb': (1, 200),
+        'audio_sound_max_s': (5, 7200), 'audio_record_max_s': (5, 3600), 'audio_url': 'str',
         # the way out to the web through an HTTP proxy (5.35)
         'webproxy': (0, 1), 'webproxy_url': 'str', 'webproxy_user': 'str',
         'webproxy_password': 'str', 'webproxy_no': 'str', 'webproxy_os': (0, 1),
@@ -35218,6 +36564,8 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                 perf_forget()                       # switched off (5.43): nothing of it kept, at once
             if 'mqtt_explorer' in changed and not self.mqx_enabled():
                 self.mqx_stop_all()                 # (5.88) the MQTT tab switched off: its looks end at once
+            if 'audio' in changed and not self.audio_enabled():
+                self.audio_stop_all_local()         # (5.90) the Audio tab switched off: captures closed, tokens gone
         self.bump()
         return changed
 
@@ -58282,6 +59630,9 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
             # (5.63) a host of a gateway's Bluetooth remote: remote:<gateway>:<host>, keys, volume, power, text
             got = self.remote_split(spec)
             return spec if got and self.remote_host(*got) is not None else None
+        if spec.startswith('audio:'):
+            # (5.90) the gateways' audio module: audio:* (every output) or audio:<gateway>[,<gateway>...]
+            return self.audio_valid_target(spec)
         if spec.startswith('esp:'):
             # (5.59.4) an entity of an ESP32 gateway: esp:<gateway>:<entity>, one that does something
             got = self.esp_split(spec)
@@ -58526,6 +59877,8 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
         return words
 
     def _target_label(self, spec):
+        if isinstance(spec, str) and spec.startswith('audio:'):
+            return self.audio_target_label(spec)          # (5.90)
         if isinstance(spec, str) and spec.startswith('strip:'):
             p = self.strip_of(spec)
             return ('the strip %s' % self.strip_name(self.box_siblings(p))) if p is not None \
@@ -58713,6 +60066,8 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
         if spec.startswith('esp:'):
             got = self.esp_split(spec)                       # (5.59.4)
             return [('esp', got[0], got[1])] if got else []
+        if spec.startswith('audio:'):
+            return [('audio', spec[6:])]                     # (5.90)
         if spec.startswith('zb:'):
             pieces = spec.split(':')
             return [('zb', ':'.join(pieces[1:-1]), pieces[-1])]
@@ -58912,6 +60267,10 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
             # (5.59.4) an ESP32 gateway's entity: its action, signed, over HTTPS pinned to it
             threading.Thread(target=self.esp_command, args=(target[1], target[2], do, origin),
                              name='esp-command', daemon=True).start()
+            return
+        if target[0] == 'audio':
+            # (5.90) the gateways' audio module: a sound played, a recording made, the sound stopped
+            threading.Thread(target=self.audio_fire, args=(target[1], do, origin), name='audio-action', daemon=True).start()
             return
         trace = getattr(ACTION_TRACE, 'trace', None)
         if target[0] == 'plug':
@@ -68724,7 +70083,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
             # what is on trial, so the editors can mark it: {section: {id: file}}
             'trial_ids': self.trial_marks(),
             'switch_targets': self.zigbee_targets() + self.heating_targets() + self.esp_targets() + self.tv_targets() +
-            self.remote_targets(),
+            self.remote_targets() + self.audio_targets(),
             # (5.59.4) the ESP32 gateways and what they carry: no key, address or fingerprint
             'esp': self.esp_dashboard(),
             # the Samsung TVs: their power, app and favourites - no token, address or certificate
@@ -70014,6 +71373,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
         threading.Thread(target=self.rule_worker, args=(True,), name='rules-presence', daemon=True).start()
         try:
             self.esp_start()                    # (5.59.4) a thread for each ESP32 gateway
+            self.audio_start()                  # (5.90) the hourly sweep of old recordings
         except Exception as e:                  # noqa: BLE001
             log('the ESP32 gateways: %s' % e, 'warn')
         try:
@@ -71489,7 +72849,9 @@ class ApiHandler(BaseHTTPRequestHandler):
                      # the spot prices and the cheap-hours plugs: their settings and plans
                      '/api/spot',
                      # (5.88) the MQTT tab: every topic and payload on the broker - passwords among them
-                     '/api/mqtt/explorer', '/api/mqtt/explorer/topic')
+                     '/api/mqtt/explorer', '/api/mqtt/explorer/topic',
+                     # (5.90) the Audio tab: what the gateways heard, and the library
+                     '/api/audio', '/api/audio/status', '/api/audio/sound', '/api/audio/recording', '/api/audio/live')
     # /api/perf (5.43) is no longer here (5.43.1): whoever may see the
     # dashboard sees how busy the machine is; its insides are cut out below
 
@@ -71821,6 +73183,73 @@ class ApiHandler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             pass
 
+    def _audio_get(self, d, path, q):
+        """(5.90) The Audio tab's reads: the tab, the gateways' state, a sound or a recording as WAV, live pieces."""
+        if path == '/api/audio':
+            return self._send(200, d.audio_view())
+        if path == '/api/audio/status':
+            return self._send(200, d.audio_status_view(fresh=str(q.get('fresh') or '') == '1'))
+        if path == '/api/audio/live':
+            try:
+                after = max(0, int(q.get('after') or 0))
+                wait = float(q.get('wait') or 8)
+            except ValueError:
+                return self._error(400, 'after is a number')
+            return self._send(200, d.audio_live(q.get('gw'), after, wait))
+        if path == '/api/audio/sound':
+            try:
+                meta, pcm = d.audio_sound(q.get('id'))
+            except ValueError as e:
+                return self._error(404, str(e))
+            name = re.sub(r'[^A-Za-z0-9._-]+', '-', meta.get('name') or meta['id']).strip('-')[:60] or 'sound'
+            return self._send_wav(audio_wav_bytes(pcm, AUDIO_RATE), name + '.wav', q.get('dl') == '1')
+        p = d.audio_rec_path(q.get('id'))
+        if p is None:
+            return self._error(404, 'no such recording')
+        return self._send_wav(None, 'zigmon-%s.wav' % str(q.get('id')), q.get('dl') == '1', path=p)
+
+    def _send_wav(self, data, name, attach, path=None):
+        try:
+            size = len(data) if data is not None else path.stat().st_size
+            self.send_response(200)
+            self.send_header('Content-Type', 'audio/wav')
+            self.send_header('Content-Length', str(size))
+            self.send_header('Content-Disposition', '%s; filename="%s"' % ('attachment' if attach else 'inline', name))
+            self.send_header('Cache-Control', 'no-store')
+            self.send_header('X-Content-Type-Options', 'nosniff')
+            self.end_headers()
+            if data is not None:
+                self.wfile.write(data)
+                return
+            with open(str(path), 'rb') as src:
+                while True:
+                    chunk = src.read(256 * 1024)
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass
+
+    def _audio_fetch(self, d, token):
+        """(5.90) GET /api/audio/fetch?t=: the PCM of a play, once - audio/L16;rate=22050;channels=1."""
+        got = d.audio_fetch_take(token) if re.match(r'^[A-Za-z0-9_-]{20,64}$', str(token or '')) else None
+        if got is None:
+            return self._error(404, 'no such sound to fetch - the address is spent, ran out or was stopped')
+        play, pcm, total_ms, gw = got
+        try:
+            self.send_response(200)
+            self.send_header('Content-Type', 'audio/L16;rate=%d;channels=1' % AUDIO_RATE)
+            if total_ms is not None:
+                self.send_header('Content-Length', str(int(total_ms * AUDIO_RATE / 1000) * 2))
+            self.send_header('Cache-Control', 'no-store')
+            self.end_headers()
+            for piece in d.audio_stream(play, pcm, total_ms):
+                self.wfile.write(piece)
+            self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass
+        self.close_connection = True
+
     def _local_tool(self):
         """The command line on this machine, holding the API token: not a
         browser, and never mistaken for one. The same three tests the locked
@@ -71844,7 +73273,7 @@ class ApiHandler(BaseHTTPRequestHandler):
         limit = 6 * 1024 * 1024 if self.path.split('?')[0] in (
             '/api/db/backup/upload', '/api/import', '/api/trial', '/api/upgrade/upload',
             '/api/fullbackup/upload', '/api/tls', '/api/contacts', '/api/esp/firmware',
-            '/api/notifier/contacts') else 65536
+            '/api/notifier/contacts', '/api/audio') else 65536
         if length > limit:
             raise ValueError('body too large')
         raw = self.rfile.read(length)
@@ -72293,6 +73722,10 @@ class ApiHandler(BaseHTTPRequestHandler):
                 raw = urlparse(self.path).query
                 return self._tap(d, path[len('/api/tap/'):], 'link',
                                  ask=bool(re.match(r'(^|.*&)ask(=|&|$)', raw)))
+            if path == '/api/audio/fetch':
+                # (5.90) a gateway fetching the sound it was told to play: the one-use token in the address is
+                # the whole of its authority (made for that gateway and that play, AUDIO_TOKEN_S long)
+                return self._audio_fetch(d, q.get('t'))
             if path.startswith('/api/deck/') and path not in ('/api/deck/admin', '/api/deck/plugin'):
                 # (5.59) ZIGMon for Stream Deck: its token in its own header is the whole of its
                 # authority, as a one-tap link's secret is - before the sign-in and the view
@@ -73125,6 +74558,15 @@ class ApiHandler(BaseHTTPRequestHandler):
                     return self._send(200, d.mqx_poll(q))
                 except ValueError as e:
                     return self._error(400, str(e))
+            if path in ('/api/audio', '/api/audio/status', '/api/audio/sound', '/api/audio/recording', '/api/audio/live'):
+                # (5.90) the Audio tab: an administrator's (ALWAYS_LOCKED), asked again here; off until switched on
+                # (audio), and off it asks nothing of a gateway and says only that it is off
+                if not (REQUEST_CALLER.cli or d.may(self.headers.get('X-Zigmon-Session') or '', 'admin')):
+                    return self._error(403, 'view locked \u2014 this one is for an administrator')
+                if not d.audio_enabled():
+                    return self._send(404, {'ok': False, 'off': True,
+                                            'error': 'the Audio tab is off - Settings \u2192 Diagnostics'})
+                return self._audio_get(d, path, q)
             if path == '/api/tv':
                 # the Samsung TVs for Settings: an administrator's (ALWAYS_LOCKED), asked again here.
                 # Never a token - "set" and its last two characters
@@ -73401,6 +74843,18 @@ class ApiHandler(BaseHTTPRequestHandler):
             if path.startswith('/api/deck/') and path != '/api/deck/admin':
                 # (5.59) ZIGMon for Stream Deck: its own header, no API token, no sign-in
                 return self._deck(d, path[len('/api/deck/'):], q, body, 'POST')
+            if path == '/api/audio/chunk':
+                # (5.90, esp32 PROTOCOL.md 24) a piece of what a gateway hears: the capture's token in the address
+                # and the gateway's device key on every piece - no API token, no sign-in
+                heads = {k.lower(): self.headers.get(k) for k in ('X-Gw-Id', 'X-Gw-Ts', 'X-Gw-Nonce', 'X-Gw-Sig',
+                                                                 'X-Zigmon-Audio-Id', 'X-Zigmon-Seq', 'X-Zigmon-End')}
+                try:
+                    raw = base64.b64decode(str(body.get('raw') or ''), validate=True)
+                except ValueError:
+                    return self._error(400, 'raw is BASE64')
+                came = esp_words(body.get('from'), 60) or self._caller()
+                code, out = d.audio_chunk(heads, raw, q.get('t') or body.get('t'), came)
+                return self._send(code, out)
             if path == '/api/esp/announce':
                 # (esp32 PROTOCOL.md 15) a gateway's "my address changed": signed with its device key, no
                 # API token, no sign-in; off unless a gateway announces itself; the address it names is
@@ -75039,6 +76493,27 @@ class ApiHandler(BaseHTTPRequestHandler):
                 out = dict(out, ok=out.get('ok', True), gateways=view['gateways'], firmware=view['firmware'],
                            templates=view['templates'])
                 return self._send(200, out)
+            if path == '/api/audio':
+                # (5.90) the Audio tab: play, stop, the volume, record, listen, the library - an administrator's,
+                # the sign-in and the role both asked; off, nothing is done
+                err = d.check_pin(body.get('pin'), body.get('session'))
+                if err:
+                    return self._error(403, err)
+                if not (REQUEST_CALLER.cli or d.may(body.get('session') or self.headers.get('X-Zigmon-Session') or '',
+                                                    'admin')):
+                    return self._error(403, 'only an administrator uses the Audio tab')
+                if not d.audio_enabled():
+                    return self._send(404, {'ok': False, 'off': True,
+                                            'error': 'the Audio tab is off - Settings \u2192 Diagnostics'})
+                me = d.session_get(body.get('session')) or {}
+                by = me.get('name') or ('the command line' if getattr(REQUEST_CALLER, 'cli', False) else self._caller())
+                try:
+                    out = d.audio_post(body, by)
+                except EspError as e:
+                    return self._error(502 if e.kind in ('net', 'tls') else 409, e.words[:300])
+                except ValueError as e:
+                    return self._error(400, str(e)[:300])
+                return self._send(200, dict(out, ok=True))
             if path == '/api/esp/firmware':
                 # (5.59.6) a gateway firmware uploaded into the repository, in BASE64 pieces: an
                 # administrator's, the sign-in and the role both asked (its body may be 6 MB)

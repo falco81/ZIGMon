@@ -731,6 +731,155 @@ if (isset($_GET['api'])) {
         zigmon_relay('/api/mqtt/explorer?' . implode('&', $ask), 'GET', null, 10.0);
         exit;
     }
+    if (in_array($what, ['audio', 'audio-status', 'audio-live'], true) && $_SERVER['REQUEST_METHOD'] === 'GET') {
+        // (5.90) the Audio tab: the library, the gateways' state (asked only while the tab is open), live pieces
+        // of what a gateway hears - an administrator's, behind the sign-in in the daemon, off until switched on there
+        if ($what === 'audio-live') {
+            zigmon_relay('/api/audio/live?gw=' . preg_replace('/[^0-9a-f]/', '', substr((string) ($_GET['gw'] ?? ''), 0, 12))
+                         . '&after=' . max(0, (int) ($_GET['after'] ?? 0))
+                         . '&wait=' . max(0, min(10, (int) ($_GET['wait'] ?? 8))), 'GET', null, 20.0);
+            exit;
+        }
+        zigmon_relay($what === 'audio' ? '/api/audio' : '/api/audio/status' . (($_GET['fresh'] ?? '') === '1' ? '?fresh=1' : ''),
+                     'GET', null, 15.0);
+        exit;
+    }
+    if (($what === 'audio-sound' || $what === 'audio-recording') && $_SERVER['REQUEST_METHOD'] === 'GET') {
+        // (5.90) a sound of the library or a recording as WAV - to hear in the page, or (dl=1) to keep: the sign-in
+        // in its cookie, never from another site; streamed through, never held whole here
+        if (zigmon_foreign_request()) {
+            http_response_code(403);
+            header('Content-Type: application/json; charset=utf-8');
+            echo json_encode(['ok' => false, 'error' => 'refused: this request was sent by another site']);
+            exit;
+        }
+        $id = strtolower((string) ($_GET['id'] ?? ''));
+        $ok = $what === 'audio-sound' ? preg_match('/^(b|u)-[a-z0-9-]{1,40}$/', $id) : preg_match('/^r-[0-9a-f]{12}$/', $id);
+        if (!$ok) {
+            http_response_code(400);
+            header('Content-Type: application/json; charset=utf-8');
+            echo json_encode(['ok' => false, 'error' => 'bad request']);
+            exit;
+        }
+        $dl = ($_GET['dl'] ?? '') === '1';
+        $url = 'http://' . ZIGMON_HOST . ':' . ZIGMON_PORT . ($what === 'audio-sound' ? '/api/audio/sound' : '/api/audio/recording')
+             . '?id=' . rawurlencode($id) . ($dl ? '&dl=1' : '');
+        $fh = @fopen($url, 'rb', false, zigmon_download_context(120, zigmon_session()));
+        if ($fh === false) {
+            http_response_code(503);
+            header('Content-Type: application/json; charset=utf-8');
+            echo json_encode(['ok' => false, 'error' => 'the daemon is not responding']);
+            exit;
+        }
+        $status = 0;
+        $pass = [];
+        foreach (($http_response_header ?? []) as $h) {
+            if (preg_match('#^HTTP/\S+\s+(\d+)#', $h, $m)) { $status = (int) $m[1]; $pass = []; }
+            if (preg_match('/^(Content-Length:\s*\d{1,12}|Content-Disposition:\s*(inline|attachment); filename="[A-Za-z0-9._-]{1,80}")\s*$/i', $h, $m)) {
+                $pass[] = $m[1];
+            }
+        }
+        header('Cache-Control: no-store');
+        if ($status !== 200) {
+            $body = (string) stream_get_contents($fh, 65536);
+            fclose($fh);
+            http_response_code($status ?: 502);
+            header('Content-Type: application/json; charset=utf-8');
+            echo json_decode($body, true) !== null ? $body : json_encode(['ok' => false, 'error' => 'refused']);
+            exit;
+        }
+        header('Content-Type: audio/wav');
+        header('X-Content-Type-Options: nosniff');
+        foreach ($pass as $h) {
+            header($h);
+        }
+        while (ob_get_level() > 0) {
+            ob_end_clean();
+        }
+        fpassthru($fh);
+        fclose($fh);
+        exit;
+    }
+    if ($what === 'audio-fetch') {
+        // (5.90, esp32 PROTOCOL.md 24) a gateway fetching the sound it was told to play: the one-use token in the
+        // address is its whole authority (the daemon checks it); raw PCM, streamed through as it comes
+        $tok = (string) ($_GET['t'] ?? '');
+        if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'GET' || !preg_match('/^[A-Za-z0-9_-]{20,64}$/', $tok)) {
+            http_response_code(400);
+            header('Content-Type: application/json; charset=utf-8');
+            echo json_encode(['ok' => false, 'error' => 'bad request']);
+            exit;
+        }
+        $fh = @fopen('http://' . ZIGMON_HOST . ':' . ZIGMON_PORT . '/api/audio/fetch?t=' . $tok, 'rb', false,
+                     zigmon_download_context(3700));
+        if ($fh === false) {
+            http_response_code(503);
+            header('Content-Type: application/json; charset=utf-8');
+            echo json_encode(['ok' => false, 'error' => 'the daemon is not responding']);
+            exit;
+        }
+        $status = 0;
+        $length = '';
+        foreach (($http_response_header ?? []) as $h) {
+            if (preg_match('#^HTTP/\S+\s+(\d+)#', $h, $m)) { $status = (int) $m[1]; $length = ''; }
+            if (preg_match('/^Content-Length:\s*(\d{1,12})\s*$/i', $h, $m)) { $length = $m[1]; }
+        }
+        header('Cache-Control: no-store');
+        if ($status !== 200) {
+            fclose($fh);
+            http_response_code($status ?: 502);
+            header('Content-Type: application/json; charset=utf-8');
+            echo json_encode(['ok' => false, 'error' => 'no such sound to fetch']);
+            exit;
+        }
+        @set_time_limit(0);
+        header('Content-Type: audio/L16;rate=22050;channels=1');
+        if ($length !== '') {
+            header('Content-Length: ' . $length);
+        }
+        while (ob_get_level() > 0) {
+            ob_end_clean();
+        }
+        while (!feof($fh) && !connection_aborted()) {
+            $piece = fread($fh, 8820);
+            if ($piece === false) {
+                break;
+            }
+            echo $piece;
+            flush();
+        }
+        fclose($fh);
+        exit;
+    }
+    if ($what === 'audio-chunk') {
+        // (5.90, esp32 PROTOCOL.md 24) a piece of what a gateway hears: raw PCM, at most 16 KB, signed with its
+        // device key (the daemon checks the signature, the capture's token, the order)
+        header('Content-Type: application/json; charset=utf-8');
+        header('Cache-Control: no-store');
+        if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST') {
+            http_response_code(405);
+            echo json_encode(['ok' => false, 'error' => 'a gateway sends its pieces by POST']);
+            exit;
+        }
+        $tok = (string) ($_GET['t'] ?? '');
+        $raw = (string) file_get_contents('php://input', false, null, 0, 16385);
+        if (strlen($raw) > 16384 || !preg_match('/^[A-Za-z0-9_-]{20,64}$/', $tok)) {
+            http_response_code(400);
+            echo json_encode(['ok' => false, 'error' => 'not a capture chunk']);
+            exit;
+        }
+        $cut = function (string $name, int $most, string $re = '/[^0-9a-fA-F]/'): string {
+            return substr(preg_replace($re, '', (string) ($_SERVER[$name] ?? '')), 0, $most);
+        };
+        $headers = ['X-Gw-Id: ' . $cut('HTTP_X_GW_ID', 12), 'X-Gw-Ts: ' . $cut('HTTP_X_GW_TS', 10, '/[^0-9]/'),
+                    'X-Gw-Nonce: ' . $cut('HTTP_X_GW_NONCE', 32), 'X-Gw-Sig: ' . $cut('HTTP_X_GW_SIG', 64),
+                    'X-Zigmon-Audio-Id: ' . $cut('HTTP_X_ZIGMON_AUDIO_ID', 20, '/[^0-9a-z-]/'),
+                    'X-Zigmon-Seq: ' . $cut('HTTP_X_ZIGMON_SEQ', 9, '/[^0-9]/'),
+                    'X-Zigmon-End: ' . $cut('HTTP_X_ZIGMON_END', 1, '/[^01]/')];
+        zigmon_relay('/api/audio/chunk?t=' . $tok, 'POST', ['raw' => base64_encode($raw), 'from' => (string) ($_SERVER['REMOTE_ADDR'] ?? '')],
+                     15.0, $headers);
+        exit;
+    }
     if ($what === 'tv-admin' && $_SERVER['REQUEST_METHOD'] === 'GET') {
         // the Samsung TVs: their addresses, apps and pairing - never a token - an
         // administrator's, behind the sign-in in the daemon
@@ -1450,10 +1599,10 @@ if (isset($_GET['api'])) {
                        'wifi-config', 'wifi-test', 'wifi-clients', 'people', 'presence-triggers', 'messages', 'alerts-clear', 'alerts-band', 'sensors-hidden', 'hold-release',
                        'wifi-detail', 'wifi-order', 'wifi-sshkey', 'target-set', 'person-token', 'object-set', 'object-call',
                        'rooms-save', 'wifi-forget', 'heating-save', 'monthly', 'heat-calibrate', 'groups-save', 'plug-mqtt-setup', 'plug-mqtt-test', 'snapshot-restore', 'snapshot-drop', 'sensor-groups', 'action-groups', 'sms-commands', 'sms-test', 'sms-send', 'sms-poll', 'sms-try', 'sms-forget', 'sms-raw', 'modem-status', 'modem-reset-data', 'sms-ussd', 'acl-mend', 'zigbee-configure', 'zigbee-forget', 'zigbee-reload', 'taps-save', 'taps-address', 'taps-keys', 'taps-duo-test', 'secrets', 'approvals-stop', 'blocked', 'blocked-router', 'blocked-fold', 'trial', 'mikrotik', 'scripts', 'proxy', 'feeds-fetch', 'feeds-accept', 'geo-fetch', 'address-look', 'address-intel', 'zigbee-baseline', 'what-if', 'plug-diagnose', 'outbox-drop', 'outbox-flush', 'firewall-do', 'tls-do', 'upgrade-do', 'notices-do', 'upgrade-upload', 'fullbackup-do', 'fullbackup-upload', 'net-do', 'ntp-do', 'power-do', 'change-do', 'rbackup-do', 'about-do', 'acme-do', 'osup-do', 'webproxy-do', 'acmepush-do', 'osroots-do', 'selinux-do', 'shellybackup-do', 'shelly-tls',
-                       'notifier-keys', 'deck-admin', 'esp-admin', 'esp-command', 'esp-firmware', 'tv-admin', 'tv-command', 'passkey-register', 'passkey-begin', 'passkeys-do', 'contacts', 'spot-do'], true) && $_SERVER['REQUEST_METHOD'] === 'POST') {
+                       'notifier-keys', 'deck-admin', 'esp-admin', 'esp-command', 'esp-firmware', 'tv-admin', 'tv-command', 'passkey-register', 'passkey-begin', 'passkeys-do', 'contacts', 'spot-do', 'audio-do'], true) && $_SERVER['REQUEST_METHOD'] === 'POST') {
         /* (5.59.6) a piece of a gateway firmware is the one body here allowed past 6 MB's edge:
            the rest stay as small as they are; nginx's client_max_body_size is 6m */
-        if ($what === 'esp-firmware' && (int) ($_SERVER['CONTENT_LENGTH'] ?? 0) > 6291456) {
+        if (($what === 'esp-firmware' || $what === 'audio-do') && (int) ($_SERVER['CONTENT_LENGTH'] ?? 0) > 6291456) {
             header('Content-Type: application/json; charset=utf-8');
             http_response_code(413);
             echo json_encode(['ok' => false, 'error' => 'a piece of a firmware upload is at most 6 MB']);
@@ -1525,6 +1674,7 @@ if (isset($_GET['api'])) {
                   'tv-command' => '/api/tv/command',          /* a TV's remote, from the dashboard */
                   'contacts' => '/api/contacts',              /* (5.59.4) the contacts: save, delete, import */
                   'spot-do' => '/api/spot',                   /* the spot prices: switch, fees, cheap-hours entries, fetch */
+                  'audio-do' => '/api/audio',                 /* (5.90) the Audio tab: play, stop, record, listen, the library */
                   /* passkeys (5.43): making one (signed in), the options of a sign-in
                      (nobody signed in yet), renaming and removing one */
                   'passkey-register' => '/api/auth/passkey/register', 'passkey-begin' => '/api/auth/passkey/begin',
@@ -1538,7 +1688,9 @@ if (isset($_GET['api'])) {
                                                                     /* (5.59.6) settings to several gateways, one after the other */
                                                                     'esp-admin', 'esp-firmware',
                                                                     /* the network searched for TVs, a TV's apps read */
-                                                                    'tv-admin'], true);
+                                                                    'tv-admin',
+                                                                    /* (5.90) a sound converted, the gateways asked */
+                                                                    'audio-do'], true);
         zigmon_relay($paths[$what], 'POST', $body, $slow ? 180.0 : 30.0);
         exit;
     }
@@ -11422,7 +11574,7 @@ function api(what, options) {
       // repaint of the page waited for it.
       // The panes root looks after (firewall, certificates, upgrades, the whole
       // backup) ask every few seconds too, and say "locked" in place.
-      var quiet = /^(approvals|blocked|log|firewall|tls|upgrade|fullbackup|rbackup|osup|osroots|selinux|webproxy|secret-hints|perf|mqtt-explorer|mqtt-explorer-topic)(&|$)/.test(String(what));
+      var quiet = /^(approvals|blocked|log|firewall|tls|upgrade|fullbackup|rbackup|osup|osroots|selinux|webproxy|secret-hints|perf|mqtt-explorer|mqtt-explorer-topic|audio|audio-status|audio-live)(&|$)/.test(String(what));
       if (r.status === 403 && data && /view locked/.test(data.error || '')
           && !VIEWLOCK.asking && !VIEWLOCK.declined && !quiet) {
         VIEWLOCK.asking = true;
