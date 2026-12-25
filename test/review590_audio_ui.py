@@ -236,8 +236,10 @@ try:
         code, out = call('/api/audio', {'action': 'upload_end', 'upload': up}, S)
         check(code == 200, 'uploaded %s: %r' % (name, out))
     now = time.time()
-    lt = time.localtime(now)
-    midnight = time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 0, 0, 0, 0, 0, -1))
+    # the page runs in Europe/Prague, so its days start at Prague's midnight (not the test machine's)
+    import datetime, zoneinfo
+    _pz = zoneinfo.ZoneInfo('Europe/Prague')
+    midnight = datetime.datetime.fromtimestamp(now, _pz).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
     recs = [(midnight + 14 * 3600 + 32 * 60, G3, 'rule', 'PIR hall', 30), (midnight + 11 * 3600 + 5 * 60, G2, 'manual', '', 130),
             (midnight + 3 * 3600 + 12 * 60, G3, 'rule', 'Door open at night', 60),
             (midnight - 86400 + 22 * 3600 + 47 * 60, G3, 'rule', 'PIR hall', 30),
