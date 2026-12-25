@@ -25800,6 +25800,23 @@ class AudioMixin(object):
         return out
 
     def audio_sounds(self):
+        """The library, kept in memory once read (the editors' targets are part of every status): read again only after
+        an upload, a rename or a delete."""
+        st = self._aud()
+        with st['lock']:
+            kept = st.get('sounds_kept')
+        if kept is not None:
+            return [dict(s) for s in kept]
+        out = self._aud_sounds_read()
+        with st['lock']:
+            st['sounds_kept'] = out
+        return [dict(s) for s in out]
+
+    def _aud_sounds_forget(self):
+        with self._aud()['lock']:
+            self._aud()['sounds_kept'] = None
+
+    def _aud_sounds_read(self):
         out = []
         for i, (sid, name, kind) in enumerate(AUDIO_BUILTINS):
             pcm = self._aud_builtin(sid)
@@ -25893,6 +25910,7 @@ class AudioMixin(object):
         self._aud_mkdirs()
         self._aud_dir('sounds', sid + '.pcm').write_bytes(pcm)
         self._aud_dir('sounds', sid + '.json').write_text(json.dumps(meta), encoding='utf-8')
+        self._aud_sounds_forget()
         log('audio: %s added the sound "%s" (%s, %s)' % (by or '?', meta['name'], kind, audio_ms_words(meta['len_ms'])))
         self.store.add_event('audio', 'the sound "%s" added (%s, %s) by %s' % (meta['name'], kind.upper(),
                                                                                audio_ms_words(meta['len_ms']), by or '?'))
@@ -25905,6 +25923,7 @@ class AudioMixin(object):
         meta, _pcm = self.audio_sound(sid)
         meta['name'] = audio_name(name)
         self._aud_dir('sounds', sid + '.json').write_text(json.dumps(meta), encoding='utf-8')
+        self._aud_sounds_forget()
         return {'sound': sid, 'name': meta['name']}
 
     def audio_delete(self, sid, by=''):
@@ -25917,6 +25936,7 @@ class AudioMixin(object):
                 self._aud_dir('sounds', sid + ext).unlink()
             except OSError:
                 pass
+        self._aud_sounds_forget()
         self.store.add_event('audio', 'the sound "%s" deleted by %s' % (meta.get('name'), by or '?'))
         return {'deleted': sid}
 
