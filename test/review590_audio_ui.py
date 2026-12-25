@@ -183,8 +183,8 @@ def feed_lounge():
         t0 = seq * 4000
         pcm = struct.pack('<4000h', *[int((5000 + 4000 * math.sin((t0 + i) / 7000.0)) * math.sin((t0 + i) / 6.0))
                                       for i in range(4000)])
-        heads, body = lounge.audio_chunk_request(None, cap['id'], cap['seq'], pcm)
         tok = cap['token']
+        heads, body = lounge.audio_chunk_request('https://x/index.php?api=audio-chunk&t=' + tok, cap['id'], cap['seq'], pcm)
         call('/api/audio/chunk?t=' + tok, {'raw': base64.b64encode(body).decode(), 'from': '127.0.0.1'}, headers=heads)
         seq += 1
         time.sleep(0.25)
@@ -283,6 +283,45 @@ try:
     check(hall.audio_stops and garage.audio_stops, 'Stop all reached the speakers')
     check(len(d.audio_recordings()) == len(recs) - 1, 'one recording deleted from the page: %d' % len(d.audio_recordings()))
     check(any(s['name'] == 'Fake ringtone' for s in d.audio_sounds()), 'the dropped file became a pad')
+    print('the relay: a gateway fetches a sound and sends a piece through index.php')
+    code, out = call('/api/audio', {'action': 'play', 'sound': 'b-ping', 'gateways': [G1]}, S)
+    pl = hall.audio_plays[-1]
+    path = urllib.parse.urlsplit(pl['url'])
+    url = 'http://127.0.0.1:%d%s?%s' % (PHP_PORT, path.path, path.query)
+    req = urllib.request.Request(url, headers=hall.audio_signed('GET', url, pl['id']))
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            got = (r.status, r.headers.get('Content-Type'), len(r.read()))
+    except urllib.error.HTTPError as e:
+        got = (e.code, '', 0)
+    check(got == (200, 'audio/L16;rate=22050;channels=1', 44100), 'the sound through the relay: %r' % (got,))
+    req = urllib.request.Request(url, headers=hall.audio_signed('GET', url, pl['id']))
+    try:
+        urllib.request.urlopen(req, timeout=30)
+        check(False, 'the spent token through the relay')
+    except urllib.error.HTTPError as e:
+        check(e.code == 404, 'the spent token through the relay: %s' % e.code)
+    call('/api/audio', {'action': 'capture', 'gw': G3, 'seconds': 5}, S)
+    cp = garage.audio_captures[-1]
+    cu = urllib.parse.urlsplit(cp['url'])
+    curl = 'http://127.0.0.1:%d%s?%s' % (PHP_PORT, cu.path, cu.query)
+    heads, body = garage.audio_chunk_request(curl, cp['id'], 0, b'\x01\x00' * 2000, end=True)
+    req = urllib.request.Request(curl, data=body, headers=heads, method='POST')
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            got = (r.status, json.loads(r.read()))
+    except urllib.error.HTTPError as e:
+        got = (e.code, e.read()[:200])
+    check(got[0] == 200 and got[1].get('ok') and any(m['id'] == cp['id'] for m in d.audio_recordings()), 'a piece through the relay: %r' % (got,))
+    heads, body = garage.audio_chunk_request(curl, cp['id'], 0, b'\x01\x00' * 20, key=b'k' * 32)
+    req = urllib.request.Request(curl, data=body, headers=heads, method='POST')
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            got = r.status
+    except urllib.error.HTTPError as e:
+        got = e.code
+    check(got in (200, 401), 'a badly signed piece through the relay: %r' % got)
+
     # the page has gone: nothing is asked any more
     n = len(ASKED)
     time.sleep(zigmon.AUDIO_STATUS_S * 2 + 1)

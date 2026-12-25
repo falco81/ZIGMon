@@ -16525,6 +16525,7 @@ class EspGateways(object):
     ESP_FW_PAUSE_S = 15             # between two gateways of one update
     ESP_FW_NET_PAUSE_S = 2.0        # (5.82.0) the first pause before that; it doubles
     ESP_FW_NET_RETRIES = 6          # (5.82.0) a firmware piece sent again after a dropped connection, at most
+    ESP_FW_UPDATER_S = 90           # (5.90, PROTOCOL.md 24.7) how long its updater is waited for after the app restarts into it
     ESP_FW_RATE_BPS = 1048576 / 60.0  # the contract's most: 1 MB a minute (0: as fast as it takes them)
     # (5.85.0) every released gateway firmware since 1.1.0 takes 4 MB a minute (GW_OTA_RATE_PER_MIN, after 1 MB at
     # once): those are sent 3.5 times the contract's pace - 3.5 MB a minute, a 3.4 MB image in about a minute instead
@@ -17500,6 +17501,25 @@ class EspGateways(object):
                 rt['rmode_last'] = last
         self.bump()
 
+    def _esp_fw_updater_begin(self, row, it, fw, down, first):
+        """(5.90, esp32 PROTOCOL.md 24.7) After begin answered "updater": true: wait for the updater (GET /firmware says
+        running.partition "updater"), then begin again with the same body - its answer, or None after ESP_FW_UPDATER_S."""
+        pause = first.get('restart_s')
+        self._stop.wait(min(15.0, float(pause)) if isinstance(pause, (int, float)) and not isinstance(pause, bool) and pause > 0 else 2.0)
+        until = time.time() + self.ESP_FW_UPDATER_S
+        while time.time() < until and not self._stop.is_set() and not it.get('cancel'):
+            try:
+                _s, f = self._esp_call(row, 'GET', '/firmware', timeout=8.0)
+                if (f.get('running') or {}).get('partition') == 'updater' or f.get('state') in ('updater', 'receiving'):
+                    _s, b = self._esp_call(row, 'POST', '/firmware/begin', {'size': fw['size'], 'sha256': fw['sha256'],
+                                                                             'version': fw['version'], 'downgrade': bool(down)},
+                                           timeout=60.0)
+                    return b
+            except EspError:
+                pass                                       # restarting: not answering yet, or 503 meanwhile
+            self._stop.wait(2.0)
+        return None
+
     def _esp_fw_abort(self, row):
         try:
             self._esp_call(row, 'POST', '/firmware/abort', {})
@@ -17577,6 +17597,18 @@ class EspGateways(object):
                 if e.status == 409:
                     return self._esp_fw_end(batch, it, 'failed', 'it is busy (%s) - try again later' % e.words)
                 return self._esp_fw_end(batch, it, 'failed', 'it refused to begin: %s' % e.words)
+            if b.get('updater') is True:
+                # (5.90, esp32 PROTOCOL.md 24.7) one app slot (the WROOM-32's 4 MB): the app restarts into its updater,
+                # which comes back on the same address, key and certificate - begin is sent to it again, then every chunk
+                it['note'] = 'restarting into its updater'
+                it['state'] = 'updater'
+                rt['fw_busy']['state'] = 'updater'
+                self.bump()
+                b = self._esp_fw_updater_begin(row, it, fw, down, b)
+                if b is None:
+                    return self._esp_fw_end(batch, it, 'failed', 'its updater did not come up within %d s - it runs %s, or '
+                                            'waits in its updater for a new try' % (self.ESP_FW_UPDATER_S, cur or 'what it ran'))
+                it.pop('note', None)
             chunk = b.get('chunk')
             chunk = int(chunk) if isinstance(chunk, int) and not isinstance(chunk, bool) else 16384
             chunk = max(512, min(65536, chunk))
@@ -25538,10 +25570,12 @@ def audio_name(text):
     return s[:AUDIO_NAME_MOST].strip() or 'Sound'
 
 
-def audio_chunk_sig(key, gwid, ts, nonce, audio_id, seq, end, body):
-    """(esp32 PROTOCOL.md 24) the signature of one capture chunk a gateway POSTs to ZIGMon."""
-    msg = 'zigmon-gw-audio-v1\n%s\n%s\n%s\n%s\n%s\n%s\n%s' % (gwid, ts, nonce, audio_id, seq, '1' if end else '0',
-                                                          esp_hash(body))
+def audio_gw_sig(key, gwid, ts, nonce, method, path, audio_id, seq, end, body):
+    """(esp32 PROTOCOL.md 24.5) the signature of a gateway's call to ZIGMon for its audio: the GET of a sound it was told
+    to play (seq empty, end 0) and each piece of a capture it POSTs. path is the address as the gateway asked for it,
+    its query with it."""
+    msg = 'zigmon-gw-audio-v1\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s' % (
+        gwid, ts, nonce, method, path, audio_id, seq, '1' if end else '0', esp_hash(body))
     return hmac.new(key, msg.encode('utf-8'), hashlib.sha256).hexdigest()
 
 
@@ -25691,6 +25725,33 @@ class AudioMixin(object):
         if not base.endswith('.php'):
             base += '/index.php'
         return '%s?api=%s&t=%s' % (base, road, token)
+
+    def _aud_tls_pin(self, url):
+        """The SHA-256 of the certificate ZIGMon's https:// address presents (24.4 tls_sha256: the gateway pins it), read
+        from a handshake with it at most every 10 minutes; None for http:// or when it cannot be read."""
+        u = urlsplit(url)
+        if u.scheme != 'https' or not u.hostname:
+            return None
+        st = self._aud()
+        key = (u.hostname, u.port or 443)
+        with st['lock']:
+            got = st.setdefault('pins', {}).get(key)
+        if got and time.time() - got[1] < 600:
+            return got[0]
+        pin = None
+        try:
+            ctx = ssl.create_default_context()
+            ctx.check_hostname = False
+            ctx.verify_mode = ssl.CERT_NONE
+            with socket.create_connection(key, timeout=3.0) as s:
+                with ctx.wrap_socket(s, server_hostname=u.hostname) as ss:
+                    der = ss.getpeercert(binary_form=True)
+            pin = hashlib.sha256(der).hexdigest() if der else None
+        except (OSError, ssl.SSLError, ValueError):
+            pin = None
+        with st['lock']:
+            st['pins'][key] = (pin, time.time())
+        return pin
 
     # -- the library --
     def _aud_builtin(self, sid):
@@ -25905,6 +25966,9 @@ class AudioMixin(object):
 
         def send(r):
             obj = {'id': pid, 'url': urls[r['id']], 'title': play['title'][:60], 'priority': priority}
+            pin = self._aud_tls_pin(urls[r['id']])
+            if pin:
+                obj['tls_sha256'] = pin
             if volume is not None:
                 obj['volume'] = volume
             if total_ms is not None:
@@ -25945,29 +26009,40 @@ class AudioMixin(object):
         row = self.esp_row(gwid) or {}
         return row.get('name') or gwid
 
-    def audio_fetch_take(self, token):
-        """The one GET a play's token allows: (the play, the PCM, total ms or None), or None - spent, run out,
-        stopped or unknown. The token is gone after this whatever happens."""
+    def audio_fetch_take(self, token, heads=None, ranged=False, came=''):
+        """The GET a play's token allows, signed by the gateway it was made for (24.5): (the play, the PCM, total ms
+        or None, the gateway), or None - spent, run out, stopped, unknown or not signed. The first GET spends it; after
+        that only a resume (a Range, after ducking, 24.3) is let through while the play goes on."""
         st = self._aud()
         with st['lock']:
-            t = st['tokens'].pop(str(token or ''), None)
+            t = st['tokens'].get(str(token or ''))
             play = st['plays'].get(t['play']) if t else None
-        if not t or play is None or play['stopped'] or time.time() > t['exp'] or not self.audio_enabled():
+        if not t or play is None or play['stopped'] or not self.audio_enabled() or t['gw'] not in play['gws']:
             return None
+        if t.get('used') and not ranged:
+            return None
+        if not t.get('used') and time.time() > t['exp']:
+            return None
+        if heads is not None:
+            if str(heads.get('x-zigmon-audio-id') or '') != play['id'] or self._aud_signed(heads, 'GET', b'', t['gw'], came,
+                                                                                          'the fetch of a sound'):
+                return None
+        with st['lock']:
+            t['used'] = True
         try:
             _meta, pcm = self.audio_sound(t['sound'])
         except ValueError:
             return None
         return play, pcm, t['total_ms'], t['gw']
 
-    def audio_stream(self, play, pcm, total_ms):
+    def audio_stream(self, play, pcm, total_ms, start=0):
         """The bytes of a play as a gateway reads them: the sound, repeated to the play's length (or until stopped,
-        at most AUDIO_ENDLESS_MOST_S), in pieces of a fifth of a second."""
+        at most AUDIO_ENDLESS_MOST_S), in pieces of a fifth of a second - from start on (a resume)."""
         piece = AUDIO_RATE * 2 // 5
         want = None if total_ms is None else int(total_ms * AUDIO_RATE / 1000) * 2
         if want is None:
             want = AUDIO_ENDLESS_MOST_S * AUDIO_RATE * 2
-        sent, n = 0, len(pcm)
+        sent, n = max(0, start - start % 2), len(pcm)
         if not n:
             return
         while sent < want and not play['stopped']:
@@ -26077,7 +26152,11 @@ class AudioMixin(object):
             st['caps'][rid] = cap
         url = self._aud_url(row, 'audio-chunk', cap['token'])
         try:
-            self._aud_call(row, 'POST', 'capture', {'id': rid, 'seconds': seconds, 'live': bool(live), 'url': url})
+            body = {'id': rid, 'seconds': seconds, 'live': bool(live), 'url': url}
+            pin = self._aud_tls_pin(url)
+            if pin:
+                body['tls_sha256'] = pin
+            self._aud_call(row, 'POST', 'capture', body)
         except (EspError, OSError, ValueError):
             with st['lock']:
                 st['caps'].pop(rid, None)
@@ -26160,6 +26239,39 @@ class AudioMixin(object):
             st['cond'].notify_all()
         return meta
 
+    def _aud_signed(self, heads, method, raw, want_gw, came, what):
+        """The gateway's signature on a call to ZIGMon (24.5): None when it holds, else (status, answer). Its time and
+        its nonce are checked as the announcement's are."""
+        gwid = str(heads.get('x-gw-id') or '').strip().lower()
+        ts = str(heads.get('x-gw-ts') or '').strip()
+        nonce = str(heads.get('x-gw-nonce') or '').strip().lower()
+        sig = str(heads.get('x-gw-sig') or '').strip().lower()
+        path = str(heads.get('x-gw-path') or '')
+        aid = str(heads.get('x-zigmon-audio-id') or '').strip()
+        seq = str(heads.get('x-zigmon-seq') or '').strip()
+        end = str(heads.get('x-zigmon-end') or '').strip() == '1'
+        if not (ESP_ID_RE.match(gwid) and re.match(r'^\d{1,10}$', ts) and re.match(r'^[0-9a-f]{32}$', nonce)
+                and re.match(r'^[0-9a-f]{64}$', sig) and re.match(r'^(\d{1,9})?$', seq) and 0 < len(path) <= 400
+                and path.startswith('/') and re.match(r'^[A-Za-z0-9_.:-]{1,40}$', aid)):
+            return 400, {'ok': False, 'error': 'not a signed gateway call'}
+        row = self.esp_row(gwid)
+        if row is None or gwid != want_gw or not row.get('key'):
+            return 403, {'ok': False, 'error': 'not accepted'}
+        key = bytes.fromhex(row['key'])
+        if not hmac.compare_digest(audio_gw_sig(key, gwid, ts, nonce, method, path, aid, seq, end, raw), sig):
+            self.store.add_event('security', 'ESP32 gateway %s: %s not signed with its key - refused (from %s)'
+                                 % (row.get('name') or gwid, what, esp_words(came, 60) or '?'), 'warn', self.esp_device_id(gwid))
+            return 401, {'ok': False, 'error': 'not accepted'}
+        t = int(ts)
+        if t >= 1700000000 and abs(time.time() - t) > 300:
+            return 401, {'ok': False, 'error': 'its time is more than 5 minutes off'}
+        st = self._aud()
+        with st['lock']:
+            if nonce in st['nonces']:
+                return 401, {'ok': False, 'error': 'seen already'}
+            st['nonces'].append(nonce)
+        return None
+
     def audio_chunk(self, heads, raw, token, came=''):
         """POST /api/audio/chunk: one piece of what a gateway hears. (status, answer)."""
         if not self.audio_enabled():
@@ -26169,35 +26281,21 @@ class AudioMixin(object):
         with st['lock']:
             cap = next((c for c in st['caps'].values() if hmac.compare_digest(c['token'], token)), None) if token else None
         if cap is None or cap['ended']:
-            return 410, {'ok': False, 'error': 'no such capture - stop sending'}
-        gwid = str(heads.get('x-gw-id') or '').strip().lower()
-        ts = str(heads.get('x-gw-ts') or '').strip()
-        nonce = str(heads.get('x-gw-nonce') or '').strip().lower()
-        sig = str(heads.get('x-gw-sig') or '').strip().lower()
+            # ended here (stopped, nobody listens): 24.4 - a 2xx with "stop" ends it on the gateway, cleanly
+            return 200, {'ok': False, 'stop': True, 'error': 'no such capture - stop sending'}
+        if not isinstance(raw, bytes) or len(raw) > AUDIO_CHUNK_MOST or len(raw) % 2 \
+                or not re.match(r'^\d{1,9}$', str(heads.get('x-zigmon-seq') or '').strip()):
+            return 400, {'ok': False, 'error': 'not a capture chunk'}
+        if ('t=' + token) not in str(heads.get('x-gw-path') or ''):
+            return 400, {'ok': False, 'error': 'not a capture chunk'}
+        no = self._aud_signed(heads, 'POST', raw, cap['gw'], came, 'a piece of a recording')
+        if no:
+            return no
         aid = str(heads.get('x-zigmon-audio-id') or '').strip()
         seq = str(heads.get('x-zigmon-seq') or '').strip()
         end = str(heads.get('x-zigmon-end') or '').strip() == '1'
-        if not (ESP_ID_RE.match(gwid) and re.match(r'^\d{1,10}$', ts) and re.match(r'^[0-9a-f]{32}$', nonce)
-                and re.match(r'^[0-9a-f]{64}$', sig) and re.match(r'^\d{1,9}$', seq)) or not isinstance(raw, bytes) \
-                or len(raw) > AUDIO_CHUNK_MOST or len(raw) % 2:
-            return 400, {'ok': False, 'error': 'not a capture chunk'}
-        row = self.esp_row(gwid)
-        if row is None or gwid != cap['gw'] or not row.get('key'):
-            return 403, {'ok': False, 'error': 'not accepted'}
-        key = bytes.fromhex(row['key'])
-        if not hmac.compare_digest(audio_chunk_sig(key, gwid, ts, nonce, aid, seq, end, raw), sig):
-            self.store.add_event('security', 'ESP32 gateway %s: a piece of a recording not signed with its key - refused '
-                                 '(from %s)' % (row.get('name') or gwid, esp_words(came, 60) or '?'), 'warn',
-                                 self.esp_device_id(gwid))
-            return 401, {'ok': False, 'error': 'not accepted'}
-        t = int(ts)
         now = time.time()
-        if t >= 1700000000 and abs(now - t) > 300:
-            return 401, {'ok': False, 'error': 'its time is more than 5 minutes off'}
         with st['lock']:
-            if nonce in st['nonces']:
-                return 401, {'ok': False, 'error': 'seen already'}
-            st['nonces'].append(nonce)
             if aid != cap['id']:
                 return 400, {'ok': False, 'error': 'X-Zigmon-Audio-Id is not this capture\u2019s'}
             n = int(seq)
@@ -26265,7 +26363,9 @@ class AudioMixin(object):
         now = time.time() if now is None else now
         ending, leaving = [], []
         with st['lock']:
-            for k in [k for k, v in st['tokens'].items() if now > v['exp']]:
+            for k in [k for k, v in st['tokens'].items()
+                      if (not v.get('used') and now > v['exp']) or (st['plays'].get(v['play']) or {'stopped': True})['stopped']
+                      or now - (st['plays'].get(v['play']) or {}).get('at', 0) > AUDIO_ENDLESS_MOST_S + 60]:
                 st['tokens'].pop(k, None)
             for c in list(st['caps'].values()):
                 if c['ended']:
@@ -26447,7 +26547,10 @@ class AudioMixin(object):
                             'len_ms': s['playing'].get('len_ms')} if isinstance(s.get('playing'), dict) else None,
                 'queue': [{'id': esp_words(q.get('id'), 20), 'title': esp_words(q.get('title'), 60), 'priority': q.get('priority')}
                           for q in (s.get('queue') or [])[:8] if isinstance(q, dict)],
-                'capturing': bool(s.get('capturing')), 'level': s.get('level') if isinstance(s.get('level'), (int, float)) else None,
+                'capturing': bool(s.get('capturing')),
+                'level': next((s.get(k) for k in ('level_db', 'level') if isinstance(s.get(k), (int, float))
+                               and not isinstance(s.get(k), bool)), None),
+                'tls_stream': caps.get('tls_stream') is not False, 'psram': caps.get('psram') is True,
                 'last_error': esp_words(s.get('last_error'), 160), 'asked_at': int(one.get('at') or 0) or None,
                 'error': one.get('error') or '', 'capture': capv}
 
@@ -26485,6 +26588,7 @@ class AudioMixin(object):
                     upload_max_mb=int(CONFIG.get('audio_upload_max_mb') or 20),
                     sound_max_s=int(CONFIG.get('audio_sound_max_s') or 900),
                     record_max_s=int(CONFIG.get('audio_record_max_s') or 600), rate=AUDIO_RATE, cap_rate=AUDIO_CAP_RATE,
+                    url_http=str(CONFIG.get('audio_url') or '').strip().lower().startswith('http://'),
                     builtin=[{'id': b[0], 'name': b[1], 'kind': b[2]} for b in AUDIO_BUILTINS])
 
     def audio_post(self, body, by=''):
@@ -26523,7 +26627,7 @@ class AudioMixin(object):
             return self.audio_rec_delete(body.get('id'), by)
         if act == 'status':
             return self.audio_status_view(fresh=True)
-        raise ValueError('action is upload_begin, upload_piece, upload_end, rename, delete, play, siren, stop, volume, '
+        raise ValueError('action is upload_begin, upload_piece, upload_end, rename, delete, play, siren, stop, skip, volume, '
                          'capture, capture_stop, rec_delete or status')
 
     # -- the editors' targets and what they do --
@@ -73427,19 +73531,29 @@ class ApiHandler(BaseHTTPRequestHandler):
             pass
 
     def _audio_fetch(self, d, token):
-        """(5.90) GET /api/audio/fetch?t=: the PCM of a play, once - audio/L16;rate=22050;channels=1."""
-        got = d.audio_fetch_take(token) if re.match(r'^[A-Za-z0-9_-]{20,64}$', str(token or '')) else None
+        """(5.90) GET /api/audio/fetch?t=: the PCM of a play - audio/L16;rate=22050;channels=1 - for the gateway it was
+        made for, signed by it (24.5); once, and again only to resume from a Range (after ducking)."""
+        heads = {k.lower(): self.headers.get(k) for k in ('X-Gw-Id', 'X-Gw-Ts', 'X-Gw-Nonce', 'X-Gw-Sig', 'X-Gw-Path',
+                                                         'X-Zigmon-Audio-Id', 'X-Zigmon-Seq', 'X-Zigmon-End')}
+        rng = re.match(r'^bytes=(\d{1,12})-$', str(self.headers.get('Range') or '').strip())
+        tok = str(token or '')
+        ok = re.match(r'^[A-Za-z0-9_-]{20,64}$', tok) and ('t=' + tok) in str(heads.get('x-gw-path') or '')
+        got = d.audio_fetch_take(tok, heads, bool(rng), self._caller()) if ok else None
         if got is None:
-            return self._error(404, 'no such sound to fetch - the address is spent, ran out or was stopped')
+            return self._error(404, 'no such sound to fetch - the address is spent, ran out, was stopped or not signed')
         play, pcm, total_ms, gw = got
+        start = int(rng.group(1)) if rng else 0
+        total = None if total_ms is None else int(total_ms * AUDIO_RATE / 1000) * 2
         try:
-            self.send_response(200)
+            self.send_response(206 if rng else 200)
             self.send_header('Content-Type', 'audio/L16;rate=%d;channels=1' % AUDIO_RATE)
-            if total_ms is not None:
-                self.send_header('Content-Length', str(int(total_ms * AUDIO_RATE / 1000) * 2))
+            if total is not None:
+                self.send_header('Content-Length', str(max(0, total - start)))
+                if rng:
+                    self.send_header('Content-Range', 'bytes %d-%d/%d' % (start, max(start, total - 1), total))
             self.send_header('Cache-Control', 'no-store')
             self.end_headers()
-            for piece in d.audio_stream(play, pcm, total_ms):
+            for piece in d.audio_stream(play, pcm, total_ms, start):
                 self.wfile.write(piece)
             self.wfile.flush()
         except (BrokenPipeError, ConnectionResetError, OSError):
@@ -75050,7 +75164,7 @@ class ApiHandler(BaseHTTPRequestHandler):
             if path == '/api/audio/chunk':
                 # (5.90, esp32 PROTOCOL.md 24) a piece of what a gateway hears: the capture's token in the address
                 # and the gateway's device key on every piece - no API token, no sign-in
-                heads = {k.lower(): self.headers.get(k) for k in ('X-Gw-Id', 'X-Gw-Ts', 'X-Gw-Nonce', 'X-Gw-Sig',
+                heads = {k.lower(): self.headers.get(k) for k in ('X-Gw-Id', 'X-Gw-Ts', 'X-Gw-Nonce', 'X-Gw-Sig', 'X-Gw-Path',
                                                                  'X-Zigmon-Audio-Id', 'X-Zigmon-Seq', 'X-Zigmon-End')}
                 try:
                     raw = base64.b64decode(str(body.get('raw') or ''), validate=True)

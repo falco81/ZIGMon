@@ -274,6 +274,8 @@ class FakeGateway(object):
         # (firmware 1.0.3) the OTA writer, the offer, a request; what the tests turn
         self.fw_other = None              # {'version', 'build', 'valid'}: the other partition
         self.fw_partition = 'ota_0'
+        self.fw_updater = False           # (ZIGMon 5.90, PROTOCOL.md 24.7) one app slot: begin restarts it into its updater
+        self.updater_restarts = 0
         self.fw_job = None                # {'size', 'sha256', 'version', 'buf', 'downgrade'}
         self.fw_state = 'idle'
         self.fw_fail = None
@@ -817,7 +819,8 @@ class FakeGateway(object):
 
     def audio_caps(self):
         bt = self.audio == 'wroom32'
-        return {'bt_classic': bt, 'a2dp_source': bt, 'a2dp_sink': bt, 'i2s_out': not bt, 'i2s_in': not bt}
+        return {'bt_classic': bt, 'a2dp_source': bt, 'a2dp_sink': bt, 'i2s_out': not bt, 'i2s_in': not bt,
+                'psram': not bt, 'tls_stream': not bt}
 
     def audio_status(self):
         with self.lock:
@@ -825,6 +828,8 @@ class FakeGateway(object):
             s['caps'] = self.audio_caps()
             s['peer'] = dict(self.audio_peer) if self.audio_peer else None
             s['queue'] = list(s['queue'])
+            if 'level' in s:                       # (PROTOCOL.md 24.4) the input's level is level_db
+                s['level_db'] = s.pop('level')
             return s
 
     def audio_handle(self, method, what, url, body):
@@ -897,18 +902,26 @@ class FakeGateway(object):
             return 200, {'ok': True}
         return 404, {'ok': False, 'error': 'unknown'}
 
-    def audio_chunk_request(self, url_or_token, audio_id, seq, pcm, end=False, key=None, ts=None, nonce=None):
-        """The headers and body a capture chunk goes to ZIGMon with (PROTOCOL.md 24): (headers, body)."""
+    def audio_signed(self, method, url, audio_id, seq='', pcm=b'', end=False, key=None, ts=None, nonce=None):
+        """The headers a call to ZIGMon for the audio carries (PROTOCOL.md 24.5): the GET of a sound (seq empty) and each
+        capture chunk. url: the address ZIGMon gave (only its path and query are signed). Also X-Gw-Path, as the relay
+        hands it to the daemon."""
         key = key if key is not None else self.key
         ts = str(int(time.time()) if ts is None else ts)
         nonce = nonce or secrets.token_hex(16)
-        msg = 'zigmon-gw-audio-v1\n%s\n%s\n%s\n%s\n%s\n%s\n%s' % (self.gw_id, ts, nonce, audio_id, seq, '1' if end else '0',
-                                                                  sha(pcm))
-        sig = hmac.new(key, msg.encode(), hashlib.sha256).hexdigest()
-        heads = {'X-Gw-Id': self.gw_id, 'X-Gw-Ts': ts, 'X-Gw-Nonce': nonce, 'X-Gw-Sig': sig,
-                 'X-Zigmon-Audio-Id': audio_id, 'X-Zigmon-Seq': str(seq)}
-        if end:
-            heads['X-Zigmon-End'] = '1'
+        u = urlsplit(url)
+        path = (u.path or '/') + ('?' + u.query if u.query else '')
+        msg = 'zigmon-gw-audio-v1\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s' % (self.gw_id, ts, nonce, method, path, audio_id, seq,
+                                                                            '1' if end else '0', sha(pcm))
+        heads = {'X-Gw-Id': self.gw_id, 'X-Gw-Ts': ts, 'X-Gw-Nonce': nonce,
+                 'X-Gw-Sig': hmac.new(key, msg.encode(), hashlib.sha256).hexdigest(), 'X-Gw-Path': path,
+                 'X-Zigmon-Audio-Id': audio_id, 'X-Zigmon-Seq': str(seq), 'X-Zigmon-End': '1' if end else '0'}
+        return heads
+
+    def audio_chunk_request(self, url, audio_id, seq, pcm, end=False, key=None, ts=None, nonce=None):
+        """The headers and body a capture chunk goes to ZIGMon with (PROTOCOL.md 24.4/24.5): (headers, body)."""
+        heads = self.audio_signed('POST', url, audio_id, seq, pcm, end, key, ts, nonce)
+        heads['Content-Type'] = 'audio/L16;rate=16000;channels=1'
         return heads, pcm
 
     def answer(self, h, status, obj, nonce=None, sign=True):
@@ -1116,7 +1129,7 @@ class FakeGateway(object):
             if not rolled_back:
                 self.fw_other = {'version': self.fw, 'build': 1764300000, 'valid': True}
                 self.fw = version
-                self.fw_partition = 'ota_1' if self.fw_partition == 'ota_0' else 'ota_0'
+                self.fw_partition = 'ota_0' if self.fw_updater else ('ota_1' if self.fw_partition == 'ota_0' else 'ota_0')
             self.fw_state = 'idle'
             self.fw_job = None
             self.fw_request = None
@@ -1243,6 +1256,19 @@ class FakeGateway(object):
                 return self.answer(h, 400, {'ok': False, 'error': 'the size is wrong'}, nonce)
             if vkey(version) < vkey(self.fw) and body.get('downgrade') is not True:
                 return self.answer(h, 400, {'ok': False, 'error': 'a downgrade needs downgrade: true'}, nonce)
+            if self.fw_updater and self.fw_partition != 'updater':
+                # (24.7) the app checks the request, then restarts into its updater; ZIGMon begins again there
+                def into_updater():
+                    time.sleep(0.3)
+                    self.stop()
+                    time.sleep(0.6)
+                    with self.cond:
+                        self.fw_partition = 'updater'
+                        self.fw_state = 'updater'
+                        self.updater_restarts += 1
+                    self.start()
+                threading.Thread(target=into_updater, daemon=True).start()
+                return self.answer(h, 200, {'ok': True, 'chunk': 16384, 'updater': True, 'restart_s': 1}, nonce)
             with self.lock:
                 self.fw_job = {'size': size, 'sha256': digest, 'version': version, 'buf': bytearray()}
                 self.fw_state = 'receiving'

@@ -164,10 +164,19 @@ def sounds():
 
 
 def chunk(gw, cap, seq, pcm, end=False, **kw):
-    heads, body = gw.audio_chunk_request(None, cap['id'], seq, pcm, end=end, **kw)
+    heads, body = gw.audio_chunk_request(cap['url'], cap['id'], seq, pcm, end=end, **kw)
     tok = urllib.parse.parse_qs(urllib.parse.urlsplit(cap['url']).query)['t'][0]
     return call('/api/audio/chunk?t=' + tok, {'raw': base64.b64encode(body).decode(), 'from': '192.168.40.41'},
                 headers=heads)
+
+
+def fetch(gw, play, rng=None, **kw):
+    """A gateway's GET of the sound it was told to play, signed (24.5)."""
+    tok = urllib.parse.parse_qs(urllib.parse.urlsplit(play['url']).query)['t'][0]
+    heads = gw.audio_signed('GET', play['url'], play['id'], **kw)
+    if rng is not None:
+        heads['Range'] = 'bytes=%d-' % rng
+    return call('/api/audio/fetch?t=' + tok, raw=True, headers=heads)
 
 
 def events(kind='audio'):
@@ -189,6 +198,14 @@ try:
         check(code == 200, 'detect %s: %s %r' % (name, code, out))
     check(until(lambda: len(d.audio_rows()) == 2, 15), 'both gateways described with the audio module: %r'
           % [r.get('described') for r in d.esp_rows()])
+
+    print('the signature of a gateway\'s call (esp32 PROTOCOL.md 24.5, its vectors)')
+    vk = bytes(range(32))
+    check(zigmon.audio_gw_sig(vk, 'gw-test-01', '1767225600', '00112233445566778899aabbccddeeff', 'POST', '/index.php?api=esp-audio-up&t=abc',
+                              'rec-1', '3', True, bytes([1, 0, 2, 0])) == 'c44558cdfe7d1a8788985c4073d375b3ea89878e7b8b510325916e37e1f4aea6'
+          and zigmon.audio_gw_sig(vk, 'gw-test-01', '1767225600', '00112233445566778899aabbccddeeff', 'GET', '/index.php?api=esp-audio&t=xyz',
+                                  'snd-7', '', False, b'') == '69e0d373c1ba6ecace6f793d801dd3c60a3a438df30d221a2063adf3237e0133',
+          'the vectors of PROTOCOL.md 24.5')
 
     print('off, as it comes')
     check(zigmon.DEFAULTS['audio'] == 0 and not d.audio_enabled(), 'audio is off by default')
@@ -289,23 +306,28 @@ try:
     check(u1 != u2 and '/index.php?api=audio-fetch&t=' in u1 and u1.startswith('https://127.0.0.1/'), 'each its own URL: %r %r' % (u1, u2))
     t1 = urllib.parse.parse_qs(urllib.parse.urlsplit(u1).query)['t'][0]
     code, data, heads = call('/api/audio/fetch?t=' + t1, raw=True)
+    check(code == 404, 'an unsigned fetch refused: %s' % code)
+    code, data, heads = fetch(garage, p1)
+    check(code == 404, 'another gateway\'s signature refused: %s' % code)
+    code, data, heads = fetch(hall, p1)
     check(code == 200 and heads.get('Content-Type') == 'audio/L16;rate=22050;channels=1' and len(data) == 44100
           and heads.get('Content-Length') == '44100' and data == d.audio_sound('b-ping')[1],
           'fetched once: %s %r %d' % (code, heads.get('Content-Type'), len(data)))
-    code, data, heads = call('/api/audio/fetch?t=' + t1, raw=True)
+    code, data, heads = fetch(hall, p1)
     check(code == 404, 'the same token a second time: %s' % code)
+    code, data, heads = fetch(hall, p1, rng=40000)
+    check(code == 206 and len(data) == 4100 and heads.get('Content-Range') == 'bytes 40000-44099/44100'
+          and data == d.audio_sound('b-ping')[1][40000:], 'a resume (Range) while it plays: %s %r %d' % (code, heads.get('Content-Range'), len(data)))
     t2 = urllib.parse.parse_qs(urllib.parse.urlsplit(u2).query)['t'][0]
     with d._aud()['lock']:
         d._aud()['tokens'][t2]['exp'] = time.time() - 1
-    code, data, heads = call('/api/audio/fetch?t=' + t2, raw=True)
+    code, data, heads = fetch(garage, p2)
     check(code == 404, 'a token that ran out: %s' % code)
     code, out = audio({'action': 'play', 'sound': 'b-ping', 'gateways': [GW2], 'repeat': 'n3'})
-    t3 = urllib.parse.parse_qs(urllib.parse.urlsplit(garage.audio_plays[-1]['url']).query)['t'][0]
-    code, data, _h = call('/api/audio/fetch?t=' + t3, raw=True)
+    code, data, _h = fetch(garage, garage.audio_plays[-1])
     check(code == 200 and len(data) == 3 * 44100 and garage.audio_plays[-1].get('len_ms') == 3000, '3 times: %d' % len(data))
     code, out = audio({'action': 'play', 'sound': made['Phone 8k 8-bit.wav'], 'gateways': [GW2], 'repeat': 's5'})
-    t4 = urllib.parse.parse_qs(urllib.parse.urlsplit(garage.audio_plays[-1]['url']).query)['t'][0]
-    code, data, _h = call('/api/audio/fetch?t=' + t4, raw=True)
+    code, data, _h = fetch(garage, garage.audio_plays[-1])
     check(code == 200 and len(data) == 5 * 44100, 'for 5 s (a 2 s sound): %d' % len(data))
     code, out = audio({'action': 'play', 'sound': 'b-doorbell', 'gateways': [GW1], 'priority': 1})
     code, out = audio({'action': 'siren', 'on': True, 'gateways': [GW1]})
@@ -313,11 +335,11 @@ try:
           and hall.audio_state['playing']['priority'] == 3, 'the siren preempts: %r' % hall.audio_state)
     st = call('/api/audio/status?fresh=1', session=S)[1]
     check(st.get('siren') is True and any(p['priority'] == 3 for p in st.get('plays') or []), 'the siren is said to sound')
-    t5 = urllib.parse.parse_qs(urllib.parse.urlsplit(hall.audio_plays[-1]['url']).query)['t'][0]
+    p5 = dict(hall.audio_plays[-1])
     code, out = audio({'action': 'stop'})
     check(code == 200 and hall.audio_stops and garage.audio_stops and hall.audio_state['playing'] is None,
           'stop reaches both: %s %r' % (code, out))
-    code, data, _h = call('/api/audio/fetch?t=' + t5, raw=True)
+    code, data, _h = fetch(hall, p5)
     check(code == 404 and call('/api/audio/status', session=S)[1].get('siren') is False, 'stopped: its URL spent')
     code, out = audio({'action': 'volume', 'gw': GW1, 'volume': 35})
     check(code == 200 and hall.audio_volumes[-1] == 35, 'the volume: %s %r' % (code, out))
@@ -364,7 +386,7 @@ try:
     check(code == 200 and fmt and fmt[7] == 16000 and fmt[6] == 1 and fmt[12] == 16000 and data[44:] == pcm + pcm
           and 'attachment' in heads.get('Content-Disposition', ''), 'the WAV kept: %s %r' % (code, fmt))
     code, out = chunk(garage, cap, 2, pcm)
-    check(code == 410, 'a spent capture: %s %r' % (code, out))
+    check(code == 200 and out.get('stop') is True, 'a spent capture: told to stop: %s %r' % (code, out))
 
     print('live listening')
     code, out = audio({'action': 'capture', 'gw': GW1, 'seconds': 600, 'live': True, 'record': False})
@@ -509,6 +531,21 @@ try:
     check(code == 200 and d.audio_siren_on() and garage.audio_plays[-1]['priority'] == 3, 'the deck sounded the siren: %s %r' % (code, out))
     code, out = d._deck_audio_do(inst, mine, items['audio:stop'], 'on', {})
     check(code == 200 and not d.audio_siren_on(), 'the deck stopped it: %s %r' % (code, out))
+
+    print('the WROOM-32\'s update through its updater (PROTOCOL.md 24.7)')
+    hall.fw_updater = True
+    img = mockesp.fw_image('1.12.1', chip='esp32', size=50000, board='esp32-wroom32')
+    code, out = call('/api/esp/firmware', {'part': 1, 'of': 1, 'upload_id': 'aa' * 6, 'notes': '',
+                                           'data': base64.b64encode(img).decode()}, S)
+    check(code == 200, 'the WROOM-32 image taken into the repository: %s %r' % (code, out))
+    fwid = next((f['id'] for f in d.esp_fw_repo() if f['version'] == '1.12.1' and f['board'] == 'esp32-wroom32'), None)
+    code, out = call('/api/esp', {'action': 'fw_update', 'ids': [GW1], 'fw': fwid}, S)
+    bid = (out.get('batch') or {}).get('id')
+    done = until(lambda: next((x for x in d.esp_fw_view().get('batches') or [] if x['id'] == bid and x['done']), None), 60, 0.2)
+    item = ((done or {}).get('items') or [{}])[0]
+    check(done and item.get('state') == 'done' and hall.fw == '1.12.1' and hall.updater_restarts == 1
+          and hall.chunks and hall.chunks[0][0] == 0, 'updated through the updater: %r restarts %d fw %s'
+          % ({k: item.get(k) for k in ('state', 'words', 'note')}, hall.updater_restarts, hall.fw))
 
     print('switched off: closed at once')
     d.save_config_overrides({'audio': 0})

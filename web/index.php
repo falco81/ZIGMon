@@ -810,8 +810,21 @@ if (isset($_GET['api'])) {
             echo json_encode(['ok' => false, 'error' => 'bad request']);
             exit;
         }
+        /* the gateway's signature (esp32 PROTOCOL.md 24.5) goes along, with the address it asked for (signed too) and a
+           resume's Range - each cut down to what it may hold */
+        $cut = function (string $name, int $most, string $re = '/[^0-9a-fA-F]/'): string {
+            return substr(preg_replace($re, '', (string) ($_SERVER[$name] ?? '')), 0, $most);
+        };
+        $extra = ['X-Gw-Id: ' . $cut('HTTP_X_GW_ID', 12), 'X-Gw-Ts: ' . $cut('HTTP_X_GW_TS', 10, '/[^0-9]/'),
+                  'X-Gw-Nonce: ' . $cut('HTTP_X_GW_NONCE', 32), 'X-Gw-Sig: ' . $cut('HTTP_X_GW_SIG', 64),
+                  'X-Gw-Path: ' . substr(preg_replace('/[^\x21-\x7e]/', '', (string) ($_SERVER['REQUEST_URI'] ?? '')), 0, 400),
+                  'X-Zigmon-Audio-Id: ' . $cut('HTTP_X_ZIGMON_AUDIO_ID', 40, '/[^A-Za-z0-9_.:-]/'),
+                  'X-Zigmon-Seq: ' . $cut('HTTP_X_ZIGMON_SEQ', 9, '/[^0-9]/'), 'X-Zigmon-End: ' . $cut('HTTP_X_ZIGMON_END', 1, '/[^01]/')];
+        if (preg_match('/^bytes=(\d{1,12})-$/', trim((string) ($_SERVER['HTTP_RANGE'] ?? '')), $m)) {
+            $extra[] = 'Range: bytes=' . $m[1] . '-';
+        }
         $fh = @fopen('http://' . ZIGMON_HOST . ':' . ZIGMON_PORT . '/api/audio/fetch?t=' . $tok, 'rb', false,
-                     zigmon_download_context(3700));
+                     zigmon_download_context(3700, '', $extra));
         if ($fh === false) {
             http_response_code(503);
             header('Content-Type: application/json; charset=utf-8');
@@ -820,12 +833,14 @@ if (isset($_GET['api'])) {
         }
         $status = 0;
         $length = '';
+        $range = '';
         foreach (($http_response_header ?? []) as $h) {
-            if (preg_match('#^HTTP/\S+\s+(\d+)#', $h, $m)) { $status = (int) $m[1]; $length = ''; }
+            if (preg_match('#^HTTP/\S+\s+(\d+)#', $h, $m)) { $status = (int) $m[1]; $length = ''; $range = ''; }
             if (preg_match('/^Content-Length:\s*(\d{1,12})\s*$/i', $h, $m)) { $length = $m[1]; }
+            if (preg_match('#^Content-Range:\s*(bytes \d{1,12}-\d{1,12}/\d{1,12})\s*$#i', $h, $m)) { $range = $m[1]; }
         }
         header('Cache-Control: no-store');
-        if ($status !== 200) {
+        if ($status !== 200 && $status !== 206) {
             fclose($fh);
             http_response_code($status ?: 502);
             header('Content-Type: application/json; charset=utf-8');
@@ -833,9 +848,13 @@ if (isset($_GET['api'])) {
             exit;
         }
         @set_time_limit(0);
+        http_response_code($status);
         header('Content-Type: audio/L16;rate=22050;channels=1');
         if ($length !== '') {
             header('Content-Length: ' . $length);
+        }
+        if ($range !== '') {
+            header('Content-Range: ' . $range);
         }
         while (ob_get_level() > 0) {
             ob_end_clean();
@@ -873,7 +892,8 @@ if (isset($_GET['api'])) {
         };
         $headers = ['X-Gw-Id: ' . $cut('HTTP_X_GW_ID', 12), 'X-Gw-Ts: ' . $cut('HTTP_X_GW_TS', 10, '/[^0-9]/'),
                     'X-Gw-Nonce: ' . $cut('HTTP_X_GW_NONCE', 32), 'X-Gw-Sig: ' . $cut('HTTP_X_GW_SIG', 64),
-                    'X-Zigmon-Audio-Id: ' . $cut('HTTP_X_ZIGMON_AUDIO_ID', 20, '/[^0-9a-z-]/'),
+                    'X-Gw-Path: ' . substr(preg_replace('/[^\x21-\x7e]/', '', (string) ($_SERVER['REQUEST_URI'] ?? '')), 0, 400),
+                    'X-Zigmon-Audio-Id: ' . $cut('HTTP_X_ZIGMON_AUDIO_ID', 40, '/[^A-Za-z0-9_.:-]/'),
                     'X-Zigmon-Seq: ' . $cut('HTTP_X_ZIGMON_SEQ', 9, '/[^0-9]/'),
                     'X-Zigmon-End: ' . $cut('HTTP_X_ZIGMON_END', 1, '/[^01]/')];
         zigmon_relay('/api/audio/chunk?t=' . $tok, 'POST', ['raw' => base64_encode($raw), 'from' => (string) ($_SERVER['REMOTE_ADDR'] ?? '')],
@@ -15731,7 +15751,7 @@ ICON.crit = '\ud83d\udea8'; ICON.warn = '\u26a0\ufe0f'; ICON.offline = '\ud83d\u
 ICON.follow = '\u21a9'; ICON.mute = '\ud83d\udd15'; ICON.everything = '\ud83d\udce2'; ICON.custom = '\ud83d\udee0';
 var EVENT_KIND_ICON = { device: ICON.sensor, plug: ICON.plug, action: ICON.button, rule: ICON.rule, binding: ICON.button, scene: ICON.scene,
   sequence: ICON.seq, schedule: ICON.clock, switch: ICON.zb, control: ICON.custom, audit: '\ud83d\udd10', bridge: ICON.router, gateway: ICON.gateway,
-  sms: '\ud83d\udcac', alert: '\ud83d\udea8', notify: '\ud83d\udd14' };
+  sms: '\ud83d\udcac', alert: '\ud83d\udea8', notify: '\ud83d\udd14', audio: '\ud83d\udd0a' };
 var EVENT_LEVEL_ICON = { info: '\u2139\ufe0f', warn: ICON.warn, crit: ICON.crit };
 var NOTIFY_CATEGORY_LABELS = { crit: 'critical problems (thresholds, lost devices)', warn: 'warnings too',
   offline: 'a device going quiet, unreachable or back', rule: 'every rule that fires',
@@ -29535,7 +29555,9 @@ var SETTINGS_LAYOUT = [
     ['audio_record_max_s', 'Longest recording (s)', 'One recording stops by itself after this long; listening live lasts up to 10 minutes'],
     ['audio_url', 'How a gateway reaches ZIGMon',
      'The address a gateway fetches a sound from and sends what it hears to, as <code>https://host</code>. Empty: this '
-     + 'machine\u2019s own address on the way to the gateway. Set it when the gateways reach ZIGMon by another name or port'],
+     + 'machine\u2019s own address on the way to the gateway (https, its certificate pinned by the gateway). Set it when the gateways '
+     + 'reach ZIGMon by another name or port - and for an ESP32-WROOM-32, which has no PSRAM for an encrypted stream beside '
+     + 'Bluetooth: an <code>http://</code> address that reaches index.php there (every call is still signed and its token used once)'],
   ]],
   ['The performance meter in the header', [
     ['perf_meter', 'The performance meter in the header',
@@ -57019,7 +57041,8 @@ function audStripUpdate(s, g) {
   } else {
     lines = ['\u25a0 ' + String(g.state || 'idle').toUpperCase(),
              audInRole(g) && isNum(g.level) ? 'MIC  ' + Math.round(g.level) + ' dBFS  (noise)' : 'VOL ' + (isNum(g.volume) ? g.volume : '\u2014') + (isNum(g.max_volume) ? ' \u00b7 MAX ' + g.max_volume : ''),
-             g.last_error ? 'LAST ERROR: ' + String(g.last_error).toUpperCase() : 'READY'];
+             g.last_error ? 'LAST ERROR: ' + String(g.last_error).toUpperCase()
+               : g.tls_stream === false && AUD.data && !AUD.data.url_http ? 'NEEDS AN http:// ADDRESS: SETTINGS \u2192 DIAGNOSTICS' : 'READY'];
     cls = 'd';
   }
   s.lcd.className = 'aud-lcd' + (cls ? ' ' + cls : '');
