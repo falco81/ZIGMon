@@ -716,7 +716,8 @@ if (isset($_GET['api'])) {
     if (($what === 'mqtt-explorer' || $what === 'mqtt-explorer-topic') && $_SERVER['REQUEST_METHOD'] === 'GET') {
         // (5.88) the MQTT tab: every topic on the broker, asked only while the tab is open - an administrator's,
         // behind the sign-in in the daemon, and off until switched on there. Only these few values go through
-        $ask = ['filter=' . rawurlencode(substr((string) ($_GET['filter'] ?? '#'), 0, 256))];
+        // (5.88.1) up to three filters, one a line, each up to 256 bytes (the daemon checks them)
+        $ask = ['filter=' . rawurlencode(substr((string) ($_GET['filter'] ?? '#'), 0, 3 * 256 + 2))];
         if ($what === 'mqtt-explorer-topic') {
             $ask[] = 'topic=' . rawurlencode(substr((string) ($_GET['topic'] ?? ''), 0, 4096));
             zigmon_relay('/api/mqtt/explorer/topic?' . implode('&', $ask), 'GET', null, 10.0);
@@ -8642,17 +8643,103 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .mqx-stat{display:inline-flex;align-items:baseline;gap:6px;padding:4px 11px;border-radius:9px;background:var(--panel2);
     border:1px solid var(--line);font-size:12.5px;color:var(--tx-dim);white-space:nowrap}
   .mqx-stat b{color:var(--tx);font-size:14px;font-weight:650;font-variant-numeric:tabular-nums}
-  .mqx-sub{display:inline-flex;align-items:stretch;border:1px solid var(--line);border-radius:9px;overflow:hidden;
-    background:var(--panel2);min-width:0;flex:0 1 300px}
-  .mqx-sub label{display:flex;align-items:center;padding:0 10px;font-size:11px;font-weight:700;letter-spacing:.5px;
-    text-transform:uppercase;color:var(--tx-mut);border-right:1px solid var(--line);white-space:nowrap}
-  .mqx-sub input{flex:1 1 auto;min-width:60px;font:12.5px/20px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
-    background:transparent;color:var(--tx);border:0;padding:4px 10px;outline:none}
-  .mqx-sub button{appearance:none;border:0;border-left:1px solid var(--line);background:transparent;color:var(--info);
-    font:inherit;font-size:12.5px;font-weight:600;padding:0 12px;cursor:pointer}
-  .mqx-sub button:hover{background:rgba(88,166,255,.12)}
-  .mqx-sub:focus-within{border-color:var(--info)}
-  .mqx-sub.bad{border-color:var(--crit)}
+  /* (5.88.1) the subscribed filters as chips, a dashed "+ add a filter" that is typed into, its suggestions */
+  .mqx-sub{display:flex;align-items:center;flex-wrap:wrap;gap:6px;min-width:0;flex:1 1 440px;position:relative}
+  .mqx-sublbl{font-size:11px;font-weight:700;letter-spacing:.6px;text-transform:uppercase;color:var(--tx-mut);
+    white-space:nowrap;margin-right:2px;cursor:help}
+  .mqx-fchips{display:contents}
+  .mqx-fchip{display:inline-flex;align-items:center;gap:4px;max-width:100%;min-width:0;padding:2px 3px 2px 10px;border-radius:8px;
+    background:var(--info-bg);border:1px solid rgba(88,166,255,.38);color:#cfe3ff;
+    font:12.5px/22px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;animation:mqxchip .18s ease-out}
+  .mqx-fchip code{font:inherit;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+  .mqx-fchip.new{box-shadow:0 0 0 3px rgba(88,166,255,.22)}
+  @keyframes mqxchip{from{transform:scale(.92);opacity:0}to{transform:none;opacity:1}}
+  .mqx-fchip button{appearance:none;border:0;flex:none;width:20px;height:20px;border-radius:6px;padding:0;cursor:pointer;
+    display:inline-flex;align-items:center;justify-content:center;color:var(--info);background:rgba(88,166,255,.14);font:700 13px/1 system-ui,sans-serif}
+  .mqx-fchip button:hover, .mqx-fchip button:focus-visible{background:rgba(248,81,73,.2);color:var(--crit);outline:none}
+  .mqx-fadd{position:relative;display:inline-flex;flex:0 1 190px;min-width:150px;border:1px dashed rgba(139,148,163,.45);
+    border-radius:8px;background:transparent;transition:flex-basis .15s,border-color .15s,background .15s}
+  .mqx-fadd:hover{border-color:var(--info)}
+  .mqx-fadd:focus-within{flex:1 1 260px;border-style:solid;border-color:var(--info);background:var(--panel2);
+    box-shadow:0 0 0 3px rgba(88,166,255,.14)}
+  .mqx-fadd input, .mqx-fghost{font:12.5px/22px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;padding:2px 10px;
+    letter-spacing:0;white-space:pre}
+  .mqx-fadd input{position:relative;z-index:1;flex:1 1 auto;width:100%;min-width:0;background:transparent;color:var(--tx);border:0;outline:none}
+  .mqx-fadd input::placeholder{color:var(--tx-dim);font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+  .mqx-fadd:focus-within input::placeholder{color:var(--tx-mut)}
+  .mqx-fghost{position:absolute;inset:0;overflow:hidden;color:var(--tx-mut);pointer-events:none;border:1px solid transparent;margin:-1px}
+  .mqx-fghost .typed{color:transparent}
+  .mqx-sub.bad .mqx-fadd{border-color:var(--crit);border-style:solid}
+  .mqx-sub.shake .mqx-fadd{animation:mqxshake .3s}
+  @keyframes mqxshake{25%{transform:translateX(-4px)}75%{transform:translateX(4px)}}
+  .mqx-fhint{flex:1 1 100%;font-size:12px;line-height:1.4;color:var(--tx-dim);padding-left:2px}
+  .mqx-fhint.bad{color:var(--crit)}
+  .mqx-fhint code{font:12px ui-monospace,Menlo,Consolas,monospace;color:var(--tx)}
+  .mqx-fhint[hidden]{display:none}
+  .mqx-sug{position:absolute;top:calc(100% + 6px);left:0;z-index:40;width:min(640px,100%);max-height:min(430px,62vh);overflow:auto;
+    background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:6px;box-shadow:0 18px 50px rgba(0,0,0,.55);
+    animation:mqxpop .12s ease-out}
+  .mqx-sug[hidden]{display:none}
+  @keyframes mqxpop{from{transform:translateY(-4px);opacity:0}to{transform:none;opacity:1}}
+  .mqx-sg-h{font-size:10.5px;font-weight:700;letter-spacing:.6px;text-transform:uppercase;color:var(--tx-mut);padding:8px 10px 4px;
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .mqx-sg-h code{font:inherit;text-transform:none;letter-spacing:0;color:var(--tx-dim)}
+  .mqx-sg-row{display:grid;grid-template-columns:24px minmax(0,1fr) auto;gap:8px;align-items:center;padding:5px 10px 5px 6px;
+    border-radius:8px;cursor:pointer;min-height:32px}
+  .mqx-sg-row:hover{background:var(--panel2)}
+  .mqx-sg-row.on{background:rgba(88,166,255,.14);box-shadow:inset 0 0 0 1px rgba(88,166,255,.3)}
+  .mqx-sg-row .ic{width:22px;height:22px;border-radius:6px;display:inline-flex;align-items:center;justify-content:center;
+    color:var(--info);background:var(--panel2);border:1px solid var(--line);font:700 12px/1 ui-monospace,Menlo,monospace;padding:0;appearance:none;cursor:pointer}
+  .mqx-sg-row button.ic:hover{background:var(--info-bg);border-color:rgba(88,166,255,.5)}
+  .mqx-sg-row .f{font:12.5px/1.4 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:#a5d6ff;overflow:hidden;
+    text-overflow:ellipsis;white-space:nowrap;min-width:0}
+  .mqx-sg-row .f b{color:#fff;font-weight:700;background:rgba(88,166,255,.22);border-radius:3px}
+  .mqx-sg-row .f .dim{color:var(--tx-mut)}
+  .mqx-sg-row .meta{font-size:11.5px;color:var(--tx-mut);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:260px;
+    font-variant-numeric:tabular-nums}
+  .mqx-sg-none{padding:10px 12px;color:var(--tx-dim);font-size:12.5px}
+  .mqx-sg-foot{display:flex;flex-wrap:wrap;gap:4px 14px;border-top:1px solid var(--line);margin-top:6px;padding:8px 10px 4px;
+    font-size:11.5px;color:var(--tx-mut)}
+  .mqx-sg-foot b{color:var(--tx-dim);font-weight:650}
+  .mqx-sg-foot .src{flex:1 1 100%}
+  /* a topic's levels, lit up to the one under the pointer, and the menu at the pointer */
+  .mqx-t .seg{border-radius:4px;transition:background .08s}
+  .mqx-t .seg.hl{background:var(--info-bg);box-shadow:0 0 0 1px rgba(88,166,255,.5);color:#e6edf3}
+  .mqx-tn.mhl .nm{background:var(--info-bg);box-shadow:0 0 0 1px rgba(88,166,255,.5);border-radius:4px}
+  .mqx-row.mhl, .mqx-tn.mhl{background:var(--panel2)}
+  .mqx-menu{position:fixed;z-index:120;width:min(400px,calc(100vw - 16px));background:var(--panel);border:1px solid var(--line);
+    border-radius:12px;padding:6px;box-shadow:0 22px 60px rgba(0,0,0,.6);animation:mqxpop .1s ease-out;outline:none}
+  .mqx-menu[hidden]{display:none}
+  .mqx-menu-h{font:600 11px/1.4 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:var(--tx-mut);padding:7px 10px 6px;
+    overflow:hidden;text-overflow:ellipsis;white-space:nowrap;letter-spacing:.2px}
+  .mqx-menu-h b{color:var(--tx-dim)}
+  .mqx-mi{appearance:none;border:0;background:transparent;width:100%;display:grid;grid-template-columns:24px minmax(0,1fr) auto;
+    gap:10px;align-items:center;text-align:left;padding:6px 10px 6px 6px;border-radius:8px;color:var(--tx);font:inherit;
+    font-size:13px;cursor:pointer;min-height:34px}
+  .mqx-mi .ic{width:24px;height:24px;border-radius:7px;display:inline-flex;align-items:center;justify-content:center;
+    color:var(--info);background:var(--panel2);border:1px solid var(--line)}
+  .mqx-mi .ic svg{width:14px;height:14px}
+  .mqx-mi .tx{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .mqx-mi .tx code{font:12.5px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:#a5d6ff;margin-left:4px}
+  .mqx-mi .tx small{display:block;font-size:11.5px;color:var(--tx-mut);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .mqx-mi .n{font-size:11.5px;color:var(--tx-mut);white-space:nowrap;font-variant-numeric:tabular-nums}
+  .mqx-mi:hover:not(:disabled), .mqx-mi:focus-visible, .mqx-mi.on{background:rgba(88,166,255,.13);outline:none}
+  .mqx-mi:disabled{cursor:not-allowed;color:var(--tx-mut)}
+  .mqx-mi:disabled .ic, .mqx-mi:disabled code{opacity:.55}
+  .mqx-mi:disabled small{color:var(--warn)}
+  .mqx-menu hr{border:0;border-top:1px solid var(--line);margin:5px 4px}
+  /* the drawer's "Subscribe to" ladder: the narrowest first */
+  .mqx-lad{display:flex;flex-direction:column;gap:6px;margin-bottom:16px}
+  .mqx-lad-r{display:grid;grid-template-columns:22px minmax(0,1fr) auto;gap:10px;align-items:center;padding:7px 8px 7px 10px;
+    border:1px solid var(--line);border-radius:10px;background:var(--panel2)}
+  .mqx-lad-r.on{border-color:rgba(88,166,255,.45);background:var(--info-bg)}
+  .mqx-lad-r .ic{color:var(--info);display:inline-flex;justify-content:center}
+  .mqx-lad-r .ic svg{width:15px;height:15px}
+  .mqx-lad-r .f{font:12.5px/1.4 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:#a5d6ff;overflow:hidden;
+    text-overflow:ellipsis;white-space:nowrap}
+  .mqx-lad-r .s{font-size:11.5px;color:var(--tx-mut);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .mqx-lad-r .btn{flex:none}
+  .mqx-lad-r .done{font-size:12px;color:var(--info);font-weight:600;padding:0 6px}
   .mqx-find{display:inline-flex;align-items:center;gap:0;flex:1 1 320px;min-width:0;border:1px solid var(--line);
     border-radius:9px;background:var(--panel2);padding-left:9px;color:var(--tx-mut)}
   .mqx-find:focus-within{border-color:var(--info)}
@@ -8803,6 +8890,10 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
     .mqx-line > .spacer{display:none}
     #mqx-sort{flex:1 1 auto}
     .mqx-sub, .mqx-find{flex:1 1 100%}
+    .mqx-fadd, .mqx-fadd:focus-within{flex:1 1 150px}
+    .mqx-sug{width:100%}
+    .mqx-sg-row{grid-template-columns:24px minmax(0,1fr);row-gap:0}
+    .mqx-sg-row .meta{grid-column:2;max-width:none}
     .mqx-headrow{display:none}
     .mqx-row{grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"t b" "p a";gap:3px 10px;padding:8px 12px}
     .mqx-row .mqx-t{grid-area:t}
@@ -9155,11 +9246,18 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
       <button class="btn cmd small mqx-pause" id="mqx-pause" type="button" title="Stop the list moving to read it; what arrives meanwhile is caught up when it goes on">Pause</button>
     </div>
     <div class="mqx-line">
-      <form class="mqx-sub" id="mqx-sub" autocomplete="off">
-        <label for="mqx-filter">Subscribe</label>
-        <input id="mqx-filter" type="text" spellcheck="false" value="#" aria-label="The subscription filter (MQTT wildcards + and #)" title="An MQTT filter: + is one level, # everything below. # is every topic">
-        <button type="submit">Apply</button>
-      </form>
+      <div class="mqx-sub" id="mqx-sub">
+        <span class="mqx-sublbl" id="mqx-sublbl" title="What this look subscribes to on the broker: up to three MQTT filters (+ is one level, # everything below). Type one in: Tab completes a level, Enter subscribes. Right-click (or long-press) a topic for more">Subscribed</span>
+        <span class="mqx-fchips" id="mqx-fchips" role="list" aria-label="Subscribed filters"></span>
+        <span class="mqx-fadd" id="mqx-fadd">
+          <span class="mqx-fghost" id="mqx-fghost" aria-hidden="true"></span>
+          <input id="mqx-filter" type="text" spellcheck="false" autocomplete="off" autocapitalize="off" enterkeyhint="done"
+                 placeholder="+ add a filter" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="mqx-sug"
+                 aria-label="Add a subscription filter (MQTT wildcards + and #)">
+        </span>
+        <div class="mqx-sug" id="mqx-sug" role="listbox" aria-label="Suggested filters" hidden></div>
+        <div class="mqx-fhint" id="mqx-fhint" role="status" aria-live="polite" hidden></div>
+      </div>
       <div class="mqx-find" id="mqx-findbox">
         <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/></svg>
         <input id="mqx-q" type="search" spellcheck="false" placeholder="Search topics and payloads…" aria-label="Search topics and payloads">
@@ -55814,17 +55912,23 @@ decorateControlCards();
 var MQX = {on: false, settingOn: false, filter: '#', sid: '', seq: 0, rows: {}, status: null, err: '', off: false,
            timer: null, inflight: null, paintAt: 0, paused: false, gen: 0, view: 'list', sort: 'topic', chip: 'all',
            find: '', terms: [], regex: false, re: null, reBad: '', limit: 300, hot: {}, els: {}, open: null,
-           detail: null, detailSeq: -1, detailBusy: false, detailErr: '', histOpen: {}, treeOpen: {}, treeSig: '', polls: 0};
+           detail: null, detailSeq: -1, detailBusy: false, detailErr: '', histOpen: {}, treeOpen: {}, treeSig: '', polls: 0,
+           filters: ['#'], most: 3, recent: [], menuAt: null, sug: null};
 var MQX_POLL_MS = 1500, MQX_RECENT_S = 60, MQX_PAGE = 300, MQX_TREE_MOST = 2500;
 try {
   var mqxKept = JSON.parse(localStorage.getItem('zigmon-mqx') || '{}') || {};
   if (mqxKept.view === 'tree' || mqxKept.view === 'list') MQX.view = mqxKept.view;
   if (['topic', 'last', 'count'].indexOf(mqxKept.sort) >= 0) MQX.sort = mqxKept.sort;
-  if (typeof mqxKept.filter === 'string' && mqxKept.filter) MQX.filter = mqxKept.filter.slice(0, 256);
+  // (5.88.1) up to three filters; a page from before kept one
+  var kf = Array.isArray(mqxKept.filters) ? mqxKept.filters : (typeof mqxKept.filter === 'string' ? mqxKept.filter.split('\n') : []);
+  kf = kf.filter(function (f, i) { return typeof f === 'string' && !mqxFilterWhy(f) && kf.indexOf(f) === i; }).slice(0, MQX.most);
+  if (kf.length) { MQX.filters = kf; MQX.filter = kf.join('\n'); }
   MQX.regex = mqxKept.regex === true;
+  var kr = JSON.parse(localStorage.getItem('zigmon-mqx-recent') || '[]');
+  if (Array.isArray(kr)) MQX.recent = kr.filter(function (x) { return x && typeof x.f === 'string' && !mqxFilterWhy(x.f); }).slice(0, 5);
 } catch (e) { /* a private window: the defaults */ }
 function mqxKeep() {
-  try { localStorage.setItem('zigmon-mqx', JSON.stringify({view: MQX.view, sort: MQX.sort, filter: MQX.filter, regex: MQX.regex})); }
+  try { localStorage.setItem('zigmon-mqx', JSON.stringify({view: MQX.view, sort: MQX.sort, filter: MQX.filter, filters: MQX.filters, regex: MQX.regex})); }
   catch (e) {}
 }
 // asked only while somebody is looking at it
@@ -55861,13 +55965,13 @@ function mqxPoll() {
       + (MQX.paused ? '&peek=1' : '')).then(function (r) {
     if (gen !== MQX.gen) return;
     MQX.err = ''; MQX.off = false;
-    $('mqx-sub').classList.remove('bad');
+    if (MQX.subRefused) { MQX.subRefused = false; $('mqx-sub').classList.remove('bad'); }   // not a bad filter being typed
     mqxTake(r);
   }).catch(function (e) {
     if (gen !== MQX.gen) return;
     MQX.err = e.message || 'no answer';
     MQX.off = !!(e.data && e.data.off);
-    if (e.status === 400) $('mqx-sub').classList.add('bad');
+    if (e.status === 400) { MQX.subRefused = true; $('mqx-sub').classList.add('bad'); }
     mqxPaintHead();
     if (MQX.off) mqxPaintAll();
   }).then(function () {
@@ -55891,6 +55995,7 @@ function mqxKind(t) {
 }
 function mqxTake(r) {
   MQX.status = r.status || null;
+  if (MQX.status && MQX.status.filters_most > 0 && MQX.status.filters_most !== MQX.most) { MQX.most = MQX.status.filters_most; mqxPaintFilters(); }
   if (r.peek) { mqxPaintHead(); return; }
   var fresh = !!r.reset || r.sid !== MQX.sid;
   if (fresh) { MQX.rows = {}; MQX.els = {}; MQX.hot = {}; MQX.sid = r.sid; MQX.treeSig = ''; var l = $('mqx-list'); if (l) l.textContent = ''; }
@@ -55962,7 +56067,7 @@ function mqxPaintAll() {
   var show = MQX.on && !MQX.off;
   main.hidden = !show; card.hidden = !show; off.hidden = show;
   if (!show) { mqxPaintOff(); return; }
-  $('mqx-filter').value = $('mqx-filter') === document.activeElement ? $('mqx-filter').value : MQX.filter;
+  mqxPaintFilters();
   mqxPaintHead();
   mqxPaint();
 }
@@ -55987,7 +56092,7 @@ function mqxPaint() {
   if (!list.length) {
     none.textContent = '';
     if (!all.length) {
-      none.appendChild(el('b', '', MQX.status ? (s.connected ? 'Listening on ' + s.filter : 'Not connected yet') : 'Asking the broker\u2026'));
+      none.appendChild(el('b', '', MQX.status ? (s.connected ? 'Listening on ' + (s.filters || [s.filter]).join(', ') : 'Not connected yet') : 'Asking the broker\u2026'));
       none.appendChild(document.createTextNode(s.connected
         ? 'Nothing has arrived yet. Retained messages come at once; the others as they are published.'
         : (s.error || MQX.err || 'The first topics appear the moment the connection is made.')));
@@ -56009,12 +56114,15 @@ function mqxTopicInto(node, topic) {
     var p = el('span', 'pre');
     pre.split('/').forEach(function (part, i, arr) {
       if (i === arr.length - 1) return;
-      mqxMarked(p, part);
-      p.appendChild(el('span', 'sl', '/'));
+      var sg = el('span', 'seg'); sg._i = i;          // (5.88.1) each level its own, for the right-click
+      mqxMarked(sg, part);
+      p.appendChild(sg);
+      var sl = el('span', 'sl', '/'); sl._i = i; p.appendChild(sl);
     });
     node.appendChild(p);
   }
-  var l = el('span', 'leaf'); mqxMarked(l, leaf || (cut >= 0 ? '' : '(empty)')); node.appendChild(l);
+  var l = el('span', 'leaf seg'); l._i = cut >= 0 ? topic.split('/').length - 1 : 0;
+  mqxMarked(l, leaf || (cut >= 0 ? '' : '(empty)')); node.appendChild(l);
 }
 // text with the search terms marked (never markup: each part is a text node)
 function mqxMarked(node, text) {
@@ -56122,6 +56230,7 @@ function mqxFillRow(r, t) {
   r._sig = sig;
   mqxTopicInto(r._t, t.topic);
   r._t.title = t.topic;
+  if (MQX.menuAt && MQX.menuAt.topic === t.topic) mqxMenuLight(r, MQX.menuAt.upto);
   mqxBadgesInto(r._b, t);
   mqxPayloadInto(r._p, t);
   r._p.title = t.binary ? 'binary, ' + mqxSize(t.size) : (t.payload || '').slice(0, 600) + (t.cut ? '\u2026 (' + mqxSize(t.size) + ')' : '');
@@ -56214,6 +56323,7 @@ function mqxPaintTree(list) {
     r.setAttribute('role', 'treeitem');
     r.tabIndex = 0;
     r._path = k.path; r._topic = k.t ? k.t.topic : null;
+    if (MQX.menuAt && MQX.menuAt.tree && MQX.menuAt.topic === k.path) r.classList.add('mhl');
     var ind = 10 + k.depth * 18;
     r.style.paddingLeft = ind + 'px';
     r.style.setProperty('--ind', (ind + 24) + 'px');
@@ -56358,6 +56468,7 @@ function mqxPaintDrawer() {
   facts.appendChild(mqxFact('First', stamp(t.first).slice(11), ago(t.first)));
   facts.appendChild(mqxFact('Last change', stamp(t.last).slice(11), ago(t.last)));
   body.appendChild(facts);
+  mqxLadderInto(body, MQX.open);
   var sec = el('div', 'mqx-sec');
   sec.appendChild(el('h3', '', 'Payload'));
   if (t.cut) sec.appendChild(el('span', 'muted', 'the first ' + mqxSize(t.binary ? (t.hex || '').length / 2 : 4096) + ' of ' + mqxSize(t.size)));
@@ -56399,6 +56510,600 @@ function mqxPaintDrawer() {
   });
   body.appendChild(box);
   body.scrollTop = keepTop;
+}
+// ---- (5.88.1) what the look subscribes to: chips, a menu at the pointer, suggestions as you type ------------------
+// Up to MQX.most filters (the daemon's MQX_FILTERS_MOST, said in every answer). A change applies at once: a new look
+// with the whole set, asked for as the tab always asks. Every count and suggestion here comes from the topics already
+// in the page - nothing more is asked of the daemon or the broker for them.
+var MQX_ICON = {
+  plus: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 8v8M8 12h8"/></svg>',
+  dot: '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="12" cy="12" r="4.5"/></svg>',
+  any: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M12 4v16M5.1 8l13.8 8M5.1 16l13.8-8"/></svg>',
+  down: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>',
+  swap: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 8h14l-4-4M20 16H6l4 4"/></svg>',
+  find: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/></svg>',
+  copy: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3"/></svg>'
+};
+// the daemon's mqtt_filter_ok, so that a bad filter is said here and never sent
+function mqxFilterWhy(f) {
+  if (typeof f !== 'string' || !f) return 'the filter is empty';
+  if (/[\r\n\u0000]/.test(f)) return 'the filter holds a line break or a NUL';
+  var bytes = typeof TextEncoder !== 'undefined' ? new TextEncoder().encode(f).length : f.length;
+  if (bytes > 256) return 'the filter is longer than 256 bytes';
+  var lv = f.split('/');
+  for (var i = 0; i < lv.length; i++) {
+    if (lv[i].indexOf('#') >= 0 && (lv[i] !== '#' || i !== lv.length - 1)) return '# may only stand alone as the last level';
+    if (lv[i].indexOf('+') >= 0 && lv[i] !== '+') return '+ may only stand alone as a whole level';
+  }
+  return '';
+}
+// whether a topic falls under a filter, as a broker decides it ($-topics are not under a leading # or +)
+function mqxFilterHas(f, topic) {
+  if (f === topic) return true;
+  var F = f.split('/'), T = topic.split('/');
+  if (topic.charAt(0) === '$' && (F[0] === '#' || F[0] === '+')) return false;
+  for (var i = 0; i < F.length; i++) {
+    if (F[i] === '#') return true;
+    if (i >= T.length) return false;
+    if (F[i] !== '+' && F[i] !== T[i]) return false;
+  }
+  return F.length === T.length;
+}
+// whether every topic under filter f is under filter g as well
+function mqxCovers(g, f) {
+  var G = g.split('/'), F = f.split('/');
+  for (var i = 0; ; i++) {
+    if (i < G.length && G[i] === '#') return true;
+    if (i >= G.length || i >= F.length) return G.length === F.length;
+    if (F[i] === '#') return false;
+    if (G[i] !== '+' && G[i] !== F[i]) return false;
+  }
+}
+function mqxCount(f) {
+  var n = 0;
+  for (var k in MQX.rows) if (mqxFilterHas(f, k)) n++;
+  return n;
+}
+function mqxTopics(n) { return n + ' topic' + (n === 1 ? '' : 's'); }
+// what adding f does: a filter it lies under, or one under it, goes (no message twice); past the most it cannot
+function mqxPlan(f) {
+  if (MQX.filters.indexOf(f) >= 0) return {same: true, list: MQX.filters.slice(), gone: [], full: false};
+  var keep = [], narrows = [], absorbs = [];
+  MQX.filters.forEach(function (g) {
+    if (mqxCovers(g, f)) narrows.push(g);
+    else if (mqxCovers(f, g)) absorbs.push(g);
+    else keep.push(g);
+  });
+  var list = keep.concat([f]);
+  return {same: false, list: list, narrows: narrows, absorbs: absorbs, gone: narrows.concat(absorbs), full: list.length > MQX.most};
+}
+function mqxPlanWords(pl) {
+  if (pl.same) return 'subscribed already';
+  if (pl.full) return MQX.filters.length + ' filters in use already \u2014 remove one, or replace them';
+  if (pl.narrows.length) return 'in place of ' + pl.narrows.join(', ');
+  if (pl.absorbs.length) return 'takes in ' + pl.absorbs.join(', ');
+  return '';
+}
+function mqxSetFilters(list, fresh) {
+  list = list.filter(function (f, i) { return f && list.indexOf(f) === i; });
+  if (!list.length) list = ['#'];
+  var same = list.join('\n') === MQX.filter;
+  MQX.filters = list; MQX.filter = list.join('\n');
+  MQX.freshChip = fresh || '';
+  mqxKeep();
+  mqxPaintFilters();
+  if (same && MQX.sid) return;
+  var keepOpen = MQX.open;
+  mqxStop(); mqxForget(); mqxPaintAll();
+  mqxPoll();
+  // subscribed from the drawer: it stays open on its topic when the new look still takes that topic in
+  if (keepOpen && list.some(function (f) { return mqxFilterHas(f, keepOpen); })) mqxOpen(keepOpen);
+}
+function mqxRemember(f) {
+  MQX.recent = [{f: f, t: Date.now()}].concat(MQX.recent.filter(function (x) { return x.f !== f; })).slice(0, 5);
+  try { localStorage.setItem('zigmon-mqx-recent', JSON.stringify(MQX.recent)); } catch (e) {}
+}
+// add one; says why not in the hint under the chips. Returns whether it was added
+function mqxAddFilter(f) {
+  var why = mqxFilterWhy(f);
+  if (why) { mqxHint(why, true); return false; }
+  var pl = mqxPlan(f);
+  if (pl.same) { mqxHint(f + ' is subscribed already', false); return false; }
+  if (pl.full) { mqxHint('At most ' + MQX.most + ' filters at once: remove one (\u00d7) first, or right-click a topic and replace them', true); return false; }
+  mqxRemember(f);
+  mqxHint(pl.gone.length ? 'Subscribed to ' + f + ' ' + mqxPlanWords(pl) : '', false);
+  mqxSetFilters(pl.list, f);
+  return true;
+}
+function mqxReplaceFilters(f) {
+  if (mqxFilterWhy(f)) return;
+  mqxRemember(f);
+  mqxHint('', false);
+  mqxSetFilters([f], f);
+}
+function mqxRemoveFilter(f) {
+  var left = MQX.filters.filter(function (g) { return g !== f; });
+  mqxHint(left.length ? '' : 'The last filter gone: back to # (every topic)', false);
+  mqxSetFilters(left);
+}
+function mqxHint(text, bad) {
+  var h = $('mqx-fhint');
+  if (!h) return;
+  h.textContent = text || '';
+  h.hidden = !text;
+  h.classList.toggle('bad', !!bad && !!text);
+  $('mqx-sub').classList.toggle('bad', !!bad && !!text);
+  if (bad && text) { $('mqx-sub').classList.remove('shake'); void $('mqx-sub').offsetWidth; $('mqx-sub').classList.add('shake'); }
+}
+function mqxPaintFilters() {
+  var host = $('mqx-fchips');
+  if (!host) return;
+  var sig = MQX.filter + '|' + MQX.most + '|' + (MQX.freshChip || '');
+  if (host._sig !== sig) {
+    host._sig = sig;
+    host.textContent = '';
+    MQX.filters.forEach(function (f) {
+      var c = el('span', 'mqx-fchip' + (f === MQX.freshChip ? ' new' : ''));
+      c.setAttribute('role', 'listitem');
+      c._filter = f;
+      var code = el('code', '', f); code.title = f;
+      c.appendChild(code);
+      if (!(MQX.filters.length === 1 && f === '#')) {
+        var x = el('button', '', '\u00d7');
+        x.type = 'button';
+        x.title = MQX.filters.length === 1 ? 'Stop subscribing to ' + f + ' (back to #, every topic)' : 'Stop subscribing to ' + f;
+        x.setAttribute('aria-label', 'Remove the filter ' + f);
+        x.onclick = function () { mqxRemoveFilter(f); };
+        c.appendChild(x);
+      }
+      host.appendChild(c);
+    });
+    if (MQX.freshChip) setTimeout(function () {
+      Array.prototype.forEach.call(document.querySelectorAll('#mqx-fchips .mqx-fchip.new'), function (n) { n.classList.remove('new'); });
+    }, 900);
+  }
+  var inp = $('mqx-filter'), left = MQX.most - MQX.filters.length;
+  if (inp) inp.placeholder = left > 0 ? '+ add a filter (' + left + ' left)' : '+ narrow or replace a filter';
+}
+// ---- the menu at the pointer (a right-click, a long press, the context-menu key) ----------------------------------
+function mqxMenuLight(row, upto) {
+  Array.prototype.forEach.call(row.querySelectorAll('.mqx-t .seg'), function (s) { s.classList.toggle('hl', s._i <= upto); });
+  row.classList.add('mhl');
+}
+function mqxMenuItems(topic, upto) {
+  var L = topic.split('/'), n = L.length;
+  upto = Math.max(0, Math.min(upto, n - 1));
+  var path = L.slice(0, upto + 1).join('/'), items = [];
+  var sub = function (f, words, icon, act) {
+    var pl = mqxPlan(f), cnt = mqxCount(f);
+    items.push({act: act, icon: icon, words: words, code: f, n: mqxTopics(cnt), filter: f, plan: pl,
+                off: pl.same || pl.full, why: mqxPlanWords(pl)});
+  };
+  sub(path + '/#', 'Subscribe', 'plus', 'branch');
+  items[0].sub = 'everything under ' + path;
+  if (MQX.rows[topic]) { sub(topic, 'Subscribe', 'dot', 'exact'); items[items.length - 1].sub = 'just this topic'; }
+  if (n >= 3) {
+    var at = upto > 0 && upto < n - 1 ? upto : 1;      // the level under the pointer, or the device's
+    var P = L.slice(); P[at] = '+';
+    sub(P.join('/'), 'Subscribe', 'any', 'plus');
+    items[items.length - 1].sub = at === 1 ? 'the same topic on every device' : 'any level in place of \u201c' + L[at] + '\u201d';
+  }
+  items.push({sep: true});
+  var all = path + '/#';
+  items.push({act: 'replace', icon: 'swap', words: 'Replace all filters with', code: all, n: mqxTopics(mqxCount(all)), filter: all,
+              off: MQX.filters.length === 1 && MQX.filters[0] === all, why: 'it is the only filter already'});
+  items.push({act: 'find', icon: 'find', words: 'Search for it', code: path, sub: 'in the topics and payloads shown'});
+  items.push({act: 'copy', icon: 'copy', words: 'Copy the topic', code: '', sub: topic});
+  return {path: path, items: items};
+}
+function mqxMenuEl() {
+  var m = $('mqx-menu');
+  if (m) return m;
+  m = el('div', 'mqx-menu');
+  m.id = 'mqx-menu'; m.hidden = true; m.tabIndex = -1;
+  m.setAttribute('role', 'menu');
+  document.body.appendChild(m);
+  m.addEventListener('keydown', function (e) {
+    var items = Array.prototype.filter.call(m.querySelectorAll('.mqx-mi'), function (b) { return !b.disabled; });
+    var at = items.indexOf(document.activeElement);
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (!items.length) return;
+      at = e.key === 'ArrowDown' ? (at + 1) % items.length : (at <= 0 ? items.length - 1 : at - 1);
+      items[at].focus();
+    } else if (e.key === 'Home' || e.key === 'End') {
+      e.preventDefault(); if (items.length) items[e.key === 'Home' ? 0 : items.length - 1].focus();
+    } else if (e.key === 'Escape') {
+      e.preventDefault(); e.stopPropagation(); mqxMenuClose(true);
+    } else if (e.key === 'Tab') {
+      e.preventDefault(); mqxMenuClose(true);
+    }
+  });
+  document.addEventListener('mousedown', function (e) { if (!m.hidden && !m.contains(e.target)) mqxMenuClose(false); }, true);
+  document.addEventListener('touchstart', function (e) { if (!m.hidden && !m.contains(e.target)) mqxMenuClose(false); }, {capture: true, passive: true});
+  window.addEventListener('resize', function () { mqxMenuClose(false); });
+  window.addEventListener('blur', function () { mqxMenuClose(false); });
+  return m;
+}
+function mqxMenuOpen(row, x, y, upto, topic, tree) {
+  var m = mqxMenuEl();
+  mqxMenuClose(false);
+  var made = mqxMenuItems(topic, upto);
+  MQX.menuAt = {topic: tree ? row._path : topic, upto: upto, tree: !!tree, row: row};
+  if (tree) row.classList.add('mhl'); else mqxMenuLight(row, upto);
+  m.textContent = '';
+  var h = el('div', 'mqx-menu-h');
+  h.appendChild(el('b', '', made.path));
+  h.title = topic;
+  m.appendChild(h);
+  m.setAttribute('aria-label', made.path);
+  made.items.forEach(function (it) {
+    if (it.sep) { m.appendChild(el('hr')); return; }
+    var b = el('button', 'mqx-mi');
+    b.type = 'button'; b.setAttribute('role', 'menuitem'); b.dataset.act = it.act;
+    if (it.filter) b.dataset.filter = it.filter;
+    var ic = el('span', 'ic'); ic.innerHTML = MQX_ICON[it.icon]; b.appendChild(ic);
+    var tx = el('span', 'tx');
+    tx.appendChild(document.createTextNode(it.words));
+    if (it.code) tx.appendChild(el('code', '', it.code));
+    var small = it.off ? it.why : (it.plan && !it.plan.same && it.plan.gone.length ? mqxPlanWords(it.plan) : (it.sub || ''));
+    if (small) tx.appendChild(el('small', '', small));
+    b.appendChild(tx);
+    b.appendChild(el('span', 'n', it.n || ''));
+    if (it.off) { b.disabled = true; b.setAttribute('aria-disabled', 'true'); b.title = it.why; }
+    b.onclick = function () {
+      mqxMenuClose(it.act !== 'find');
+      if (it.act === 'branch' || it.act === 'exact' || it.act === 'plus') mqxAddFilter(it.filter);
+      else if (it.act === 'replace') mqxReplaceFilters(it.filter);
+      else if (it.act === 'find') {
+        var q = $('mqx-q');
+        if (q) { q.value = made.path; q.dispatchEvent(new Event('input', {bubbles: true})); q.focus(); }
+      } else if (it.act === 'copy') copyText(topic);
+    };
+    m.appendChild(b);
+  });
+  m.hidden = false;
+  // inside the window, whatever the corner
+  var w = m.offsetWidth, hh = m.offsetHeight, vw = window.innerWidth, vh = window.innerHeight;
+  var left = Math.min(Math.max(8, x), vw - w - 8), top = y + 4;
+  if (top + hh > vh - 8) top = Math.max(8, y - hh - 4);
+  m.style.left = Math.max(8, left) + 'px'; m.style.top = top + 'px';
+  var first = m.querySelector('.mqx-mi:not(:disabled)');
+  (first || m).focus({preventScroll: true});
+}
+function mqxMenuClose(back) {
+  var m = $('mqx-menu');
+  var at = MQX.menuAt;
+  MQX.menuAt = null;
+  Array.prototype.forEach.call(document.querySelectorAll('#mqx-list .seg.hl'), function (s) { s.classList.remove('hl'); });
+  Array.prototype.forEach.call(document.querySelectorAll('#mqx-list .mhl'), function (s) { s.classList.remove('mhl'); });
+  if (!m || m.hidden) return;
+  m.hidden = true;
+  if (back && at && at.row && document.body.contains(at.row)) at.row.focus({preventScroll: true});
+}
+// where in a row the pointer is: the level under it (a slash goes with the level before it)
+function mqxMenuFrom(row, target, x, y) {
+  var tree = row.classList.contains('mqx-tn');
+  if (tree) {
+    var path = row._path;
+    mqxMenuOpen(row, x, y, path.split('/').length - 1, row._topic || path, true);
+    return;
+  }
+  var topic = row._topic, n = topic.split('/').length;
+  var seg = target && target.closest ? target.closest('.seg, .sl') : null;
+  var upto = seg && seg._i !== undefined ? seg._i : Math.max(0, n - 2);
+  mqxMenuOpen(row, x, y, upto, topic, false);
+}
+function mqxMenuWire(host) {
+  host.addEventListener('contextmenu', function (e) {
+    var row = e.target.closest && e.target.closest('.mqx-row, .mqx-tn');
+    if (!row || (!row._topic && !row._path)) return;
+    e.preventDefault();
+    if (MQX.pressed && Date.now() - MQX.pressed < 900) return;       // the long press has it open already
+    var x = e.clientX, y = e.clientY;
+    if (!x && !y) {                                                  // the context-menu key: at the row
+      var rc = (row.querySelector('.mqx-t .leaf, .mqx-tname .nm') || row).getBoundingClientRect();
+      x = rc.left; y = rc.bottom;
+    }
+    mqxMenuFrom(row, e.target, x, y);
+  });
+  // a long press on a phone: the same menu
+  var press = null;
+  host.addEventListener('touchstart', function (e) {
+    if (e.touches.length !== 1) { press = null; return; }
+    var t = e.touches[0], row = e.target.closest && e.target.closest('.mqx-row, .mqx-tn');
+    if (!row) return;
+    var target = e.target;
+    press = {x: t.clientX, y: t.clientY, timer: setTimeout(function () {
+      MQX.pressed = Date.now();
+      mqxMenuFrom(row, target, press ? press.x : t.clientX, press ? press.y : t.clientY);
+      press = null;
+    }, 520)};
+  }, {passive: true});
+  var cancel = function () { if (press) { clearTimeout(press.timer); press = null; } };
+  host.addEventListener('touchmove', function (e) {
+    if (!press) return;
+    var t = e.touches[0];
+    if (Math.abs(t.clientX - press.x) > 10 || Math.abs(t.clientY - press.y) > 10) cancel();
+  }, {passive: true});
+  host.addEventListener('touchend', cancel, {passive: true});
+  host.addEventListener('touchcancel', cancel, {passive: true});
+  host.addEventListener('scroll', function () { mqxMenuClose(false); }, {passive: true});
+  var sc = $('mqx-scroll'); if (sc) sc.addEventListener('scroll', function () { mqxMenuClose(false); }, {passive: true});
+}
+// ---- the drawer's ladder: this topic, its device, its branch, the same topic on every device -----------------------
+function mqxLadderInto(body, topic) {
+  if (!topic) return;
+  var L = topic.split('/'), n = L.length, rungs = [];
+  rungs.push({f: topic, icon: 'dot', s: 'just this topic'});
+  if (n >= 4) rungs.push({f: L.slice(0, n - 1).join('/') + '/#', icon: 'down', s: 'one level up'});
+  if (n >= 3) rungs.push({f: L.slice(0, 2).join('/') + '/#', icon: 'down', s: 'the device'});
+  if (n >= 2) rungs.push({f: L[0] + '/#', icon: 'down', s: 'the whole branch'});
+  if (n >= 3) { var P = L.slice(); P[1] = '+'; rungs.push({f: P.join('/'), icon: 'any', s: 'the same topic on every device'}); }
+  var seen = {};
+  var sec = el('div', 'mqx-sec');
+  sec.appendChild(el('h3', '', 'Subscribe to'));
+  sec.appendChild(el('span', 'muted', 'counted from the ' + mqxTopics(Object.keys(MQX.rows).length) + ' heard'));
+  body.appendChild(sec);
+  var box = el('div', 'mqx-lad');
+  box.id = 'mqx-ladder';
+  rungs.forEach(function (r) {
+    if (seen[r.f]) return;
+    seen[r.f] = true;
+    var pl = mqxPlan(r.f), cnt = mqxCount(r.f);
+    var row = el('div', 'mqx-lad-r' + (pl.same ? ' on' : ''));
+    row.dataset.filter = r.f;
+    var ic = el('span', 'ic'); ic.innerHTML = MQX_ICON[r.icon]; row.appendChild(ic);
+    var mid = el('div', '');
+    var f = el('div', 'f', r.f); f.title = r.f; mid.appendChild(f);
+    var extra = pl.same ? '' : mqxPlanWords(pl);
+    mid.appendChild(el('div', 's', r.s + ' \u00b7 ' + mqxTopics(cnt) + (extra ? ' \u00b7 ' + extra : '')));
+    row.appendChild(mid);
+    if (pl.same) row.appendChild(el('span', 'done', 'Subscribed'));
+    else {
+      var b = el('button', 'btn cmd small' + (r.icon === 'dot' ? ' primary' : ''), pl.full ? 'Replace' : 'Subscribe');
+      b.type = 'button';
+      b.title = pl.full ? 'Replace every filter with ' + r.f + ' (' + MQX.most + ' are in use)' : 'Subscribe to ' + r.f;
+      b.onclick = function () { if (pl.full) mqxReplaceFilters(r.f); else mqxAddFilter(r.f); };
+      row.appendChild(b);
+    }
+    box.appendChild(row);
+  });
+  body.appendChild(box);
+}
+// ---- suggestions while typing a filter ---------------------------------------------------------------------------
+function mqxSample(t) {
+  if (!t) return '';
+  if (t.binary) return 'binary';
+  var j = t._json;
+  if (j && typeof j === 'object') {
+    if (Array.isArray(j)) return '[' + j.length + ' items]';
+    return Object.keys(j).slice(0, 2).map(function (k) {
+      var v = j[k];
+      return k + (v === null || typeof v !== 'object' ? ' ' + String(v).slice(0, 12) : '');
+    }).join(', ');
+  }
+  var p = (t.payload || '').replace(/\s+/g, ' ');
+  return p.length > 26 ? p.slice(0, 25) + '\u2026' : p;
+}
+function mqxSugCompute(v) {
+  var rows = [], heads = {};
+  var B = v.split('/'), partial = B.pop(), depth = B.length;
+  var base = depth ? B.join('/') + '/' : '';
+  var lowP = partial.toLowerCase();
+  var hasHash = v.indexOf('#') >= 0;
+  var topicsN = 0;
+  if (!hasHash && partial !== '+') {
+    var groups = {}, names = [];
+    for (var k in MQX.rows) {
+      topicsN++;
+      var L = k.split('/');
+      if (L.length <= depth) continue;
+      var fits = true;
+      for (var i = 0; i < depth; i++) if (B[i] !== '+' && B[i] !== L[i]) { fits = false; break; }
+      if (!fits) continue;
+      var name = L[depth];
+      if (lowP && name.toLowerCase().indexOf(lowP) !== 0) continue;
+      var g = groups[name];
+      if (!g) { g = groups[name] = {name: name, n: 0, branch: false, leaf: null, t: null}; names.push(name); }
+      g.n++;
+      var t = MQX.rows[k];
+      if (L.length > depth + 1) g.branch = true; else g.leaf = k;
+      if (!g.t || (L.length === depth + 1) || (!g.leaf && t.last > g.t.last)) g.t = t;
+    }
+    names.sort(function (a, b) {
+      var A = groups[a], Bq = groups[b];
+      var ea = a.indexOf(partial) === 0 ? 0 : 1, eb = b.indexOf(partial) === 0 ? 0 : 1;
+      return (ea - eb) || (Bq.n - A.n) || (a < b ? -1 : a > b ? 1 : 0);
+    });
+    names.slice(0, 8).forEach(function (nm) {
+      var g = groups[nm];
+      rows.push({kind: g.branch ? 'branch' : 'leaf', head: 'next', filter: g.branch ? base + nm + '/#' : base + nm,
+                 complete: base + nm + (g.branch ? '/' : ''), base: base, name: nm, typed: partial.length,
+                 meta: (g.branch ? mqxTopics(g.n) : '1 topic') + (mqxSample(g.t) ? ' \u00b7 ' + mqxSample(g.t) : '')});
+    });
+    heads.next = depth ? 'Next level under ' + base : 'Top level';
+  } else {
+    for (var kk in MQX.rows) topicsN++;
+  }
+  // patterns: everything under what is typed, the same last level on every device
+  if (depth && !hasHash) {
+    var all = base + '#';
+    if (!mqxFilterWhy(all)) rows.push({kind: 'hash', head: 'pat', filter: all, complete: all, meta: 'everything under ' + base + ' \u00b7 ' + mqxTopics(mqxCount(all))});
+    var last = {};
+    for (var q in MQX.rows) {
+      var Q = q.split('/');
+      if (Q.length !== depth + 2) continue;
+      var ok2 = true;
+      for (var z = 0; z < depth; z++) if (B[z] !== '+' && B[z] !== Q[z]) { ok2 = false; break; }
+      if (!ok2) continue;
+      last[Q[depth + 1]] = (last[Q[depth + 1]] || 0) + 1;
+    }
+    Object.keys(last).filter(function (x) { return last[x] >= 2; }).sort(function (a, b) { return last[b] - last[a]; }).slice(0, 2)
+      .forEach(function (x) {
+        var f = base + '+/' + x;
+        if (mqxFilterWhy(f)) return;
+        rows.push({kind: 'plus', head: 'pat', filter: f, complete: f, meta: 'the same topic on every device \u00b7 ' + mqxTopics(last[x])});
+      });
+  }
+  heads.pat = 'Patterns';
+  // used lately
+  var lowV = v.toLowerCase();
+  MQX.recent.filter(function (r) { return MQX.filters.indexOf(r.f) < 0 && (!lowV || r.f.toLowerCase().indexOf(lowV) >= 0) && r.f !== v; })
+    .slice(0, 3).forEach(function (r) {
+      rows.push({kind: 'recent', head: 'recent', filter: r.f, complete: r.f, meta: typeof ago === 'function' ? ago(r.t / 1000) : ''});
+    });
+  heads.recent = 'Used lately';
+  rows = rows.slice(0, 12);
+  // what Enter takes: what is typed when it is a whole filter already; after a slash, everything under it;
+  // otherwise the first of the next level
+  var final = !v || hasHash || partial === '+' || !!MQX.rows[v];
+  var sel = final ? -1 : (rows.length && rows[0].head === 'next' ? 0 : -1);
+  if (!final && depth && !partial) {
+    sel = -1;
+    rows.forEach(function (r, i) { if (sel < 0 && r.kind === 'hash') sel = i; });
+  }
+  return {v: v, rows: rows, heads: heads, sel: sel, topicsN: topicsN};
+}
+function mqxSugPaint() {
+  var S = MQX.sug, box = $('mqx-sug'), inp = $('mqx-filter');
+  if (!box) return;
+  if (!S) { box.hidden = true; inp.setAttribute('aria-expanded', 'false'); inp.removeAttribute('aria-activedescendant'); mqxGhost(); return; }
+  box.textContent = '';
+  var last = '';
+  S.rows.forEach(function (r, i) {
+    if (r.head !== last) {
+      last = r.head;
+      box.appendChild(el('div', 'mqx-sg-h', S.heads[r.head]));
+    }
+    var row = el('div', 'mqx-sg-row' + (i === S.sel ? ' on' : ''));
+    row.id = 'mqx-sg-' + i; row.setAttribute('role', 'option'); row.setAttribute('aria-selected', i === S.sel ? 'true' : 'false');
+    row.dataset.filter = r.filter; row.dataset.kind = r.kind;
+    var icon = r.kind === 'branch' ? '\u25b8' : r.kind === 'leaf' ? '\u2022' : r.kind === 'hash' ? '#' : r.kind === 'plus' ? '+' : '\u21ba';
+    var ic = el(r.kind === 'branch' ? 'button' : 'span', 'ic', icon);
+    if (r.kind === 'branch') {
+      ic.type = 'button'; ic.tabIndex = -1; ic.title = 'Into ' + r.name + '/ (Tab)'; ic.setAttribute('aria-label', 'Into ' + r.name);
+      ic.onclick = function (e) { e.stopPropagation(); mqxSugTake(r.complete); };
+    }
+    row.appendChild(ic);
+    var f = el('span', 'f');
+    if (r.head === 'next') {
+      f.appendChild(document.createTextNode(r.base));
+      if (r.typed) f.appendChild(el('b', '', r.name.slice(0, r.typed)));
+      f.appendChild(document.createTextNode(r.name.slice(r.typed)));
+      if (r.kind === 'branch') f.appendChild(el('span', 'dim', '/#'));
+    } else f.textContent = r.filter;
+    f.title = r.filter;
+    row.appendChild(f);
+    row.appendChild(el('span', 'meta', r.meta || ''));
+    row.addEventListener('mousedown', function (e) { e.preventDefault(); });   // the input keeps the focus
+    row.onclick = function () { mqxSugAdd(r.filter); };
+    box.appendChild(row);
+  });
+  if (!S.rows.length) box.appendChild(el('div', 'mqx-sg-none', S.v ? 'Nothing heard under ' + S.v + ' in this look \u2014 Enter subscribes to it all the same'
+    : 'No topics heard yet'));
+  var foot = el('div', 'mqx-sg-foot');
+  [['\u2191\u2193', 'choose'], ['Tab', 'next level'], ['Enter', 'subscribe'], ['Esc', 'close']].forEach(function (k) {
+    var s = el('span', ''); s.appendChild(el('b', '', k[0])); s.appendChild(document.createTextNode(' ' + k[1])); foot.appendChild(s);
+  });
+  foot.appendChild(el('span', 'src', 'From the ' + mqxTopics(S.topicsN) + ' heard in this look \u2014 nothing is asked of the broker'));
+  box.appendChild(foot);
+  // under the input, inside the bar
+  var sub = $('mqx-sub'), fa = $('mqx-fadd');
+  var left = Math.max(0, Math.min(fa.offsetLeft, sub.clientWidth - Math.min(640, sub.clientWidth)));
+  box.style.left = left + 'px';
+  var hint = $('mqx-fhint'), below = fa.offsetTop + fa.offsetHeight;
+  if (!hint.hidden) below = Math.max(below, hint.offsetTop + hint.offsetHeight);
+  box.style.top = (below + 6) + 'px';
+  box.hidden = false;
+  inp.setAttribute('aria-expanded', 'true');
+  if (S.sel >= 0) { inp.setAttribute('aria-activedescendant', 'mqx-sg-' + S.sel); var on = $('mqx-sg-' + S.sel); if (on && on.scrollIntoView) on.scrollIntoView({block: 'nearest'}); }
+  else inp.removeAttribute('aria-activedescendant');
+  mqxGhost();
+}
+// the grey rest of the chosen suggestion, behind what is typed
+function mqxGhost() {
+  var g = $('mqx-fghost'), inp = $('mqx-filter');
+  if (!g) return;
+  g.textContent = '';
+  var S = MQX.sug, r = S && S.sel >= 0 ? S.rows[S.sel] : null;
+  var v = inp.value;
+  if (!r || !v || r.complete.indexOf(v) !== 0 || r.complete.length <= v.length || inp.scrollWidth > inp.clientWidth + 1) { MQX.ghost = ''; return; }
+  MQX.ghost = r.complete.slice(v.length);
+  g.appendChild(el('span', 'typed', v));
+  g.appendChild(document.createTextNode(MQX.ghost));
+}
+function mqxSugOpen() {
+  var inp = $('mqx-filter');
+  MQX.sug = mqxSugCompute(inp.value);
+  mqxSugLive();
+  mqxSugPaint();
+}
+function mqxSugClose() { MQX.sug = null; mqxSugPaint(); }
+// what Enter would do, said as it is typed: a bad filter in red, a narrowing in grey
+function mqxSugLive() {
+  var S = MQX.sug, v = S && S.sel >= 0 && S.v === $('mqx-filter').value ? S.rows[S.sel].filter : $('mqx-filter').value.trim();
+  if (!v) { mqxHint('', false); return; }
+  var why = mqxFilterWhy(v);
+  if (why) { $('mqx-fhint').textContent = why; $('mqx-fhint').hidden = false; $('mqx-fhint').classList.add('bad'); $('mqx-sub').classList.add('bad'); return; }
+  $('mqx-sub').classList.remove('bad');
+  var pl = mqxPlan(v), words = pl.same ? '' : mqxPlanWords(pl);
+  var h = $('mqx-fhint');
+  h.classList.toggle('bad', !!pl.full);
+  h.textContent = words ? 'Enter: ' + v + ' \u2014 ' + words : '';
+  h.hidden = !words;
+}
+function mqxSugTake(text) {
+  var inp = $('mqx-filter');
+  inp.value = text;
+  inp.focus();
+  try { inp.setSelectionRange(text.length, text.length); } catch (e) {}
+  mqxSugOpen();
+}
+function mqxSugAdd(f) {
+  var inp = $('mqx-filter');
+  if (mqxAddFilter(f)) { inp.value = ''; mqxSugClose(); }
+  else { inp.value = f; mqxSugClose(); }
+}
+function mqxSugWire() {
+  var inp = $('mqx-filter'), t = null;
+  if (!inp) return;
+  inp.addEventListener('focus', function () { mqxSugOpen(); });
+  inp.addEventListener('input', function () {
+    mqxGhost();
+    clearTimeout(t);
+    t = setTimeout(mqxSugOpen, 60);
+  });
+  inp.addEventListener('blur', function () { setTimeout(function () { if (document.activeElement !== inp) { mqxSugClose(); if (!inp.value) mqxHint('', false); } }, 120); });
+  inp.addEventListener('keydown', function (e) {
+    var S = MQX.sug;
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (!S) { mqxSugOpen(); return; }
+      if (!S.rows.length) return;
+      if (e.key === 'ArrowDown') S.sel = S.sel + 1 >= S.rows.length ? 0 : S.sel + 1;
+      else S.sel = S.sel <= 0 ? S.rows.length - 1 : S.sel - 1;
+      mqxSugLive();
+      mqxSugPaint();
+    } else if (e.key === 'Tab' && !e.shiftKey) {
+      clearTimeout(t);
+      if (!S || S.v !== inp.value) { MQX.sug = S = mqxSugCompute(inp.value); }
+      var r = S.sel >= 0 ? S.rows[S.sel] : (S.rows.length === 1 ? S.rows[0] : null);
+      if (r && r.complete !== inp.value) { e.preventDefault(); mqxSugTake(r.complete); }
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      clearTimeout(t);
+      if (S && S.v !== inp.value) S = null;                           // typed past the suggestions: what is typed
+      var f = S && S.sel >= 0 ? S.rows[S.sel].filter : inp.value.trim();
+      if (!f) { mqxSugClose(); return; }
+      mqxSugAdd(f);
+    } else if (e.key === 'Escape') {
+      e.preventDefault(); e.stopPropagation();
+      if (MQX.sug) mqxSugClose();
+      else { inp.value = ''; mqxHint('', false); inp.blur(); }
+    }
+  });
+  window.addEventListener('resize', function () { if (MQX.sug) mqxSugPaint(); });
 }
 // ---- off, or not an administrator -------------------------------------------------------------------------------
 function mqxPaintOff() {
@@ -56476,16 +57181,8 @@ function mqxSetFind() {
   $('mqx-scrim').onclick = mqxClose;
   $('mqx-dcopy').onclick = function () { if (MQX.open) copyText(MQX.open); };
   setButtonIcon($('mqx-dcopy'), 'copy', 'Copy');
-  $('mqx-filter').value = MQX.filter;
-  $('mqx-sub').onsubmit = function (e) {
-    e.preventDefault();
-    var f = $('mqx-filter').value.trim() || '#';
-    $('mqx-filter').value = f;
-    if (f === MQX.filter && MQX.sid) return;
-    MQX.filter = f; mqxKeep();
-    mqxStop(); mqxForget(); mqxPaintAll();
-    mqxPoll();
-  };
+  mqxSugWire();
+  mqxPaintFilters();
   var findT = null;
   $('mqx-q').oninput = function () { clearTimeout(findT); findT = setTimeout(mqxSetFind, Object.keys(MQX.rows).length > 1500 ? 120 : 0); };
   $('mqx-q').onkeydown = function (e) { if (e.key === 'Escape') { $('mqx-q').value = ''; mqxSetFind(); } };
@@ -56529,6 +57226,7 @@ function mqxSetFind() {
     var caret = e.target.closest && e.target.closest('.mqx-caret');
     var row = e.target.closest && e.target.closest('.mqx-row, .mqx-tn');
     if (!row) return;
+    if (MQX.pressed && Date.now() - MQX.pressed < 900) { MQX.pressed = 0; e.preventDefault(); return; }   // a long press opened the menu
     var branch = row.classList.contains('mqx-tn') && row.getAttribute('aria-expanded') !== null;
     if (branch && (caret || !row._topic)) {
       MQX.treeOpen[row._path] = row.getAttribute('aria-expanded') !== 'true';
@@ -56544,6 +57242,7 @@ function mqxSetFind() {
     e.preventDefault();
     row.click();
   });
+  mqxMenuWire(host);
   document.addEventListener('keydown', function (e) {
     if (e.key === 'Escape' && MQX.open && !(e.target && e.target.id === 'mqx-q')) mqxClose();
   });

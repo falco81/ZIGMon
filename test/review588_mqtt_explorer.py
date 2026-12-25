@@ -14,6 +14,8 @@ in this process, with a name and a password like a real one.
     topic each cut at 1 KB, topics kept up to the most (then said: truncated, dropped), a binary payload as hex,
     broken UTF-8 replaced;
   * a filter with + only the topics it matches; a bad filter refused (400); at most three looks at once;
+  * (5.88.1) one look subscribed to up to three filters (one a line), the same set in any order the same look, a
+    fourth or a bad one refused;
   * the lease: no ask for MQX_LEASE_S and the connection is closed, the table gone; switched off, every look ends
     at once; nothing is ever published from here.
 
@@ -278,6 +280,30 @@ try:
         mqx(filter=f)
     check(d.mqx_looks() == 3, 'at most three looks: %d' % d.mqx_looks())
     check(until(lambda: len(ours()) == 3, 8), 'the oldest closed: %r' % ours())
+
+    print('(5.88.1) up to three filters in one look')
+    check(getattr(zigmon, 'MQX_FILTERS_MOST', None) == 3, 'three filters at most: %r' % getattr(zigmon, 'MQX_FILTERS_MOST', None))
+    looks_before = d.mqx_looks()
+    code, out = mqx(filter='fakehome/hall/temp\nfakehome/kitchen/#')
+    st = out.get('status') or {}
+    check(code == 200 and st.get('filters') == ['fakehome/hall/temp', 'fakehome/kitchen/#'] and st.get('filters_most') == 3,
+          'two filters: %s %r' % (code, st))
+    c = until(lambda: [x for x in ours() if x['subs'] == ['fakehome/hall/temp', 'fakehome/kitchen/#']], 8)
+    check(c, 'one connection subscribed to both: %r' % ours())
+    out = until(lambda: (lambda o: o if len(o.get('topics') or []) >= 2 else None)(
+        mqx(filter='fakehome/hall/temp\nfakehome/kitchen/#', sid=out.get('sid'))[1]), 8) or {}
+    check(set(rows(out)) == {'fakehome/hall/temp', 'fakehome/kitchen/plug'}, 'the topics of both: %r' % sorted(rows(out)))
+    # the same set in another order is the same look
+    code, out2 = mqx(filter='fakehome/kitchen/#\nfakehome/hall/temp\nfakehome/kitchen/#')
+    check(code == 200 and out2.get('sid') == out.get('sid'), 'another order, a repeat: the same look: %r %r' % (out2.get('sid'), out.get('sid')))
+    code, one = topic('fakehome/kitchen/plug', 'fakehome/kitchen/#\nfakehome/hall/temp')
+    check(code == 200 and one['topic']['topic'] == 'fakehome/kitchen/plug', 'the drawer of a look of two: %s %r' % (code, one))
+    code, out = mqx(filter='a/#\nb/#\nc/#\nd/#')
+    check(code == 400 and 'at most 3' in out.get('error', ''), 'four filters refused: %s %r' % (code, out))
+    code, out = mqx(filter='a/#\nb/#x')
+    check(code == 400 and 'b/#x' in out.get('error', ''), 'one bad filter of two refused, named: %s %r' % (code, out))
+    check(zigmon.mqtt_filter_ok('a\rb') and zigmon.mqtt_filter_ok('a/b') is None, 'a line break in a filter is refused')
+    check(d.mqx_looks() <= 3, 'still three looks at most: %d (was %d)' % (d.mqx_looks(), looks_before))
 
     print('the lease: no ask, no connection')
     check(until(lambda: d.mqx_looks() == 0, 10), 'the looks did not end: %d' % d.mqx_looks())

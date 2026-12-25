@@ -10,10 +10,15 @@ of them changing every half second.
     the search through payloads (and topics, and as a regular expression), the chips, the sort, the tree, the
     drawer with the pretty JSON and the earlier messages; a changed row glows; Pause;
   * leaving the tab or hiding the browser tab stops the asking, and the connection closes when the lease runs out;
+  * (5.88.1) the filters as chips (x takes one away, three at most, a covered one narrows, # takes all in); the
+    right-click menu on a level of a topic (in the list and the tree) with its path and counts, the + item, Replace,
+    Esc, the keys; typing a filter: the next levels heard, the typed part marked, Tab completes a level, Enter
+    subscribes, a bad filter said and never sent, used lately; the drawer's "Subscribe to" ladder;
   * desktop (1440) and phone (390): nothing wider than the window, no page error.
 
     TMPDIR=/tmp/claude-0/esptmp python3 test/review588_mqtt_explorer_ui.py < /dev/null
     H_SHOTS=/some/dir python3 test/review588_mqtt_explorer_ui.py < /dev/null     # keeps the screenshots
+    H_SHOTS2=/some/dir ...                       # only the menu, the suggestions, the chips and the ladder
 
 Fails before 5.88 (no MQTT tab). Ports 25882 (the API), 25883 (php -S), 25884 (the broker). Every topic, name and
 payload is made up.
@@ -144,6 +149,7 @@ def page(stage, extra=None):
     got = subprocess.run(['node', str(W / 'page.js')], capture_output=True, text=True, timeout=600, cwd=str(W),
                          stdin=subprocess.DEVNULL,
                          env=dict(os.environ, NODE_PATH=node_path, H_CFG=json.dumps(cfg), H_SHOTS=shots,
+                                  H_SHOTS2=os.environ.get('H_SHOTS2', ''),
                                   H_STATE=str(W / 'pagestate.json')))
     try:
         res = json.loads((got.stdout.strip().splitlines() or ['{}'])[-1])
