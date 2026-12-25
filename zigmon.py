@@ -12315,7 +12315,8 @@ ESP_FW_BOARD = 'generic'
 ESP_FW_BOARD_RE = re.compile(r'^[a-z][a-z0-9-]{2,15}$')
 ESP_FW_BOARD_NAMES = {'generic': 'ESP32 board (generic)', 'slzb-06mg26u': 'SMLIGHT SLZB-06Mg26U',
                       'ws-c5-wifi6-kit': 'Waveshare ESP32-C5-WIFI6-KIT',   # (5.80)
-                      'slzb-06u': 'SMLIGHT SLZB-06U'}                      # (5.83) the same board with a TI CC2652P
+                      'slzb-06u': 'SMLIGHT SLZB-06U',                      # (5.83) the same board with a TI CC2652P
+                      'esp32-wroom32': 'ESP32-WROOM-32 DevKit'}            # (5.90) classic ESP32, 4 MB, Bluetooth audio
 
 
 def esp_board(v):
