@@ -221,6 +221,21 @@
                     </Grid>
                 </Button>
 
+                <!-- (ZIGMon 5.90) the gateways' audio: the siren, stop, a sound, listening live - in a menu beside it -->
+                <Button x:Name="AudioRow" Style="{StaticResource MenuRow}" Click="OnAudioRow" Visibility="Collapsed"
+                        AutomationProperties.Name="Audio">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Style="{StaticResource RowGlyph}" Text="&#xE767;" />
+                        <TextBlock Grid.Column="1" Text="Audio" VerticalAlignment="Center" />
+                        <TextBlock x:Name="AudioNote" Grid.Column="2" Style="{StaticResource RowNote}" Text="&#x203A;" />
+                    </Grid>
+                </Button>
+
                 <Border Style="{StaticResource Rule}" />
 
                 <!-- a quick action, and the one place to pause: Settings only says that alerts are paused -->

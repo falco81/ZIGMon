@@ -188,6 +188,7 @@ public class TrayMenuXamlTests
             [TrayMenuRow.Compose] = "OnCompose", [TrayMenuRow.Messages] = "OnMessages", [TrayMenuRow.Contacts] = "OnContacts",
             [TrayMenuRow.Windows] = "OnWindowsRow", // (1.6.0)
             [TrayMenuRow.Remote] = "OnRemote", // (1.4.4)
+            [TrayMenuRow.Audio] = "OnAudioRow", // (ZIGMon 5.90)
             [TrayMenuRow.Pause] = "OnPauseRow", [TrayMenuRow.TestAlert] = "OnTest", [TrayMenuRow.OpenZigmon] = "OnOpen",
             [TrayMenuRow.CheckUpdates] = "OnCheckUpdates", // (1.4.5)
             [TrayMenuRow.Settings] = "OnSettings", [TrayMenuRow.Exit] = "OnExit",

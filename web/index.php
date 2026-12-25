@@ -731,6 +731,175 @@ if (isset($_GET['api'])) {
         zigmon_relay('/api/mqtt/explorer?' . implode('&', $ask), 'GET', null, 10.0);
         exit;
     }
+    if (in_array($what, ['audio', 'audio-status', 'audio-live'], true) && $_SERVER['REQUEST_METHOD'] === 'GET') {
+        // (5.90) the Audio tab: the library, the gateways' state (asked only while the tab is open), live pieces
+        // of what a gateway hears - an administrator's, behind the sign-in in the daemon, off until switched on there
+        if ($what === 'audio-live') {
+            zigmon_relay('/api/audio/live?gw=' . preg_replace('/[^0-9a-f]/', '', substr((string) ($_GET['gw'] ?? ''), 0, 12))
+                         . '&after=' . max(0, (int) ($_GET['after'] ?? 0))
+                         . '&wait=' . max(0, min(10, (int) ($_GET['wait'] ?? 8))), 'GET', null, 20.0);
+            exit;
+        }
+        zigmon_relay($what === 'audio' ? '/api/audio' : '/api/audio/status' . (($_GET['fresh'] ?? '') === '1' ? '?fresh=1' : ''),
+                     'GET', null, 15.0);
+        exit;
+    }
+    if (($what === 'audio-sound' || $what === 'audio-recording') && $_SERVER['REQUEST_METHOD'] === 'GET') {
+        // (5.90) a sound of the library or a recording as WAV - to hear in the page, or (dl=1) to keep: the sign-in
+        // in its cookie, never from another site; streamed through, never held whole here
+        if (zigmon_foreign_request()) {
+            http_response_code(403);
+            header('Content-Type: application/json; charset=utf-8');
+            echo json_encode(['ok' => false, 'error' => 'refused: this request was sent by another site']);
+            exit;
+        }
+        $id = strtolower((string) ($_GET['id'] ?? ''));
+        $ok = $what === 'audio-sound' ? preg_match('/^(b|u)-[a-z0-9-]{1,40}$/', $id) : preg_match('/^r-[0-9a-f]{12}$/', $id);
+        if (!$ok) {
+            http_response_code(400);
+            header('Content-Type: application/json; charset=utf-8');
+            echo json_encode(['ok' => false, 'error' => 'bad request']);
+            exit;
+        }
+        $dl = ($_GET['dl'] ?? '') === '1';
+        $url = 'http://' . ZIGMON_HOST . ':' . ZIGMON_PORT . ($what === 'audio-sound' ? '/api/audio/sound' : '/api/audio/recording')
+             . '?id=' . rawurlencode($id) . ($dl ? '&dl=1' : '');
+        $fh = @fopen($url, 'rb', false, zigmon_download_context(120, zigmon_session()));
+        if ($fh === false) {
+            http_response_code(503);
+            header('Content-Type: application/json; charset=utf-8');
+            echo json_encode(['ok' => false, 'error' => 'the daemon is not responding']);
+            exit;
+        }
+        $status = 0;
+        $pass = [];
+        foreach (($http_response_header ?? []) as $h) {
+            if (preg_match('#^HTTP/\S+\s+(\d+)#', $h, $m)) { $status = (int) $m[1]; $pass = []; }
+            if (preg_match('/^(Content-Length:\s*\d{1,12}|Content-Disposition:\s*(inline|attachment); filename="[A-Za-z0-9._-]{1,80}")\s*$/i', $h, $m)) {
+                $pass[] = $m[1];
+            }
+        }
+        header('Cache-Control: no-store');
+        if ($status !== 200) {
+            $body = (string) stream_get_contents($fh, 65536);
+            fclose($fh);
+            http_response_code($status ?: 502);
+            header('Content-Type: application/json; charset=utf-8');
+            echo json_decode($body, true) !== null ? $body : json_encode(['ok' => false, 'error' => 'refused']);
+            exit;
+        }
+        header('Content-Type: audio/wav');
+        header('X-Content-Type-Options: nosniff');
+        foreach ($pass as $h) {
+            header($h);
+        }
+        while (ob_get_level() > 0) {
+            ob_end_clean();
+        }
+        fpassthru($fh);
+        fclose($fh);
+        exit;
+    }
+    if ($what === 'audio-fetch') {
+        // (5.90, esp32 PROTOCOL.md 24) a gateway fetching the sound it was told to play: the one-use token in the
+        // address is its whole authority (the daemon checks it); raw PCM, streamed through as it comes
+        $tok = (string) ($_GET['t'] ?? '');
+        if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'GET' || !preg_match('/^[A-Za-z0-9_-]{20,64}$/', $tok)) {
+            http_response_code(400);
+            header('Content-Type: application/json; charset=utf-8');
+            echo json_encode(['ok' => false, 'error' => 'bad request']);
+            exit;
+        }
+        /* the gateway's signature (esp32 PROTOCOL.md 24.5) goes along, with the address it asked for (signed too) and a
+           resume's Range - each cut down to what it may hold */
+        $cut = function (string $name, int $most, string $re = '/[^0-9a-fA-F]/'): string {
+            return substr(preg_replace($re, '', (string) ($_SERVER[$name] ?? '')), 0, $most);
+        };
+        $extra = ['X-Gw-Id: ' . $cut('HTTP_X_GW_ID', 12), 'X-Gw-Ts: ' . $cut('HTTP_X_GW_TS', 10, '/[^0-9]/'),
+                  'X-Gw-Nonce: ' . $cut('HTTP_X_GW_NONCE', 32), 'X-Gw-Sig: ' . $cut('HTTP_X_GW_SIG', 64),
+                  'X-Gw-Path: ' . substr(preg_replace('/[^\x21-\x7e]/', '', (string) ($_SERVER['REQUEST_URI'] ?? '')), 0, 400),
+                  'X-Zigmon-Audio-Id: ' . $cut('HTTP_X_ZIGMON_AUDIO_ID', 40, '/[^A-Za-z0-9_.:-]/'),
+                  'X-Zigmon-Seq: ' . $cut('HTTP_X_ZIGMON_SEQ', 9, '/[^0-9]/'), 'X-Zigmon-End: ' . $cut('HTTP_X_ZIGMON_END', 1, '/[^01]/')];
+        if (preg_match('/^bytes=(\d{1,12})-$/', trim((string) ($_SERVER['HTTP_RANGE'] ?? '')), $m)) {
+            $extra[] = 'Range: bytes=' . $m[1] . '-';
+        }
+        $fh = @fopen('http://' . ZIGMON_HOST . ':' . ZIGMON_PORT . '/api/audio/fetch?t=' . $tok, 'rb', false,
+                     zigmon_download_context(3700, '', $extra));
+        if ($fh === false) {
+            http_response_code(503);
+            header('Content-Type: application/json; charset=utf-8');
+            echo json_encode(['ok' => false, 'error' => 'the daemon is not responding']);
+            exit;
+        }
+        $status = 0;
+        $length = '';
+        $range = '';
+        foreach (($http_response_header ?? []) as $h) {
+            if (preg_match('#^HTTP/\S+\s+(\d+)#', $h, $m)) { $status = (int) $m[1]; $length = ''; $range = ''; }
+            if (preg_match('/^Content-Length:\s*(\d{1,12})\s*$/i', $h, $m)) { $length = $m[1]; }
+            if (preg_match('#^Content-Range:\s*(bytes \d{1,12}-\d{1,12}/\d{1,12})\s*$#i', $h, $m)) { $range = $m[1]; }
+        }
+        header('Cache-Control: no-store');
+        if ($status !== 200 && $status !== 206) {
+            fclose($fh);
+            http_response_code($status ?: 502);
+            header('Content-Type: application/json; charset=utf-8');
+            echo json_encode(['ok' => false, 'error' => 'no such sound to fetch']);
+            exit;
+        }
+        @set_time_limit(0);
+        http_response_code($status);
+        header('Content-Type: audio/L16;rate=22050;channels=1');
+        if ($length !== '') {
+            header('Content-Length: ' . $length);
+        }
+        if ($range !== '') {
+            header('Content-Range: ' . $range);
+        }
+        while (ob_get_level() > 0) {
+            ob_end_clean();
+        }
+        while (!feof($fh) && !connection_aborted()) {
+            $piece = fread($fh, 8820);
+            if ($piece === false) {
+                break;
+            }
+            echo $piece;
+            flush();
+        }
+        fclose($fh);
+        exit;
+    }
+    if ($what === 'audio-chunk') {
+        // (5.90, esp32 PROTOCOL.md 24) a piece of what a gateway hears: raw PCM, at most 16 KB, signed with its
+        // device key (the daemon checks the signature, the capture's token, the order)
+        header('Content-Type: application/json; charset=utf-8');
+        header('Cache-Control: no-store');
+        if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST') {
+            http_response_code(405);
+            echo json_encode(['ok' => false, 'error' => 'a gateway sends its pieces by POST']);
+            exit;
+        }
+        $tok = (string) ($_GET['t'] ?? '');
+        $raw = (string) file_get_contents('php://input', false, null, 0, 16385);
+        if (strlen($raw) > 16384 || !preg_match('/^[A-Za-z0-9_-]{20,64}$/', $tok)) {
+            http_response_code(400);
+            echo json_encode(['ok' => false, 'error' => 'not a capture chunk']);
+            exit;
+        }
+        $cut = function (string $name, int $most, string $re = '/[^0-9a-fA-F]/'): string {
+            return substr(preg_replace($re, '', (string) ($_SERVER[$name] ?? '')), 0, $most);
+        };
+        $headers = ['X-Gw-Id: ' . $cut('HTTP_X_GW_ID', 12), 'X-Gw-Ts: ' . $cut('HTTP_X_GW_TS', 10, '/[^0-9]/'),
+                    'X-Gw-Nonce: ' . $cut('HTTP_X_GW_NONCE', 32), 'X-Gw-Sig: ' . $cut('HTTP_X_GW_SIG', 64),
+                    'X-Gw-Path: ' . substr(preg_replace('/[^\x21-\x7e]/', '', (string) ($_SERVER['REQUEST_URI'] ?? '')), 0, 400),
+                    'X-Zigmon-Audio-Id: ' . $cut('HTTP_X_ZIGMON_AUDIO_ID', 40, '/[^A-Za-z0-9_.:-]/'),
+                    'X-Zigmon-Seq: ' . $cut('HTTP_X_ZIGMON_SEQ', 9, '/[^0-9]/'),
+                    'X-Zigmon-End: ' . $cut('HTTP_X_ZIGMON_END', 1, '/[^01]/')];
+        zigmon_relay('/api/audio/chunk?t=' . $tok, 'POST', ['raw' => base64_encode($raw), 'from' => (string) ($_SERVER['REMOTE_ADDR'] ?? '')],
+                     15.0, $headers);
+        exit;
+    }
     if ($what === 'tv-admin' && $_SERVER['REQUEST_METHOD'] === 'GET') {
         // the Samsung TVs: their addresses, apps and pairing - never a token - an
         // administrator's, behind the sign-in in the daemon
@@ -1170,7 +1339,8 @@ if (isset($_GET['api'])) {
                    || $do === 'topic-ack'                                             /* (5.63) a standing alert seen */
                    || $do === 'topic-switch' || $do === 'topic-hush'                 /* a socket switched, the alerts hushed */
                    || $do === 'topic-detail' || $do === 'topic-rename'               /* (5.68) a device's details, its name */
-                   || $do === 'rotate');                                             /* (5.67) the app's new key */
+                   || $do === 'rotate'                                               /* (5.67) the app's new key */
+                   || $do === 'audio-do');                                           /* (5.90) a sound, stop, the siren */
         if ($byPost ? $method !== 'POST' : $method !== 'GET') {
             http_response_code(405);
             echo json_encode(['ok' => false, 'error' => $byPost ? $do . ' is asked by POST'
@@ -1179,11 +1349,11 @@ if (isset($_GET['api'])) {
         }
         if (!in_array($do, ['hello', 'sensors', 'wait', 'update', 'download', 'sms', 'contacts', 'sms-send',
                             'contacts-save', 'contacts-export', 'tv', 'tv-do', 'topic', 'topic-ack', 'topic-switch',
-                            'topic-hush', 'rotate', 'topic-detail', 'topic-rename'], true)) {
+                            'topic-hush', 'rotate', 'topic-detail', 'topic-rename', 'audio', 'audio-do', 'audio-live'], true)) {
             http_response_code(400);
             echo json_encode(['ok' => false, 'error' => 'do is hello, sensors, wait, update, download, sms, contacts, '
                               . 'sms-send, contacts-save, contacts-export, tv, tv-do, topic, topic-ack, topic-switch, '
-                              . 'topic-hush, topic-detail, topic-rename or rotate']);
+                              . 'topic-hush, topic-detail, topic-rename, audio, audio-do, audio-live or rotate']);
             exit;
         }
         $key = substr(preg_replace('/[^A-Za-z0-9_-]/', '', (string) ($_SERVER['HTTP_X_ZIGMON_NOTIFIER'] ?? '')), 0, 80);
@@ -1267,6 +1437,26 @@ if (isset($_GET['api'])) {
             } else {
                 zigmon_relay('/api/notifier/topic/' . $road, 'POST', $in, 15.0, ['X-Zigmon-Notifier: ' . $key]);
             }
+            exit;
+        }
+        if ($do === 'audio' || $do === 'audio-do' || $do === 'audio-live') {
+            /* (5.90) the gateways' audio: the sounds and outputs, one command, what a gateway hears - each a permission
+               of the key, checked there; only a gateway id and a number go into the address */
+            if ($do === 'audio-do') {
+                $raw = (string) file_get_contents('php://input', false, null, 0, 4097);
+                $in = strlen($raw) > 4096 ? null : ($raw === '' ? [] : json_decode($raw, true));
+                if (!is_array($in)) {
+                    http_response_code(400);
+                    echo json_encode(['ok' => false, 'error' => 'The app sent something ZIGMon cannot read (not a JSON object).']);
+                    exit;
+                }
+                zigmon_relay('/api/notifier/audio/do', 'POST', $in, 30.0, ['X-Zigmon-Notifier: ' . $key]);
+                exit;
+            }
+            $ask = $do === 'audio-live' ? '?gw=' . preg_replace('/[^0-9a-f]/', '', substr((string) ($_GET['gw'] ?? ''), 0, 12))
+                                         . '&after=' . max(0, (int) ($_GET['after'] ?? 0)) : '';
+            zigmon_relay('/api/notifier/' . ($do === 'audio' ? 'audio' : 'audio/live') . $ask, 'GET', null, 25.0,
+                         ['X-Zigmon-Notifier: ' . $key]);
             exit;
         }
         if ($do === 'topic') {
@@ -1450,10 +1640,10 @@ if (isset($_GET['api'])) {
                        'wifi-config', 'wifi-test', 'wifi-clients', 'people', 'presence-triggers', 'messages', 'alerts-clear', 'alerts-band', 'sensors-hidden', 'hold-release',
                        'wifi-detail', 'wifi-order', 'wifi-sshkey', 'target-set', 'person-token', 'object-set', 'object-call',
                        'rooms-save', 'wifi-forget', 'heating-save', 'monthly', 'heat-calibrate', 'groups-save', 'plug-mqtt-setup', 'plug-mqtt-test', 'snapshot-restore', 'snapshot-drop', 'sensor-groups', 'action-groups', 'sms-commands', 'sms-test', 'sms-send', 'sms-poll', 'sms-try', 'sms-forget', 'sms-raw', 'modem-status', 'modem-reset-data', 'sms-ussd', 'acl-mend', 'zigbee-configure', 'zigbee-forget', 'zigbee-reload', 'taps-save', 'taps-address', 'taps-keys', 'taps-duo-test', 'secrets', 'approvals-stop', 'blocked', 'blocked-router', 'blocked-fold', 'trial', 'mikrotik', 'scripts', 'proxy', 'feeds-fetch', 'feeds-accept', 'geo-fetch', 'address-look', 'address-intel', 'zigbee-baseline', 'what-if', 'plug-diagnose', 'outbox-drop', 'outbox-flush', 'firewall-do', 'tls-do', 'upgrade-do', 'notices-do', 'upgrade-upload', 'fullbackup-do', 'fullbackup-upload', 'net-do', 'ntp-do', 'power-do', 'change-do', 'rbackup-do', 'about-do', 'acme-do', 'osup-do', 'webproxy-do', 'acmepush-do', 'osroots-do', 'selinux-do', 'shellybackup-do', 'shelly-tls',
-                       'notifier-keys', 'deck-admin', 'esp-admin', 'esp-command', 'esp-firmware', 'tv-admin', 'tv-command', 'passkey-register', 'passkey-begin', 'passkeys-do', 'contacts', 'spot-do'], true) && $_SERVER['REQUEST_METHOD'] === 'POST') {
+                       'notifier-keys', 'deck-admin', 'esp-admin', 'esp-command', 'esp-firmware', 'tv-admin', 'tv-command', 'passkey-register', 'passkey-begin', 'passkeys-do', 'contacts', 'spot-do', 'audio-do'], true) && $_SERVER['REQUEST_METHOD'] === 'POST') {
         /* (5.59.6) a piece of a gateway firmware is the one body here allowed past 6 MB's edge:
            the rest stay as small as they are; nginx's client_max_body_size is 6m */
-        if ($what === 'esp-firmware' && (int) ($_SERVER['CONTENT_LENGTH'] ?? 0) > 6291456) {
+        if (($what === 'esp-firmware' || $what === 'audio-do') && (int) ($_SERVER['CONTENT_LENGTH'] ?? 0) > 6291456) {
             header('Content-Type: application/json; charset=utf-8');
             http_response_code(413);
             echo json_encode(['ok' => false, 'error' => 'a piece of a firmware upload is at most 6 MB']);
@@ -1525,6 +1715,7 @@ if (isset($_GET['api'])) {
                   'tv-command' => '/api/tv/command',          /* a TV's remote, from the dashboard */
                   'contacts' => '/api/contacts',              /* (5.59.4) the contacts: save, delete, import */
                   'spot-do' => '/api/spot',                   /* the spot prices: switch, fees, cheap-hours entries, fetch */
+                  'audio-do' => '/api/audio',                 /* (5.90) the Audio tab: play, stop, record, listen, the library */
                   /* passkeys (5.43): making one (signed in), the options of a sign-in
                      (nobody signed in yet), renaming and removing one */
                   'passkey-register' => '/api/auth/passkey/register', 'passkey-begin' => '/api/auth/passkey/begin',
@@ -1538,7 +1729,9 @@ if (isset($_GET['api'])) {
                                                                     /* (5.59.6) settings to several gateways, one after the other */
                                                                     'esp-admin', 'esp-firmware',
                                                                     /* the network searched for TVs, a TV's apps read */
-                                                                    'tv-admin'], true);
+                                                                    'tv-admin',
+                                                                    /* (5.90) a sound converted, the gateways asked */
+                                                                    'audio-do'], true);
         zigmon_relay($paths[$what], 'POST', $body, $slow ? 180.0 : 30.0);
         exit;
     }
@@ -7075,6 +7268,7 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .esp-gwb.busy::before{content:'';width:7px;height:7px;border-radius:50%;border:1.5px solid var(--info);border-top-color:transparent;animation:esp-spin .8s linear infinite}
   .esp-gwt-mods{display:flex;align-items:center;gap:5px;height:26px;overflow:hidden;min-width:0}
   .esp-gwt-mod{width:26px;height:26px;border-radius:8px;display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;
+  .esp-gwt-mod.live{color:#d2a8ff;box-shadow:0 0 0 1px rgba(163,113,247,.5)}   /* (5.90) the audio module playing or hearing */
     background:var(--info-bg);color:var(--info);border:1px solid rgba(88,166,255,.22)}
   .esp-gwt-mod.more{width:auto;padding:0 7px;font-size:11px;font-weight:700}
   .esp-gwt-mod.busy{animation:esp-wave 1.1s infinite}
@@ -8864,6 +9058,224 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .mqx-off-card p{color:var(--tx-dim);font-size:14px;line-height:1.6;margin:0 auto 10px;max-width:600px}
   .mqx-off-card ul{text-align:left;max-width:560px;margin:8px auto 16px;color:var(--tx-dim);font-size:13.5px;line-height:1.6;padding-left:22px}
   .mqx-off-card .btnrow{justify-content:center;margin-top:16px}
+  /* (5.90) The Audio tab: a mixing desk - each gateway a channel strip, the library as sampler pads, the player as a
+     cue panel, the recordings as a tape log. Nothing is cut short with an ellipsis: long names wrap. */
+  #tab-audio{--aud-mono:ui-monospace,SFMono-Regular,"DejaVu Sans Mono",Menlo,Consolas,monospace}
+  .aud-con{background:linear-gradient(180deg,#141922,#10141b);border:1px solid #2a3140;border-radius:18px;padding:16px;
+    box-shadow:inset 0 1px 0 rgba(255,255,255,.04);min-width:0}
+  .aud-mbar{display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin:0 0 16px}
+  .aud-siren{appearance:none;border:0;cursor:pointer;width:74px;height:74px;border-radius:50%;display:grid;place-items:center;flex:none;
+    color:#fff;background:radial-gradient(circle at 35% 30%,#ff7b72,#b62324 70%);position:relative;
+    box-shadow:0 0 0 5px rgba(248,81,73,.18),0 6px 18px rgba(248,81,73,.35);transition:transform .12s,box-shadow .2s}
+  .aud-siren:hover{box-shadow:0 0 0 7px rgba(248,81,73,.24),0 6px 22px rgba(248,81,73,.45)}
+  .aud-siren:focus-visible{outline:3px solid #ffa198;outline-offset:3px}
+  .aud-siren.holding{transform:scale(.94)}
+  .aud-siren svg.ring{position:absolute;inset:-6px;width:86px;height:86px;transform:rotate(-90deg);pointer-events:none}
+  .aud-siren svg.ring circle{fill:none;stroke:#ffd8d3;stroke-width:4;stroke-linecap:round;stroke-dasharray:257;stroke-dashoffset:257}
+  .aud-siren.on{animation:audsiren 1s ease-in-out infinite}
+  @keyframes audsiren{0%,100%{box-shadow:0 0 0 5px rgba(248,81,73,.25),0 0 22px rgba(248,81,73,.5)}50%{box-shadow:0 0 0 14px rgba(248,81,73,.08),0 0 44px rgba(248,81,73,.85)}}
+  @media (prefers-reduced-motion: reduce){.aud-siren.on{animation:none}}
+  .aud-mlab{font-size:10.5px;font-weight:700;letter-spacing:.1em;color:var(--tx-mut);text-transform:uppercase}
+  .aud-sirent{min-width:150px}
+  .aud-sirent b{font-size:17px;display:block}
+  .aud-sirent .d{color:var(--tx-dim);font-size:12px}
+  .aud-bigbtn{padding:14px 20px !important;font-size:14px !important;display:inline-flex;align-items:center;gap:8px}
+  .aud-bigbtn svg{width:17px;height:17px}
+  .aud-bigbtn.on{box-shadow:0 0 0 2px rgba(88,166,255,.5)}
+  .aud-bigbtn.danger{background:rgba(248,81,73,.13);border-color:rgba(248,81,73,.4);color:#ff7b72}
+  .aud-bigbtn.primary{background:var(--info-bg);border-color:rgba(88,166,255,.35);color:var(--info)}
+  .aud-sp{flex:1 1 auto}
+  .aud-lcd{background:#0a0f0a;border:1px solid #1f3323;border-radius:9px;padding:8px 10px;font:12px/1.5 var(--aud-mono);color:#7ee787;
+    box-shadow:inset 0 0 14px rgba(63,185,80,.08);white-space:pre-wrap;overflow-wrap:anywhere;min-width:0}
+  .aud-lcd.p{color:#d2a8ff;border-color:#33264d;background:#0d0a12}
+  .aud-lcd.d{color:#8b94a3;border-color:#262c37;background:#0b0e13}
+  .aud-lcd.r{color:#ffa198;border-color:#3d2326;background:#130b0c}
+  .aud-lcd.big{font-size:13px}
+  .aud-lcd .bar{display:inline-block;vertical-align:-1px;width:96px;height:10px;background:#16301c;border-radius:2px;position:relative;overflow:hidden}
+  .aud-lcd .bar i{position:absolute;left:0;top:0;bottom:0;background:#3fb950}
+  .aud-sh{display:flex;align-items:center;gap:10px;margin:0 0 12px;flex-wrap:wrap}
+  .aud-sh b{font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--tx-dim)}
+  .aud-sh .ln{flex:1 1 40px;height:1px;background:#2a3140}
+  .aud-sh .note{color:var(--tx-dim);font-size:12px}
+  .aud-strips{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(290px,1fr);gap:12px;overflow-x:auto;padding-bottom:4px;
+    scroll-snap-type:x proximity;margin-bottom:16px}
+  .aud-strips > .aud-strip{scroll-snap-align:start}
+  .aud-strips > .aud-master{grid-column:auto;min-width:220px}
+  .aud-strips.with-master{grid-template-columns:none}
+  .aud-strip{background:linear-gradient(180deg,#1a202a,#151a22);border:1px solid #2a3140;border-radius:14px;padding:13px;display:flex;
+    flex-direction:column;gap:10px;min-width:0;transition:box-shadow .15s,border-color .15s}
+  .aud-strip.drop{border-color:#58a6ff;box-shadow:0 0 0 2px rgba(88,166,255,.45),0 0 26px rgba(88,166,255,.25)}
+  .aud-strip.off{opacity:.62}
+  .aud-master{background:linear-gradient(180deg,#221a1d,#151a22)}
+  .aud-row{display:flex;align-items:center;gap:10px;min-width:0}
+  .aud-row.sm{font-size:12px;gap:6px}
+  .aud-row .sp{flex:1 1 auto}
+  .aud-ic{width:34px;height:34px;border-radius:10px;display:grid;place-items:center;flex:none}
+  .aud-ic svg{width:17px;height:17px}
+  .aud-ic.bl{background:var(--info-bg);color:var(--info)}.aud-ic.pu{background:rgba(163,113,247,.13);color:#d2a8ff}
+  .aud-ic.gr{background:rgba(63,185,80,.12);color:#3fb950}.aud-ic.rd{background:rgba(248,81,73,.13);color:#ff7b72}
+  .aud-nm{min-width:0}
+  .aud-nm b{font-size:14.5px;display:block;overflow-wrap:anywhere;line-height:1.25}
+  .aud-nm small{font-size:11.5px;color:var(--tx-dim);display:block;overflow-wrap:anywhere}
+  .aud-led{width:9px;height:9px;border-radius:50%;flex:none;background:#3a4250}
+  .aud-led.g{background:#3fb950;box-shadow:0 0 8px #3fb950}.aud-led.p{background:#a371f7;box-shadow:0 0 8px #a371f7}
+  .aud-led.r{background:#f85149;box-shadow:0 0 8px #f85149}.aud-led.y{background:#d29922;box-shadow:0 0 8px #d29922}
+  .aud-peer b{overflow-wrap:anywhere}
+  .aud-peer svg{width:13px;height:13px;flex:none}
+  .aud-peer .rssi{font-family:var(--aud-mono);color:var(--tx-mut)}
+  .aud-b{display:inline-flex;align-items:center;gap:5px;border-radius:999px;padding:1px 9px;font-size:11.5px;font-weight:600;white-space:nowrap;
+    border:1px solid;line-height:18px;flex:none}
+  .aud-b.ok{color:#3fb950;background:rgba(63,185,80,.12);border-color:rgba(63,185,80,.35)}
+  .aud-b.info{color:#79c0ff;background:var(--info-bg);border-color:rgba(88,166,255,.35)}
+  .aud-b.pur{color:#d2a8ff;background:rgba(163,113,247,.13);border-color:rgba(163,113,247,.4)}
+  .aud-b.warn{color:#e3b341;background:rgba(210,153,34,.12);border-color:rgba(210,153,34,.4)}
+  .aud-b.crit{color:#ff7b72;background:rgba(248,81,73,.13);border-color:rgba(248,81,73,.4)}
+  .aud-b.mut{color:var(--tx-dim);background:var(--panel2);border-color:var(--line)}
+  .aud-b.org{color:#ffa657;background:rgba(240,136,62,.12);border-color:rgba(240,136,62,.4)}
+  .aud-b svg{width:11px;height:11px}
+  .aud-fz{display:flex;gap:14px;align-items:stretch;height:210px;padding:8px 4px}
+  .aud-master .aud-fz{height:160px}
+  .aud-scale{display:flex;flex-direction:column;justify-content:space-between;font:10px var(--aud-mono);color:var(--tx-mut);text-align:right;flex:none}
+  .aud-vcol{display:flex;flex-direction:column-reverse;gap:2px;width:10px;flex:none}
+  .aud-vcol i{flex:1;border-radius:1.5px;background:#232a35;transition:background .08s}
+  .aud-vcol i.g{background:#3fb950}.aud-vcol i.y{background:#d29922}.aud-vcol i.r{background:#f85149}
+  .aud-fader{position:relative;width:34px;flex:none;display:flex;justify-content:center;touch-action:none;cursor:ns-resize;outline:none}
+  .aud-fader .tk{width:6px;border-radius:3px;background:#0b0e13;border:1px solid #2a3140;height:100%}
+  .aud-fader .cap2{position:absolute;left:0;width:34px;height:22px;border-radius:5px;background:linear-gradient(180deg,#e6e9ef,#9aa3b2);
+    box-shadow:0 3px 8px rgba(0,0,0,.5);transition:top .08s}
+  .aud-fader .cap2::after{content:"";position:absolute;left:5px;right:5px;top:10px;height:2px;background:#4a5361}
+  .aud-fader .mx{position:absolute;left:-6px;right:-6px;height:2px;background:var(--warn)}
+  .aud-fader:focus-visible .cap2{box-shadow:0 0 0 3px rgba(88,166,255,.6),0 3px 8px rgba(0,0,0,.5)}
+  .aud-fader.dis{cursor:not-allowed;opacity:.45}
+  .aud-meta{display:flex;flex-direction:column;justify-content:space-between;margin-left:auto;text-align:right;min-width:0}
+  .aud-meta b{font-family:var(--aud-mono)}
+  .aud-meta .big{font-size:22px}
+  .aud-meta .warnv{color:var(--warn)}
+  .aud-inwave{flex:1 1 auto;display:flex;flex-direction:column;justify-content:center;gap:10px;padding-left:6px;min-width:0}
+  .aud-inwave canvas{width:100%;height:40px;display:block}
+  .aud-inwave .dim{color:var(--tx-dim);font-size:11.5px}
+  .aud-kb{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}
+  .aud-master .aud-kb{grid-template-columns:1fr 1fr}
+  .aud-key{appearance:none;cursor:pointer;display:flex;flex-direction:column;align-items:center;gap:3px;padding:7px 4px;border-radius:9px;
+    background:#0f1319;border:1px solid #2a3140;font:700 10.5px/1.2 system-ui,sans-serif;letter-spacing:.06em;color:var(--tx-dim);text-transform:uppercase}
+  .aud-key svg{width:13px;height:13px}
+  .aud-key:hover:not(:disabled){border-color:#3a4456;color:var(--tx)}
+  .aud-key:focus-visible{outline:2px solid var(--info);outline-offset:1px}
+  .aud-key:disabled{cursor:not-allowed;opacity:.4}
+  .aud-key.on{color:#ff7b72;border-color:rgba(248,81,73,.5);background:rgba(248,81,73,.1)}
+  .aud-key.onb{color:#79c0ff;border-color:rgba(88,166,255,.5);background:rgba(88,166,255,.1)}
+  .aud-key.onp{color:#d2a8ff;border-color:rgba(163,113,247,.5);background:rgba(163,113,247,.1)}
+  .aud-key.live{animation:audlive 1.4s ease-in-out infinite}
+  @keyframes audlive{50%{box-shadow:0 0 0 3px rgba(163,113,247,.25)}}
+  .aud-mid{display:grid;grid-template-columns:minmax(0,1fr) 400px;gap:16px;align-items:start;margin:0 0 16px}
+  .aud-pads{display:grid;grid-template-columns:repeat(auto-fill,minmax(168px,1fr));gap:10px}
+  .aud-pad{appearance:none;font:inherit;text-align:left;cursor:pointer;min-height:112px;border-radius:12px;padding:10px;display:flex;flex-direction:column;
+    justify-content:space-between;gap:6px;border:1px solid;position:relative;overflow:hidden;color:inherit;transition:transform .08s,box-shadow .15s}
+  .aud-pad:hover{transform:translateY(-1px)}
+  .aud-pad:active{transform:scale(.98)}
+  .aud-pad:focus-visible{outline:2px solid #58a6ff;outline-offset:2px}
+  .aud-pad.hot{box-shadow:0 0 0 2px #58a6ff,0 0 22px rgba(88,166,255,.35)}
+  .aud-pad.playing::before{content:"";position:absolute;left:0;bottom:0;height:3px;width:var(--p,0%);background:currentColor;opacity:.8}
+  .aud-pad .top{display:flex;align-items:center;gap:6px}
+  .aud-pad .top svg{width:17px;height:17px;flex:none}
+  .aud-pad .top .n{margin-left:auto;font:11px var(--aud-mono);opacity:.8}
+  .aud-pad canvas{width:100%;height:18px;display:block;opacity:.8}
+  .aud-pad .bot{display:flex;align-items:flex-end;gap:8px}
+  .aud-pad .bot b{font-size:13px;line-height:1.2;overflow-wrap:anywhere;flex:1 1 auto;min-width:0}
+  .aud-pad .bot small{font:11px var(--aud-mono);opacity:.8;flex:none}
+  .aud-pad .more{appearance:none;border:0;background:rgba(255,255,255,.06);color:inherit;border-radius:6px;width:22px;height:20px;padding:0;
+    display:inline-grid;place-items:center;cursor:pointer}
+  .aud-pad .more svg{width:14px;height:14px}
+  .aud-pad.rd{background:linear-gradient(160deg,#3a1517,#11151c);border-color:#7a2a2a;color:#ff7b72}
+  .aud-pad.or{background:linear-gradient(160deg,#3a2210,#11151c);border-color:#7a4a1d;color:#ffa657}
+  .aud-pad.ye{background:linear-gradient(160deg,#33280d,#11151c);border-color:#6b5418;color:#e3b341}
+  .aud-pad.bl{background:linear-gradient(160deg,#0f2540,#11151c);border-color:#24507f;color:#79c0ff}
+  .aud-pad.gr{background:linear-gradient(160deg,#0f2c18,#11151c);border-color:#23602f;color:#56d364}
+  .aud-pad.up{background:linear-gradient(160deg,#1c2230,#11151c);border-color:#2f3a4d;color:#c9d1d9}
+  .aud-pad.dropz{grid-column:span 2;border-style:dashed;border-color:rgba(88,166,255,.5);background:rgba(88,166,255,.05);color:var(--tx-dim);
+    justify-content:center;align-items:center;text-align:center;gap:6px}
+  .aud-pad.dropz b{color:var(--tx);font-size:13.5px}
+  .aud-pad.dropz .ico{color:var(--info)}
+  .aud-pad.dropz .ico svg{width:22px;height:22px}
+  .aud-pad.dropz span{font-size:11.5px}
+  .aud-pad.dropz .warn{color:var(--warn)}
+  .aud-pads.dragover .aud-pad.dropz{border-color:#58a6ff;background:rgba(88,166,255,.14);box-shadow:0 0 0 2px rgba(88,166,255,.35)}
+  .aud-pad.busy{cursor:progress}
+  .aud-pad.busy .prog{position:absolute;left:0;bottom:0;height:3px;background:var(--info)}
+  .aud-knobs{display:flex;justify-content:space-between;gap:8px;margin:16px 4px}
+  .aud-knob{display:flex;flex-direction:column;align-items:center;gap:4px;font-size:11px;color:var(--tx-dim);font-weight:600;cursor:ns-resize;
+    touch-action:none;outline:none;border-radius:10px;padding:2px 4px;flex:1 1 0;min-width:0;text-align:center}
+  .aud-knob:focus-visible{box-shadow:0 0 0 2px rgba(88,166,255,.6)}
+  .aud-knob b{font:700 12.5px var(--aud-mono);color:var(--tx);white-space:nowrap}
+  .aud-route{appearance:none;font:inherit;color:inherit;width:100%;text-align:left;cursor:pointer;display:flex;align-items:center;gap:10px;flex-wrap:wrap;
+    padding:9px 10px;border-radius:10px;background:#0f1319;border:1px solid #2a3140;font-size:12.5px;margin-top:6px}
+  .aud-route:first-of-type{margin-top:0}
+  .aud-route svg{width:14px;height:14px;flex:none}
+  .aud-route b{overflow-wrap:anywhere}
+  .aud-route .dim{color:var(--tx-dim);overflow-wrap:anywhere}
+  .aud-route .sp{flex:1 1 auto}
+  .aud-route.on{border-color:rgba(88,166,255,.55)}
+  .aud-route:disabled{opacity:.5;cursor:not-allowed}
+  .aud-route:focus-visible{outline:2px solid var(--info);outline-offset:1px}
+  .aud-toggle{display:flex;align-items:center;gap:10px;margin-top:10px;font-size:12px;color:var(--tx-dim);cursor:pointer;background:none;border:0;
+    padding:2px 0;font-family:inherit;text-align:left}
+  .aud-sw{width:34px;height:20px;border-radius:999px;background:#2d3542;position:relative;flex:none}
+  .aud-sw::after{content:"";position:absolute;top:3px;left:3px;width:14px;height:14px;border-radius:50%;background:#8b94a3;transition:left .12s}
+  .aud-sw.on{background:var(--info)}.aud-sw.on::after{left:17px;background:#fff}
+  .aud-cuebtns{display:flex;gap:8px;margin-top:14px}
+  .aud-cuebtns .btn{display:inline-flex;align-items:center;justify-content:center;gap:7px}
+  .aud-cuebtns .go{flex:1 1 auto;padding:13px !important;font-size:14px !important;background:rgba(63,185,80,.12);border-color:rgba(63,185,80,.4);color:#3fb950}
+  .aud-cuebtns .go:hover:not(:disabled){background:rgba(63,185,80,.2)}
+  .aud-cuebtns .btn svg{width:15px;height:15px}
+  .aud-tapebar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:6px}
+  .aud-tapebar .qs{flex:1 1 320px;max-width:560px}
+  .aud-tapebar input{width:100%;font:inherit;font-size:13px;background:var(--panel2);color:var(--tx);border:1px solid var(--line);
+    border-radius:9px;padding:8px 12px;outline:none}
+  .aud-tapebar input:focus{border-color:var(--info)}
+  .aud-tapebar .found{color:var(--tx-dim);font-size:12.5px}
+  .aud-tapebar select{font:12px var(--aud-mono);background:#0b0e13;color:var(--tx);border:1px solid #262c37;border-radius:9px;padding:5px 8px}
+  .aud-tape{font-size:12.5px}
+  .aud-th,.aud-tr{display:grid;grid-template-columns:64px minmax(160px,250px) minmax(140px,280px) minmax(120px,1fr) 52px 104px;gap:10px;align-items:center}
+  .aud-th{font:700 10.5px var(--aud-mono);letter-spacing:.1em;color:var(--tx-mut);text-transform:uppercase;padding:6px 8px}
+  .aud-th .r{text-align:right}
+  .aud-dh{font:700 11px var(--aud-mono);letter-spacing:.1em;color:var(--info);text-transform:uppercase;padding:14px 8px 6px}
+  .aud-tr{padding:8px;border-top:1px solid #222935}
+  .aud-tr.on{background:rgba(88,166,255,.08)}
+  .aud-tr .t{font-family:var(--aud-mono);font-weight:700}
+  .aud-tr .src{color:var(--tx-dim);display:flex;align-items:center;gap:5px;min-width:0;overflow-wrap:anywhere}
+  .aud-tr .src svg{width:12px;height:12px;flex:none}
+  .aud-tr .trg{min-width:0}
+  .aud-tr .trg .aud-b{white-space:normal;text-align:left}
+  .aud-tr canvas{width:100%;height:26px;display:block;cursor:pointer}
+  .aud-tr .len{font-family:var(--aud-mono);color:var(--tx-dim);text-align:right}
+  .aud-tr .acts{display:flex;gap:5px;justify-content:flex-end}
+  .aud-ib{appearance:none;cursor:pointer;width:28px;height:28px;border-radius:8px;border:1px solid var(--line);background:var(--panel2);color:var(--tx);
+    display:inline-grid;place-items:center;padding:0}
+  .aud-ib svg{width:13px;height:13px}
+  .aud-ib:hover{border-color:#3a4456}
+  .aud-ib.primary{background:var(--info-bg);border-color:rgba(88,166,255,.45);color:var(--info)}
+  .aud-ib.danger:hover{color:#ff7b72;border-color:rgba(248,81,73,.5)}
+  .aud-ib:focus-visible{outline:2px solid var(--info);outline-offset:1px}
+  .aud-none{color:var(--tx-dim);font-size:13px;padding:18px 8px}
+  .aud-warnline{display:flex;gap:8px;align-items:flex-start;color:var(--warn);font-size:12.5px;margin:8px 0 0}
+  .aud-empty{color:var(--tx-dim);font-size:13px;padding:22px;border:1px dashed #2a3140;border-radius:14px;line-height:1.6}
+  @media (max-width: 1180px){
+    .aud-mid{grid-template-columns:minmax(0,1fr)}
+  }
+  @media (max-width: 760px){
+    .aud-con{padding:12px;border-radius:14px}
+    .aud-mbar{gap:10px}
+    .aud-mbar .aud-lcd{flex:1 1 100%}
+    .aud-bigbtn{flex:1 1 0 !important;justify-content:center;padding:12px 10px !important;white-space:nowrap}
+    .aud-strips{grid-auto-columns:minmax(270px,86vw)}
+    .aud-pads{grid-template-columns:repeat(2,minmax(0,1fr))}
+    .aud-pad.dropz{grid-column:1 / -1}
+    .aud-th{display:none}
+    .aud-tr{grid-template-columns:auto minmax(0,1fr) auto;grid-template-areas:"t trg len" "src src src" "wave wave wave" "acts acts acts";row-gap:6px}
+    .aud-tr .t{grid-area:t}.aud-tr .trg{grid-area:trg}.aud-tr .len{grid-area:len}.aud-tr .src{grid-area:src}
+    .aud-tr .wave{grid-area:wave}.aud-tr .acts{grid-area:acts;justify-content:flex-start}
+    .aud-knobs{margin:12px 0}
+  }
   /* the drawer */
   .mqx-scrim{position:fixed;inset:0;z-index:91;background:rgba(3,6,11,.5);backdrop-filter:blur(1px)}
   .mqx-scrim[hidden], .mqx-drawer[hidden]{display:none}
@@ -9010,6 +9422,8 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   <button role="tab" aria-selected="false" data-tab="approvals">Public API</button>
   <!-- (5.88) MQTT Wall's job: shown only to an administrator, and only once it is switched on (mqtt_explorer) -->
   <button role="tab" aria-selected="false" data-tab="mqtt" id="tab-btn-mqtt" hidden>MQTT</button>
+  <!-- (5.90) the gateways' audio: shown only to an administrator, and only once it is switched on (audio) -->
+  <button role="tab" aria-selected="false" data-tab="audio" id="tab-btn-audio" hidden>Audio</button>
   <button role="tab" aria-selected="false" data-tab="events">Events</button>
   <button role="tab" aria-selected="false" data-tab="control">Settings</button>
 </div>
@@ -9317,6 +9731,12 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
     </div>
   </div>
   <div id="mqx-offstate" hidden></div>
+</section>
+<!-- (5.90) The Audio tab: the gateways as channel strips, the library as pads, the player as a cue, the recordings as a
+     tape log - drawn by audPaint; asked of the daemon only while this tab is open -->
+<section class="panel" id="tab-audio" hidden>
+  <div id="aud-main" hidden></div>
+  <div id="aud-offstate" hidden></div>
 </section>
 <div class="mqx-scrim" id="mqx-scrim" hidden></div>
 <aside class="mqx-drawer" id="mqx-drawer" hidden role="dialog" aria-modal="false" aria-labelledby="mqx-dtopic">
@@ -11444,7 +11864,7 @@ function api(what, options) {
       // repaint of the page waited for it.
       // The panes root looks after (firewall, certificates, upgrades, the whole
       // backup) ask every few seconds too, and say "locked" in place.
-      var quiet = /^(approvals|blocked|log|firewall|tls|upgrade|fullbackup|rbackup|osup|osroots|selinux|webproxy|secret-hints|perf|mqtt-explorer|mqtt-explorer-topic)(&|$)/.test(String(what));
+      var quiet = /^(approvals|blocked|log|firewall|tls|upgrade|fullbackup|rbackup|osup|osroots|selinux|webproxy|secret-hints|perf|mqtt-explorer|mqtt-explorer-topic|audio|audio-status|audio-live)(&|$)/.test(String(what));
       if (r.status === 403 && data && /view locked/.test(data.error || '')
           && !VIEWLOCK.asking && !VIEWLOCK.declined && !quiet) {
         VIEWLOCK.asking = true;
@@ -15353,7 +15773,7 @@ ICON.crit = '\ud83d\udea8'; ICON.warn = '\u26a0\ufe0f'; ICON.offline = '\ud83d\u
 ICON.follow = '\u21a9'; ICON.mute = '\ud83d\udd15'; ICON.everything = '\ud83d\udce2'; ICON.custom = '\ud83d\udee0';
 var EVENT_KIND_ICON = { device: ICON.sensor, plug: ICON.plug, action: ICON.button, rule: ICON.rule, binding: ICON.button, scene: ICON.scene,
   sequence: ICON.seq, schedule: ICON.clock, switch: ICON.zb, control: ICON.custom, audit: '\ud83d\udd10', bridge: ICON.router, gateway: ICON.gateway,
-  sms: '\ud83d\udcac', alert: '\ud83d\udea8', notify: '\ud83d\udd14' };
+  sms: '\ud83d\udcac', alert: '\ud83d\udea8', notify: '\ud83d\udd14', audio: '\ud83d\udd0a' };
 var EVENT_LEVEL_ICON = { info: '\u2139\ufe0f', warn: ICON.warn, crit: ICON.crit };
 var NOTIFY_CATEGORY_LABELS = { crit: 'critical problems (thresholds, lost devices)', warn: 'warnings too',
   offline: 'a device going quiet, unreachable or back', rule: 'every rule that fires',
@@ -15425,6 +15845,8 @@ function boxDoOptions() {
   return out;
 }
 function doLabel(a, long) {
+  var au = audDoLabel(a);                                                   // (5.90) sound:, record:, stop-sound
+  if (au) return au;
   var bx = boxDoParts(a);
   if (bx) return BOX_DO[bx.what][0] + (bx.pick ? ' picked ' : ' all ') + BOX_DO[bx.what][1];
   var am = /^set:([a-z][a-z0-9_]*)=(.+)$/.exec(String(a));
@@ -15465,6 +15887,12 @@ function runsItsOwnSteps(doSel, target) {
 }
 
 function doOptionsFor(st, target, current) {
+  // (5.90) the gateways' audio: a sound (with its picker beside the list), the siren, stop, record
+  if (audIsTarget(target)) {
+    var ao = audDoOptions(st, target, current);
+    if (current && !audKeepsOwn(current) && ao.every(function (o) { return o[0] !== current; })) ao.push([current, doLabel(current)]);
+    return ao;
+  }
   // (5.63) a host of a gateway's Bluetooth remote: the keys a remote has (its power key is a toggle)
   if (String(target || '').indexOf('remote:') === 0) {
     var ro = [['power:toggle', '\u25c9 the power key'], ['volume:up', '🔊 volume up'], ['volume:down', '🔉 volume down'], ['volume:mute', '🔇 mute'],
@@ -15600,6 +16028,7 @@ function fillDoSelect(sel, st, target, keep) {
   if (bx && bx.pick) keep = 'box:' + bx.what + ':';         // (5.70) the picked sockets are the box beside it
   if (isCycleDo(keep)) keep = isHeatRoom(target) ? 'cycle:' : '';   // (5.71) the presets are the box beside it
   var own = keep && keep !== 'set:' && opts.some(function (o) { return o[0] === keep; });
+  if (!own && audIsTarget(target) && audKeepsOwn(keep)) return fillSelect(sel, opts, /^record:/.test(keep) ? 'record:' : 'sound:');   // (5.90)
   return fillSelect(sel, opts, own ? keep : (String(keep).indexOf('set:') === 0 ? 'set:' : keep));
 }
 /* (5.70) an action whose value lives in the box beside the list: "set to 21" and the sockets picked of a strip */
@@ -15609,9 +16038,10 @@ function keptDo(st, target, keep, sel, dflt) {
   var bx = boxDoParts(keep);
   if (bx && bx.pick) return boxOf(st, target) ? keep : (sel.value || dflt);
   if (isCycleDo(keep)) return isHeatRoom(target) ? keep : (sel.value || dflt);
+  if (audKeepsOwn(keep)) return audIsTarget(target) ? keep : (sel.value || dflt);   // (5.90) a sound or a recording's length beside it
   return String(keep).indexOf('set:') === 0 ? keep : (sel.value || dflt);
 }
-function keepsOwnDo(v) { v = String(v || ''); return v.indexOf('set:') === 0 || /^box:(on|off|toggle):/.test(v) || isCycleDo(v); }
+function keepsOwnDo(v) { v = String(v || ''); return v.indexOf('set:') === 0 || /^box:(on|off|toggle):/.test(v) || isCycleDo(v) || audKeepsOwn(v); }
 /* (5.71) a room's presets in turn: cycle:comfort.eco.night - each press the next one, after the last the first */
 var HEAT_CYCLE = ['plan', 'comfort', 'eco', 'night', 'max', 'off', 'manual'];
 var HEAT_CYCLE_FIRST = ['comfort', 'eco', 'night'];
@@ -15941,6 +16371,12 @@ function setValueBox(st, get, put) {
       box.classList.add('show', 'boxed');
       input = null;
       box.appendChild(heatCyclePicker(st, target, current, put));
+      return;
+    }
+    if (audIsTarget(target) && audKeepsOwn(current)) {        // (5.90) which sound, its priority, how long, the volume
+      box.classList.add('show');
+      input = null;
+      box.appendChild(audPicker(st, target, current, put));
       return;
     }
     // (5.60) set:<attr>=<word> is a choice of its own in the list, with nothing to type
@@ -29126,6 +29562,25 @@ var SETTINGS_LAYOUT = [
      + 'tab is shown and closes 30 s after it is left or the window hidden; nothing is kept on disk. Read-only. Off: '
      + 'the tab is not there and nothing connects'],
   ]],
+  // (5.90) the Audio tab: drawn on Diagnostics
+  ['The Audio tab', [
+    ['audio', 'The Audio tab',
+     'A tab after MQTT for the gateways with the audio module (a WROOM-32 with a Bluetooth speaker or a TV paired, or an '
+     + 'ESP32-S3 / C5 with an I2S amplifier and microphone): each as a channel strip with its volume, what plays and what it '
+     + 'hears; a library of sounds (six made here - sirens, an alarm, a doorbell, a ping, a countdown - and your own files); '
+     + 'playing on several at once; the siren; recordings, which stay on this server only; listening live in the browser. '
+     + 'Rules, buttons and schedules get "play a sound", "record" and "stop the sound". For administrators only. A gateway '
+     + 'is asked how it is only while the tab is open. Off: the tab is not there and nothing is asked of a gateway'],
+    ['audio_recordings_days', 'Delete recordings after (days)', 'Recordings older than this are deleted by themselves, once an hour. 0 keeps them'],
+    ['audio_upload_max_mb', 'Largest file for the library (MB)', 'A bigger file is refused before it is sent'],
+    ['audio_sound_max_s', 'Longest sound for the library (s)', 'The length after conversion to 22 050 Hz mono'],
+    ['audio_record_max_s', 'Longest recording (s)', 'One recording stops by itself after this long; listening live lasts up to 10 minutes'],
+    ['audio_url', 'How a gateway reaches ZIGMon',
+     'The address a gateway fetches a sound from and sends what it hears to, as <code>https://host</code>. Empty: this '
+     + 'machine\u2019s own address on the way to the gateway (https, its certificate pinned by the gateway). Set it when the gateways '
+     + 'reach ZIGMon by another name or port - and for an ESP32-WROOM-32, which has no PSRAM for an encrypted stream beside '
+     + 'Bluetooth: an <code>http://</code> address that reaches index.php there (every call is still signed and its token used once)'],
+  ]],
   ['The performance meter in the header', [
     ['perf_meter', 'The performance meter in the header',
      'How busy the server is - the processor, the memory, the disks and the network - beside the state at the top '
@@ -29749,6 +30204,7 @@ var SETTINGS_WHERE = {
   'When, how many, and the password': 'sys-backup-rb',
   'The performance meter in the header': 'sys-about',
   'The MQTT tab': 'sys-diag',
+  'The Audio tab': 'sys-diag',
   'The desktop app': 'msg-desktop'
 };
 function settingsHosts() {
@@ -31830,6 +32286,7 @@ function targetOptions(st, current) {
     if (t.value.indexOf('heat:') === 0 || t.value.indexOf('script:') === 0) return;
     if (t.kind === 'tv') { out.push([t.value, withIcon('tv', t.name + ' (TV)')]); return; }
     if (t.kind === 'remote') { out.push([t.value, withIcon('tv', t.name + ' (Bluetooth remote)')]); return; }   // (5.63)
+    if (t.kind === 'audio') { out.push([t.value, '\ud83d\udd0a ' + t.name + (t.online ? '' : ' (offline)')]); return; }   // (5.90)
     out.push([t.value, withIcon('zb', t.name + (t.online ? '' : ' (offline)'))]);
   });
   // A script, which until now only an SMS command and a one-tap link could
@@ -37560,6 +38017,7 @@ function applyStatus(st) {
   waitLoop();
   renderLock();
   mqxSync(st);                               // (5.88) the MQTT tab: there only when on, for an administrator
+  audSync(st);                               // (5.90) the Audio tab: the same
   setIf(document, 'title', (st.level === 'ok' ? '' : (st.level === 'crit' ? '⚠ ' : '● ')) + 'Sensors — ' + st.counts.devices + ' devices');
   renderOverview(st);                        // the metric cards - cheap, always
   perfSync(st);                              // the performance meter (5.43): started or stopped
@@ -45095,6 +45553,7 @@ function ntfRow(k) {
   r.appendChild(a);
   r.appendChild(ntfSmsRow(k));         /* (5.59.4) what it may do with SMS, and the Stream Decks */
   r.appendChild(ntfTvRow(k));          /* (5.62) the TV remote: control, type text */
+  if (AUD.settingOn || k.audio) r.appendChild(ntfAudioRow(k));   /* (5.90) the gateways' audio: play, the siren, listen */
   r.appendChild(ntfTopicsRow(k));      /* (5.63) the topic windows a Stream Deck key opens */
   r.appendChild(ntfOverviewRow(k));    /* (5.63) the overview in the tray, and the alerts as cards */
   r.appendChild(ntfConds(k));          /* (5.58) its conditions on any sensor */
@@ -45686,6 +46145,32 @@ function ntfTvRow(k) {
     !flags.control ? 'no TV remote' : n ? n + ' TV' + (n === 1 ? '' : 's') + ' or remote' + (n === 1 ? '' : 's') : 'every TV and remote'));
   return row;
 }
+/* (5.90) A key's row: the gateways' audio - play a sound, the siren, listen live - as three switches, saved at once; each off
+   until switched on here, and nothing at all while the Audio tab is off. */
+function ntfAudioRow(k) {
+  var row = el('div', 'ntf-smsrow ntf-audiorow');
+  row.appendChild(el('span', 'ntf-smsrow-k', '\ud83d\udd0a Audio'));
+  var flags = Object.assign({play: false, siren: false, listen: false}, k.audio || {});
+  [['play', 'play sounds'], ['siren', 'siren'], ['listen', 'listen live']].forEach(function (f) {
+    var sw = makeSwitch(flags[f[0]], function (on, box) {
+      box.disabled = true;
+      var want = {play: flags.play, siren: flags.siren, listen: flags.listen};
+      want[f[0]] = on;
+      ntfAsk({action: 'update', id: k.id, audio: want}, null).then(function (x) { if (x.message) toast(x.message, true); },
+        function (e) { box.checked = !on; box.disabled = false; zoops(e); });
+    }, {small: true, title: {play: 'The app may play a sound of the library on the gateways chosen, and stop it',
+                             siren: 'The app may sound the siren on every output (priority 3) and stop it',
+                             listen: 'The app may listen live to what a gateway hears (nothing is recorded)'}[f[0]]});
+    sw.input.dataset.audio = f[0];
+    var lab = el('span', 'ntf-smsflag' + (flags[f[0]] ? ' on' : ''));
+    lab.appendChild(sw);
+    lab.appendChild(el('span', '', f[1]));
+    row.appendChild(lab);
+  });
+  row.appendChild(el('span', 'ntf-smsdecks' + (flags.play || flags.siren || flags.listen ? '' : ' none'),
+    AUD.settingOn ? (flags.play || flags.siren || flags.listen ? 'every audio gateway' : 'no audio') : 'the Audio tab is off'));
+  return row;
+}
 /* (5.63) A key's row: the topic windows - opening them, acknowledging from them - as two switches, saved at once. */
 function ntfTopicsRow(k) {
   var row = el('div', 'ntf-smsrow ntf-topicsrow');
@@ -45804,10 +46289,13 @@ var DK_CAPS = {
     + 'and on a press which one and why - by its name, never its address.', ''],
   alerts_mute: ['🔕', 'Hush the alerts', 'A long press on the Security alerts key hushes the alert notifications (text, push, '
     + 'Telegram) for an hour, and again lets them be heard. The alerts are still recorded. Its count follows ZIGMon’s health.', ''],
+  /* (5.90) the gateways' audio: off until granted, held by default (a siren should not sound by a brush of the key) */
+  audio: ['\ud83d\udd0a', 'Audio', 'The gateways\u2019 audio: the Siren key (on and off), Stop the sound, and a key for each sound of '
+    + 'the library - played on every output, or the outputs set on the key. Nothing while the Audio tab is off. Held to confirm by default.', 'sound'],
   sms: ['💬', 'SMS via the desktop app', 'Latest SMS and New SMS keys: ZIGMon Notifier on this computer shows the newest text '
     + 'or opens a new one. ZIGMon sends nothing by itself - the app does, if its own key may.', 'SMS key']
 };
-var DK_ORDER = ['view', 'switch', 'dim', 'climate', 'cover', 'locks', 'unlock', 'tv', 'scenes', 'automations', 'messages', 'sms', 'system',
+var DK_ORDER = ['view', 'switch', 'dim', 'climate', 'cover', 'locks', 'unlock', 'tv', 'audio', 'scenes', 'automations', 'messages', 'sms', 'system',
                 'status', 'energy', 'gateways', 'alerts_mute'];
 /* a switch alone, nothing to choose under it: ZIGMon's health and the three keys of its own health */
 var DK_SIMPLE = {status: 1, energy: 1, gateways: 1, alerts_mute: 1};
@@ -47666,7 +48154,9 @@ var ESP_MOD = {yeelock: 'Xiaomi Yeelock locks over Bluetooth - several on one ga
                radiohist: 'The radio’s history: temperature, channel noise, traffic',
                rangetest: 'Measures the Zigbee link between two gateways, both ways',
                // (5.87, gateway 1.11.0)
-               blesniff: 'Listens to Bluetooth adverts: devices and trackers near, alerts for a tracker following, popup spam and your devices\u2019 names used'};
+               blesniff: 'Listens to Bluetooth adverts: devices and trackers near, alerts for a tracker following, popup spam and your devices\u2019 names used',
+               // (5.90, gateway 1.12.0)
+               audio: 'Sound: plays to a paired Bluetooth speaker or hears a TV (WROOM-32), or an I2S amplifier and microphone - the Audio tab'};
 ESP_SVG.climate = '<rect x="3" y="5" width="18" height="8.5" rx="2"/><path d="M6.5 10.5h11"/><path d="M8 16.5c0 1.4-1 1.6-1 3M12 16.5c0 1.4-1 1.6-1 3M16 16.5c0 1.4-1 1.6-1 3"/>';
 ESP_SVG.snow = '<path d="M12 3v18M4.2 7.5l15.6 9M19.8 7.5l-15.6 9"/><path d="M9.5 4.5 12 6.5l2.5-2M9.5 19.5 12 17.5l2.5 2"/>';
 ESP_SVG.flame = '<path d="M12 21a6 6 0 0 0 6-6c0-3.5-2.5-5.5-3.5-8-1 1.6-1.8 2.4-3 2.8C11.8 7 11 4.6 9 3c0 3.8-3 6.2-3 12a6 6 0 0 0 6 6z"/>';
@@ -49860,7 +50350,15 @@ ESP_SVG.info = '<circle cx="12" cy="12" r="8.5"/><path d="M12 11v5.5"/><path d="
 ESP_SVG.mods = '<rect x="3.5" y="3.5" width="7.5" height="7.5" rx="1.8"/><rect x="13" y="3.5" width="7.5" height="7.5" rx="1.8"/><rect x="3.5" y="13" width="7.5" height="7.5" rx="1.8"/><path d="M16.75 13.5v6.5M13.5 16.75H20"/>';
 Object.assign(ESP_MOD_IC, {gpio: 'pins', i2c: 'sensor', onewire: 'sensor', localrules: 'flow', rules: 'flow', button: 'button',
   health: 'pulse', wifisniff: 'wifi', blehid: 'bt', efr32radio: 'radio', efr32: 'radio', led: 'bulb', lightremote: 'bulb',
-  blesniff: 'bt'});                    // (5.87) the Bluetooth sniffer
+  blesniff: 'bt',                      // (5.87) the Bluetooth sniffer
+  audio: 'speaker'});                  // (5.90) the audio module: a Bluetooth speaker or TV, or I2S wired
+ESP_SVG.speaker = '<path d="M11 5 6 9H3v6h3l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/>';
+/* (5.90) the audio module's state, as its entity audio.state says it ("playing", "capturing", "connected" ...) */
+function espAudioState(m) {
+  var e = ((m && m.entities) || []).filter(function (x) { return x.id === 'audio.state'; })[0];
+  var v = e && e.state && e.state.value;
+  return typeof v === 'string' && v ? v : '';
+}
 var ESP_R2_WORDS = {ready: 'ZIGMon radio', foreign: 'another firmware (install ZIGMon radio)', bootloader: 'bootloader only',
   flashing: 'installing', starting: 'starting', no_answer: 'no answer', off: 'off'};
 var ESP_RMODE_TAG = {running: 'runs', assumed: 'assumed running', needs_image: 'needs its image', bootloader: 'bootloader only',
@@ -50284,7 +50782,8 @@ function espGwTile(g) {
   on.slice(0, on.length > MAXI ? MAXI - 1 : MAXI).forEach(function (x) {
     var c = el('span', 'esp-gwt-mod' + (x.restarting ? ' busy' : ''));
     c.innerHTML = espSvg(ESP_MOD_IC[x.id] || 'chip', 14);
-    c.title = (x.name || x.id) + (x.restarting ? ' - restarting' : '');
+    c.title = (x.name || x.id) + (x.restarting ? ' - restarting' : '') + (x.id === 'audio' && espAudioState(x) ? ' - ' + espAudioState(x) : '');
+    if (x.id === 'audio') { c.dataset.module = 'audio'; if (/^(playing|capturing)$/.test(espAudioState(x))) c.classList.add('live'); }
     mm.appendChild(c);
   });
   if (on.length > MAXI) mm.appendChild(el('span', 'esp-gwt-mod more', '+' + (on.length - MAXI + 1)));
@@ -50809,6 +51308,19 @@ function espModPanel(g, m, gwOn) {
   h.appendChild(t);
   if (espModSwitchable(g) && !m.gone_only) h.appendChild(espModSwitch(g, m, off, restarting));
   p.appendChild(h);
+  if (m.id === 'audio' && !off) {
+    // (5.90) the mixing desk is where it is played and heard: its state here, the way there
+    var au = el('div', 'esp-mod-offnote');
+    au.innerHTML = espSvg('speaker', 15);
+    au.appendChild(el('span', '', 'Audio ' + (espAudioState(m) || 'state not known yet') + '. Sounds, the siren, recordings and listening live are on the Audio tab'
+      + (AUD.settingOn ? '.' : ' - switch it on under Settings \u2192 Diagnostics.')));
+    if (AUD.settingOn) {
+      var go = espBtn('Open the Audio tab', 'speaker', 'esp-mod-audio');
+      go.onclick = function () { espSheetClose(); showTab('audio'); };
+      au.appendChild(go);
+    }
+    p.appendChild(au);
+  }
   var ents = (m.entities || []).slice();
   var gone = (g.gone || []).filter(function (x) { return x.module === m.id; });
   if (off || restarting) {
@@ -53428,8 +53940,14 @@ var FL_BOARDS = {
   'esp32s3/slzb-06mg26u': ['SMLIGHT SLZB-06Mg26U', 'Ethernet and the EFR32MG26 radio. This replaces SMLIGHT’s SLZB-OS - back it up first if you may want it back.'],
   'esp32s3/slzb-06u': ['SMLIGHT SLZB-06U', 'Ethernet and the TI CC2652P radio (Z-Stack coordinator or router). This replaces SMLIGHT’s SLZB-OS - back it up first if you may want it back.'],
   'esp32c5/generic': ['ESP32-C5 N16R8 board', 'Wi-Fi 6 on 2.4 and 5 GHz, Bluetooth 5: 16 MB flash, 8 MB PSRAM.'],
-  'esp32c5/ws-c5-wifi6-kit': ['Waveshare ESP32-C5-WIFI6-KIT', 'Its RGB LED (GPIO 27), BOOT button (GPIO 28) and battery sensor (GPIO 6) known.']
+  'esp32c5/ws-c5-wifi6-kit': ['Waveshare ESP32-C5-WIFI6-KIT', 'Its RGB LED (GPIO 27), BOOT button (GPIO 28) and battery sensor (GPIO 6) known.'],
+  // (5.90) the classic ESP32 (ESP32-D0WDQ6 and later): 4 MB flash, no PSRAM - Bluetooth Classic audio, no BLE modules
+  'esp32/esp32-wroom32': ['ESP32-WROOM-32 (classic, 4 MB)', 'Bluetooth Classic audio: a speaker paired to it, or a TV pairing to it. Wi-Fi, the web page, '
+    + 'pairing with ZIGMon, updates, IR and 433 MHz if wired; no BLE modules. Its LED on GPIO 1 (the board\u2019s), changeable.']
 };
+/* (5.90) the flash a build needs: a board's own (the WROOM-32's 4 MB), else the 16 MB of two 6 MB app slots */
+var FL_FLASH_NEED = {'esp32-wroom32': 4};
+function flNeedMb(board, chip) { return FL_FLASH_NEED[board] || (chip === 'esp32' && !board ? 4 : 16); }
 ESP_SVG.usb = '<path d="M12 3v13"/><path d="M9 5.5L12 2.5l3 3"/><circle cx="12" cy="18.5" r="2.5"/><path d="M12 12l-4.5-2.5V7"/><rect x="6" y="5.5" width="3" height="2" rx=".5"/><path d="M12 10l4.5-2.2V6"/><circle cx="16.5" cy="5.2" r="1.2"/>';
 ESP_SVG.flash = '<path d="M13 2.5L5 13.5h6l-1 8 8-11h-6z"/>';
 ESP_SVG.disk = '<rect x="4" y="3.5" width="16" height="17" rx="2"/><path d="M8 3.5v5h8v-5"/><rect x="8" y="13" width="8" height="5" rx="1"/>';
@@ -53785,9 +54303,10 @@ function flProbe(mine) {
     var parts = flParts(t);
     var apps = parts.filter(function (p) { return p.type === 0 && (p.sub === 0x10 || p.sub === 0x11); });
     var od = parts.filter(function (p) { return p.type === 1 && p.sub === 0; })[0];
-    if (apps.length !== 2 || !od) return null;
+    // (5.90) two app slots, or (a 4 MB classic ESP32) one beside a small updater in factory: the program is in ota_0
+    if ((apps.length !== 2 && apps.length !== 1) || !od) return null;
     return rd(od.off, 0x2000).then(function (o) {
-      var best = flOtaRead(o), slot = best ? (best.seq - 1) % 2 : 0, app = apps[slot];
+      var best = flOtaRead(o), slot = best && apps.length === 2 ? (best.seq - 1) % 2 : 0, app = apps[slot];
       return rd(app.off, 32).then(function (hd) {
         if (hd[0] !== 0xE9) return null;
         // the marker sits in the first (flash-mapped, read-only) segment, after the app description: look there,
@@ -53829,18 +54348,21 @@ function flBoardStep() {
   var draw = function () {
     if (FL !== mine) return;
     var r = mine.builds, builds = ((r && r.builds) || []).filter(function (x) { return x.chip === mine.chip; });
-    var small = mine.flashSize && bytesOf(mine.flashSize) && bytesOf(mine.flashSize) < 16 * 1048576;
     if (!mine.board || !builds.some(function (x) { return x.board === mine.board; })) {
-      var guess = mine.onIt ? mine.onIt.board : mine.chip === 'esp32c5' && mine.vid === 0x1a86 ? 'ws-c5-wifi6-kit' : 'generic';
+      var guess = mine.onIt ? mine.onIt.board : mine.chip === 'esp32c5' && mine.vid === 0x1a86 ? 'ws-c5-wifi6-kit'
+        : mine.chip === 'esp32' ? 'esp32-wroom32' : 'generic';
       mine.guess = builds.some(function (x) { return x.board === guess; }) ? guess : '';
       mine.board = mine.guess || (builds[0] && builds[0].board) || '';
     }
+    var need = flNeedMb(mine.board, mine.chip);
+    var small = mine.flashSize && bytesOf(mine.flashSize) && bytesOf(mine.flashSize) < need * 1048576;
     // (5.83) what goes on it: ZIGMon's gateway firmware, or (an SLZB) SMLIGHT's own SLZB-OS back
     var slzb = FL_SLZB[mine.chip] || null;
     var slzbBoard = !!slzb && (mine.chip === 'esp32' || String(mine.board).indexOf('slzb') === 0 || mine.onSlzbOs);
     if (!builds.length && slzb) mine.target = 'slzbos';
     if (!slzbBoard) mine.target = 'zigmon';
     if (!mine.target) mine.target = 'zigmon';
+    if (mine.target === 'slzbos') small = false;      // SLZB-OS fits the 4 MB of a classic SLZB-06
     var can = !!(mine.chip && !small && (mine.target === 'slzbos' ? slzb : builds.length));
     mine.steps = mine.target === 'slzbos' ? FL_STEPS_SLZB : FL_STEPS;   // SLZB-OS: no set-up, no pairing
     flShow(2, function (main) {
@@ -53896,8 +54418,8 @@ function flBoardStep() {
       if (small) {
         var s = el('div', 'fl-unsup');
         s.innerHTML = espSvg('shieldalert', 22);
-        s.appendChild(el('span', '', 'Its flash is ' + mine.flashSize + '. The gateway firmware needs 16 MB: two app slots of 6 MB each, '
-          + 'so that it can update itself and fall back.'));
+        s.appendChild(el('span', '', 'Its flash is ' + mine.flashSize + '. ' + (need === 16 ? 'The gateway firmware needs 16 MB: two app slots of 6 MB each, '
+          + 'so that it can update itself and fall back.' : 'This board\u2019s firmware needs ' + need + ' MB.')));
         main.appendChild(s);
         return;
       }
@@ -53919,8 +54441,10 @@ function flBoardStep() {
           c.onclick = function () { mine.target = val; draw(); };
           return c;
         };
-        tg.appendChild(tchoice('zigmon', 'chip', 'ZIGMon Gateway', builds.length ? 'ZIGMon’s gateway firmware, signed: Ethernet, the radio, every module, '
-          + 'updates from ZIGMon.' : 'Not built for ' + (mine.chipName || 'this chip') + ' yet.', '', !builds.length));
+        tg.appendChild(tchoice('zigmon', 'chip', 'ZIGMon Gateway', !builds.length ? 'Not built for ' + (mine.chipName || 'this chip') + ' yet.'
+          : mine.chip === 'esp32' ? 'ZIGMon’s gateway firmware, signed: the ESP32-WROOM-32 build - Bluetooth Classic audio, IR, 433 MHz, '
+          + 'updates from ZIGMon (no BLE modules on a classic ESP32).'
+          : 'ZIGMon’s gateway firmware, signed: Ethernet, the radio, every module, updates from ZIGMon.', '', !builds.length));
         tg.appendChild(tchoice('slzbos', 'radio', 'SMLIGHT SLZB-OS', 'SMLIGHT’s own firmware, the newest release, fetched by ZIGMon from '
           + 'updates.smlight.tech - not signed by ZIGMon. For ' + slzb.name + '.', mine.onSlzbOs ? 'back to factory' : ''));
         main.appendChild(tg);
@@ -54007,7 +54531,8 @@ function flBackupStep() {
       var row = el('div', 'fl-choices' + (onIt ? ' three' : ''));
       if (onIt) {
         row.appendChild(choice(false, 'refresh', 'Update it - keep its settings', 'ZIGMon Gateway ' + mine.onIt.fw + ' runs on it: the new firmware goes '
-          + 'into the slot it is not running (' + mine.onIt.apps[1 - mine.onIt.slot].label + '), then it starts from there. Wi-Fi, the pairing '
+          + 'into ' + (mine.onIt.apps.length > 1 ? 'the slot it is not running (' + mine.onIt.apps[1 - mine.onIt.slot].label + ')' : 'its program slot ('
+          + mine.onIt.apps[0].label + ', beside the updater)') + ', then it starts from there. Wi-Fi, the pairing '
           + 'and every setting stay. About ' + Math.max(1, Math.round(3.6 * 1048576 / (mine.vid === 0x303a ? 400000 : 75000) / 60)) + ' min.', 'usual', true));
         row.appendChild(choice(false, 'flash', 'Start over', 'Everything on it is erased, and it is set up again from the start.', ''));
       } else
@@ -54095,7 +54620,8 @@ function flFlashStep() {
   var up = !!(mine.update && mine.onIt);
   flShow(4, function (main) {
     if (up) main.appendChild(flHero('refresh', 'Ready to update', 'Firmware ' + r.version + ' for the ' + words[0] + ' - written into '
-      + mine.onIt.apps[1 - mine.onIt.slot].label + ', the slot it is not running, then it starts from there. Its settings stay.'));
+      + (mine.onIt.apps.length > 1 ? mine.onIt.apps[1 - mine.onIt.slot].label + ', the slot it is not running'
+         : mine.onIt.apps[0].label + ', its program slot beside the updater') + ', then it starts from there. Its settings stay.'));
     else
     main.appendChild(flHero('flash', 'Ready to flash', 'Firmware ' + r.version + ' for the ' + words[0] + ' - written at 0x0 with its '
       + 'bootloader and partition table, then checked.'));
@@ -55007,7 +55533,18 @@ function flSlotWrite(mine, u8, phase) {
   if (u8.length <= 0x10000 || u8[0x10000] !== 0xE9) return Promise.reject(new Error('the image has no program where it should - nothing written'));
   var app = u8.slice(0x10000), same = true, mt = u8.slice(0x8000, 0x8000 + on.table.length);
   for (var i = 0; i < on.table.length && same; i++) if (mt[i] !== on.table[i]) same = false;
-  if (same) {
+  if (same && on.apps.length === 1) {
+    // (5.90) one program slot beside the updater (a 4 MB classic ESP32): the image's own ota_0 into it, booted from there
+    var one = on.apps[0], io = flParts(mt).filter(function (p) { return p.type === 0 && p.sub === 0x10; })[0];
+    var src = io && u8.length > io.off ? u8.slice(io.off, Math.min(u8.length, io.off + io.size)) : app;
+    if (src[0] !== 0xE9) return Promise.reject(new Error('the image has no program for ' + one.label + ' - nothing written'));
+    if (src.length > one.size) return Promise.reject(new Error('the firmware (' + sizeText(src.length) + ') is larger than ' + one.label + ' - nothing written'));
+    var seq1 = (on.seq || 0) + 1;
+    if ((seq1 - 1) % 2 !== 0) seq1++;
+    var sec1 = on.otadata.off + (on.otaIdx === 0 ? 0x1000 : 0);
+    files = [{data: src, address: one.off}, {data: flOtaSector(seq1), address: sec1}];
+    how = 'into ' + one.label + ' at 0x' + one.off.toString(16) + ', otadata sequence ' + seq1 + ' at 0x' + sec1.toString(16);
+  } else if (same) {
     var to = 1 - on.slot, part = on.apps[to];
     if (app.length > part.size) return Promise.reject(new Error('the firmware (' + sizeText(app.length) + ') is larger than ' + part.label + ' - nothing written'));
     var seq = on.seq ? on.seq + 1 : to + 1;
@@ -55622,6 +56159,8 @@ function showTab(name) {
   if (name === 'events') loadEvents();
   // (5.88) the MQTT tab asks the broker only while it is shown
   if (name === 'mqtt') { mqxPaintAll(); mqxStart(); } else { mqxStop(); mqxClose(); }
+  // (5.90) the Audio tab asks the gateways only while it is shown; leaving it stops listening too
+  if (name === 'audio') { audPaintAll(); audStart(); } else audStop();
   document.body.classList.toggle('ctl-shell', name === 'control');
   document.body.classList.add('app-shell');
   document.documentElement.classList.toggle('app-shell-root', window.innerWidth > 980);
@@ -55958,6 +56497,1453 @@ decorateControlCards();
   var about = document.querySelector('#blocked-card > h2 .card-info'), row = $('blk-filter-row');
   if (about && row) row.appendChild(about);
 })();
+/* ==========================================================================
+   (5.90) The Audio tab: the gateways with the audio module as a mixing desk. Each gateway is a channel strip (its
+   state on an LCD, a volume fader, VU columns, STOP / LISTEN / REC keys), with a Master strip; above them the siren
+   (held to sound), Stop all and Listen live; the library as sampler pads (built-in and uploaded - files dropped on
+   the pads become pads; a click hears it here, a pad dragged onto a strip plays it there); the player as a cue panel
+   (volume, priority, repeat, the outputs, PLAY); the recordings as a tape log with the one search box. Off until
+   switched on (audio), an administrator's only. It asks the daemon only while this tab is shown: the gateways' state
+   every 2 s, live listening by a long poll - leaving the tab stops all of it. Every name is somebody's text: it goes
+   into the page as text.
+   ========================================================================== */
+var AUD = {on: false, settingOn: false, off: false, data: null, gws: [], plays: [], siren: false, skew: 0, err: '',
+           timer: null, inflight: false, gen: 0, fresh: true, built: false, strips: {}, master: null, listen: null,
+           prev: null, rec: null, vuAt: 0, raf: 0, drag: null, uploading: [], recsSig: '', capsSeen: {}, levels: {}};
+var AUD_POLL_MS = 2000;
+var AUD_REPEATS = [['once', 'once', 'ONCE'], ['n2', '2\u00d7', '2 TIMES'], ['n3', '3\u00d7', '3 TIMES'], ['n5', '5\u00d7', '5 TIMES'],
+                   ['s10', '10 s', 'LOOP 10 s'], ['s30', '30 s', 'LOOP 30 s'], ['s60', '60 s', 'LOOP 60 s'],
+                   ['s300', '5 min', 'LOOP 5 min'], ['loop', '\u221e', 'UNTIL STOPPED']];
+var AUD_PRIOS = [['0', 'Background'], ['1', 'Normal'], ['2', 'Important'], ['3', 'Siren']];
+var AUD_PAD = {siren: ['rd', 'siren'], alarm: ['or', 'beep'], bell: ['ye', 'bell'], ping: ['bl', 'ping'], timer: ['gr', 'cd'],
+               file: ['up', 'file'], music: ['up', 'music']};
+var AUD_SVG = {
+  spk: '<path d="M11 5 6 9H3v6h3l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/>',
+  hp: '<path d="M3 18v-6a9 9 0 0 1 18 0v6"/><path d="M21 19a2 2 0 0 1-2 2h-1v-6h3zM3 19a2 2 0 0 0 2 2h1v-6H3z"/>',
+  mic: '<rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 17v5M8 22h8"/>',
+  bt: '<path d="m7 7 10 10-5 5V2l5 5L7 17"/>',
+  play: '<path d="M7 4v16l13-8z" fill="currentColor"/>',
+  pause: '<path d="M7 4h3v16H7zM14 4h3v16h-3z" fill="currentColor"/>',
+  stop: '<rect x="6" y="6" width="12" height="12" rx="1.5" fill="currentColor"/>',
+  siren: '<path d="M7 18v-5a5 5 0 0 1 10 0v5"/><path d="M4 18h16v3H4zM12 2v3M4.2 5.2l2 2M19.8 5.2l-2 2M2 12h2M20 12h2"/>',
+  ear: '<path d="M6 8.5a6 6 0 1 1 12 0c0 3.5-3 4.5-3 7.5a3.5 3.5 0 0 1-6.5 1.8"/><path d="M10 8.5a2 2 0 1 1 4 0c0 1.2-1 1.6-1.5 2.4"/>',
+  up: '<path d="M12 16V4M7 9l5-5 5 5"/><path d="M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/>',
+  dl: '<path d="M12 4v12M7 11l5 5 5-5"/><path d="M4 20h16"/>',
+  del: '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>',
+  loop: '<path d="M17 2l3 3-3 3"/><path d="M4 11V9a4 4 0 0 1 4-4h12M7 22l-3-3 3-3"/><path d="M20 13v2a4 4 0 0 1-4 4H4"/>',
+  chip: '<rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/>',
+  rec: '<circle cx="12" cy="12" r="6" fill="currentColor"/>',
+  bell: '<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9M10.3 21a1.9 1.9 0 0 0 3.4 0"/>',
+  beep: '<path d="M12 9v4M12 17h.01"/><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/>',
+  ping: '<circle cx="12" cy="12" r="3" fill="currentColor"/><path d="M6.3 6.3a8 8 0 0 0 0 11.4M17.7 6.3a8 8 0 0 1 0 11.4"/>',
+  cd: '<circle cx="12" cy="13" r="8"/><path d="M12 9v4l2 2M10 2h4"/>',
+  music: '<path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>',
+  file: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/>',
+  gear: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M2 12h3M19 12h3M4.9 19.1 7 17M17 7l2.1-2.1"/>',
+  mute: '<path d="M11 5 6 9H3v6h3l5 4zM22 9l-6 6M16 9l6 6"/>',
+  chev: '<path d="m9 18 6-6-6-6"/>',
+  tv: '<rect x="2" y="7" width="20" height="13" rx="2"/><path d="m17 2-5 5-5-5"/>',
+  hand: '<path d="M18 11V6a2 2 0 0 0-4 0M14 10V4a2 2 0 0 0-4 0v2M10 10.5V6a2 2 0 0 0-4 0v8"/><path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.9-6-2.4l-3.6-3.6a2 2 0 0 1 2.8-2.8L7 15"/>',
+  pir: '<circle cx="12" cy="12" r="2" fill="currentColor"/><path d="M8.5 8.5a5 5 0 0 0 0 7M15.5 8.5a5 5 0 0 1 0 7M5.6 5.6a9 9 0 0 0 0 12.8M18.4 5.6a9 9 0 0 1 0 12.8"/>',
+  bolt: '<path d="M13 2 4 14h7l-1 8 9-12h-7z"/>',
+  more: '<circle cx="5" cy="12" r="1.5" fill="currentColor"/><circle cx="12" cy="12" r="1.5" fill="currentColor"/><circle cx="19" cy="12" r="1.5" fill="currentColor"/>',
+  wave: '<path d="M2 12h2M6 8v8M10 4v16M14 7v10M18 10v4M22 12h-2"/>'
+};
+function audSvg(n, s) {
+  return '<svg width="' + (s || 16) + '" height="' + (s || 16) + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" '
+    + 'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + (AUD_SVG[n] || '') + '</svg>';
+}
+function audEl(tag, cls, text, icon) {
+  var e = el(tag, cls);
+  if (icon) e.innerHTML = audSvg(icon, 13);
+  if (text !== undefined && text !== null && text !== '') e.appendChild(document.createTextNode(text));
+  return e;
+}
+function audMs(ms) { var s = Math.max(0, Math.round((ms || 0) / 1000)); return Math.floor(s / 60) + ':' + ('0' + (s % 60)).slice(-2); }
+function audMsTenth(ms) { var s = Math.max(0, (ms || 0) / 1000); return Math.floor(s / 60) + ':' + ('0' + Math.floor(s % 60)).slice(-2) + '.' + Math.floor((s * 10) % 10); }
+try {
+  var audKept = JSON.parse(localStorage.getItem('zigmon-aud-cue') || '{}') || {};
+} catch (e) { audKept = {}; }
+AUD.cue = {sound: typeof audKept.sound === 'string' ? audKept.sound : 'b-siren-wail',
+           volume: isNum(audKept.volume) ? Math.max(0, Math.min(100, audKept.volume)) : 85,
+           priority: isNum(audKept.priority) ? Math.max(0, Math.min(3, audKept.priority)) : 1,
+           repeat: AUD_REPEATS.some(function (r) { return r[0] === audKept.repeat; }) ? audKept.repeat : 'once',
+           route: audKept.route && typeof audKept.route === 'object' ? audKept.route : {}};
+function audKeep() { try { localStorage.setItem('zigmon-aud-cue', JSON.stringify(AUD.cue)); } catch (e) {} }
+
+// ---- whether the tab is there, and whether it asks -------------------------------------------------------------
+function audShown() { return STATE.tab === 'audio' && !document.hidden && AUD.on; }
+function audSync(st) {
+  var rc = ((st || {}).runtime_config || {}).audio || {};
+  AUD.settingOn = !!rc.value;
+  var on = AUD.settingOn && isAdmin();
+  var btn = $('tab-btn-audio');
+  if (btn && btn.hidden === on) btn.hidden = !on;
+  if (on === AUD.on) return;
+  AUD.on = on;
+  if (!on) { audStop(); AUD.data = null; AUD.built = false; AUD.strips = {}; }
+  if (STATE.tab === 'audio') { audPaintAll(); if (on) audStart(); }
+}
+function audStart() {
+  if (!audShown()) return;
+  if (!AUD.data) audLoad();
+  if (!AUD.timer && !AUD.inflight) audPoll();
+  audVuStart();
+}
+function audStop() {
+  clearTimeout(AUD.timer); AUD.timer = null; AUD.inflight = false; AUD.gen++; AUD.fresh = true;
+  audListenStop(true);
+  audPreviewStop();
+  audRecStop();
+  if (AUD.raf) { cancelAnimationFrame(AUD.raf); AUD.raf = 0; }
+}
+function audLoad() {
+  var gen = AUD.gen;
+  return api('audio').then(function (r) {
+    if (gen !== AUD.gen && !audShown()) return;
+    AUD.off = false; AUD.err = '';
+    AUD.data = r;
+    audTakeStatus(r);
+    audPaintAll();
+  }).catch(function (e) {
+    AUD.err = e.message || 'no answer';
+    AUD.off = !!(e.data && e.data.off);
+    audPaintAll();
+  });
+}
+function audPoll() {
+  clearTimeout(AUD.timer); AUD.timer = null;
+  if (!audShown() || AUD.inflight) return;
+  AUD.inflight = true;
+  var gen = AUD.gen;
+  api('audio-status' + (AUD.fresh ? '&fresh=1' : '')).then(function (r) {
+    if (gen !== AUD.gen) return;
+    AUD.fresh = false; AUD.err = ''; AUD.off = false;
+    audTakeStatus(r);
+    if (AUD.data) audPaintLive(); else audLoad();
+  }).catch(function (e) {
+    if (gen !== AUD.gen) return;
+    AUD.err = e.message || 'no answer';
+    AUD.off = !!(e.data && e.data.off);
+    if (AUD.off) audPaintAll();
+  }).then(function () {
+    if (gen !== AUD.gen) return;
+    AUD.inflight = false;
+    if (audShown() && !AUD.timer) AUD.timer = setTimeout(audPoll, AUD.err ? 5000 : AUD_POLL_MS);
+  });
+}
+function audTakeStatus(r) {
+  var before = AUD.capsSeen, now = {};
+  AUD.gws = r.gateways || [];
+  AUD.plays = r.plays || [];
+  AUD.siren = !!r.siren;
+  if (isNum(r.now)) AUD.skew = Date.now() / 1000 - r.now;
+  AUD.gws.forEach(function (g) { if (g.capture && g.capture.record) now[g.id] = g.capture.id; });
+  // a recording that ended: the tape log asks for the list again
+  var ended = Object.keys(before).some(function (k) { return before[k] !== now[k]; });
+  AUD.capsSeen = now;
+  if (ended && AUD.data && r.sounds === undefined) audLoad();
+}
+function audSoundOf(id) { return ((AUD.data || {}).sounds || []).filter(function (s) { return s.id === id; })[0] || null; }
+function audSoundByTitle(t) { return ((AUD.data || {}).sounds || []).filter(function (s) { return s.name === t; })[0] || null; }
+function audGw(id) { return AUD.gws.filter(function (g) { return g.id === id; })[0] || null; }
+function audIsBt(g) { return !!(g.caps && g.caps.bt_classic) || g.board === 'esp32-wroom32'; }
+function audCanOut(g) { return !!g.online && !!g.out && g.role !== 'headphones' && g.role !== 'microphone' && g.role !== 'off'; }
+function audCanIn(g) {
+  if (!g.online || !g.in || g.role === 'off') return false;
+  return audIsBt(g) ? g.role === 'headphones' : g.role !== 'speaker';
+}
+function audOutRole(g) { return !!g.out && g.role !== 'headphones' && g.role !== 'microphone'; }
+function audInRole(g) { return !!g.in && (audIsBt(g) ? g.role === 'headphones' : g.role !== 'speaker'); }
+function audBoardShort(g) {
+  if (g.board === 'esp32-wroom32') return 'WROOM-32';
+  var m = String(g.model || '').toLowerCase();
+  return m === 'esp32s3' ? 'ESP32-S3' : m === 'esp32c5' ? 'ESP32-C5' : m === 'esp32' ? 'ESP32' : (g.board_name || 'ESP32');
+}
+function audRoleWords(g) {
+  if (audIsBt(g)) return g.role === 'headphones' ? 'BT headphones' : g.role === 'off' ? 'audio off' : 'BT speaker';
+  var o = audOutRole(g), i = audInRole(g);
+  return 'I2S ' + (o && i ? 'out + mic' : o ? 'out' : i ? 'mic' : 'off');
+}
+function audLook(g) {
+  if (audIsBt(g)) return g.role === 'headphones' ? ['hp', 'pu'] : ['spk', 'bl'];
+  return audOutRole(g) && !audInRole(g) ? ['spk', 'gr'] : ['mic', 'gr'];
+}
+function audPlaysOn(gid) {
+  var now = Date.now() / 1000 - AUD.skew;
+  return AUD.plays.filter(function (p) {
+    return p.gws.indexOf(gid) >= 0 && (p.len_ms === null || p.len_ms === undefined || now - p.at < p.len_ms / 1000 + 1);
+  });
+}
+function audDb(level) { return isNum(level) ? Math.max(0, Math.min(1, (level + 60) / 60)) : 0; }
+// what a strip's VU columns show: what is heard (live, or the capture's level), else the envelope of what plays
+function audLevelOf(g) {
+  if (AUD.listen && AUD.listen.gw === g.id && isNum(AUD.listen.level) && Date.now() - AUD.listen.levelAt < 1500) return audDb(AUD.listen.level);
+  if (g.capture && isNum(g.capture.level)) return audDb(g.capture.level);
+  var p = audPlaysOn(g.id)[0] || (g.playing ? {title: g.playing.title, at: (g.asked_at || Date.now() / 1000) - (g.playing.pos_ms || 0) / 1000} : null);
+  if (p) {
+    var s = audSoundByTitle(p.title), t = Date.now() / 1000 - AUD.skew - p.at;
+    if (s && s.peaks && s.peaks.length && s.len_ms) {
+      var at = (t * 1000) % s.len_ms;
+      return Math.min(1, (s.peaks[Math.floor(at / s.len_ms * s.peaks.length)] || 0) / 100 * ((g.volume || 60) / 80));
+    }
+    return 0.5;
+  }
+  return 0;
+}
+
+// ---- painting ------------------------------------------------------------------------------------------------
+function audPaintAll() {
+  var main = $('aud-main'), off = $('aud-offstate');
+  if (!main) return;
+  var show = AUD.on && !AUD.off && !!AUD.data;
+  main.hidden = !show;
+  off.hidden = show;
+  if (!show) { audPaintOff(); AUD.built = false; return; }
+  audBuild();
+  audPaintLive();
+  audPaintPads();
+  audPaintCue();
+  audPaintTape();
+}
+function audPaintOff() {
+  var host = $('aud-offstate');
+  host.textContent = '';
+  if (AUD.on && !AUD.off && !AUD.data) {
+    host.appendChild(el('p', 'muted small', AUD.err ? 'The Audio tab could not be read: ' + AUD.err : 'Asking the gateways\u2026'));
+    return;
+  }
+  var card = el('div', 'card mqx-off-card');
+  var mark = el('div', 'mark'); mark.innerHTML = audSvg('spk', 26); card.appendChild(mark);
+  var admin = isAdmin();
+  card.appendChild(el('h2', '', !admin ? 'The Audio tab is for an administrator' : 'The Audio tab is off'));
+  card.appendChild(el('p', '', 'The gateways with the audio module as a mixing desk: a Bluetooth speaker or a TV paired with an '
+    + 'ESP32-WROOM-32, or an amplifier and a microphone wired to an ESP32-S3 or C5. Sounds played on several at once, the '
+    + 'siren, what they hear recorded and listened to live.'));
+  var ul = el('ul');
+  ['A gateway is asked how it is only while this tab is open, every 2 s; listening live stops when you leave.',
+   'Six sounds are made here (sirens, an alarm, a doorbell, a ping, a countdown); WAV files of your own are converted here, '
+     + 'MP3, OGG and FLAC too where ffmpeg is installed.',
+   'Recordings stay on this server only and are deleted after 30 days (Settings \u2192 Diagnostics).',
+   'Rules, buttons and schedules get \u201cplay a sound\u201d, \u201crecord\u201d and \u201cstop the sound\u201d.'].forEach(function (x) { ul.appendChild(el('li', '', x)); });
+  card.appendChild(ul);
+  var row = el('div', 'btnrow');
+  if (!admin) {
+    var sb = el('button', 'btn cmd primary', 'Sign in');
+    sb.type = 'button';
+    sb.onclick = function () { unlockFlow(function () { tick(true); }); };
+    row.appendChild(sb);
+  } else {
+    var on = el('button', 'btn cmd primary', 'Switch it on');
+    on.type = 'button'; on.id = 'aud-switch-on';
+    on.onclick = function () {
+      withPin('Switch the Audio tab on', 'A gateway is asked how it is only while the tab is open.', function (pin) {
+        return post('config-save', {pin: pin, audio: 1}).then(function (r) {
+          if (!r.ok) throw new Error(r.error || 'could not');
+          AUD.off = false; forgetSig('settings'); tick(true);
+          setTimeout(function () { if (STATE.tab === 'audio') audStart(); }, 400);
+          return 'the Audio tab is on';
+        });
+      });
+    };
+    row.appendChild(on);
+    var where = el('button', 'btn cmd', 'Where it is set');
+    where.type = 'button';
+    where.onclick = function () { goControl('sys-diag', function () { return settingsQuery('[data-k="audio"]'); }); };
+    row.appendChild(where);
+  }
+  card.appendChild(row);
+  host.appendChild(card);
+}
+function audBuild() {
+  if (AUD.built && $('aud-strips')) return;
+  var main = $('aud-main');
+  main.textContent = '';
+  AUD.strips = {}; AUD.master = null;
+  // the top bar: the siren held to sound, Stop all, Listen live, the summary
+  var bar = el('div', 'aud-con aud-mbar');
+  var siren = el('button', 'aud-siren');
+  siren.type = 'button'; siren.id = 'aud-siren';
+  siren.innerHTML = audSvg('siren', 30) + '<svg class="ring" viewBox="0 0 86 86"><circle cx="43" cy="43" r="41"/></svg>';
+  audSirenWire(siren);
+  bar.appendChild(siren);
+  var st = el('div', 'aud-sirent');
+  st.appendChild(el('div', 'aud-mlab', 'Siren'));
+  st.appendChild(el('b', '', 'Hold to sound')).id = 'aud-siren-t';
+  st.appendChild(el('div', 'd', 'Siren wail \u00b7 every output \u00b7 P3')).id = 'aud-siren-d';
+  bar.appendChild(st);
+  var stopAll = el('button', 'btn cmd danger aud-bigbtn');
+  stopAll.type = 'button'; stopAll.id = 'aud-stopall';
+  stopAll.innerHTML = audSvg('stop', 16) + '<span>Stop all</span>';
+  stopAll.onclick = function () { audDo({action: 'stop'}, 'every output stopped'); };
+  bar.appendChild(stopAll);
+  var lis = el('button', 'btn cmd primary aud-bigbtn');
+  lis.type = 'button'; lis.id = 'aud-listen';
+  lis.innerHTML = audSvg('ear', 17) + '<span>Listen live</span>';
+  lis.onclick = function () { audListenToggle(null); };
+  bar.appendChild(lis);
+  bar.appendChild(el('span', 'aud-sp'));
+  var sum = el('div', 'aud-lcd big'); sum.id = 'aud-sum';
+  bar.appendChild(sum);
+  main.appendChild(bar);
+  var sh = el('div', 'aud-sh');
+  sh.appendChild(el('b', '', 'Outputs & inputs \u00b7 channel strips'));
+  sh.appendChild(el('span', 'ln'));
+  main.appendChild(sh);
+  var strips = el('div', 'aud-strips'); strips.id = 'aud-strips';
+  main.appendChild(strips);
+  var mid = el('div', 'aud-mid');
+  var lib = el('div', 'aud-con'); lib.id = 'aud-lib';
+  var cue = el('div', 'aud-con'); cue.id = 'aud-cue';
+  mid.appendChild(lib); mid.appendChild(cue);
+  main.appendChild(mid);
+  var tape = el('div', 'aud-con'); tape.id = 'aud-tape';
+  main.appendChild(tape);
+  AUD.built = true;
+}
+
+// ---- the siren: held to sound (a hold so that a stray tap is not a siren), pressed again to stop -----------------
+function audSirenWire(b) {
+  var t = null, start = 0, raf = 0;
+  var ring = function () {
+    var c = b.querySelector('svg.ring circle');
+    if (!c) return;
+    var f = t ? Math.min(1, (Date.now() - start) / 700) : 0;
+    c.style.strokeDashoffset = String(257 * (1 - f));
+    if (t) raf = requestAnimationFrame(ring);
+  };
+  var go = function () {
+    if (AUD.siren) { audDo({action: 'siren', on: false}, 'the siren stopped'); return; }
+    b.classList.add('holding'); start = Date.now();
+    clearTimeout(t);
+    t = setTimeout(function () {
+      t = null; b.classList.remove('holding'); ring();
+      audDo({action: 'siren', on: true}, 'the siren sounds on every output');
+      AUD.siren = true; audPaintLive();
+    }, 700);
+    ring();
+  };
+  var cancel = function () { if (t) { clearTimeout(t); t = null; } b.classList.remove('holding'); cancelAnimationFrame(raf); ring(); };
+  b.addEventListener('pointerdown', function (e) { e.preventDefault(); go(); });
+  ['pointerup', 'pointerleave', 'pointercancel'].forEach(function (ev) { b.addEventListener(ev, cancel); });
+  b.addEventListener('keydown', function (e) { if ((e.key === ' ' || e.key === 'Enter') && !e.repeat) { e.preventDefault(); go(); } });
+  b.addEventListener('keyup', function (e) { if (e.key === ' ' || e.key === 'Enter') cancel(); });
+  b.addEventListener('click', function (e) { e.preventDefault(); });
+}
+function audDo(body, said) {
+  return post('audio-do', body).then(function (r) {
+    var bad = r.results ? Object.keys(r.results).filter(function (k) { return r.results[k] !== 'ok'; }) : [];
+    if (bad.length) toast('Not on ' + bad.map(function (k) { var g = audGw(k); return (g ? g.name : k) + ': ' + r.results[k]; }).join('; '), false);
+    else if (said) toast(said, true);
+    clearTimeout(AUD.timer); AUD.timer = null; AUD.fresh = true;
+    setTimeout(audPoll, 250);
+    return r;
+  }).catch(function (e) { toast(e.message || String(e), false); throw e; });
+}
+function audPaintTop() {
+  var s = $('aud-siren'), t = $('aud-siren-t');
+  if (!s) return;
+  s.classList.toggle('on', AUD.siren);
+  s.setAttribute('aria-label', AUD.siren ? 'The siren sounds - press to stop it' : 'Siren: hold to sound it on every output');
+  s.title = AUD.siren ? 'Press to stop the siren' : 'Hold for a moment to sound the siren on every output (priority 3, until stopped)';
+  t.textContent = AUD.siren ? 'Sounding \u2014 press to stop' : 'Hold to sound';
+  var outs = AUD.gws.filter(audOutRole), ins = AUD.gws.filter(audInRole);
+  var playing = AUD.gws.filter(function (g) { return g.playing || audPlaysOn(g.id).length; }).length;
+  var live = AUD.gws.filter(function (g) { return g.capture; }).length;
+  var bt = AUD.gws.filter(audIsBt).map(function (g) {
+    return g.peer && g.peer.name ? g.peer.name + (/^(connected|playing|capturing)$/.test(g.state) ? ' \u2713' : ' \u2717') : g.name + ': nothing paired';
+  });
+  $('aud-sum').textContent = 'OUT ' + outs.length + ' \u00b7 IN ' + ins.length + ' \u00b7 PLAYING ' + playing + ' \u00b7 LIVE ' + live
+    + '\n' + (bt.length ? 'BT: ' + bt.join('  ') : 'WIRED: ' + AUD.gws.length + ' gateway' + (AUD.gws.length === 1 ? '' : 's'));
+  var lb = $('aud-listen');
+  if (lb) {
+    lb.classList.toggle('on', !!AUD.listen);
+    lb.querySelector('span').textContent = AUD.listen ? 'Stop listening' : 'Listen live';
+    lb.disabled = !AUD.listen && !AUD.gws.some(audCanIn);
+    lb.title = lb.disabled ? 'No gateway that hears is online (a WROOM-32 as headphones, or a microphone wired)' : '';
+  }
+}
+
+// ---- the channel strips --------------------------------------------------------------------------------------
+function audVcol(n) {
+  var v = el('div', 'aud-vcol');
+  for (var i = 0; i < (n || 28); i++) v.appendChild(el('i'));
+  return v;
+}
+function audVcolSet(col, level) {
+  var cells = col.children, n = cells.length, on = Math.round(level * n);
+  if (col._on === on) return;
+  col._on = on;
+  for (var i = 0; i < n; i++) cells[i].className = i < on ? (i >= n * 0.88 ? 'r' : i >= n * 0.72 ? 'y' : 'g') : '';
+}
+function audScale(words) {
+  var s = el('div', 'aud-scale');
+  words.forEach(function (w) { s.appendChild(el('span', '', w)); });
+  return s;
+}
+function audFader(label, get, set, max) {
+  var f = el('div', 'aud-fader');
+  f.tabIndex = 0;
+  f.setAttribute('role', 'slider');
+  f.setAttribute('aria-label', label);
+  f.setAttribute('aria-valuemin', '0');
+  f.setAttribute('aria-valuemax', '100');
+  f.appendChild(el('div', 'tk'));
+  var mx = el('div', 'mx'); mx.hidden = true; f.appendChild(mx);
+  var cap = el('div', 'cap2'); f.appendChild(cap);
+  var live = null;
+  f.paint = function (v, m) {
+    if (AUD.drag === f) return;
+    live = v;
+    var h = f.clientHeight || 194, top = (100 - (isNum(v) ? v : 0)) / 100 * (h - 22);
+    cap.style.top = top + 'px';
+    f.setAttribute('aria-valuenow', String(isNum(v) ? v : 0));
+    f.setAttribute('aria-valuetext', isNum(v) ? v + ' %' : 'not known');
+    mx.hidden = !isNum(m) || m >= 100;
+    if (isNum(m)) mx.style.top = ((100 - m) / 100 * (h - 22) + 10) + 'px';
+  };
+  var at = function (e) {
+    var r = f.getBoundingClientRect();
+    return Math.max(0, Math.min(100, Math.round((1 - (e.clientY - r.top - 11) / Math.max(1, r.height - 22)) * 100)));
+  };
+  var show = function (v) { var h = f.clientHeight || 194; cap.style.top = ((100 - v) / 100 * (h - 22)) + 'px'; f.setAttribute('aria-valuenow', String(v)); if (f.onlive) f.onlive(v); };
+  f.addEventListener('pointerdown', function (e) {
+    if (f.classList.contains('dis')) return;
+    e.preventDefault(); f.focus();
+    AUD.drag = f; f.setPointerCapture(e.pointerId);
+    live = at(e); show(live);
+  });
+  f.addEventListener('pointermove', function (e) { if (AUD.drag === f) { live = at(e); show(live); } });
+  var end = function () { if (AUD.drag !== f) return; AUD.drag = null; set(live); };
+  f.addEventListener('pointerup', end);
+  f.addEventListener('pointercancel', end);
+  f.addEventListener('keydown', function (e) {
+    if (f.classList.contains('dis')) return;
+    var v = isNum(get()) ? get() : 0, n = null;
+    if (e.key === 'ArrowUp' || e.key === 'ArrowRight') n = v + 5;
+    else if (e.key === 'ArrowDown' || e.key === 'ArrowLeft') n = v - 5;
+    else if (e.key === 'PageUp') n = v + 20;
+    else if (e.key === 'PageDown') n = v - 20;
+    else if (e.key === 'Home') n = 0;
+    else if (e.key === 'End') n = 100;
+    if (n === null) return;
+    e.preventDefault();
+    n = Math.max(0, Math.min(100, n));
+    show(n); live = n;
+    clearTimeout(f._kt); f._kt = setTimeout(function () { set(n); }, 350);
+  });
+  return f;
+}
+function audKey(icon, words, go) {
+  var b = el('button', 'aud-key');
+  b.type = 'button';
+  b.innerHTML = audSvg(icon, 13);
+  b.appendChild(el('span', '', words));
+  b.onclick = function (e) { e.preventDefault(); if (!b.disabled) go(b); };
+  return b;
+}
+function audStripMake(g) {
+  var s = {id: g.id, el: el('div', 'aud-strip')};
+  var root = s.el;
+  root.dataset.gw = g.id;
+  var head = el('div', 'aud-row');
+  s.ic = el('span', 'aud-ic');
+  head.appendChild(s.ic);
+  var nm = el('div', 'aud-nm');
+  s.name = el('b'); s.sub = el('small');
+  nm.appendChild(s.name); nm.appendChild(s.sub);
+  head.appendChild(nm);
+  head.appendChild(el('span', 'sp'));
+  s.led = el('span', 'aud-led');
+  head.appendChild(s.led);
+  root.appendChild(head);
+  s.peer = el('div', 'aud-row sm aud-peer');
+  root.appendChild(s.peer);
+  s.lcd = el('div', 'aud-lcd');
+  root.appendChild(s.lcd);
+  var fz = el('div', 'aud-fz');
+  s.fz = fz;
+  root.appendChild(fz);
+  s.kb = el('div', 'aud-kb');
+  root.appendChild(s.kb);
+  s.shape = null;
+  // a pad dropped here plays here, with the cue's volume, priority and repeat
+  root.addEventListener('dragover', function (e) {
+    if (!audCanOut(audGw(s.id) || {}) || !e.dataTransfer || Array.prototype.indexOf.call(e.dataTransfer.types || [], 'text/x-zigmon-sound') < 0) return;
+    e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; root.classList.add('drop');
+  });
+  root.addEventListener('dragleave', function () { root.classList.remove('drop'); });
+  root.addEventListener('drop', function (e) {
+    root.classList.remove('drop');
+    var sid = e.dataTransfer && e.dataTransfer.getData('text/x-zigmon-sound');
+    if (!sid) return;
+    e.preventDefault();
+    var snd = audSoundOf(sid), gg = audGw(s.id);
+    audDo({action: 'play', sound: sid, gateways: [s.id], volume: AUD.cue.volume, priority: AUD.cue.priority, repeat: AUD.cue.repeat},
+          '\u201c' + (snd ? snd.name : sid) + '\u201d plays on ' + (gg ? gg.name : s.id));
+  });
+  return s;
+}
+function audStripShape(g) {
+  return [audOutRole(g) ? 'o' : '', audInRole(g) ? 'i' : ''].join('');
+}
+function audStripFz(s, g) {
+  var shape = audStripShape(g);
+  if (s.shape === shape) return;
+  s.shape = shape;
+  s.fz.textContent = ''; s.kb.textContent = '';
+  s.cols = [];
+  var out = shape.indexOf('o') >= 0, inp = shape.indexOf('i') >= 0;
+  if (out) {
+    s.fz.appendChild(audScale(['100', '75', '50', '25', '0']));
+    s.fader = audFader('Volume of ' + g.name, function () { var x = audGw(s.id); return x && x.volume; }, function (v) {
+      var x = audGw(s.id); if (x) x.volume = v;
+      audDo({action: 'volume', gw: s.id, volume: v}).catch(function () {});
+    });
+    s.fader.onlive = function (v) { s.vol.textContent = String(v); };
+    s.fz.appendChild(s.fader);
+    s.cols.push(audVcol()); s.cols.push(audVcol());
+    s.cols.forEach(function (c) { s.fz.appendChild(c); });
+    if (inp) { var gap = el('div'); gap.style.width = '2px'; s.fz.appendChild(gap); s.inCol = audVcol(); s.fz.appendChild(s.inCol); }
+    var meta = el('div', 'aud-meta');
+    var a = el('div'); a.appendChild(el('div', 'aud-mlab', 'Volume')); s.vol = el('b', 'big'); a.appendChild(s.vol); meta.appendChild(a);
+    var b = el('div'); s.l2 = el('div', 'aud-mlab', inp ? 'Mic' : 'Max'); b.appendChild(s.l2); s.v2 = el('b', inp ? '' : 'warnv'); b.appendChild(s.v2); meta.appendChild(b);
+    var c = el('div'); s.l3 = el('div', 'aud-mlab', inp ? 'Gain' : 'Queue'); c.appendChild(s.l3); s.v3 = el('b'); c.appendChild(s.v3); meta.appendChild(c);
+    s.fz.appendChild(meta);
+  } else {
+    s.fader = null;
+    s.fz.appendChild(audScale(['0', '-12', '-24', '-36', '-60']));
+    s.cols.push(audVcol()); s.cols.push(audVcol());
+    s.cols.forEach(function (c) { s.fz.appendChild(c); });
+    var iw = el('div', 'aud-inwave');
+    s.cv = el('canvas'); s.cv.width = 300; s.cv.height = 40;
+    iw.appendChild(s.cv);
+    s.inLab = el('div', 'aud-mlab', inp ? (audIsBt(g) ? 'Input \u00b7 TV sound' : 'Input \u00b7 microphone') : 'Audio off');
+    iw.appendChild(s.inLab);
+    s.inNote = el('div', 'dim', audIsBt(g) ? 'Volume follows the TV' : 'Its level, live');
+    iw.appendChild(s.inNote);
+    s.fz.appendChild(iw);
+    s.hist = [];
+    for (var hz = 0; hz < 95; hz++) s.hist.push(0);
+  }
+  var ky = [];
+  if (out && inp) {
+    s.k1 = audKey('play', 'Test', function () {
+      var x = audGw(s.id);
+      if (x && (x.playing || audPlaysOn(s.id).length)) audDo({action: 'stop', gateways: [s.id]}, 'stopped on ' + x.name);
+      else audDo({action: 'play', sound: 'b-ping', gateways: [s.id], priority: 1, volume: x && isNum(x.volume) ? x.volume : undefined}, 'a ping on ' + (x ? x.name : s.id));
+    });
+    s.k2 = audKey('rec', 'Rec', function () { audRecToggle(s.id); });
+    s.k3 = audKey('ear', 'Listen', function () { audListenToggle(s.id); });
+    s.kind = 'both';
+  } else if (out) {
+    s.k1 = audKey('stop', 'Stop', function () { var x = audGw(s.id); audDo({action: 'stop', gateways: [s.id]}, 'stopped on ' + (x ? x.name : s.id)); });
+    s.k2 = audKey('chev', 'Skip', function () { var x = audGw(s.id); audDo({action: 'skip', gw: s.id}, 'skipped on ' + (x ? x.name : s.id)); });
+    s.k3 = audKey('mute', 'Mute', function () {
+      var x = audGw(s.id); if (!x) return;
+      if (x.volume) { s.unmute = x.volume; audDo({action: 'volume', gw: s.id, volume: 0}, x.name + ' muted'); }
+      else audDo({action: 'volume', gw: s.id, volume: s.unmute || 60}, x.name + ' back to ' + (s.unmute || 60) + ' %');
+    });
+    s.kind = 'out';
+  } else {
+    s.k1 = audKey('ear', 'Listen', function () { audListenToggle(s.id); });
+    s.k2 = audKey('rec', 'Rec', function () { audRecToggle(s.id); });
+    s.k3 = audKey('stop', 'End', function () { var x = audGw(s.id); audDo({action: 'capture_stop', gw: s.id}, 'ended on ' + (x ? x.name : s.id)); });
+    s.kind = 'in';
+  }
+  [s.k1, s.k2, s.k3].forEach(function (k) { s.kb.appendChild(k); });
+  ky.length = 0;
+}
+function audStripUpdate(s, g) {
+  var look = audLook(g);
+  s.el.classList.toggle('off', !g.online);
+  s.ic.className = 'aud-ic ' + look[1];
+  if (s.ic._icon !== look[0]) { s.ic.innerHTML = audSvg(look[0], 17); s.ic._icon = look[0]; }
+  setIf(s.name, 'textContent', g.name);
+  setIf(s.sub, 'textContent', audBoardShort(g) + ' \u00b7 ' + audRoleWords(g));
+  var plays = audPlaysOn(g.id), playing = g.playing || (plays[0] ? {title: plays[0].title, priority: plays[0].priority, pos_ms: null, len_ms: plays[0].len_ms} : null);
+  var led = !g.online || g.error ? (g.online ? 'y' : '') : g.state === 'error' ? 'r' : g.capture || g.state === 'capturing' ? 'p'
+    : playing || /^(connected|playing)$/.test(g.state) ? 'g' : '';
+  s.led.className = 'aud-led' + (led ? ' ' + led : '');
+  s.led.title = !g.online ? 'Offline' : g.state || '';
+  // who it is paired with
+  s.peer.textContent = '';
+  var conn = /^(connected|playing|capturing)$/.test(g.state);
+  if (audIsBt(g)) {
+    s.peer.insertAdjacentHTML('beforeend', audSvg(g.role === 'headphones' ? 'tv' : 'bt', 13));
+    s.peer.appendChild(el('b', '', g.peer && g.peer.name ? g.peer.name : g.role === 'headphones' ? 'No TV paired yet' : 'No speaker paired'));
+    if (g.peer && isNum(g.peer.rssi)) s.peer.appendChild(el('span', 'rssi', g.peer.rssi + ' dBm'));
+  } else {
+    s.peer.insertAdjacentHTML('beforeend', audSvg('chip', 13));
+    s.peer.appendChild(el('b', '', [audOutRole(g) ? 'I2S amplifier' : '', audInRole(g) ? 'I2S microphone' : ''].filter(Boolean).join(' \u00b7 ') || 'Nothing wired'));
+  }
+  s.peer.appendChild(el('span', 'sp'));
+  var badge = !g.online ? ['crit', 'Offline'] : !audIsBt(g) ? ['ok', 'Wired'] : g.state === 'connecting' ? ['warn', 'Connecting'] : conn ? ['ok', 'Connected'] : ['mut', 'Not connected'];
+  s.peer.appendChild(el('span', 'aud-b ' + badge[0], badge[1]));
+  // the LCD
+  var lines, cls = '';
+  if (!g.online) { lines = ['\u25a0 OFFLINE', g.error ? String(g.error).toUpperCase().slice(0, 120) : 'NOT HEARD FROM', ' ']; cls = 'd'; }
+  else if (g.capture) {
+    var c = g.capture, el2 = Math.max(0, Date.now() / 1000 - AUD.skew - c.since);
+    lines = ['\u25cf ' + (c.record ? 'REC' : 'LIVE') + '  ' + audMs(el2 * 1000) + ' / ' + audMs(c.secs * 1000),
+             'IN  ' + (isNum(c.level) ? Math.round(c.level) + ' dBFS' : '\u2014 dBFS') + '  16 kHz mono',
+             (AUD.listen && AUD.listen.gw === g.id ? 'LISTENING HERE' : c.listening ? 'SOMEBODY LISTENS' : 'NOBODY LISTENS') + ' \u00b7 ' + (c.record ? 'RECORDING' : 'NOT RECORDING')];
+    cls = 'p';
+  } else if (playing) {
+    var q = (g.queue || []).map(function (x) { return x.title; });
+    lines = ['\u25b6 ' + String(playing.title || '').toUpperCase() + '  P' + (isNum(playing.priority) ? playing.priority : 1), null,
+             q.length ? 'NEXT: ' + q.join(' \u00b7 ') : 'QUEUE EMPTY'];
+    cls = playing.priority === 3 ? 'r' : '';
+  } else {
+    lines = ['\u25a0 ' + String(g.state || 'idle').toUpperCase(),
+             audInRole(g) && isNum(g.level) ? 'MIC  ' + Math.round(g.level) + ' dBFS  (noise)' : 'VOL ' + (isNum(g.volume) ? g.volume : '\u2014') + (isNum(g.max_volume) ? ' \u00b7 MAX ' + g.max_volume : ''),
+             g.last_error ? 'LAST ERROR: ' + String(g.last_error).toUpperCase()
+               : g.tls_stream === false && AUD.data && !AUD.data.url_http ? 'NEEDS AN http:// ADDRESS: SETTINGS \u2192 DIAGNOSTICS' : 'READY'];
+    cls = 'd';
+  }
+  s.lcd.className = 'aud-lcd' + (cls ? ' ' + cls : '');
+  s.lcd.textContent = '';
+  lines.forEach(function (l, i) {
+    if (i) s.lcd.appendChild(document.createTextNode('\n'));
+    if (l === null) {
+      var len = playing.len_ms, pos = playing.pos_ms;
+      if (!isNum(pos) && plays[0]) pos = (Date.now() / 1000 - AUD.skew - plays[0].at) * 1000;
+      s.lcd.appendChild(document.createTextNode(audMsTenth(pos) + ' / ' + (isNum(len) ? audMsTenth(len) : '\u221e') + '  '));
+      var bar = el('span', 'bar'), fill = el('i');
+      fill.style.width = (isNum(len) && len > 0 ? Math.min(100, (pos || 0) / len * 100) : 100) + '%';
+      bar.appendChild(fill); s.lcd.appendChild(bar);
+    } else s.lcd.appendChild(document.createTextNode(l));
+  });
+  audStripFz(s, g);
+  if (s.fader) {
+    s.fader.classList.toggle('dis', !audCanOut(g));
+    s.fader.paint(g.volume, g.max_volume);
+    if (AUD.drag !== s.fader) setIf(s.vol, 'textContent', isNum(g.volume) ? String(g.volume) : '\u2014');
+    if (s.kind === 'both') {
+      setIf(s.v2, 'textContent', isNum(g.level) ? String(Math.round(g.level)) : g.capture && isNum(g.capture.level) ? String(Math.round(g.capture.level)) : '\u2014');
+      setIf(s.v3, 'textContent', g.capture ? (g.capture.record ? 'rec' : 'live') : 'soft');
+    } else {
+      setIf(s.v2, 'textContent', isNum(g.max_volume) ? String(g.max_volume) : '100');
+      setIf(s.v3, 'textContent', ((g.queue || []).length) + ' / 8');
+    }
+  } else if (s.inNote) {
+    setIf(s.inNote, 'textContent', g.capture ? (g.capture.record ? 'Recording now' : 'Heard live') : audIsBt(g) ? 'Volume follows the TV' : 'Its level, live');
+  }
+  var listening = AUD.listen && AUD.listen.gw === g.id, rec = g.capture && g.capture.record;
+  if (s.kind === 'both') {
+    var busy = !!(g.playing || plays.length);
+    if (s.k1._busy !== busy) { s.k1._busy = busy; s.k1.innerHTML = audSvg(busy ? 'stop' : 'play', 13); s.k1.appendChild(el('span', '', busy ? 'Stop' : 'Test')); }
+    s.k1.className = 'aud-key' + (busy ? ' on' : '');
+    s.k1.disabled = !audCanOut(g);
+    s.k2.className = 'aud-key' + (rec ? ' on' : ''); s.k2.disabled = !audCanIn(g);
+    s.k3.className = 'aud-key' + (listening ? ' onb live' : ''); s.k3.disabled = !audCanIn(g) && !listening;
+  } else if (s.kind === 'out') {
+    s.k1.className = 'aud-key' + (playing ? ' on' : ''); s.k1.disabled = !audCanOut(g);
+    s.k2.disabled = !audCanOut(g) || !g.playing;
+    s.k3.className = 'aud-key' + (g.volume === 0 ? ' onb' : ''); s.k3.disabled = !audCanOut(g);
+    s.k3.querySelector('span').textContent = g.volume === 0 ? 'Unmute' : 'Mute';
+  } else {
+    s.k1.className = 'aud-key' + (listening ? ' onp live' : ''); s.k1.disabled = !audCanIn(g) && !listening;
+    s.k2.className = 'aud-key' + (rec ? ' on' : ''); s.k2.disabled = !audCanIn(g);
+    s.k3.disabled = !g.capture;
+  }
+  [s.k1, s.k2, s.k3].forEach(function (k) {
+    k.title = k.disabled ? (!g.online ? g.name + ' is offline' : 'Not with its role (' + audRoleWords(g) + ') - set in the gateway\u2019s audio settings') : '';
+  });
+}
+function audMasterMake() {
+  var s = {el: el('div', 'aud-strip aud-master')};
+  var head = el('div', 'aud-row');
+  var nm = el('div', 'aud-nm');
+  nm.appendChild(el('b', '', 'Master'));
+  nm.appendChild(el('small', '', 'all outputs'));
+  head.appendChild(nm);
+  head.appendChild(el('span', 'sp'));
+  s.led = el('span', 'aud-led');
+  head.appendChild(s.led);
+  s.el.appendChild(head);
+  s.lcd = el('div', 'aud-lcd r');
+  s.el.appendChild(s.lcd);
+  var fz = el('div', 'aud-fz');
+  fz.appendChild(audScale(['100', '50', '0']));
+  s.fader = audFader('Volume of every output', function () { return s.v; }, function (v) {
+    s.v = v;
+    var outs = AUD.gws.filter(audCanOut);
+    Promise.all(outs.map(function (g) { g.volume = v; return post('audio-do', {action: 'volume', gw: g.id, volume: v}).catch(function () { return null; }); }))
+      .then(function () { toast('Every output at ' + v + ' %', true); AUD.fresh = true; });
+  });
+  fz.appendChild(s.fader);
+  s.cols = [audVcol(), audVcol()];
+  s.cols.forEach(function (c) { fz.appendChild(c); });
+  s.el.appendChild(fz);
+  var kb = el('div', 'aud-kb');
+  s.k1 = audKey('stop', 'Stop all', function () { audDo({action: 'stop'}, 'every output stopped'); });
+  s.k1.classList.add('on');
+  s.k2 = audKey('ear', 'Listen', function () { audListenToggle(null); });
+  s.k2.classList.add('onp');
+  kb.appendChild(s.k1); kb.appendChild(s.k2);
+  s.el.appendChild(kb);
+  return s;
+}
+function audMasterUpdate(s) {
+  var outs = AUD.gws.filter(audOutRole);
+  var vols = outs.map(function (g) { return g.volume; }).filter(isNum);
+  if (!isNum(s.v)) s.v = vols.length ? Math.round(vols.reduce(function (a, b) { return a + b; }, 0) / vols.length) : 60;
+  s.fader.paint(s.v);
+  s.fader.classList.toggle('dis', !AUD.gws.some(audCanOut));
+  var p = AUD.plays.filter(function (x) { return x.priority === 3; })[0];
+  var cue = audSoundOf(AUD.cue.sound);
+  s.lcd.textContent = AUD.siren ? 'SIREN SOUNDING\n' + (p ? String(p.title).toUpperCase() : 'WAIL') + ' \u00b7 P3 \u00b7 STOP ALL ENDS IT'
+    : 'SIREN READY\nWAIL \u00b7 P3 \u00b7 LOOP' + (cue ? '\nCUE: ' + cue.name.toUpperCase() : '');
+  s.led.className = 'aud-led ' + (AUD.siren ? 'r' : AUD.gws.some(function (g) { return g.online; }) ? 'g' : '');
+  s.k2.disabled = !AUD.listen && !AUD.gws.some(audCanIn);
+  s.k2.querySelector('span').textContent = AUD.listen ? 'Stop' : 'Listen';
+}
+function audPaintLive() {
+  if (!AUD.built) return;
+  audPaintTop();
+  var host = $('aud-strips');
+  var seen = {};
+  if (!AUD.gws.length) {
+    if (!host.querySelector('.aud-empty')) {
+      host.textContent = ''; AUD.strips = {}; AUD.master = null;
+      var e = el('div', 'aud-empty');
+      e.appendChild(document.createTextNode('No gateway with the audio module yet. Flash an ESP32-WROOM-32 (Bluetooth speaker or TV) or wire an '
+        + 'I2S amplifier and microphone to an ESP32-S3 or C5, switch its Audio module on in its settings, then Detect it under '
+        + 'Settings \u2192 Devices \u2192 ESP32 gateways.'));
+      host.appendChild(e);
+    }
+    host.style.gridAutoColumns = '1fr';
+    return;
+  }
+  host.style.gridAutoColumns = '';
+  var empty = host.querySelector('.aud-empty');
+  if (empty) empty.remove();
+  AUD.gws.forEach(function (g, i) {
+    seen[g.id] = true;
+    var s = AUD.strips[g.id];
+    if (!s) { s = AUD.strips[g.id] = audStripMake(g); }
+    if (host.children[i] !== s.el) host.insertBefore(s.el, host.children[i] || null);
+    audStripUpdate(s, g);
+  });
+  Object.keys(AUD.strips).forEach(function (k) { if (!seen[k]) { AUD.strips[k].el.remove(); delete AUD.strips[k]; } });
+  if (!AUD.master) AUD.master = audMasterMake();
+  if (host.lastChild !== AUD.master.el) host.appendChild(AUD.master.el);
+  audMasterUpdate(AUD.master);
+  if (AUD.cueBuilt) audPaintRoutes();
+}
+// the VU columns, the input level history and the pads' progress: a few frames a second while the tab is shown
+function audVuStart() {
+  if (AUD.raf || !audShown()) return;
+  var step = function () {
+    AUD.raf = 0;
+    if (!audShown()) return;
+    if (Date.now() - AUD.vuAt > 66) {
+      AUD.vuAt = Date.now();
+      var top = 0;
+      AUD.gws.forEach(function (g) {
+        var s = AUD.strips[g.id];
+        if (!s || !s.cols) return;
+        var lv = audLevelOf(g), prev = AUD.levels[g.id] || 0;
+        lv = lv > prev ? lv : prev * 0.85 + lv * 0.15;
+        AUD.levels[g.id] = lv;
+        if (audOutRole(g)) top = Math.max(top, lv);
+        var j = 1 + (Math.random() - 0.5) * 0.08 * (lv > 0.05 ? 1 : 0);
+        audVcolSet(s.cols[0], lv); audVcolSet(s.cols[1], Math.min(1, lv * j));
+        if (s.inCol) audVcolSet(s.inCol, g.capture ? lv : audDb(g.level) * 0.6);
+        if (s.cv) {
+          s.hist.push(g.capture || (AUD.listen && AUD.listen.gw === g.id) ? lv : 0);
+          if (s.hist.length > 95) s.hist.shift();
+          var cx = s.cv.getContext('2d'), w = s.cv.width, h = s.cv.height;
+          cx.clearRect(0, 0, w, h);
+          cx.fillStyle = '#a371f7';
+          s.hist.forEach(function (v, k) { var bh = Math.max(2, v * h); cx.fillRect(k * 3 + (w - s.hist.length * 3), (h - bh) / 2, 2, bh); });
+        }
+      });
+      if (AUD.master) { audVcolSet(AUD.master.cols[0], top); audVcolSet(AUD.master.cols[1], top * 0.96); }
+      if (AUD.prev && AUD.prev.audio && AUD.prev.pad) {
+        var a = AUD.prev.audio;
+        AUD.prev.pad.style.setProperty('--p', (a.duration ? a.currentTime / a.duration * 100 : 0) + '%');
+      }
+    }
+    AUD.raf = requestAnimationFrame(step);
+  };
+  AUD.raf = requestAnimationFrame(step);
+}
+
+// ---- waveforms ---------------------------------------------------------------------------------------------
+function audWave(cv, peaks, col, played, dim) {
+  var r = cv.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
+  var w = Math.max(40, Math.round((r.width || 140) * dpr)), h = Math.max(10, Math.round((r.height || 18) * dpr));
+  if (cv.width !== w) cv.width = w;
+  if (cv.height !== h) cv.height = h;
+  var cx = cv.getContext('2d');
+  cx.clearRect(0, 0, w, h);
+  var n = peaks && peaks.length ? peaks.length : 1, bw = Math.max(1, Math.round(2 * dpr)), gap = Math.max(1, Math.round(dpr));
+  var bars = Math.max(1, Math.floor(w / (bw + gap)));
+  for (var k = 0; k < bars; k++) {
+    var v = peaks && peaks.length ? (peaks[Math.min(n - 1, Math.floor(k / bars * n))] || 0) / 100 : 0;
+    var bh = Math.max(2 * dpr, v * h * 0.96);
+    cx.fillStyle = played > 0 ? (k / bars < played ? col : (dim || '#2f3a4a')) : col;
+    cx.fillRect(k * (bw + gap), (h - bh) / 2, bw, bh);
+  }
+}
+
+// ---- the library: sampler pads -----------------------------------------------------------------------------
+function audPaintPads() {
+  var host = $('aud-lib');
+  if (!host || !AUD.data) return;
+  host.textContent = '';
+  var sh = el('div', 'aud-sh');
+  sh.appendChild(el('b', '', 'Sound library \u00b7 pads'));
+  sh.appendChild(el('span', 'ln'));
+  sh.appendChild(el('span', 'note', 'click = preview in browser \u00b7 drag onto a strip = play there'));
+  host.appendChild(sh);
+  var grid = el('div', 'aud-pads'); grid.id = 'aud-pads';
+  (AUD.data.sounds || []).forEach(function (snd) {
+    var look = AUD_PAD[snd.kind] || AUD_PAD.file;
+    var pad = el('div', 'aud-pad ' + look[0] + (snd.id === AUD.cue.sound ? ' hot' : '') + (AUD.prev && AUD.prev.id === snd.id ? ' playing' : ''));
+    pad.tabIndex = 0;
+    pad.setAttribute('role', 'button');
+    pad.dataset.sound = snd.id;
+    pad.setAttribute('aria-label', snd.name + ', ' + audMs(snd.len_ms) + ' - click to hear it here and put it on the cue');
+    pad.draggable = true;
+    var top = el('div', 'top');
+    top.innerHTML = audSvg(look[1], 17);
+    top.appendChild(el('span', 'n', ('0' + snd.n).slice(-2)));
+    if (!snd.builtin) {
+      var more = el('button', 'more');
+      more.type = 'button'; more.innerHTML = audSvg('more', 14);
+      more.title = 'Rename, download or delete ' + snd.name;
+      more.setAttribute('aria-label', more.title);
+      more.onclick = function (e) { e.stopPropagation(); audSoundMenu(snd); };
+      top.appendChild(more);
+    }
+    pad.appendChild(top);
+    var cv = el('canvas');
+    pad.appendChild(cv);
+    var bot = el('div', 'bot');
+    bot.appendChild(el('b', '', snd.name));
+    bot.appendChild(el('small', '', audMs(snd.len_ms)));
+    pad.appendChild(bot);
+    pad.onclick = function () { audPick(snd, pad); };
+    pad.onkeydown = function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); audPick(snd, pad); } };
+    pad.addEventListener('dragstart', function (e) {
+      e.dataTransfer.setData('text/x-zigmon-sound', snd.id);
+      e.dataTransfer.setData('text/plain', snd.name);
+      e.dataTransfer.effectAllowed = 'copy';
+    });
+    grid.appendChild(pad);
+    pad._wave = function () { audWave(cv, snd.peaks, getComputedStyle(pad).color); };
+  });
+  AUD.uploading.forEach(function (u) {
+    var pad = el('div', 'aud-pad up busy');
+    var top = el('div', 'top'); top.innerHTML = audSvg('up', 17); top.appendChild(el('span', 'n', u.pct + ' %'));
+    pad.appendChild(top);
+    pad.appendChild(el('div', 'dim', u.phase));
+    var bot = el('div', 'bot'); bot.appendChild(el('b', '', u.name)); pad.appendChild(bot);
+    var pr = el('span', 'prog'); pr.style.width = u.pct + '%'; pad.appendChild(pr);
+    grid.appendChild(pad);
+  });
+  var drop = el('div', 'aud-pad dropz');
+  drop.tabIndex = 0;
+  drop.setAttribute('role', 'button');
+  drop.id = 'aud-drop';
+  var ico = el('span', 'ico'); ico.innerHTML = audSvg('up', 22); drop.appendChild(ico);
+  drop.appendChild(el('b', '', 'Drop files to make new pads'));
+  var ff = AUD.data.ffmpeg;
+  drop.appendChild(el('span', '', (ff ? 'WAV \u00b7 MP3 \u00b7 OGG \u00b7 FLAC' : 'WAV') + ' \u2192 22 050 Hz mono \u00b7 up to ' + AUD.data.upload_max_mb + ' MB'));
+  if (!ff) drop.appendChild(el('span', 'warn', 'MP3, OGG and FLAC need ffmpeg on the server, which is not installed - WAV only'));
+  var pick = el('input'); pick.type = 'file'; pick.multiple = true; pick.hidden = true;
+  pick.accept = ff ? '.wav,.wave,.mp3,.ogg,.oga,.opus,.flac,audio/*' : '.wav,.wave,audio/wav,audio/x-wav';
+  pick.onchange = function () { audUploadFiles(pick.files); pick.value = ''; };
+  drop.appendChild(pick);
+  drop.onclick = function () { pick.click(); };
+  drop.onkeydown = function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pick.click(); } };
+  drop.setAttribute('aria-label', 'Add sounds: choose files, or drop them on the pads');
+  grid.appendChild(drop);
+  var isFiles = function (e) { return e.dataTransfer && Array.prototype.indexOf.call(e.dataTransfer.types || [], 'Files') >= 0; };
+  grid.addEventListener('dragover', function (e) { if (!isFiles(e)) return; e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; grid.classList.add('dragover'); });
+  grid.addEventListener('dragleave', function (e) { if (!grid.contains(e.relatedTarget)) grid.classList.remove('dragover'); });
+  grid.addEventListener('drop', function (e) {
+    grid.classList.remove('dragover');
+    if (!isFiles(e)) return;
+    e.preventDefault();
+    audUploadFiles(e.dataTransfer.files);
+  });
+  host.appendChild(grid);
+  requestAnimationFrame(function () { Array.prototype.forEach.call(grid.querySelectorAll('.aud-pad'), function (p) { if (p._wave) p._wave(); }); });
+}
+function audPick(snd, pad) {
+  AUD.cue.sound = snd.id; audKeep();
+  Array.prototype.forEach.call(document.querySelectorAll('#aud-pads .aud-pad'), function (p) { p.classList.toggle('hot', p.dataset.sound === snd.id); });
+  audPaintCue();
+  if (AUD.prev && AUD.prev.id === snd.id) { audPreviewStop(); return; }
+  audPreviewStop();
+  var a = new Audio('?api=audio-sound&id=' + encodeURIComponent(snd.id));
+  AUD.prev = {id: snd.id, audio: a, pad: pad};
+  pad.classList.add('playing');
+  a.onended = function () { audPreviewStop(); };
+  a.onerror = function () { toast('The browser could not play ' + snd.name, false); audPreviewStop(); };
+  a.play().catch(function () { audPreviewStop(); });
+}
+function audPreviewStop() {
+  if (!AUD.prev) return;
+  try { AUD.prev.audio.pause(); } catch (e) {}
+  if (AUD.prev.pad) { AUD.prev.pad.classList.remove('playing'); AUD.prev.pad.style.removeProperty('--p'); }
+  AUD.prev = null;
+}
+function audSoundMenu(snd) {
+  zmodal('Sound \u00b7 ' + snd.name, function (body) {
+    var p = el('p', 'note', audMs(snd.len_ms) + ' \u00b7 ' + sizeText(snd.bytes) + ' at 22 050 Hz mono' + (snd.src ? ' \u00b7 from ' + String(snd.src).toUpperCase() : '')
+      + (snd.by ? ' \u00b7 added by ' + snd.by : ''));
+    body.appendChild(p);
+    var input = el('input'); input.type = 'text'; input.value = snd.name; input.maxLength = 60; input.id = 'aud-rename';
+    body.appendChild(zField('Name', input, 'How the pad, the rules and the Stream Deck call it'));
+  }, [{words: 'Delete', icon: 'trash', cls: 'danger', go: function () {
+        zconfirm('Delete \u201c' + snd.name + '\u201d?', 'Rules, buttons and schedules that play it will play nothing.', 'Delete it', function () {
+          audDo({action: 'delete', id: snd.id}, '\u201c' + snd.name + '\u201d deleted').then(function () { audLoad(); });
+        });
+      }},
+      {words: 'Download', icon: 'download', go: function () { location.href = '?api=audio-sound&id=' + encodeURIComponent(snd.id) + '&dl=1'; }},
+      {spacer: true},
+      {words: 'Cancel', close: true},
+      {words: 'Save', icon: 'check', cls: 'primary', close: true, go: function () {
+        var v = ($('aud-rename') || {}).value || '';
+        if (v && v !== snd.name) audDo({action: 'rename', id: snd.id, name: v}, 'renamed').then(function () { audLoad(); });
+      }}], 'narrow');
+}
+function audB64(u8) {
+  var s = '', step = 0x8000;
+  for (var i = 0; i < u8.length; i += step) s += String.fromCharCode.apply(null, u8.subarray(i, i + step));
+  return btoa(s);
+}
+function audUploadFiles(files) {
+  files = Array.prototype.slice.call(files || []);
+  if (!files.length || !AUD.data) return;
+  var most = (AUD.data.upload_max_mb || 20) * 1048576;
+  files.reduce(function (chain, f) {
+    return chain.then(function () {
+      if (f.size > most) { toast(f.name + ' is ' + sizeText(f.size) + ' - at most ' + AUD.data.upload_max_mb + ' MB', false); return null; }
+      var u = {name: f.name.replace(/\.[^.]+$/, ''), pct: 0, phase: 'reading'};
+      AUD.uploading.push(u); audPaintPads();
+      var done = function () { AUD.uploading = AUD.uploading.filter(function (x) { return x !== u; }); };
+      return f.arrayBuffer().then(function (buf) {
+        var u8 = new Uint8Array(buf);
+        return post('audio-do', {action: 'upload_begin', name: f.name, size: u8.length}).then(function (r) {
+          var piece = r.piece || 3145728, off = 0;
+          u.phase = 'sending';
+          var next = function () {
+            if (off >= u8.length) { u.phase = 'converting'; u.pct = 100; audPaintPads(); return post('audio-do', {action: 'upload_end', upload: r.upload}); }
+            var part = u8.subarray(off, off + piece);
+            return post('audio-do', {action: 'upload_piece', upload: r.upload, offset: off, data: audB64(part)}).then(function () {
+              off += part.length; u.pct = Math.round(off / u8.length * 100); audPaintPads(); return next();
+            });
+          };
+          return next();
+        });
+      }).then(function (r) {
+        done(); toast('\u201c' + u.name + '\u201d is a new pad', true);
+        if (r && r.sound) { AUD.cue.sound = r.sound; audKeep(); }
+        return audLoad();
+      }).catch(function (e) { done(); audPaintPads(); toast(f.name + ': ' + (e.message || e), false); });
+    });
+  }, Promise.resolve());
+}
+
+// ---- the player: a cue panel -------------------------------------------------------------------------------
+function audKnob(label, color, get, set, steps, words) {
+  var k = el('div', 'aud-knob');
+  k.tabIndex = 0;
+  k.setAttribute('role', 'slider');
+  k.setAttribute('aria-label', label);
+  k.setAttribute('aria-valuemin', '0');
+  k.setAttribute('aria-valuemax', String(steps - 1));
+  var size = 58, r = size / 2 - 6, c = size / 2;
+  var NS = 'http://www.w3.org/2000/svg';
+  var svg = document.createElementNS(NS, 'svg');
+  svg.setAttribute('width', size); svg.setAttribute('height', size); svg.setAttribute('aria-hidden', 'true');
+  var mk = function (tag, attrs) { var e = document.createElementNS(NS, tag); Object.keys(attrs).forEach(function (a) { e.setAttribute(a, attrs[a]); }); svg.appendChild(e); return e; };
+  var pt = function (a, rr) { return [c + (rr || r) * Math.cos(a), c + (rr || r) * Math.sin(a)]; };
+  var a0 = Math.PI * 0.75, span = Math.PI * 1.5;
+  var arc = function (s, e) { var p0 = pt(s), p1 = pt(e); return 'M' + p0[0].toFixed(1) + ' ' + p0[1].toFixed(1) + ' A' + r + ' ' + r + ' 0 ' + (e - s > Math.PI ? 1 : 0) + ' 1 ' + p1[0].toFixed(1) + ' ' + p1[1].toFixed(1); };
+  mk('path', {d: arc(a0, a0 + span), stroke: '#232a35', 'stroke-width': 4, fill: 'none', 'stroke-linecap': 'round'});
+  var val = mk('path', {stroke: color, 'stroke-width': 4, fill: 'none', 'stroke-linecap': 'round'});
+  mk('circle', {cx: c, cy: c, r: r - 7, fill: '#1c222b', stroke: '#2f3746'});
+  var hand = mk('line', {x1: c, y1: c, stroke: '#e6e9ef', 'stroke-width': 2.5, 'stroke-linecap': 'round'});
+  k.appendChild(svg);
+  var b = el('b'); k.appendChild(b);
+  k.appendChild(el('span', '', label));
+  k.paint = function () {
+    var i = get(), f = steps > 1 ? i / (steps - 1) : 0, a = a0 + span * f;
+    val.setAttribute('d', f > 0.001 ? arc(a0, a) : 'M0 0');
+    var p = pt(a, r - 8);
+    hand.setAttribute('x2', p[0].toFixed(1)); hand.setAttribute('y2', p[1].toFixed(1));
+    b.textContent = words(i);
+    k.setAttribute('aria-valuenow', String(i));
+    k.setAttribute('aria-valuetext', words(i));
+  };
+  var drag = null;
+  k.addEventListener('pointerdown', function (e) { e.preventDefault(); k.focus(); drag = {y: e.clientY, v: get()}; k.setPointerCapture(e.pointerId); });
+  k.addEventListener('pointermove', function (e) {
+    if (!drag) return;
+    var per = steps > 20 ? 1.5 : 14;
+    var n = Math.max(0, Math.min(steps - 1, Math.round(drag.v + (drag.y - e.clientY) / per)));
+    if (n !== get()) { set(n); k.paint(); }
+  });
+  var end = function () { drag = null; };
+  k.addEventListener('pointerup', end); k.addEventListener('pointercancel', end);
+  k.addEventListener('wheel', function (e) { e.preventDefault(); var n = Math.max(0, Math.min(steps - 1, get() + (e.deltaY < 0 ? 1 : -1) * (steps > 20 ? 5 : 1))); set(n); k.paint(); }, {passive: false});
+  k.addEventListener('keydown', function (e) {
+    var big = steps > 20 ? 5 : 1, v = get(), n = null;
+    if (e.key === 'ArrowUp' || e.key === 'ArrowRight') n = v + big;
+    else if (e.key === 'ArrowDown' || e.key === 'ArrowLeft') n = v - big;
+    else if (e.key === 'Home') n = 0;
+    else if (e.key === 'End') n = steps - 1;
+    if (n === null) return;
+    e.preventDefault(); set(Math.max(0, Math.min(steps - 1, n))); k.paint();
+  });
+  return k;
+}
+function audRepeatIdx() { for (var i = 0; i < AUD_REPEATS.length; i++) if (AUD_REPEATS[i][0] === AUD.cue.repeat) return i; return 0; }
+function audRouteOn(g) { return AUD.cue.route[g.id] !== false; }
+function audRouted() { return AUD.gws.filter(function (g) { return audCanOut(g) && audRouteOn(g); }); }
+function audPaintCue() {
+  var host = $('aud-cue');
+  if (!host || !AUD.data) return;
+  if (!AUD.cueBuilt || !host.firstChild) {
+    host.textContent = '';
+    var sh = el('div', 'aud-sh'); sh.appendChild(el('b', '', 'Player \u00b7 cue')); sh.appendChild(el('span', 'ln'));
+    host.appendChild(sh);
+    var lcd = el('div', 'aud-lcd r big'); lcd.id = 'aud-cue-lcd';
+    host.appendChild(lcd);
+    var knobs = el('div', 'aud-knobs');
+    AUD.knobs = [
+      audKnob('Volume', '#58a6ff', function () { return AUD.cue.volume; }, function (v) { AUD.cue.volume = v; audKeep(); audCueLcd(); }, 101,
+              function (v) { return v + ' %'; }),
+      audKnob('Priority', '#f85149', function () { return AUD.cue.priority; }, function (v) { AUD.cue.priority = v; audKeep(); audCueLcd(); audDuckPaint(); }, 4,
+              function (v) { return v + ' ' + AUD_PRIOS[v][1]; }),
+      audKnob('Repeat', '#d29922', audRepeatIdx, function (v) { AUD.cue.repeat = AUD_REPEATS[v][0]; audKeep(); audCueLcd(); audLoopPaint(); }, AUD_REPEATS.length,
+              function (v) { return AUD_REPEATS[v][1]; })];
+    AUD.knobs.forEach(function (k) { knobs.appendChild(k); });
+    host.appendChild(knobs);
+    host.appendChild(el('div', 'aud-mlab', 'Routing'));
+    var routes = el('div'); routes.id = 'aud-routes'; routes.style.marginTop = '6px';
+    host.appendChild(routes);
+    var duck = el('button', 'aud-toggle'); duck.type = 'button'; duck.id = 'aud-duck';
+    duck.appendChild(el('span', 'aud-sw'));
+    duck.appendChild(el('span', '', 'Duck music while it plays (priority 2 and up)'));
+    duck.onclick = function () { AUD.cue.priority = AUD.cue.priority >= 2 ? 1 : 2; audKeep(); AUD.knobs[1].paint(); audCueLcd(); audDuckPaint(); };
+    host.appendChild(duck);
+    var btns = el('div', 'aud-cuebtns');
+    var play = el('button', 'btn cmd go'); play.type = 'button'; play.id = 'aud-play';
+    play.innerHTML = audSvg('play', 15) + '<span>PLAY</span>';
+    play.onclick = function () {
+      var to = audRouted(), snd = audSoundOf(AUD.cue.sound);
+      if (!snd) { toast('Pick a pad first', false); return; }
+      if (!to.length) { toast('No output is routed and online', false); return; }
+      audDo({action: 'play', sound: snd.id, gateways: to.map(function (g) { return g.id; }), volume: AUD.cue.volume, priority: AUD.cue.priority,
+             repeat: AUD.cue.repeat}, '\u201c' + snd.name + '\u201d plays on ' + to.map(function (g) { return g.name; }).join(', '));
+    };
+    btns.appendChild(play);
+    var stop = el('button', 'btn cmd danger'); stop.type = 'button'; stop.innerHTML = audSvg('stop', 15);
+    stop.title = 'Stop the routed outputs'; stop.setAttribute('aria-label', stop.title);
+    stop.onclick = function () { var to = audRouted(); audDo({action: 'stop', gateways: to.map(function (g) { return g.id; })}, 'stopped'); };
+    btns.appendChild(stop);
+    var loop = el('button', 'btn cmd'); loop.type = 'button'; loop.id = 'aud-loop'; loop.innerHTML = audSvg('loop', 15);
+    loop.onclick = function () { AUD.cue.repeat = AUD.cue.repeat === 'loop' ? 'once' : 'loop'; audKeep(); AUD.knobs[2].paint(); audCueLcd(); audLoopPaint(); };
+    btns.appendChild(loop);
+    host.appendChild(btns);
+    AUD.cueBuilt = true;
+  }
+  AUD.knobs.forEach(function (k) { k.paint(); });
+  audCueLcd(); audDuckPaint(); audLoopPaint(); audPaintRoutes();
+}
+function audCueLcd() {
+  var lcd = $('aud-cue-lcd');
+  if (!lcd) return;
+  var snd = audSoundOf(AUD.cue.sound), to = audRouted();
+  var rep = AUD_REPEATS[audRepeatIdx()][2];
+  lcd.textContent = (snd ? 'CUE ' + ('0' + snd.n).slice(-2) + '  ' + snd.name.toUpperCase() + '  ' + audMs(snd.len_ms) : 'CUE --  PICK A PAD')
+    + '\n\u2192 ' + (to.length ? to.map(function (g) { return g.name.replace(/\s+gateway$/i, '').toUpperCase(); }).join(' + ') : 'NO OUTPUT')
+    + ' \u00b7 P' + AUD.cue.priority + ' \u00b7 ' + rep + ' \u00b7 ' + AUD.cue.volume + ' %';
+  var play = $('aud-play');
+  if (play) play.disabled = !snd || !to.length;
+}
+function audDuckPaint() { var d = $('aud-duck'); if (d) { d.firstChild.className = 'aud-sw' + (AUD.cue.priority >= 2 ? ' on' : ''); d.setAttribute('aria-pressed', AUD.cue.priority >= 2 ? 'true' : 'false'); } }
+function audLoopPaint() {
+  var l = $('aud-loop');
+  if (!l) return;
+  var on = AUD.cue.repeat === 'loop';
+  l.classList.toggle('primary', on);
+  l.setAttribute('aria-pressed', on ? 'true' : 'false');
+  l.title = on ? 'Until stopped - press for once' : 'Repeat until stopped';
+  l.setAttribute('aria-label', l.title);
+}
+function audPaintRoutes() {
+  var host = $('aud-routes');
+  if (!host) return;
+  var sig = JSON.stringify(AUD.gws.map(function (g) { return [g.id, g.name, audCanOut(g), audOutRole(g), audRouteOn(g), g.peer && g.peer.name, g.online]; }));
+  if (host._sig === sig) { audCueLcd(); return; }
+  host._sig = sig;
+  host.textContent = '';
+  if (!AUD.gws.length) host.appendChild(el('div', 'aud-none', 'No gateway with the audio module yet.'));
+  AUD.gws.forEach(function (g) {
+    var can = audCanOut(g), on = can && audRouteOn(g);
+    var r = el('button', 'aud-route' + (on ? ' on' : ''));
+    r.type = 'button';
+    r.disabled = !can;
+    r.dataset.gw = g.id;
+    r.setAttribute('aria-pressed', on ? 'true' : 'false');
+    r.appendChild(el('span', 'aud-led' + (on ? ' g' : '')));
+    r.insertAdjacentHTML('beforeend', audSvg(audOutRole(g) ? 'spk' : 'hp', 14));
+    r.appendChild(el('b', '', g.name));
+    r.appendChild(el('span', 'dim', !g.online ? 'offline' : !audOutRole(g) ? 'input only' : audIsBt(g) ? (g.peer && g.peer.name ? g.peer.name : 'no speaker paired') : 'wired'));
+    r.appendChild(el('span', 'sp'));
+    r.appendChild(el('span', 'aud-b ' + (on ? 'info' : 'mut'), on ? 'ON' : can ? 'OFF' : '\u2014'));
+    r.onclick = function () { AUD.cue.route[g.id] = !audRouteOn(g); audKeep(); host._sig = ''; audPaintRoutes(); };
+    host.appendChild(r);
+  });
+  audCueLcd();
+}
+
+// ---- live listening in the browser: the capture's pieces long-polled and played with WebAudio --------------------
+function audListenToggle(gid) {
+  if (AUD.listen && (!gid || AUD.listen.gw === gid)) { audListenStop(false); return; }
+  var g = gid ? audGw(gid) : (AUD.gws.filter(function (x) { return x.capture && audCanIn(x); })[0] || AUD.gws.filter(audCanIn)[0]);
+  if (!g) { toast('No gateway that hears is online', false); return; }
+  audListenStop(false);
+  var Ctx = window.AudioContext || window.webkitAudioContext;
+  if (!Ctx) { toast('This browser cannot play live sound (no WebAudio)', false); return; }
+  var L = AUD.listen = {gw: g.id, after: 0, gen: (AUD.gen * 1000) + Math.random(), ctx: new Ctx(), at: 0, level: null, levelAt: 0, mine: !g.capture};
+  var start = g.capture ? Promise.resolve() : post('audio-do', {action: 'capture', gw: g.id, seconds: 600, live: true, record: false});
+  start.then(function () { toast('Listening to ' + g.name + ' here', true); audPaintLive(); audListenLoop(L); })
+    .catch(function (e) { if (AUD.listen === L) audListenStop(true); toast(e.message || String(e), false); });
+  audPaintLive();
+}
+function audListenLoop(L) {
+  if (AUD.listen !== L) return;
+  api('audio-live&gw=' + encodeURIComponent(L.gw) + '&after=' + L.after + '&wait=8').then(function (r) {
+    if (AUD.listen !== L) return;
+    if (r.idle) { toast('The gateway stopped sending', false); audListenStop(true); return; }
+    (r.chunks || []).forEach(function (c) { audListenPlay(L, c); });
+    if (isNum(r.n)) L.after = Math.max(L.after, r.n);
+    audListenLoop(L);
+  }).catch(function (e) {
+    if (AUD.listen !== L) return;
+    setTimeout(function () { audListenLoop(L); }, 1500);
+  });
+}
+function audListenPlay(L, c) {
+  var bin = atob(c.pcm), n = bin.length >> 1;
+  if (!n) return;
+  var buf = L.ctx.createBuffer(1, n, 16000), ch = buf.getChannelData(0);
+  for (var i = 0; i < n; i++) {
+    var v = bin.charCodeAt(2 * i) | (bin.charCodeAt(2 * i + 1) << 8);
+    ch[i] = (v >= 32768 ? v - 65536 : v) / 32768;
+  }
+  var src = L.ctx.createBufferSource();
+  src.buffer = buf;
+  src.connect(L.ctx.destination);
+  var now = L.ctx.currentTime;
+  if (L.at < now + 0.05 || L.at > now + 3) L.at = now + 0.3;      // fell behind, or too far ahead: near live again
+  src.start(L.at);
+  L.at += buf.duration;
+  if (isNum(c.level)) { L.level = c.level; L.levelAt = Date.now(); }
+}
+function audListenStop(quiet) {
+  var L = AUD.listen;
+  if (!L) return;
+  AUD.listen = null;
+  try { L.ctx.close(); } catch (e) {}
+  var g = audGw(L.gw);
+  // a listen this page started, and nobody records: the gateway stops sending (the daemon ends it anyway, 20 s later)
+  if (L.mine && g && !(g.capture && g.capture.record)) post('audio-do', {action: 'capture_stop', gw: L.gw}).catch(function () {});
+  if (!quiet) toast('Stopped listening', true);
+  if (AUD.built) audPaintLive();
+}
+function audRecToggle(gid) {
+  var g = audGw(gid);
+  if (!g) return;
+  if (g.capture && g.capture.record) { audDo({action: 'capture_stop', gw: gid}, 'the recording on ' + g.name + ' is kept'); return; }
+  audDo({action: 'capture', gw: gid, seconds: (AUD.data && AUD.data.record_max_s) || 600, live: !!(AUD.listen && AUD.listen.gw === gid), record: true},
+        'recording on ' + g.name);
+}
+
+// ---- the recordings: a tape log ------------------------------------------------------------------------------
+function audDayKey(ts) { var d = new Date(ts * 1000); return d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) + '-' + ('0' + d.getDate()).slice(-2); }
+function audDayRel(ts) {
+  var k = audDayKey(ts), now = Date.now() / 1000;
+  return k === audDayKey(now) ? 'today' : k === audDayKey(now - 86400) ? 'yesterday' : '';
+}
+function audTrig(r) {
+  if (r.trigger === 'rule') return {w: 'rule', cls: 'crit', icon: 'pir', text: 'Rule: ' + (r.rule || '?')};
+  if (r.trigger === 'live') return {w: 'live', cls: 'pur', icon: 'ear', text: 'Live listen'};
+  if (r.trigger === 'action') return {w: 'action', cls: 'org', icon: 'bolt', text: r.rule || r.by || 'An action'};
+  return {w: 'manual', cls: 'info', icon: 'hand', text: 'Manual' + (r.by ? ' \u00b7 ' + r.by : '')};
+}
+var AUD_QS = {
+  fields: [
+    {k: 'gateway', label: 'Gateway', ex: 'Garage, Lounge', get: function (r) { return r.gw_name; }},
+    {k: 'trigger', label: 'Trigger', ex: 'rule, manual, live', get: function (r) { return audTrig(r).w; }},
+    {k: 'rule', label: 'Rule', ex: 'PIR hall', get: function (r) { return r.rule || ''; }},
+    {k: 'date', label: 'Date', ex: 'today, yesterday, 2026-12-24', get: function (r) { return [audDayRel(r.at), audDayKey(r.at)].filter(Boolean); }},
+    {k: 'length', label: 'Length', ex: '0:30, 2:10', get: function (r) { return audMs(r.len_ms); }}],
+  rows: function () { return (AUD.data && AUD.data.recordings) || []; },
+  text: function (r) { return [r.gw_name, audTrig(r).text, r.rule, r.by, audDayKey(r.at), audDayRel(r.at)].join(' '); }};
+function audPaintTape() {
+  var host = $('aud-tape');
+  if (!host || !AUD.data) return;
+  var recs = AUD.data.recordings || [];
+  if (!host._built) {
+    host.textContent = '';
+    var sh = el('div', 'aud-sh');
+    sh.appendChild(el('b', '', 'Recordings \u00b7 tape log'));
+    sh.appendChild(el('span', 'ln'));
+    var note = el('span', 'note'); note.id = 'aud-tape-note'; sh.appendChild(note);
+    host.appendChild(sh);
+    var bar = el('div', 'aud-tapebar');
+    var q = el('input'); q.type = 'text'; q.id = 'aud-q'; q.placeholder = 'Filter recordings \u2014 gateway:garage date:today';
+    q.setAttribute('aria-label', 'Filter the recordings');
+    bar.appendChild(qsAttach(q, AUD_QS));
+    q.oninput = function () { audPaintRows(); };
+    var found = el('span', 'found'); found.id = 'aud-found'; bar.appendChild(found);
+    bar.appendChild(el('span', 'aud-sp'));
+    bar.appendChild(el('span', 'aud-mlab', 'Auto-delete'));
+    var days = el('select'); days.id = 'aud-days'; days.setAttribute('aria-label', 'Delete recordings after');
+    days.onchange = function () {
+      var v = parseInt(days.value, 10);
+      withPin('Delete recordings after', '', function (pin) {
+        return post('config-save', {pin: pin, audio_recordings_days: v}).then(function (r) {
+          if (!r.ok) throw new Error(r.error || 'could not');
+          AUD.data.days = v; forgetSig('settings');
+          return v ? 'recordings are deleted after ' + v + ' days' : 'recordings are kept';
+        });
+      }, false, function () { days.value = String(AUD.data.days); });
+    };
+    bar.appendChild(days);
+    var rules = el('button', 'btn cmd small'); rules.type = 'button';
+    rules.innerHTML = audSvg('gear', 13) + '<span>Rules</span>';
+    rules.title = 'Rules that play a sound or record (Settings \u2192 Automation \u2192 Rules)';
+    rules.onclick = function () { goControl('auto-rules'); };
+    bar.appendChild(rules);
+    host.appendChild(bar);
+    var th = el('div', 'aud-th');
+    ['Time', 'Trigger', 'Source', 'Waveform', 'Len', ''].forEach(function (w, i) { th.appendChild(el('span', i === 4 ? 'r' : '', w)); });
+    host.appendChild(th);
+    var list = el('div', 'aud-tape'); list.id = 'aud-rows';
+    host.appendChild(list);
+    host._built = true;
+  }
+  var days = $('aud-days'), want = String(AUD.data.days);
+  var opts = [[7, '7 DAYS'], [14, '14 DAYS'], [30, '30 DAYS'], [60, '60 DAYS'], [90, '90 DAYS'], [365, '1 YEAR'], [0, 'NEVER']];
+  if (!opts.some(function (o) { return String(o[0]) === want; })) opts.push([AUD.data.days, AUD.data.days + ' DAYS']);
+  fillSelect(days, opts.map(function (o) { return [String(o[0]), o[1]]; }), want);
+  var total = recs.reduce(function (a, r) { return a + (r.bytes || 0); }, 0);
+  $('aud-tape-note').textContent = recs.length + ' \u00b7 ' + sizeText(total) + ' \u00b7 this server only';
+  audPaintRows();
+}
+function audPaintRows() {
+  var list = $('aud-rows');
+  if (!list) return;
+  var recs = (AUD.data && AUD.data.recordings) || [];
+  var q = $('aud-q'), m = q ? qsCompile(q.value, AUD_QS) : null;
+  var shown = m ? recs.filter(m) : recs;
+  $('aud-found').textContent = m ? shown.length + ' found' : recs.length + ' recording' + (recs.length === 1 ? '' : 's');
+  list.textContent = '';
+  if (!shown.length) {
+    list.appendChild(el('div', 'aud-none', recs.length ? 'No recording matches.' : 'No recordings yet. REC on a strip, or a rule with \u201crecord\u201d, makes one - kept on this server only.'));
+    return;
+  }
+  var day = '', cnt = {};
+  shown.forEach(function (r) { var k = audDayKey(r.at); cnt[k] = (cnt[k] || 0) + 1; });
+  shown.forEach(function (r) {
+    var k = audDayKey(r.at);
+    if (k !== day) {
+      day = k;
+      var d = new Date(r.at * 1000), rel = audDayRel(r.at);
+      var words = d.toLocaleDateString('en-GB', {weekday: 'long', day: 'numeric', month: 'long'}) + (d.getFullYear() !== new Date().getFullYear() ? ' ' + d.getFullYear() : '');
+      list.appendChild(el('div', 'aud-dh', '\u2500\u2500 ' + (rel ? rel + ' \u00b7 ' : '') + words + ' \u00b7 ' + cnt[k]));
+    }
+    var on = AUD.rec && AUD.rec.id === r.id;
+    var row = el('div', 'aud-tr' + (on ? ' on' : ''));
+    row.dataset.rec = r.id;
+    var d2 = new Date(r.at * 1000);
+    row.appendChild(el('span', 't', ('0' + d2.getHours()).slice(-2) + ':' + ('0' + d2.getMinutes()).slice(-2)));
+    var tg = audTrig(r), tc = el('span', 'trg');
+    var b = el('span', 'aud-b ' + tg.cls); b.innerHTML = audSvg(tg.icon, 11); b.appendChild(document.createTextNode(' ' + tg.text));
+    tc.appendChild(b);
+    row.appendChild(tc);
+    var src = el('span', 'src');
+    var g = audGw(r.gw);
+    src.innerHTML = audSvg(g && audIsBt(g) ? 'tv' : 'mic', 12);
+    src.appendChild(document.createTextNode(r.gw_name + (g && audIsBt(g) && g.peer && g.peer.name ? ' \u00b7 ' + g.peer.name : '')));
+    row.appendChild(src);
+    var wv = el('span', 'wave'), cv = el('canvas');
+    cv.title = 'Click to play from there';
+    wv.appendChild(cv);
+    row.appendChild(wv);
+    row.appendChild(el('span', 'len', audMs(r.len_ms)));
+    var acts = el('span', 'acts');
+    var pb = el('button', 'aud-ib' + (on && !AUD.rec.audio.paused ? ' primary' : ''));
+    pb.type = 'button'; pb.innerHTML = audSvg(on && !AUD.rec.audio.paused ? 'pause' : 'play', 11);
+    pb.setAttribute('aria-label', (on && !AUD.rec.audio.paused ? 'Pause' : 'Play') + ' the recording of ' + r.gw_name + ' at ' + row.firstChild.textContent);
+    pb.onclick = function () { audRecPlay(r, null); };
+    acts.appendChild(pb);
+    var dl = el('a', 'aud-ib');
+    dl.href = '?api=audio-recording&id=' + encodeURIComponent(r.id) + '&dl=1';
+    dl.setAttribute('download', '');
+    dl.innerHTML = audSvg('dl', 13);
+    dl.title = 'Download the WAV'; dl.setAttribute('aria-label', 'Download the recording as WAV');
+    acts.appendChild(dl);
+    var del = el('button', 'aud-ib danger'); del.type = 'button'; del.innerHTML = audSvg('del', 13);
+    del.title = 'Delete'; del.setAttribute('aria-label', 'Delete the recording');
+    del.onclick = function () {
+      zconfirm('Delete this recording?', r.gw_name + ', ' + d2.toLocaleString('en-GB') + ', ' + audMs(r.len_ms) + '. It is deleted from this server for good.',
+               'Delete it', function () {
+        if (AUD.rec && AUD.rec.id === r.id) audRecStop();
+        audDo({action: 'rec_delete', id: r.id}, 'the recording is deleted').then(function () { audLoad(); });
+      });
+    };
+    acts.appendChild(del);
+    row.appendChild(acts);
+    cv.onclick = function (e) { var rc = cv.getBoundingClientRect(); audRecPlay(r, (e.clientX - rc.left) / Math.max(1, rc.width)); };
+    row._draw = function (played) { audWave(cv, r.peaks, on || played ? '#58a6ff' : '#55667f', played || 0, '#2f3a4a'); };
+    list.appendChild(row);
+  });
+  requestAnimationFrame(function () {
+    Array.prototype.forEach.call(list.querySelectorAll('.aud-tr'), function (row) {
+      var on = AUD.rec && AUD.rec.id === row.dataset.rec, a = on && AUD.rec.audio;
+      row._draw(on && a.duration ? a.currentTime / a.duration : 0);
+    });
+  });
+}
+function audRecPlay(r, at) {
+  if (AUD.rec && AUD.rec.id === r.id) {
+    var a0 = AUD.rec.audio;
+    if (at !== null && a0.duration) { a0.currentTime = at * a0.duration; if (a0.paused) a0.play(); }
+    else if (a0.paused) a0.play(); else a0.pause();
+    audPaintRows();
+    return;
+  }
+  audRecStop();
+  var a = new Audio('?api=audio-recording&id=' + encodeURIComponent(r.id));
+  AUD.rec = {id: r.id, audio: a};
+  a.addEventListener('loadedmetadata', function () { if (at !== null && a.duration) a.currentTime = at * a.duration; });
+  a.addEventListener('timeupdate', function () {
+    var row = document.querySelector('#aud-rows .aud-tr[data-rec="' + r.id + '"]');
+    if (row && row._draw && a.duration) row._draw(a.currentTime / a.duration);
+  });
+  a.addEventListener('ended', function () { audRecStop(); });
+  a.addEventListener('pause', function () { audPaintRows(); });
+  a.addEventListener('play', function () { audPaintRows(); });
+  a.play().catch(function (e) { toast('The browser could not play it: ' + (e.message || e), false); });
+  audPaintRows();
+}
+function audRecStop() {
+  if (!AUD.rec) return;
+  try { AUD.rec.audio.pause(); } catch (e) {}
+  AUD.rec = null;
+  if ($('aud-rows')) audPaintRows();
+}
+window.addEventListener('resize', function () { if (STATE.tab === 'audio' && AUD.built) { audPaintRows(); Array.prototype.forEach.call(document.querySelectorAll('#aud-pads .aud-pad'), function (p) { if (p._wave) p._wave(); }); } });
+document.addEventListener('visibilitychange', function () {
+  if (STATE.tab !== 'audio') return;
+  if (document.hidden) { clearTimeout(AUD.timer); AUD.timer = null; audListenStop(true); }
+  else audStart();
+});
+
+// ---- the editors: what an audio target does (sound:..., record:N, stop-sound), with a picker beside the list ------
+function audTargetSounds(st, target) {
+  var t = ((st || {}).switch_targets || []).filter(function (x) { return x.value === target; })[0]
+    || ((st || {}).switch_targets || []).filter(function (x) { return x.kind === 'audio'; })[0];
+  return ((t && t.audio) || {}).sounds || [];
+}
+function audDoParts(v) {
+  var m = /^sound:([a-z0-9-]+)((?:;[a-z]=[a-z0-9]+)*)$/.exec(String(v || '').toLowerCase());
+  if (!m) return null;
+  var out = {sound: m[1], volume: null, priority: 1, repeat: 'once'};
+  (m[2] || '').split(';').forEach(function (kv) {
+    var p = kv.split('=');
+    if (p[0] === 'v') out.volume = +p[1];
+    else if (p[0] === 'p') out.priority = +p[1];
+    else if (p[0] === 'r') out.repeat = p[1];
+  });
+  return out;
+}
+function audDoBuild(p) { return 'sound:' + p.sound + (isNum(p.volume) ? ';v=' + p.volume : '') + ';p=' + p.priority + ';r=' + p.repeat; }
+function audRepeatWords(r) {
+  var m = /^(?:n(\d+)|s(\d+))$/.exec(r || '');
+  if (r === 'loop') return 'until stopped';
+  if (m && m[1]) return m[1] + ' times';
+  if (m && m[2]) return 'for ' + (m[2] >= 60 && m[2] % 60 === 0 ? (m[2] / 60) + ' min' : m[2] + ' s');
+  return 'once';
+}
+function audDoLabel(a) {
+  var s = String(a || '');
+  if (s === 'stop-sound') return '\u23f9 stop the sound (and the siren)';
+  if (/^record:\d+$/.test(s)) return '\u23fa record ' + s.slice(7) + ' s';
+  var p = audDoParts(s);
+  if (!p) return null;
+  var snd = audTargetSounds((STATE || {}).status, null).filter(function (x) { return x.id === p.sound; })[0];
+  if (p.priority === 3 && p.sound === 'b-siren-wail') return '\ud83d\udea8 siren ' + audRepeatWords(p.repeat);
+  return '\ud83d\udd0a play \u201c' + (snd ? snd.name : p.sound) + '\u201d ' + audRepeatWords(p.repeat) + ', P' + p.priority + (isNum(p.volume) ? ', ' + p.volume + ' %' : '');
+}
+function audDoOptions(st, target, current) {
+  var o = [['sound:', '\ud83d\udd0a play a sound \u2026'],
+           ['sound:b-siren-wail;p=3;r=loop', '\ud83d\udea8 siren until stopped'],
+           ['sound:b-siren-wail;p=3;r=s60', '\ud83d\udea8 siren for 60 s'],
+           ['sound:b-doorbell;p=2;r=once', '\ud83d\udd14 doorbell chime'],
+           ['stop-sound', '\u23f9 stop the sound (and the siren)'],
+           ['record:', '\u23fa record \u2026 s'],
+           ['record:30', '\u23fa record 30 s']];
+  return o;
+}
+function audIsTarget(target) { return String(target || '').indexOf('audio:') === 0; }
+function audKeepsOwn(v) { return /^(sound:|record:)/.test(String(v || '')); }
+function audPicker(st, target, current, put) {
+  var wrap = el('span', 'aud-pick');
+  wrap.style.display = 'inline-flex'; wrap.style.flexWrap = 'wrap'; wrap.style.gap = '6px'; wrap.style.alignItems = 'center';
+  if (/^record:/.test(String(current))) {
+    var n = el('input'); n.type = 'number'; n.min = 1; n.max = 3600; n.step = 5; n.className = 'wnum';
+    n.value = String(current).slice(7) || '30';
+    n.title = 'How long it records, in seconds (the recording stays on the ZIGMon server)';
+    n.setAttribute('aria-label', 'Seconds to record');
+    if (!/^record:\d+$/.test(String(current))) put('record:' + (parseInt(n.value, 10) || 30));
+    n.oninput = function () { var v = parseInt(n.value, 10); if (v >= 1 && v <= 3600) put('record:' + v); };
+    wrap.appendChild(n);
+    wrap.appendChild(el('span', 'muted', 's'));
+    return wrap;
+  }
+  var p = audDoParts(current) || {sound: 'b-ping', volume: null, priority: 1, repeat: 'once'};
+  var sounds = audTargetSounds(st, target);
+  var save = function () { put(audDoBuild(p)); };
+  var ss = el('select'); ss.setAttribute('aria-label', 'Which sound');
+  fillSelect(ss, sounds.map(function (s) { return [s.id, (s.builtin ? '' : '\ud83d\udcc1 ') + s.name + ' (' + audMs(s.len_ms) + ')']; })
+    .concat(sounds.some(function (s) { return s.id === p.sound; }) ? [] : [[p.sound, p.sound + ' (gone)']]), p.sound);
+  ss.onchange = function () { p.sound = ss.value; save(); };
+  wrap.appendChild(ss);
+  var pr = el('select'); pr.setAttribute('aria-label', 'Priority');
+  fillSelect(pr, AUD_PRIOS.map(function (x) { return [x[0], 'P' + x[0] + ' ' + x[1].toLowerCase()]; }), String(p.priority));
+  pr.onchange = function () { p.priority = +pr.value; save(); };
+  wrap.appendChild(pr);
+  var rp = el('select'); rp.setAttribute('aria-label', 'How long');
+  var reps = [['once', 'once'], ['n2', '2 times'], ['n3', '3 times'], ['n5', '5 times'], ['s10', 'for 10 s'], ['s30', 'for 30 s'], ['s60', 'for 60 s'],
+              ['s300', 'for 5 min'], ['s900', 'for 15 min'], ['loop', 'until stopped']];
+  if (!reps.some(function (x) { return x[0] === p.repeat; })) reps.push([p.repeat, audRepeatWords(p.repeat)]);
+  fillSelect(rp, reps, p.repeat);
+  rp.onchange = function () { p.repeat = rp.value; save(); };
+  wrap.appendChild(rp);
+  var vo = el('input'); vo.type = 'number'; vo.min = 0; vo.max = 100; vo.step = 5; vo.className = 'wnum'; vo.placeholder = 'vol';
+  vo.value = isNum(p.volume) ? p.volume : '';
+  vo.title = 'Volume 0-100 %; empty: as the gateway is set';
+  vo.setAttribute('aria-label', 'Volume, empty for the gateway\u2019s own');
+  vo.oninput = function () { var v = parseInt(vo.value, 10); p.volume = vo.value === '' || !(v >= 0 && v <= 100) ? null : v; save(); };
+  wrap.appendChild(vo);
+  wrap.appendChild(el('span', 'muted', '%'));
+  if (!audDoParts(current)) save();
+  return wrap;
+}
 /* ==========================================================================
    (5.88) The MQTT tab: every topic on the broker, as MQTT Wall lists them - the
    topic, how many messages, R for a retained one, the newest payload - in the
@@ -57473,7 +59459,7 @@ if (wanted === 'sms' && SMS_SUBS.indexOf(wantedSec) >= 0) SMS_SUB = wantedSec;
 if (wanted === 'alerts') { SEC_WANT = wantedSec || '*'; EVENTS.filter.kind = 'security'; wanted = 'events'; }
 showControlSection(CONTROL_SEC);
 // (5.43.3) the SMS tab too: #sms came back as the Overview after a reload
-showTab(['overview', 'plugs', 'sensors', 'buttons', 'heating', 'history', 'devices', 'sms', 'wifi', 'events', 'approvals', 'mqtt', 'control', 'all'].indexOf(wanted) >= 0 ? wanted : 'overview');
+showTab(['overview', 'plugs', 'sensors', 'buttons', 'heating', 'history', 'devices', 'sms', 'wifi', 'events', 'approvals', 'mqtt', 'audio', 'control', 'all'].indexOf(wanted) >= 0 ? wanted : 'overview');
 if (SEC_WANT) showSecAlerts(SEC_WANT);
 // Asked for once at the start: what it brings - the verbs the script box
 // offers, and the names a command or a link may point at - is wanted by

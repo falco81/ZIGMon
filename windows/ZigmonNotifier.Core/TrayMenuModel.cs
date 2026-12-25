@@ -19,6 +19,8 @@ public enum TrayMenuRow
     /// <summary>(1.6.0) "Windows ›": every overview window of the app, in a panel beside the menu (once set up).</summary>
     Windows,
     Remote,
+    /// <summary>(ZIGMon 5.90) "Audio ›": the siren, stop, a sound, listen live - once set up, when ZIGMon offers the gateways' audio.</summary>
+    Audio,
     /// <summary>Pause alerts (15 min, 1 h, until resumed) and Resume: a quick action, not a setting.</summary>
     Pause,
     TestAlert,
@@ -78,7 +80,8 @@ public static class TrayMenuModel
     };
 
     /// <summary>The rows shown now, top to bottom (the SMS rows once set up: dimmed with the reason when ZIGMon does not allow them).</summary>
-    public static IReadOnlyList<TrayMenuRow> Rows(bool hasConnection, bool connected, UpdateStatus update, bool remoteOffered = false)
+    public static IReadOnlyList<TrayMenuRow> Rows(bool hasConnection, bool connected, UpdateStatus update, bool remoteOffered = false,
+                                                  bool audioOffered = false)
     {
         var rows = new List<TrayMenuRow>();
         if (UpdateRow(update) is not null) rows.Add(TrayMenuRow.Update);
@@ -87,6 +90,7 @@ public static class TrayMenuModel
         if (hasConnection) rows.AddRange(new[] { TrayMenuRow.Compose, TrayMenuRow.Messages, TrayMenuRow.Contacts });
         if (hasConnection) rows.Add(TrayMenuRow.Windows);
         if (hasConnection && remoteOffered) rows.Add(TrayMenuRow.Remote);
+        if (hasConnection && audioOffered) rows.Add(TrayMenuRow.Audio);
         rows.AddRange(new[] { TrayMenuRow.Pause, TrayMenuRow.TestAlert, TrayMenuRow.OpenZigmon });
         // (1.4.5) back as before 1.4.4; not while the Install row (or an install) is at the top
         if (hasConnection && UpdateRow(update) is null) rows.Add(TrayMenuRow.CheckUpdates);

@@ -176,6 +176,7 @@ internal sealed partial class AppController : IDisposable
             OnHello(hello);
             SetSmsPermissions(hello.Sms, fresh: true);
             SetRemotePermissions(hello.Remote, fresh: true);
+            SetAudioPermissions(hello.Audio);   // (ZIGMon 5.90) the gateways' audio
             SetTopicPermissions(hello.Topics, hello.Controls);
             RunDeckAskWaiting();
             Overview = hello.Overview;
@@ -911,6 +912,8 @@ internal sealed partial class AppController : IDisposable
             OnHello(hello);
             SetSmsPermissions(hello.Sms, fresh: false);
             SetRemotePermissions(hello.Remote, fresh: false);
+        SetAudioPermissions(hello.Audio);
+            SetAudioPermissions(hello.Audio);
             SetTopicPermissions(hello.Topics, hello.Controls);
             SetOverview(hello.Overview);
         }

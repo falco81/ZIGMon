@@ -78,6 +78,17 @@ from urllib.parse import urlsplit, parse_qs
 GW_ID = 'a1b2c3d4e5f6'
 FW = '1.0.1'
 LED_MODES = ['off', 'status', 'manual']
+# (ZIGMon 5.90) the audio module's entities (esp32 PROTOCOL.md 24)
+AUDIO_ENTITIES = [
+    {'id': 'audio.state', 'module': 'audio', 'type': 'text', 'name': 'Audio state', 'actions': [], 'attrs': [], 'confirm': []},
+    {'id': 'audio.volume', 'module': 'audio', 'type': 'number', 'name': 'Audio volume', 'actions': ['set'], 'attrs': [],
+     'min': 0, 'max': 100, 'confirm': []},
+    {'id': 'audio.playing', 'module': 'audio', 'type': 'binary_sensor', 'name': 'Playing', 'actions': [], 'attrs': [],
+     'confirm': []},
+    {'id': 'audio.capturing', 'module': 'audio', 'type': 'binary_sensor', 'name': 'Capturing', 'actions': [], 'attrs': [],
+     'confirm': []},
+    {'id': 'audio.stop', 'module': 'audio', 'type': 'button', 'name': 'Stop the sound', 'actions': ['press'], 'attrs': [],
+     'confirm': []}]
 LED_COLOURS = ['off', 'white', 'red', 'green', 'blue', 'yellow', 'cyan', 'magenta', 'orange']
 LED_ENTITIES = [
     {'id': 'led.status', 'module': 'led', 'type': 'switch', 'name': 'Status LED', 'actions': ['on', 'off'],
@@ -252,7 +263,7 @@ def sha(b):
 
 class FakeGateway(object):
     def __init__(self, port, host='127.0.0.1', name='Hall gateway', led=True, gw_id=GW_ID, fw=None, model='esp32s3',
-                 ir=False, rf433=False, board=None):
+                 ir=False, rf433=False, board=None, audio=None):
         self.port, self.host, self.name = port, host, name
         self.gw_id, self.model = gw_id, model
         # (ZIGMon 5.61) a board profile ('slzb-06mg26u'): said in hello and GET /firmware, and an image
@@ -263,6 +274,8 @@ class FakeGateway(object):
         # (firmware 1.0.3) the OTA writer, the offer, a request; what the tests turn
         self.fw_other = None              # {'version', 'build', 'valid'}: the other partition
         self.fw_partition = 'ota_0'
+        self.fw_updater = False           # (ZIGMon 5.90, PROTOCOL.md 24.7) one app slot: begin restarts it into its updater
+        self.updater_restarts = 0
         self.fw_job = None                # {'size', 'sha256', 'version', 'buf', 'downgrade'}
         self.fw_state = 'idle'
         self.fw_fail = None
@@ -352,6 +365,7 @@ class FakeGateway(object):
             self.entities += json.loads(json.dumps(LED_ENTITIES))
             self._led_states()
         self._irrf_init(ir, rf433)
+        self._audio_init(audio)
 
     # -- the certificate, the code --
     def new_cert(self):
@@ -785,6 +799,131 @@ class FakeGateway(object):
         return 202, {'ok': True, 'job': job}
 
     # -- answering --
+    # -- (ZIGMon 5.90, esp32 PROTOCOL.md 24) the audio module: 'wroom32' (Bluetooth Classic: a speaker paired, a TV
+    # that pairs to it) or 'i2s' (an amplifier and a microphone wired) --
+    def _audio_init(self, audio):
+        self.audio = audio
+        self.audio_plays = []            # every POST play: its body
+        self.audio_stops = []            # every POST stop
+        self.audio_volumes = []
+        self.audio_captures = []         # every POST capture: its body
+        self.audio_capture_stops = 0
+        self.audio_paired = [{'mac': '11:22:33:44:55:66', 'name': 'Fake BT speaker'}] if audio == 'wroom32' else []
+        self.audio_scan = {'running': False, 'found': []}
+        self.audio_peer = {'mac': '11:22:33:44:55:66', 'name': 'Fake BT speaker', 'rssi': -58} if audio == 'wroom32' else None
+        self.audio_state = {'role': 'speaker' if audio == 'wroom32' else 'both', 'state': 'connected' if audio == 'wroom32'
+                            else 'idle', 'volume': 60, 'playing': None, 'queue': [], 'capturing': None, 'last_error': ''}
+        if audio:
+            self.states.update({e['id']: {'available': True, 'value': v, 'busy': False, 'attrs': {}, 'last': None}
+                                for e, v in zip(AUDIO_ENTITIES, ['idle', 60, False, False, None])})
+
+    def audio_caps(self):
+        bt = self.audio == 'wroom32'
+        return {'bt_classic': bt, 'a2dp_source': bt, 'a2dp_sink': bt, 'i2s_out': not bt, 'i2s_in': not bt,
+                'psram': not bt, 'tls_stream': not bt}
+
+    def audio_status(self):
+        with self.lock:
+            s = dict(self.audio_state)
+            s['caps'] = self.audio_caps()
+            s['peer'] = dict(self.audio_peer) if self.audio_peer else None
+            s['queue'] = list(s['queue'])
+            if 'level' in s:                       # (PROTOCOL.md 24.4) the input's level is level_db
+                s['level_db'] = s.pop('level')
+            return s
+
+    def audio_handle(self, method, what, url, body):
+        """status, play, stop, volume, capture, capture/stop, bt/scan, bt/pair, bt/forget, bt/paired."""
+        if what == 'status' and method == 'GET':
+            return 200, self.audio_status()
+        if what == 'play' and method == 'POST':
+            if not isinstance(body.get('url'), str) or not isinstance(body.get('id'), str):
+                return 400, {'ok': False, 'error': 'id and url'}
+            p = body.get('priority', 1)
+            if not isinstance(p, int) or not 0 <= p <= 3:
+                return 400, {'ok': False, 'error': 'priority 0-3'}
+            with self.lock:
+                self.audio_plays.append(dict(body))
+                now = {'id': body['id'], 'title': body.get('title') or '', 'priority': p, 'pos_ms': 0,
+                       'len_ms': body.get('len_ms')}
+                cur = self.audio_state['playing']
+                if cur is None or p > cur['priority']:
+                    self.audio_state['playing'] = now          # a higher priority preempts
+                elif len(self.audio_state['queue']) < 8:
+                    self.audio_state['queue'].append({'id': now['id'], 'title': now['title'], 'priority': p})
+                else:
+                    return 409, {'ok': False, 'error': 'the queue is full'}
+                self.audio_state['state'] = 'playing'
+            return 200, {'ok': True, 'queued_at': len(self.audio_state['queue'])}
+        if what == 'stop' and method == 'POST':
+            with self.lock:
+                self.audio_stops.append(dict(body))
+                self.audio_state.update({'playing': None, 'queue': [], 'state': 'connected' if self.audio == 'wroom32' else 'idle'})
+            return 200, {'ok': True}
+        if what == 'volume' and method == 'POST':
+            v = body.get('volume')
+            if not isinstance(v, int) or not 0 <= v <= 100:
+                return 400, {'ok': False, 'error': 'volume 0-100'}
+            with self.lock:
+                self.audio_volumes.append(v)
+                self.audio_state['volume'] = v
+            return 200, {'ok': True, 'volume': v}
+        if what == 'capture' and method == 'POST':
+            if not isinstance(body.get('url'), str) or not isinstance(body.get('seconds'), int):
+                return 400, {'ok': False, 'error': 'id, seconds, live, url'}
+            with self.lock:
+                self.audio_captures.append(dict(body))
+                self.audio_state['capturing'] = {'id': body.get('id'), 'since': int(time.time()), 'live': bool(body.get('live'))}
+                self.audio_state['state'] = 'capturing'
+            return 200, {'ok': True}
+        if what == 'capture/stop' and method == 'POST':
+            with self.lock:
+                self.audio_capture_stops += 1
+                self.audio_state['capturing'] = None
+                self.audio_state['state'] = 'idle'
+            return 200, {'ok': True}
+        if what == 'bt/scan':
+            if self.audio != 'wroom32':
+                return 404, {'ok': False, 'error': 'no Bluetooth Classic on this board'}
+            if method == 'POST':
+                self.audio_scan = {'running': False, 'found': [
+                    {'mac': '11:22:33:44:55:66', 'name': 'Fake BT speaker', 'rssi': -58, 'cod': 0x240414},
+                    {'mac': 'AA:BB:CC:00:11:22', 'name': 'Fake TV', 'rssi': -71, 'cod': 0x24043c}]}
+                return 200, {'ok': True, 'seconds': 10}
+            return 200, dict(self.audio_scan)
+        if what == 'bt/paired' and method == 'GET':
+            return 200, {'paired': list(self.audio_paired)}
+        if what in ('bt/pair', 'bt/forget') and method == 'POST':
+            mac = str(body.get('mac') or '').upper()
+            if what == 'bt/pair':
+                self.audio_paired.append({'mac': mac, 'name': ''})
+            else:
+                self.audio_paired = [x for x in self.audio_paired if x['mac'] != mac]
+            return 200, {'ok': True}
+        return 404, {'ok': False, 'error': 'unknown'}
+
+    def audio_signed(self, method, url, audio_id, seq='', pcm=b'', end=False, key=None, ts=None, nonce=None):
+        """The headers a call to ZIGMon for the audio carries (PROTOCOL.md 24.5): the GET of a sound (seq empty) and each
+        capture chunk. url: the address ZIGMon gave (only its path and query are signed). Also X-Gw-Path, as the relay
+        hands it to the daemon."""
+        key = key if key is not None else self.key
+        ts = str(int(time.time()) if ts is None else ts)
+        nonce = nonce or secrets.token_hex(16)
+        u = urlsplit(url)
+        path = (u.path or '/') + ('?' + u.query if u.query else '')
+        msg = 'zigmon-gw-audio-v1\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s' % (self.gw_id, ts, nonce, method, path, audio_id, seq,
+                                                                            '1' if end else '0', sha(pcm))
+        heads = {'X-Gw-Id': self.gw_id, 'X-Gw-Ts': ts, 'X-Gw-Nonce': nonce,
+                 'X-Gw-Sig': hmac.new(key, msg.encode(), hashlib.sha256).hexdigest(), 'X-Gw-Path': path,
+                 'X-Zigmon-Audio-Id': audio_id, 'X-Zigmon-Seq': str(seq), 'X-Zigmon-End': '1' if end else '0'}
+        return heads
+
+    def audio_chunk_request(self, url, audio_id, seq, pcm, end=False, key=None, ts=None, nonce=None):
+        """The headers and body a capture chunk goes to ZIGMon with (PROTOCOL.md 24.4/24.5): (headers, body)."""
+        heads = self.audio_signed('POST', url, audio_id, seq, pcm, end, key, ts, nonce)
+        heads['Content-Type'] = 'audio/L16;rate=16000;channels=1'
+        return heads, pcm
+
     def answer(self, h, status, obj, nonce=None, sign=True):
         body = json.dumps(obj).encode()
         heads = {'Content-Type': 'application/json'}
@@ -865,6 +1004,9 @@ class FakeGateway(object):
             if vkey(self.fw) < (1, 0, 3):
                 return self.answer(h, 404, {'ok': False, 'error': 'unknown'}, nonce)
             return self.section10(h, method, what, url, raw, body, nonce)
+        if what.startswith('m/audio/') and self.audio:
+            code, out = self.audio_handle(method, what[len('m/audio/'):], url, body)
+            return self.answer(h, code, out, nonce)
         if what == 'describe' and method == 'GET':
             mods = collections.OrderedDict()
             for e in self.entities:
@@ -872,6 +1014,10 @@ class FakeGateway(object):
                     e['module'], e['module'].capitalize()), 'version': '1.0.0', 'entities': []})
                 m['entities'].append(e)
             self._irrf_describe(mods)
+            if self.audio:
+                mods['audio'] = {'id': 'audio', 'name': 'Audio', 'version': '1.0.0', 'enabled': True,
+                                 'description': 'Bluetooth Classic speaker / headphones' if self.audio == 'wroom32'
+                                 else 'I2S amplifier and microphone', 'entities': json.loads(json.dumps(AUDIO_ENTITIES))}
             return self.answer(h, 200, {'v': 1, 'modules': list(mods.values())}, nonce)
         if what == 'state' and method == 'GET':
             with self.lock:
@@ -983,7 +1129,7 @@ class FakeGateway(object):
             if not rolled_back:
                 self.fw_other = {'version': self.fw, 'build': 1764300000, 'valid': True}
                 self.fw = version
-                self.fw_partition = 'ota_1' if self.fw_partition == 'ota_0' else 'ota_0'
+                self.fw_partition = 'ota_0' if self.fw_updater else ('ota_1' if self.fw_partition == 'ota_0' else 'ota_0')
             self.fw_state = 'idle'
             self.fw_job = None
             self.fw_request = None
@@ -1110,6 +1256,19 @@ class FakeGateway(object):
                 return self.answer(h, 400, {'ok': False, 'error': 'the size is wrong'}, nonce)
             if vkey(version) < vkey(self.fw) and body.get('downgrade') is not True:
                 return self.answer(h, 400, {'ok': False, 'error': 'a downgrade needs downgrade: true'}, nonce)
+            if self.fw_updater and self.fw_partition != 'updater':
+                # (24.7) the app checks the request, then restarts into its updater; ZIGMon begins again there
+                def into_updater():
+                    time.sleep(0.3)
+                    self.stop()
+                    time.sleep(0.6)
+                    with self.cond:
+                        self.fw_partition = 'updater'
+                        self.fw_state = 'updater'
+                        self.updater_restarts += 1
+                    self.start()
+                threading.Thread(target=into_updater, daemon=True).start()
+                return self.answer(h, 200, {'ok': True, 'chunk': 16384, 'updater': True, 'restart_s': 1}, nonce)
             with self.lock:
                 self.fw_job = {'size': size, 'sha256': digest, 'version': version, 'buf': bytearray()}
                 self.fw_state = 'receiving'

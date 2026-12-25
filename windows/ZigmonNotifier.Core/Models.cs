@@ -40,6 +40,8 @@ public sealed record HelloInfo(
     /// <summary>What the key may do from the windows - switch sockets, hush the alerts - and whether ZIGMon has the app's own
     /// windows (offline, alerts) at all (hello.controls); <see cref="ControlPermissions.None"/> from an older ZIGMon.</summary>
     public ControlPermissions Controls { get; init; } = ControlPermissions.None;
+    /// <summary>(ZIGMon 5.90) What the key may do with the gateways' audio (hello.audio, ZIGMon 5.90); <see cref="AudioPermissions.None"/> from an older ZIGMon.</summary>
+    public AudioPermissions Audio { get; init; } = AudioPermissions.None;
 }
 
 /// <summary>One sensor the key may see.</summary>
