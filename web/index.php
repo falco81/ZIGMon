@@ -409,7 +409,7 @@ if (isset($_GET['api'])) {
         exit;
     }
     if ($what === 'events') {
-        $q     = substr((string) ($_GET['q'] ?? ''), 0, 120);
+        $q     = substr((string) ($_GET['q'] ?? ''), 0, 300);
         $kind  = preg_replace('/[^a-z]/', '', (string) ($_GET['kind'] ?? ''));
         $level = preg_replace('/[^a-z]/', '', (string) ($_GET['level'] ?? ''));
         $limit = max(1, min(1000, (int) ($_GET['limit'] ?? 200)));
@@ -991,7 +991,7 @@ if (isset($_GET['api'])) {
     if ($what === 'approvals' && $_SERVER['REQUEST_METHOD'] === 'GET') {
         $ask = [];
         if (isset($_GET['q']) && $_GET['q'] !== '') {
-            $ask[] = 'q=' . rawurlencode(substr((string) $_GET['q'], 0, 80));
+            $ask[] = 'q=' . rawurlencode(substr((string) $_GET['q'], 0, 300));
         }
         if (isset($_GET['state']) && preg_match('/^[a-z]{1,12}$/', (string) $_GET['state'])) {
             $ask[] = 'state=' . $_GET['state'];
@@ -1008,7 +1008,7 @@ if (isset($_GET['api'])) {
             $ask[] = 'ip=' . rawurlencode((string) $_GET['ip']);
         }
         if (isset($_GET['q']) && $_GET['q'] !== '') {
-            $ask[] = 'q=' . rawurlencode(substr((string) $_GET['q'], 0, 80));
+            $ask[] = 'q=' . rawurlencode(substr((string) $_GET['q'], 0, 300));
         }
         if (isset($_GET['which']) && in_array($_GET['which'], ['tap', 'ntfy'], true)) {
             $ask[] = 'which=' . $_GET['which'];
@@ -1044,7 +1044,7 @@ if (isset($_GET['api'])) {
         }
         $ask = ['limit=' . max(1, min(2000, (int) ($_GET['limit'] ?? 400)))];
         if (isset($_GET['q']) && $_GET['q'] !== '') {
-            $ask[] = 'q=' . rawurlencode(substr((string) $_GET['q'], 0, 80));
+            $ask[] = 'q=' . rawurlencode(substr((string) $_GET['q'], 0, 300));
         }
         zigmon_relay('/api/blocked?' . implode('&', $ask));
         exit;
@@ -2730,12 +2730,14 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   /* A box typed into, beside a button, wearing the same face as every other
      box on the page rather than whatever the browser draws by default - which
      on a dark card is a white rectangle of a different height. */
-  .btnrow > input[type=text], .btnrow > input[type=search]{
+  .btnrow > input[type=text], .btnrow > input[type=search],
+  .btnrow > .qs > input[type=text], .btnrow > .qs > input[type=search]{
     font:inherit;font-size:13px;background:var(--panel2);color:var(--tx);
     border:1px solid var(--line);border-radius:9px;padding:10px 12px;min-width:200px}
-  .btnrow > input[type=text]:focus, .btnrow > input[type=search]:focus{
+  .btnrow > input[type=text]:focus, .btnrow > input[type=search]:focus,
+  .btnrow > .qs > input[type=text]:focus, .btnrow > .qs > input[type=search]:focus{
     outline:none;border-color:var(--accent)}
-  .btnrow > input::placeholder{color:var(--tx-mut)}
+  .btnrow > input::placeholder, .btnrow > .qs > input::placeholder{color:var(--tx-mut)}
   .btn.cmd{display:inline-flex;align-items:center;gap:9px;padding:10px 16px}
   #pinok,#pincancel{display:inline-flex;align-items:center;justify-content:center;gap:8px}
   #pinok svg,#pincancel svg{flex:0 0 auto;opacity:.85}
@@ -3478,9 +3480,57 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   select.evf{padding-right:26px}
   /* (5.47.6) a row of filters is a low strip, not a row of big buttons: its
      country button and its small buttons the height of its boxes */
-  .btnrow:has(> .evf) .btn.cmd.small, .btnrow:has(> .evf) .cpick-btn, .parts-bar .btn.cmd.small,
+  .btnrow:has(> .evf, > .qs > .evf) .btn.cmd.small, .btnrow:has(> .evf, > .qs > .evf) .cpick-btn, .parts-bar .btn.cmd.small,
   .parts-bar .cpick-btn{padding:3px 10px;font-size:12.5px;line-height:20px;min-height:0}
-  .btnrow:has(> .evf){gap:6px !important}
+  .btnrow:has(> .evf, > .qs > .evf){gap:6px !important}
+  /* (5.89) qsearch - the one search box of every list (qsAttach): the x and the funnel inside its right edge,
+     and the suggestions under it, the same on every page */
+  .qs{position:relative;display:inline-flex;align-items:stretch;min-width:0;max-width:100%;vertical-align:middle}
+  .qs:not(.qs-m) > input{flex:1 1 auto;min-width:0}
+  .qs.qs-m{display:contents}
+  .qs.qs-m > .qs-btns{display:none}
+  .qs > input::-webkit-search-cancel-button,.qs > input::-webkit-search-decoration{-webkit-appearance:none;appearance:none;display:none}
+  .qs-btns{position:absolute;top:0;bottom:0;right:5px;display:flex;align-items:center;gap:1px;pointer-events:none}
+  .qs-btns button{pointer-events:auto;appearance:none;-webkit-appearance:none;border:0;background:transparent;color:var(--tx-mut);
+    width:22px;height:22px;padding:0;margin:0;border-radius:6px;display:inline-flex;align-items:center;justify-content:center;
+    cursor:pointer;min-height:0;box-shadow:none;flex:none}
+  .qs-btns button svg{display:block;flex:none}
+  .qs-btns button:hover{color:var(--tx);background:rgba(255,255,255,.07)}
+  .qs-btns button[hidden]{display:none}
+  .qs.qs-has .qs-f{color:var(--tx-dim)}
+  .qs.qs-on .qs-f{color:var(--info);background:var(--info-bg)}
+  .qs-pop{position:fixed;z-index:10050;display:flex;flex-direction:column;overflow:hidden;background:var(--panel);
+    border:1px solid #303846;border-radius:11px;box-shadow:0 16px 40px rgba(0,0,0,.55),0 0 0 1px rgba(0,0,0,.25);
+    color:var(--tx);font-size:13px;line-height:1.35;text-align:left}
+  .qs-pop[hidden]{display:none}
+  .qs-head{flex:none;padding:9px 13px 6px;font-size:10.5px;font-weight:700;letter-spacing:.075em;text-transform:uppercase;
+    color:var(--tx-mut);line-height:1.45}
+  .qs-head.qs-sub{padding:9px 8px 4px;border-top:1px solid var(--line);margin-top:4px}
+  .qs-list{flex:1 1 auto;min-height:0;overflow:auto;overscroll-behavior:contain;padding:0 5px 5px;-webkit-overflow-scrolling:touch}
+  .qs-row{display:flex;align-items:baseline;gap:10px;padding:6px 8px;border-radius:7px;cursor:pointer;min-width:0}
+  .qs-row:hover{background:rgba(88,166,255,.07)}
+  .qs-row.on{background:var(--info-bg);box-shadow:inset 2px 0 0 var(--info)}
+  .qs-k{flex:none;font:700 12.5px/1.35 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:var(--tx)}
+  .qs-row.on .qs-k{color:var(--info)}
+  .qs-l{flex:none;color:var(--tx-dim)}
+  .qs-ex{flex:1 1 auto;min-width:0;text-align:right;font:12px/1.35 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+    color:var(--tx-mut);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .qs-val{flex:1 1 auto;min-width:0;font:12.5px/1.35 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:var(--tx);
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .qs-val mark{background:rgba(88,166,255,.2);color:var(--info);border-radius:3px;padding:0 1px}
+  .qs-n{flex:none;color:var(--tx-mut);font-size:12px;font-variant-numeric:tabular-nums}
+  .qs-none{flex:none;padding:4px 13px 10px;color:var(--tx-mut);font-size:12.5px}
+  .qs-foot{flex:none;display:flex;flex-wrap:wrap;align-items:baseline;gap:3px 7px;padding:7px 13px 8px;
+    border-top:1px solid var(--line);background:var(--panel2);color:var(--tx-mut);font-size:11.5px;line-height:1.5}
+  .qs-foot code,.qs-foot kbd{font:600 11px/1.4 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:var(--tx-dim);
+    background:rgba(255,255,255,.05);border-radius:4px;padding:0 4px}
+  .qs-dot{color:var(--line)}
+  @media (pointer:coarse){.qs-btns button{width:30px;height:30px}.qs-foot .qs-kb{display:none}}
+  @media (max-width:560px){
+    .qs-row{flex-wrap:wrap;row-gap:1px;padding:8px}
+    .qs-ex{flex-basis:100%;text-align:left}
+    .qs-foot{font-size:11px}
+  }
   .set-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:14px 22px;margin-top:6px;align-items:stretch}
   /* A list of addresses: one per line, in a box that grows with what is in
      it. Past the third entry a one-line box is a letterbox, and a house has a
@@ -4404,7 +4454,7 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   #blk-filter-row .card-info{margin-left:2px;padding:3px 10px;line-height:20px;font-size:12.5px;min-height:0}
   .blk-filter-slot{display:flex;flex:0 1 auto;min-width:0}
   .blk-filter-slot > .btnrow{margin:0 !important;flex-wrap:nowrap;min-width:0}
-  .blk-filter-slot > .btnrow > input{min-width:160px}
+  .blk-filter-slot > .btnrow > input, .blk-filter-slot > .btnrow > .qs > input{min-width:160px}
   .blk-filter-slot .muted, #blk-filter-row .card-info{white-space:nowrap;align-self:center}
   #blk-filter-row{flex-wrap:nowrap}
   #blocked-past > .set-head{display:none}             /* its pill says it */
@@ -4758,7 +4808,7 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .ct-tools .ct-sep{width:1px;height:22px;background:var(--line);margin:0 2px}
   .ct-bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:0 0 12px}
   .ct-find-wrap{position:relative;flex:1 1 260px;max-width:420px}
-  .ct-find-wrap svg{position:absolute;left:11px;top:50%;transform:translateY(-50%);color:var(--tx-mut);pointer-events:none}
+  .ct-find-wrap #ct-find-ico svg{z-index:1;position:absolute;left:11px;top:50%;transform:translateY(-50%);color:var(--tx-mut);pointer-events:none}
   .ct-find{width:100%;box-sizing:border-box;font:inherit;font-size:13.5px;background:var(--panel2);color:var(--tx);
     border:1px solid var(--line);border-radius:999px;padding:7px 14px 7px 34px}
   .ct-find:focus{outline:none;border-color:var(--info);box-shadow:0 0 0 3px rgba(88,166,255,.16)}
@@ -10451,6 +10501,685 @@ function el(tag, cls, text) {
   if (text !== undefined && text !== null) e.textContent = text;
   return e;
 }
+// ==== qsearch: the one search box of every list (5.89) ========================================================
+// EVERY search or filter box over a list on this page is this one, and a new one must be too
+// (test/qsearch_inputs.py fails on a box with a "Find…"/"Filter…"/"Search…" placeholder or type=search that is
+// not given to qsAttach; the navigators - the header's "Find anything", Settings' find, the "/" finder - are
+// the only ones left out). The same everywhere: a funnel and an × at the box's right edge; the funnel, or
+// Ctrl+Space in the box, opens the suggestions (the columns, then what a column holds, most first); and the
+// same words: a space is AND, OR or | either, -word or NOT word not, ( ) a group, field:a,b any of them,
+// * anything, "quoted words" as they are. A word alone is looked for anywhere in the row, as before.
+//
+//   var spec = {fields: [{k: 'room', label: 'Room', ex: 'Kitchen, Hall', get: function (r) { return r.room; }}, …],
+//               rows: function () { return theRows; },          // what the values are suggested from
+//               text: function (r) { return '…'; },             // optional: what a bare word is looked in
+//               phrase: true};                                   // optional: plain words as one phrase, as a list had it
+//   box.parentNode ? qsAttach(box, spec) : bar.appendChild(qsAttach(box, spec));
+//   var m = qsCompile(box.value, spec); shown = m ? rows.filter(m) : rows;      // null: nothing asked
+//
+// The box keeps its own input/keydown handlers: a suggestion taken is put in and an input event sent, as typing.
+// The core (qsParse, qsCompile) and the box (qsAttach) use nothing else of this page, so the gateway's own pages
+// can carry the same copy (test/qsearch_core.js reads it from between the two "qsearch core" lines).
+// ---- qsearch core (begin) ----
+function qsLex(s) {
+  var out = [], i = 0, n = s.length, c, sep = /[\s()|]/;
+  while (i < n) {
+    c = s.charAt(i);
+    if (/\s/.test(c)) { i++; continue; }
+    if (c === '(') { out.push({t: '('}); i++; continue; }
+    if (c === ')') { out.push({t: ')'}); i++; continue; }
+    if (c === '|') { while (s.charAt(i) === '|') i++; out.push({t: 'or'}); continue; }
+    if (c === '&' && (s.charAt(i + 1) === '&' || /\s/.test(s.charAt(i + 1)) || i + 1 >= n)) { while (s.charAt(i) === '&') i++; continue; }
+    var neg = false;
+    while (s.charAt(i) === '-' && i + 1 < n && !/[\s)|]/.test(s.charAt(i + 1))) {
+      if (neg) out.push({t: 'not'});                   // --word: not not
+      neg = true; i++;
+    }
+    if (neg && s.charAt(i) === '(') { out.push({t: 'not'}); continue; }
+    var raw = '', quoted = false;
+    while (i < n) {
+      c = s.charAt(i);
+      if (c === '"') {
+        var e = s.indexOf('"', i + 1);
+        if (e < 0) e = n;
+        raw += s.slice(i, Math.min(e + 1, n)); quoted = true; i = e + 1;
+        continue;
+      }
+      if (sep.test(c)) break;
+      raw += c; i++;
+    }
+    if (!quoted && raw === '-') continue;              // a minus with nothing after it yet
+    if (!neg && !quoted && (raw === 'OR')) { out.push({t: 'or'}); continue; }
+    if (!neg && !quoted && (raw === 'AND')) continue;
+    if (!neg && !quoted && (raw === 'NOT')) { out.push({t: 'not'}); continue; }
+    if (neg) out.push({t: 'not'});
+    var term = {t: 'term', raw: raw.replace(/"/g, ''), f: '', v: []};
+    var m = /^([A-Za-z_][\w.-]*):([\s\S]*)$/.exec(raw);
+    if (m) {
+      term.f = m[1].toLowerCase();
+      // a,b,"c,d" - the commas outside the quotes part them
+      var parts = [], cur = '', q = false;
+      for (var j = 0; j < m[2].length; j++) {
+        var ch = m[2].charAt(j);
+        if (ch === '"') { q = !q; continue; }
+        if (ch === ',' && !q) { parts.push(cur); cur = ''; continue; }
+        cur += ch;
+      }
+      parts.push(cur);
+      term.v = parts.filter(function (x) { return x !== ''; });
+    } else {
+      term.v = term.raw === '' ? [] : [term.raw];
+    }
+    if (!term.v.length && !term.f) continue;           // "" alone: nothing
+    out.push(term);
+  }
+  return out;
+}
+// The tree of what is typed: {t: 'and'|'or', c: [...]}, {t: 'not', c: node}, {t: 'term', f, v, raw} - or null for
+// nothing. Never throws: a bracket not closed is closed at the end, one too many is passed over, an OR or a
+// minus with nothing after it is left out (it is still being typed).
+function qsParse(text) {
+  var toks, at = 0;
+  try { toks = qsLex(String(text === null || text === undefined ? '' : text)); } catch (e) { return null; }
+  var both = function (t, parts) {
+    parts = parts.filter(Boolean);
+    return !parts.length ? null : parts.length === 1 ? parts[0] : {t: t, c: parts};
+  };
+  var unary = function () {
+    var tk = toks[at];
+    if (tk.t === 'not') {
+      at++;
+      if (at >= toks.length || toks[at].t === 'or' || toks[at].t === ')') return null;
+      var u = unary();
+      return u ? {t: 'not', c: u} : null;
+    }
+    if (tk.t === '(') {
+      at++;
+      var g = orx();
+      if (at < toks.length && toks[at].t === ')') at++;
+      return g;
+    }
+    at++;
+    return tk.t === 'term' ? tk : null;
+  };
+  var andx = function () {
+    var parts = [];
+    while (at < toks.length && toks[at].t !== 'or' && toks[at].t !== ')') parts.push(unary());
+    return both('and', parts);
+  };
+  var orx = function () {
+    var parts = [andx()];
+    while (at < toks.length && toks[at].t === 'or') { at++; parts.push(andx()); }
+    return both('or', parts);
+  };
+  try {
+    var res = orx();
+    while (at < toks.length) { at++; res = both('and', [res, orx()]); }   // a ")" too many
+    return res;
+  } catch (e) {
+    return both('and', String(text).split(/\s+/).filter(Boolean).map(function (w) { return {t: 'term', f: '', raw: w, v: [w]}; }));
+  }
+}
+function qsLower(s) { return String(s).toLowerCase(); }
+function qsList(v) {
+  if (v === null || v === undefined || v === false) return [];
+  if (Array.isArray(v)) {
+    var out = [];
+    v.forEach(function (x) { if (x !== null && x !== undefined && x !== '') out.push(String(x)); });
+    return out;
+  }
+  return v === '' ? [] : [String(v)];
+}
+function qsIp4(s) {
+  var m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(s);
+  if (!m || +m[1] > 255 || +m[2] > 255 || +m[3] > 255 || +m[4] > 255) return null;
+  return ((+m[1] * 16777216) + (+m[2] << 16) + (+m[3] << 8) + (+m[4])) >>> 0;
+}
+// one value looked for: as a piece of the text, as a pattern with * in it (the whole value), as a subnet
+function qsPattern(v, norm) {
+  var cidr = /^(\d{1,3}(?:\.\d{1,3}){3})\/(\d{1,2})$/.exec(v);
+  if (cidr && qsIp4(cidr[1]) !== null && +cidr[2] <= 32) {
+    var bits = +cidr[2], mask = bits ? (0xffffffff << (32 - bits)) >>> 0 : 0, net = (qsIp4(cidr[1]) & mask) >>> 0;
+    return {cidr: true, test: function (x) {
+      var all = String(x).match(/\d{1,3}(?:\.\d{1,3}){3}/g) || [];
+      for (var i = 0; i < all.length; i++) {
+        var ip = qsIp4(all[i]);
+        if (ip !== null && ((ip & mask) >>> 0) === net) return true;
+      }
+      return false;
+    }};
+  }
+  var lv = norm(v);
+  if (v.indexOf('*') >= 0) {
+    if (/^\*+$/.test(v)) return {any: true, test: function (x) { return x !== ''; }};
+    var re = new RegExp('^' + lv.split('*').map(function (p) { return p.replace(/[.+?^${}()|[\]\\]/g, '\\$&'); }).join('[^\\n]*') + '$', 'm');
+    return {glob: true, test: function (x) { return re.test(x); }};
+  }
+  return {test: function (x) { return x.indexOf(lv) >= 0; }};
+}
+// A function that says whether a row is wanted, or null when nothing is asked (the list is shown whole).
+function qsCompile(text, spec) {
+  spec = spec || {};
+  var ast = typeof text === 'object' && text !== null ? text : qsParse(text);
+  if (!ast) return null;
+  var norm = spec.norm || qsLower;
+  var byKey = {};
+  (spec.fields || []).forEach(function (f) {
+    byKey[f.k.toLowerCase()] = f;
+    (f.also || []).forEach(function (a) { byKey[String(a).toLowerCase()] = f; });
+  });
+  var fields = spec.fields || [];
+  // phrase: a list that always read what was typed as one piece of text keeps doing so for plain words
+  // ("field gw 05" is not "Field gw 005"); the moment a word of the syntax is in it, it is read as the rest are
+  if (spec.phrase && typeof text === 'string' && !/["*()|]/.test(text)) {
+    var plain = (ast.t === 'term' ? [ast] : ast.t === 'and' ? ast.c : []).every(function (n) {
+      return n.t === 'term' && (!n.f || !byKey[n.f]) && n.v.length === 1;
+    });
+    if (plain && (ast.t === 'term' || ast.t === 'and')) {
+      var whole = text.trim();
+      ast = {t: 'term', f: '', raw: whole, v: [whole]};
+    }
+  }
+  var valsOf = function (ctx, f) {
+    var k = f.k;
+    if (!ctx.vals[k]) {
+      var fn = f.norm || norm;
+      ctx.vals[k] = qsList(f.get(ctx.row)).map(function (x) { return fn(x); });
+    }
+    return ctx.vals[k];
+  };
+  var hayOf = function (ctx) {
+    if (ctx.hay === undefined) {
+      if (spec.text) ctx.hay = norm(String(spec.text(ctx.row) || ''));
+      else {
+        var all = [];
+        fields.forEach(function (f) { if (f.any !== false) all = all.concat(qsList(f.get(ctx.row))); });
+        ctx.hay = norm(all.join('\n'));
+      }
+    }
+    return ctx.hay;
+  };
+  var build = function (node) {
+    if (node.t === 'and' || node.t === 'or') {
+      var kids = node.c.map(build);
+      return node.t === 'and'
+        ? function (ctx) { for (var i = 0; i < kids.length; i++) if (!kids[i](ctx)) return false; return true; }
+        : function (ctx) { for (var i = 0; i < kids.length; i++) if (kids[i](ctx)) return true; return false; };
+    }
+    if (node.t === 'not') { var inner = build(node.c); return function (ctx) { return !inner(ctx); }; }
+    var f = node.f ? byKey[node.f] : null;
+    if (f) {
+      if (!node.v.length) return function () { return true; };       // "room:" - still being typed
+      var pats = node.v.map(function (v) { return qsPattern(v, f.norm || norm); });
+      return function (ctx) {
+        var vals = valsOf(ctx, f);
+        for (var p = 0; p < pats.length; p++) {
+          for (var i = 0; i < vals.length; i++) if (pats[p].test(vals[i])) return true;
+        }
+        return false;
+      };
+    }
+    // a word, or a field this list has not: the whole of it, looked for anywhere
+    var word = node.f ? node.raw : node.v[0];
+    var pat = qsPattern(word, norm);
+    var lw = norm(word);
+    return function (ctx) {
+      if (spec.word && spec.word(ctx.row, word, lw)) return true;
+      if (!pat.glob && !pat.cidr && !pat.any) return hayOf(ctx).indexOf(lw) >= 0;
+      if (pat.test(hayOf(ctx))) return true;
+      for (var i = 0; i < fields.length; i++) {
+        var vals = valsOf(ctx, fields[i]);
+        for (var j = 0; j < vals.length; j++) if (pat.test(vals[j])) return true;
+      }
+      return false;
+    };
+  };
+  var fn;
+  try { fn = build(ast); } catch (e) {
+    var words = String(text).toLowerCase().split(/\s+/).filter(Boolean);
+    fn = function (ctx) { var h = hayOf(ctx); return words.every(function (w) { return h.indexOf(w) >= 0; }); };
+  }
+  return function (row) {
+    try { return !!fn({row: row, vals: {}, hay: undefined}); } catch (e) { return true; }
+  };
+}
+// the words looked for (not those after a minus): what a list may mark in what it shows
+function qsWords(text) {
+  var out = [];
+  var walk = function (n, neg) {
+    if (!n) return;
+    if (n.t === 'not') return walk(n.c, !neg);
+    if (n.c) return n.c.forEach(function (x) { walk(x, neg); });
+    if (!neg) n.v.forEach(function (v) { if (v.indexOf('*') < 0) out.push(v.toLowerCase()); });
+  };
+  walk(typeof text === 'object' ? text : qsParse(text), false);
+  return out;
+}
+// ---- qsearch core (end) ----
+// ---- qsearch box (begin) ----
+var QS = {pop: null, input: null, spec: null, sel: -1, items: [], cache: {}, cacheRows: null, timer: 0, watch: 0};
+var QS_SVG = {
+  funnel: '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16l-6.2 7.4V18l-3.6 2v-7.6z"/></svg>',
+  close: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/></svg>'
+};
+function qsIsOpen() { return !!(QS.pop && !QS.pop.hidden && QS.input); }
+function qsEl(tag, cls, text) {
+  var e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined && text !== null) e.textContent = String(text);
+  return e;
+}
+// Wraps the box (where it stands, if it stands anywhere) and returns what to put on the page in its place.
+function qsAttach(input, spec) {
+  if (!input) return input;
+  spec = spec || {};
+  if (input._qs) { input._qs.spec = spec; return input._qs.wrap; }
+  var wrap = qsEl('span', 'qs');
+  var btns = qsEl('span', 'qs-btns');
+  var x = qsEl('button', 'qs-x');
+  x.type = 'button'; x.tabIndex = -1; x.innerHTML = QS_SVG.close;
+  x.title = 'Clear'; x.setAttribute('aria-label', 'Clear the search');
+  var f = qsEl('button', 'qs-f');
+  f.type = 'button'; f.tabIndex = -1; f.innerHTML = QS_SVG.funnel;
+  f.title = 'What to search by, and how (Ctrl+Space)'; f.setAttribute('aria-label', 'Search help and suggestions');
+  btns.appendChild(x); btns.appendChild(f);
+  if (input.parentNode) input.parentNode.replaceChild(wrap, input);
+  wrap.appendChild(input);
+  wrap.appendChild(btns);
+  input.classList.add('qs-in');
+  input.setAttribute('autocomplete', 'off');
+  input.setAttribute('aria-autocomplete', 'list');
+  if (!input.title) input.title = 'A space is AND, OR either, -word not, field:value - Ctrl+Space or the funnel shows what there is';
+  var me = {wrap: wrap, input: input, spec: spec, prev: input.value || '', fitted: false};
+  input._qs = me;
+  var mark = function () {
+    x.hidden = !input.value;
+    wrap.classList.toggle('qs-has', !!input.value);
+  };
+  mark();
+  me.mark = mark;
+  // the box keeps the size and place it had on the row: what its own rules gave it goes to the wrap
+  var fit = function () {
+    if (me.fitted || !wrap.isConnected || !window.getComputedStyle) return me.fitted;
+    if (!wrap.getClientRects().length) return false;
+    me.fitted = true;
+    try {
+      wrap.classList.add('qs-m');                      // measured as it stood, without the wrap
+      var live = getComputedStyle(input), p = wrap.parentNode, ps = getComputedStyle(p), cs = {};
+      ['display', 'flexGrow', 'flexShrink', 'flexBasis', 'alignSelf', 'order', 'minWidth', 'maxWidth', 'paddingRight',
+       'marginTop', 'marginRight', 'marginBottom', 'marginLeft'].forEach(function (k) { cs[k] = live[k]; });
+      var flexy = /flex|grid/.test(ps.display);
+      var wide = input.getBoundingClientRect().width;
+      var room = p.clientWidth - (parseFloat(ps.paddingLeft) || 0) - (parseFloat(ps.paddingRight) || 0);
+      var block = /^(block|flex|grid)$/.test(cs.display) || (!flexy && room > 0 && wide >= room - 1);
+      var s = wrap.style;
+      wrap.classList.remove('qs-m');
+      s.display = block && !flexy ? 'flex' : '';
+      if (block && !flexy) s.width = '100%';
+      if (flexy) { s.flexGrow = cs.flexGrow; s.flexShrink = cs.flexShrink; s.flexBasis = cs.flexBasis; s.alignSelf = cs.alignSelf; s.order = cs.order; }
+      if (cs.minWidth && cs.minWidth !== 'auto') s.minWidth = cs.minWidth;
+      if (cs.maxWidth && cs.maxWidth !== 'none') s.maxWidth = cs.maxWidth;
+      ['marginTop', 'marginRight', 'marginBottom', 'marginLeft'].forEach(function (k) { if (parseFloat(cs[k])) s[k] = cs[k]; });
+      // a box that had a width of its own keeps it (and may still shrink); one that grew, grows
+      var across = /flex/.test(ps.display) && !/column/.test(ps.flexDirection);
+      if (across && cs.flexBasis === 'auto' && !(parseFloat(cs.flexGrow) > 0) && wide) s.flexBasis = wide + 'px';
+      if (flexy && !across && block) s.width = 'auto';
+      if (!flexy && !block && wide) s.width = wide + 'px';
+      var is = input.style;
+      is.margin = '0'; is.minWidth = '0'; is.maxWidth = 'none'; is.width = '100%'; is.flex = '1 1 auto';
+      var coarse = window.matchMedia && window.matchMedia('(pointer:coarse)').matches;
+      is.paddingRight = ((parseFloat(cs.paddingRight) || 0) + (coarse ? 62 : 46)) + 'px';
+    } catch (e) { wrap.classList.remove('qs-m'); }
+    return true;
+  };
+  if (!fit() && typeof ResizeObserver === 'function') {
+    var ro = new ResizeObserver(function () { if (fit()) ro.disconnect(); });
+    ro.observe(wrap);
+  }
+  x.addEventListener('mousedown', function (e) { e.preventDefault(); });
+  x.addEventListener('click', function (e) {
+    e.preventDefault(); e.stopPropagation();
+    input.value = ''; qsChanged(input);
+    qsClose();
+    try { input.focus(); } catch (er) {}
+  });
+  f.addEventListener('mousedown', function (e) { e.preventDefault(); });
+  f.addEventListener('click', function (e) {
+    e.preventDefault(); e.stopPropagation();
+    if (qsIsOpen() && QS.input === input) { qsClose(); return; }
+    try { input.focus(); } catch (er) {}
+    qsOpen(input);
+  });
+  input.addEventListener('keydown', function (e) {
+    if ((e.key === ' ' || e.code === 'Space') && (e.ctrlKey || e.metaKey) && !e.altKey) {
+      e.preventDefault(); e.stopImmediatePropagation();
+      qsOpen(input);
+      return;
+    }
+    if (!qsIsOpen() || QS.input !== input) return;
+    var k = e.key, stop = function () { e.preventDefault(); e.stopImmediatePropagation(); };
+    if (k === 'ArrowDown' || k === 'ArrowUp') {
+      stop();
+      var pick = qsPickable();
+      if (!pick.length) return;
+      var at = pick.indexOf(QS.sel);
+      at = k === 'ArrowDown' ? (at < 0 ? 0 : Math.min(pick.length - 1, at + 1)) : (at <= 0 ? 0 : at - 1);
+      qsSelect(pick[at], true);
+    } else if (k === 'Escape') {
+      stop(); qsClose();
+    } else if (k === 'Tab' && !e.shiftKey) {
+      var pk = qsPickable();
+      if (!pk.length) { qsClose(); return; }
+      stop(); qsTake(QS.sel >= 0 ? QS.sel : pk[0]);
+    } else if (k === 'Enter') {
+      if (QS.sel >= 0 && QS.items[QS.sel] && QS.items[QS.sel].take) { stop(); qsTake(QS.sel); }
+      else qsClose();
+    }
+  }, true);
+  input.addEventListener('keyup', function (e) { if (e.key === ' ' && e.ctrlKey) e.preventDefault(); });
+  input.addEventListener('input', function (e) {
+    var was = me.prev;
+    me.prev = input.value;
+    mark();
+    if (qsIsOpen() && QS.input === input) { qsSoon(); return; }
+    if (document.activeElement !== input || !e || e.isTrusted === false) return;
+    // a first letter typed into an empty box, or a column's name and its colon: what there is, at once
+    // (a whole word put in at once - pasted, or filled in - is left alone)
+    if (!was && input.value.length === 1) { qsOpen(input); return; }
+    if (e.data === ':' && qsTokenAt(input).field) qsOpen(input);
+  });
+  input.addEventListener('keyup', function (e) {
+    if (qsIsOpen() && QS.input === input && /^(ArrowLeft|ArrowRight|Home|End)$/.test(e.key)) qsSoon();
+  });
+  input.addEventListener('focus', function () {
+    // drawn again under the hand (a list that redraws its own box): the suggestions go with it
+    if (qsIsOpen() && QS.input !== input && !QS.input.isConnected && QS.input.dataset.keep
+        && QS.input.dataset.keep === input.dataset.keep) { QS.input = input; QS.spec = input._qs.spec; qsPlace(); }
+  });
+  input.addEventListener('blur', function () {
+    setTimeout(function () {
+      if (QS.input === input && document.activeElement !== input) qsClose();
+    }, 120);
+  });
+  input.addEventListener('click', function () { if (qsIsOpen() && QS.input === input) qsSoon(); });
+  return wrap;
+}
+// what is typed was changed here: the list hears it as it hears typing
+function qsChanged(input) {
+  if (input._qs) { input._qs.prev = input.value; input._qs.mark(); }
+  var ev;
+  try { ev = new Event('input', {bubbles: true}); } catch (e) { ev = document.createEvent('Event'); ev.initEvent('input', true, true); }
+  input.dispatchEvent(ev);
+}
+// the word the cursor is in: where it starts and ends, a minus before it, a column named in it
+function qsTokenAt(input) {
+  var v = input.value || '', caret = input.selectionStart === null || input.selectionStart === undefined ? v.length : input.selectionStart;
+  var start = 0, q = false, i, c;
+  for (i = 0; i < caret; i++) {
+    c = v.charAt(i);
+    if (c === '"') q = !q;
+    else if (!q && /[\s()|]/.test(c)) start = i + 1;
+  }
+  var end = caret;
+  for (i = caret; i < v.length; i++) {
+    c = v.charAt(i);
+    if (c === '"') q = !q;
+    else if (!q && /[\s()|]/.test(c)) break;
+    end = i + 1;
+  }
+  var tok = v.slice(start, end), neg = '', body = tok;
+  if (/^-/.test(body)) { neg = '-'; body = body.slice(1); }
+  var out = {start: start, end: end, neg: neg, word: body.replace(/"/g, ''), field: null, vstart: start + neg.length};
+  var m = /^([A-Za-z_][\w.-]*):([\s\S]*)$/.exec(body);
+  var spec = input._qs && input._qs.spec;
+  if (m && spec) {
+    var key = m[1].toLowerCase();
+    var f = (spec.fields || []).filter(function (x) { return x.k.toLowerCase() === key || (x.also || []).map(qsLower).indexOf(key) >= 0; })[0];
+    if (f) {
+      var rest = m[2], seg = 0, qq = false;
+      for (i = 0; i < rest.length; i++) {
+        c = rest.charAt(i);
+        if (c === '"') qq = !qq;
+        else if (c === ',' && !qq) seg = i + 1;
+      }
+      out.field = f;
+      out.vstart = start + neg.length + m[1].length + 1 + seg;
+      out.word = rest.slice(seg).replace(/"/g, '');
+    }
+  }
+  return out;
+}
+function qsQuote(v) {
+  v = String(v);
+  return /[\s,()"|]/.test(v) || v === 'OR' || v === 'AND' || v === 'NOT' || /^-/.test(v) ? '"' + v.replace(/"/g, '') + '"' : v;
+}
+// a column's values in what is shown, most first; worked out once per opening
+function qsValues(spec, f) {
+  var seen = {}, list = [], rows = [];
+  try { rows = (spec.rows && spec.rows()) || []; } catch (e) { rows = []; }
+  // what is shown has changed under it (a list asked again of the daemon): counted afresh
+  if (rows !== QS.cacheRows) { QS.cache = {}; QS.cacheRows = rows; }
+  if (QS.cache[f.k]) return QS.cache[f.k];
+  for (var i = 0; i < rows.length && list.length < 5000; i++) {
+    var vals;
+    try { vals = qsList(f.get(rows[i])); } catch (e) { vals = []; }
+    var once = {};
+    for (var j = 0; j < vals.length; j++) {
+      var v = vals[j].trim();
+      if (!v || v.length > 120) continue;
+      var key = v.toLowerCase();
+      if (once[key]) continue;
+      once[key] = 1;
+      if (seen[key]) seen[key].n++;
+      else { seen[key] = {v: v, n: 1, lc: key}; list.push(seen[key]); }
+    }
+  }
+  list.sort(function (a, b) { return b.n - a.n || (a.lc < b.lc ? -1 : a.lc > b.lc ? 1 : 0); });
+  QS.cache[f.k] = list;
+  return list;
+}
+function qsOpen(input) {
+  var me = input._qs;
+  if (!me) return;
+  if (me.spec.off && me.spec.off()) return;
+  if (!QS.pop) {
+    QS.pop = qsEl('div', 'qs-pop');
+    QS.pop.hidden = true;
+    QS.pop.setAttribute('role', 'listbox');
+    QS.pop.addEventListener('mousedown', function (e) { e.preventDefault(); });
+    document.body.appendChild(QS.pop);
+    document.addEventListener('mousedown', function (e) {
+      if (!qsIsOpen()) return;
+      if (QS.pop.contains(e.target) || (QS.input._qs && QS.input._qs.wrap.contains(e.target))) return;
+      qsClose();
+    }, true);
+    var again = function () { if (qsIsOpen()) qsPlace(); };
+    window.addEventListener('resize', again);
+    document.addEventListener('scroll', again, true);
+  }
+  if (!qsIsOpen() || QS.input !== input) QS.cache = {};
+  QS.input = input; QS.spec = me.spec;
+  me.wrap.classList.add('qs-on');
+  input.setAttribute('aria-expanded', 'true');
+  QS.pop.hidden = false;
+  qsPaint();
+  clearInterval(QS.watch);
+  // a box taken off the page (its list drawn anew without it) takes its suggestions with it
+  QS.watch = setInterval(function () {
+    if (!qsIsOpen()) { clearInterval(QS.watch); return; }
+    if (!QS.input.isConnected || !QS.input.getClientRects().length) {
+      var keep = QS.input.dataset.keep, now = keep && document.activeElement && document.activeElement._qs
+        && document.activeElement.dataset.keep === keep ? document.activeElement : null;
+      if (now) { QS.input = now; QS.spec = now._qs.spec; qsPlace(); } else qsClose();
+    }
+  }, 300);
+}
+function qsClose() {
+  clearTimeout(QS.timer);
+  clearInterval(QS.watch);
+  if (QS.input && QS.input._qs) { QS.input._qs.wrap.classList.remove('qs-on'); QS.input.setAttribute('aria-expanded', 'false'); }
+  if (QS.pop) { QS.pop.hidden = true; QS.pop.textContent = ''; }
+  QS.input = null; QS.items = []; QS.sel = -1;
+}
+function qsSoon() {
+  clearTimeout(QS.timer);
+  QS.timer = setTimeout(function () { if (qsIsOpen()) qsPaint(); }, 60);
+}
+function qsPickable() {
+  var out = [];
+  QS.items.forEach(function (it, i) { if (it.take) out.push(i); });
+  return out;
+}
+function qsSelect(i, scroll) {
+  QS.sel = i;
+  Array.prototype.forEach.call(QS.pop.querySelectorAll('.qs-row'), function (r) {
+    var on = +r.dataset.i === i;
+    r.classList.toggle('on', on);
+    r.setAttribute('aria-selected', on ? 'true' : 'false');
+    if (on && scroll && r.scrollIntoView) r.scrollIntoView({block: 'nearest'});
+  });
+}
+function qsHit(text, word) {
+  var s = qsEl('span', 'qs-val');
+  var at = word ? String(text).toLowerCase().indexOf(word.toLowerCase()) : -1;
+  if (at < 0) { s.textContent = text; return s; }
+  s.appendChild(document.createTextNode(text.slice(0, at)));
+  s.appendChild(qsEl('mark', '', text.slice(at, at + word.length)));
+  s.appendChild(document.createTextNode(text.slice(at + word.length)));
+  return s;
+}
+function qsPaint() {
+  var input = QS.input, spec = QS.spec, pop = QS.pop;
+  if (!input || !pop) return;
+  var t = qsTokenAt(input), fields = spec.fields || [];
+  var items = [], head = '', note = '';
+  var word = t.word, lw = word.toLowerCase();
+  if (t.field) {
+    var f = t.field;
+    head = 'What ' + f.label + ' holds' + (spec.partial ? ' in what is shown' : '') + ', most first \u2014 ' + f.k + ':';
+    if (f.suggest === false) note = 'Type what to look for in ' + f.label + (f.ex ? ' \u2014 e.g. ' + f.ex : '');
+    else {
+      var vals = qsValues(spec, f).filter(function (x) { return !lw || x.lc.indexOf(lw) >= 0; });
+      vals.slice(0, 200).forEach(function (x) { items.push({value: x, take: true}); });
+      if (!vals.length) note = lw ? 'Nothing shown has \u201c' + word + '\u201d in ' + f.label + ' \u2014 it is looked for all the same'
+        : 'Nothing shown has a ' + f.label + ' yet';
+    }
+  } else {
+    head = 'The columns of this list \u2014 or type a word to find it anywhere';
+    fields.forEach(function (x) {
+      if (!lw || x.k.toLowerCase().indexOf(lw) === 0 || String(x.label).toLowerCase().indexOf(lw) >= 0
+          || (x.also || []).some(function (a) { return String(a).toLowerCase().indexOf(lw) === 0; })) items.push({field: x, take: true});
+    });
+    if (lw && lw.length >= 1) {
+      var more = [];
+      fields.forEach(function (x) {
+        if (x.suggest === false) return;
+        qsValues(spec, x).forEach(function (v) { if (v.lc.indexOf(lw) >= 0 && more.length < 400) more.push({field: x, value: v, take: true}); });
+      });
+      more.sort(function (a, b) {
+        var pa = a.value.lc.indexOf(lw) === 0 ? 0 : 1, pb = b.value.lc.indexOf(lw) === 0 ? 0 : 1;
+        return pa - pb || b.value.n - a.value.n;
+      });
+      if (more.length) {
+        items.push({head: 'Columns that hold \u201c' + word + '\u201d, most first'});
+        items = items.concat(more.slice(0, 12));
+      }
+      if (!items.length) note = 'Enter looks for \u201c' + word + '\u201d anywhere in a row';
+    }
+  }
+  QS.items = items;
+  pop.textContent = '';
+  pop.appendChild(qsEl('div', 'qs-head', head));
+  var list = qsEl('div', 'qs-list');
+  items.forEach(function (it, i) {
+    if (it.head) { list.appendChild(qsEl('div', 'qs-head qs-sub', it.head)); return; }
+    var r = qsEl('div', 'qs-row' + (it.value ? ' qs-v' : ''));
+    r.dataset.i = i;
+    r.setAttribute('role', 'option');
+    if (it.field && !it.value) {
+      r.appendChild(qsEl('b', 'qs-k', it.field.k + ':'));
+      r.appendChild(qsEl('span', 'qs-l', it.field.label));
+      if (it.field.ex) r.appendChild(qsEl('span', 'qs-ex', it.field.ex));
+    } else {
+      if (it.field) r.appendChild(qsEl('b', 'qs-k', it.field.k + ':'));
+      r.appendChild(qsHit(it.value.v, word));
+      r.appendChild(qsEl('span', 'qs-n', it.value.n));
+    }
+    r.addEventListener('click', function () { qsTake(i); });
+    list.appendChild(r);
+  });
+  pop.appendChild(list);
+  if (note) pop.appendChild(qsEl('div', 'qs-none', note));
+  var foot = qsEl('div', 'qs-foot');
+  [[['field:a,b'], ' any of them'], [['-field:value'], ' not'], [['*'], ' anything'], [['(a OR b)'], ' either'],
+   [['\u2191\u2193', ' and ', 'Tab', ' or ', 'Enter'], ' take one'], [['Esc'], ' closes'], [['Ctrl+Space'], ' opens it']]
+    .forEach(function (p, i) {
+      var s = qsEl('span', 'qs-tip' + (i >= 4 ? ' qs-kb' : ''));
+      if (i) foot.appendChild(qsEl('span', 'qs-dot' + (i >= 4 ? ' qs-kb' : ''), '\u00b7'));
+      p[0].forEach(function (w, j) { s.appendChild(j % 2 ? document.createTextNode(w) : qsEl(i < 4 ? 'code' : 'kbd', '', w)); });
+      s.appendChild(document.createTextNode(p[1]));
+      foot.appendChild(s);
+    });
+  pop.appendChild(foot);
+  // the first of them is the one Enter takes - unless a word is being typed, which Enter keeps as it is
+  var pick = qsPickable();
+  QS.sel = pick.length && (t.field || !lw) ? pick[0] : -1;
+  qsSelect(QS.sel, false);
+  qsPlace();
+}
+function qsPlace() {
+  var input = QS.input, pop = QS.pop;
+  if (!input || !pop || !input._qs) return;
+  var r = input._qs.wrap.getBoundingClientRect();
+  if (!r.width && !r.height) return;
+  var vw = window.innerWidth || document.documentElement.clientWidth, vh = window.innerHeight || document.documentElement.clientHeight;
+  var w = Math.min(vw - 16, Math.max(r.width, 380));
+  var left = Math.max(8, Math.min(r.left, vw - 8 - w));
+  pop.style.width = w + 'px';
+  pop.style.left = left + 'px';
+  var below = vh - r.bottom - 10, above = r.top - 10;
+  var up = below < 220 && above > below;
+  var room = Math.max(140, Math.min(440, up ? above : below));
+  pop.style.maxHeight = room + 'px';
+  if (up) { pop.style.top = ''; pop.style.bottom = (vh - r.top + 4) + 'px'; }
+  else { pop.style.bottom = ''; pop.style.top = (r.bottom + 4) + 'px'; }
+}
+function qsTake(i) {
+  var it = QS.items[i], input = QS.input;
+  if (!it || !it.take || !input) return;
+  var t = qsTokenAt(input), v = input.value;
+  var put, from, to = t.end, close = false;
+  if (it.field && !it.value) {
+    from = t.start; put = t.neg + it.field.k + ':';
+  } else if (t.field && !it.field) {
+    from = t.vstart; put = qsQuote(it.value.v); close = true;
+  } else {
+    from = t.start; put = t.neg + it.field.k + ':' + qsQuote(it.value.v); close = true;
+  }
+  var after = v.slice(to);
+  if (close && !/^\s/.test(after)) put += ' ';
+  input.value = v.slice(0, from) + put + after;
+  var caret = from + put.length;
+  try { input.setSelectionRange(caret, caret); } catch (e) {}
+  qsChanged(input);
+  if (close) qsClose(); else qsPaint();
+  try { input.focus(); } catch (e) {}
+}
+// ---- qsearch box (end) ----
+// the pickers of things (sensors, devices, a deck's keys): a name, a room, a kind - by their id
+function qsItems(items, kindWord, extra) {
+  var byId = {};
+  (items || []).forEach(function (x) { byId[x.id] = x; });
+  return {
+    byId: byId,
+    phrase: true,
+    fields: [
+      {k: 'name', label: 'Name', ex: 'Kitchen, Hall lamp', get: function (x) { return x.name; }},
+      {k: 'room', label: 'Room', ex: 'Kitchen, Garage', get: function (x) { return x.room; }},
+      {k: 'kind', label: 'Kind', ex: 'door, motion, light', get: function (x) { return kindWord(x); }}].concat(extra || []),
+    rows: function () { return items || []; },
+    text: function (x) { return x._find || [x.name, x.room || '', kindWord(x), x.kind || '', x.source || '', x.id].join(' '); }};
+}
 function esc(s) { return String(s).replace(/[&<>"']/g, function (c) {
   return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]; }); }
 function isNum(v) { return typeof v === 'number' && isFinite(v); }
@@ -11515,7 +12244,8 @@ function paintPressesCountries() {
   // phone every one of these is a line of its own, and the country belongs
   // under the words it narrows
   var box = bar.querySelector('input[type="search"]');
-  bar.insertBefore(fresh, (box && box.nextSibling) || null);
+  if (box && box.closest('.qs')) box = box.closest('.qs');      // (5.89) the box and its funnel, as one
+  bar.insertBefore(fresh, (box && box.parentNode === bar && box.nextSibling) || null);
 }
 function paintPressesBar() {
   var bar = $('presses-filter'); if (!bar || bar.childNodes.length) return;
@@ -11529,6 +12259,7 @@ function paintPressesBar() {
   bar.appendChild(sel);
   var tx = el('input'); tx.type = 'search'; tx.className = 'evf'; tx.style.minWidth = '220px';
   tx.placeholder = 'search link, address, what checked it\u2026';
+  tx.value = PRESSES.text || '';
   tx.title = 'Searches every press ever recorded, not just this page: case does not matter and '
     + 'several words all have to appear.';
   tx.oninput = function () {
@@ -11536,7 +12267,18 @@ function paintPressesBar() {
     clearTimeout(PRESSES.timer);
     PRESSES.timer = setTimeout(function () { loadApprovals(true); }, 200);
   };
-  bar.appendChild(tx);
+  // (5.89) every list's search, read by the daemon over every press kept
+  bar.appendChild(qsAttach(tx, {
+    partial: true,
+    fields: [
+      {k: 'link', label: 'Link', ex: 'garage, gate', get: function (r) { return r.link; }},
+      {k: 'what', label: 'What it was for', ex: 'open, unlock', get: function (r) { return r.what; }},
+      {k: 'address', label: 'Who asked (address)', ex: '203.0.113.*', also: ['who', 'ip'], get: function (r) { return r.who; }},
+      {k: 'state', label: 'How it ended', ex: 'done, refused, expired', get: function (r) { return r.state; }},
+      {k: 'factor', label: 'What checked it', ex: 'push, passcode', get: function (r) { return r.factor; }},
+      {k: 'way', label: 'Way', ex: 'tap, ntfy', get: function (r) { return r.way; }},
+      {k: 'message', label: 'What was said', ex: 'a word in it', suggest: false, get: function (r) { return r.message; }}],
+    rows: function () { return APPROVALS.recent || []; }}));
   var pp = el('select'); pp.className = 'evf';
   fillSelect(pp, [25, 50, 100, 200].map(function (n) { return [String(n), '\ud83d\udcc4 ' + n + ' per page']; }),
              String(PRESSES.perPage));
@@ -11782,6 +12524,20 @@ function paintProxyRequests() {
     body.appendChild(more);
   });
 }
+// (5.89) every list's search, read by the daemon over every request kept: path:, agent:, -host:x, a OR b ...
+var PREQ_QS = {
+  partial: true, phrase: true,
+  fields: [
+    {k: 'path', label: 'Path asked for', ex: '/api/*, /wp-login.php', get: function (r) { return r.uri; }},
+    {k: 'agent', label: 'User agent', ex: 'curl, Mozilla*', get: function (r) { return r.ua; }},
+    {k: 'host', label: 'Host', ex: 'zigmon.example.cz', get: function (r) { return r.host; }},
+    {k: 'header', label: 'A header', ex: 'X-Forwarded-For, a value', suggest: false, get: function (r) {
+      var f = r.fields || {}; return Object.keys(f).map(function (k) { return k + ' ' + f[k]; }); }},
+    {k: 'body', label: 'Body', ex: 'a word in it', suggest: false, get: function (r) { return r.body; }},
+    {k: 'found', label: 'What was found in it', ex: 'authk, cookielook', get: function (r) { return r.kinds; }},
+    {k: 'client', label: 'From the address', ex: '203.0.113.*', get: function (r) { return r.ip; }}],
+  rows: function () { return PREQ.rows || []; }};
+qsAttach($('preq-q'), PREQ_QS);
 $('preq-go').onclick = function () { loadProxyRequests(false); };
 ['preq-ip', 'preq-q'].forEach(function (id) {
   $(id).addEventListener('keydown', function (e) { if (e.key === 'Enter') loadProxyRequests(false); });
@@ -12642,7 +13398,7 @@ function listedFold(rows, drawRow, which, title) {
   find.placeholder = 'filter \u2014 an address, a list, a country, a reason';
   find.dataset.keep = 'listed-filter-' + which;
   var count = el('span', 'muted small');
-  bar.appendChild(find);
+  bar.appendChild(qsAttach(find, LISTED_QS(rows)));
   bar.appendChild(countryPick(rows, function (r) { return r.country; }, LISTED_FOLD.cc || '',
     function (cc) { LISTED_FOLD.cc = cc; LISTED_FOLD.page = 0; fill(); paintFold(); }));
   bar.appendChild(count);
@@ -12659,17 +13415,11 @@ function listedFold(rows, drawRow, which, title) {
   body.appendChild(inner);
   var pages = el('div', 'btnrow');
   body.appendChild(pages);
+  var want = null, wantFor = null;
   var fits = function (one) {
     if (!inCountry(one, LISTED_FOLD.cc || '')) return false;
-    var words = LISTED_FOLD.text.toLowerCase().split(/\s+/).filter(Boolean);
-    if (!words.length) return true;
-    // ...and a subnet by any address folded into it, so searching for an
-    // address still finds the line that keeps it out
-    var hay = [one.ip, (one.on_feeds || []).join(' '), one.from_feed || '', one.country || '',
-               one.why || '', one.how || '',
-               (one.members || []).map(function (m) { return m.ip + ' ' + (m.why || ''); }).join(' '),
-               one.from_ids ? 'suricata ids' : ''].join(' ').toLowerCase();
-    return words.every(function (word) { return hay.indexOf(word) >= 0; });
+    if (wantFor !== LISTED_FOLD.text) { wantFor = LISTED_FOLD.text; want = qsCompile(wantFor, LISTED_QS(rows)); }
+    return !want || want(one);
   };
   var fill = function () {
     var shown = rows.filter(fits);
@@ -12721,6 +13471,27 @@ function listedFold(rows, drawRow, which, title) {
   };
   if (LISTED_FOLD.open) fill();
   return box;
+}
+// (5.89) the blocked lists' filter is every list's search: ip:203.0.113.0/24, list:, country:, -why:x, a OR b ...
+function LISTED_QS(rows) {
+  return {
+    fields: [
+      {k: 'ip', label: 'Address', ex: '203.0.113.7, 203.0.113.*, 203.0.113.0/24', also: ['address'],
+       get: function (one) { return [one.ip].concat((one.members || []).map(function (m) { return m.ip; })); }},
+      {k: 'list', label: 'The list that knew it', ex: 'spamhaus, firehol', also: ['feed'],
+       get: function (one) { return (one.on_feeds || []).concat(one.from_feed ? [one.from_feed] : []); }},
+      {k: 'country', label: 'Country', ex: 'CN, RU', also: ['cc'], get: function (one) { return one.country; }},
+      {k: 'why', label: 'Why', ex: 'a wrong secret', get: function (one) { return [one.why].concat((one.members || []).map(function (m) { return m.why; })); }},
+      {k: 'how', label: 'How', ex: 'by hand, for good', get: function (one) { return one.how; }},
+      {k: 'ids', label: 'Suricata saw it', ex: 'yes, no', get: function (one) { return one.from_ids ? 'yes' : 'no'; }}],
+    rows: function () { return rows; },
+    // a word alone: as before - and a subnet by any address folded into it, so searching for an address
+    // still finds the line that keeps it out
+    text: function (one) {
+      return [one.ip, (one.on_feeds || []).join(' '), one.from_feed || '', one.country || '', one.why || '', one.how || '',
+              (one.members || []).map(function (m) { return m.ip + ' ' + (m.why || ''); }).join(' '),
+              one.from_ids ? 'suricata ids' : ''].join(' ');
+    }};
 }
 // The blocked lists are drawn afresh on every update - which took the cursor
 // out of the filter box somebody was typing in, two letters at a time. The
@@ -13137,7 +13908,15 @@ function blockedStoryBar() {
     clearTimeout(BLOCKSTORY.timer);
     BLOCKSTORY.timer = setTimeout(function () { loadApprovals(true); }, 200);
   };
-  bar.appendChild(tx);
+  // (5.89) every list's search, read by the daemon over the whole story
+  bar.appendChild(qsAttach(tx, {
+    partial: true,
+    fields: [
+      {k: 'address', label: 'Address', ex: '203.0.113.7, 203.0.113.*', also: ['ip'], get: function (r) { return r.ip; }},
+      {k: 'what', label: 'What happened', ex: 'blocked, unblocked', get: function (r) { return r.what; }},
+      {k: 'why', label: 'Why', ex: 'a wrong secret', get: function (r) { return r.why; }},
+      {k: 'by', label: 'By whom', ex: 'a name', get: function (r) { return r.by; }}],
+    rows: function () { return APPROVALS.blockedPast || []; }}));
   // the words go to the daemon, which reads everything ever recorded; the
   // country is decided here, over what came back
   bar.appendChild(countryPick(APPROVALS.blockedPast || [], function (r) { return r.country; },
@@ -14160,11 +14939,14 @@ function renderSensorKinds(st) {
     kinds[k.key].n++;
     if (kinds[k.key].names.length < 3) kinds[k.key].names.push(d.name);
   });
-  var q = String(($('sensorkinds-find') || {}).value || '').trim().toLowerCase();
+  var q = String(($('sensorkinds-find') || {}).value || '').trim();
+  var want = qsCompile(q, SENSORKINDS_QS);
+  SENSORKINDS_QS.all = order.map(function (key) { return kinds[key]; });
+  SENSORKINDS_QS.hidden = hidden;
   var groups = [];
   order.forEach(function (key) {
     var k = kinds[key];
-    if (q && (k.label + ' ' + k.group + ' ' + k.names.join(' ')).toLowerCase().indexOf(q) < 0) return;
+    if (want && !want(k)) return;
     var g = groups.filter(function (x) { return x.name === k.group; })[0];
     if (!g) { g = {name: k.group, kinds: []}; groups.push(g); }
     g.kinds.push(k);
@@ -14220,6 +15002,18 @@ function saveSensorKinds(keys, hide, input, said) {
     });
   }, false, function () { if (input) input.checked = !input.checked; });
 }
+// (5.89) every list's search: kind:, group:, -shown:no, a OR b ...
+var SENSORKINDS_QS = {
+  all: [], hidden: {}, phrase: true,
+  fields: [
+    {k: 'kind', label: 'Kind', ex: 'Temperature, Door', get: function (k) { return k.label; }},
+    {k: 'group', label: 'Group', ex: 'Climate, Other devices', get: function (k) { return k.group; }},
+    {k: 'name', label: 'A card of it', ex: 'Kitchen, Hall', get: function (k) { return k.names; }},
+    {k: 'shown', label: 'On the Sensors page', ex: 'yes, no', get: function (k) { return SENSORKINDS_QS.hidden[k.key] ? 'no' : 'yes'; }}],
+  rows: function () { return SENSORKINDS_QS.all; },
+  // a word alone: the kind's name, its group, the names of its cards - as one line, as before
+  text: function (k) { return k.label + ' ' + k.group + ' ' + k.names.join(' '); }};
+if ($('sensorkinds-find')) qsAttach($('sensorkinds-find'), SENSORKINDS_QS);
 if ($('sensorkinds-find')) $('sensorkinds-find').oninput = function () { if (STATE && STATE.status) renderSensorKinds(STATE.status); };
 if ($('sensorkinds-all')) $('sensorkinds-all').onclick = function () {
   var cur = (STATE && STATE.status && STATE.status.sensors_hidden) || [];
@@ -17937,6 +18731,7 @@ var WIFI_PAGES = {now: {page: 1, per: 50}, ever: {page: 1, per: 50}, clients: {p
   fill('wifi-air-pp', ['now', 'ever']);
   fill('wifi-client-pp', ['clients']);
 })();
+if ($('wifi-client-find')) qsAttach($('wifi-client-find'), WIFI_CLIENT_QS);
 if ($('wifi-client-find')) $('wifi-client-find').oninput = function () {
   WIFI_PAGES.clients.page = 1;
   if (STATE.status) renderWifiClients_tab(STATE.status);
@@ -18510,8 +19305,26 @@ function paintWifiAir() {
   });
   if ($('wifi-others')) $('wifi-others').hidden = WIFI_SEEN_OPEN;
 }
+// (5.89) the networks heard, now and ever: one box, every list's search (ssid:, band:5, -security:open, a OR b ...)
+var WIFI_SEEN_QS = {
+  fields: [
+    {k: 'ssid', label: 'Network', ex: 'home, (hidden)', also: ['network', 'name'], get: function (n) { return n.ssid || '(hidden)'; }},
+    {k: 'bssid', label: 'BSSID', ex: 'de:ad:*', also: ['mac'], get: function (n) { return n.bssid; }},
+    {k: 'band', label: 'Band', ex: '2.4 GHz, 5 GHz', get: function (n) { return n.band ? n.band + ' GHz' : ''; }},
+    {k: 'channel', label: 'Channel', ex: '1, 6, 36', also: ['ch'], get: function (n) { return n.channel === undefined || n.channel === null ? '' : String(n.channel); }},
+    {k: 'security', label: 'Security', ex: 'WPA2, open', also: ['sec'], get: function (n) { return n.security; }},
+    {k: 'heard', label: 'Heard by', ex: 'an access point', also: ['ap'], get: function (n) { return n.seen_by; }},
+    {k: 'ubiquiti', label: 'A Ubiquiti point', ex: 'yes, no', get: function (n) { return n.ubiquiti ? 'yes' : 'no'; }}],
+  rows: function () {
+    return WIFI_SEEN_OPEN ? WIFI_SEEN_ROWS || []
+      : ((((STATE.status || {}).wifi_detail || {}).neighbours) || []).filter(function (n) { return !n.ours; });
+  },
+  text: function (n) {
+    return [n.ssid || '(hidden)', n.bssid || '', n.band ? n.band + ' GHz' : '', n.channel || '', n.security || '',
+            n.seen_by || '', n.ubiquiti ? 'ubiquiti' : '', n.best != null ? n.best + ' dBm' : ''].join(' ');
+  }};
 function wifiFindWords() {
-  return String(($('wifi-seen-find') || {}).value || '').toLowerCase().split(/\s+/).filter(Boolean);
+  return qsCompile(String(($('wifi-seen-find') || {}).value || ''), WIFI_SEEN_QS);
 }
 function paintWifiSeen(rows) {
   var wrap = $('wifi-seen-wrap'), host = $('wifi-seen'), note = $('wifi-seen-note');
@@ -18534,15 +19347,8 @@ function paintWifiSeen(rows) {
   // without anybody having to get the capitals right. Several words all have
   // to be there: "wpa2 5" finds the WPA2 networks on the 5 GHz band.
   var wanted = wifiFindWords();
-  var fits = function (n) {
-    if (!wanted.length) return true;
-    var hay = [n.ssid || '(hidden)', n.bssid || '', n.band ? n.band + ' GHz' : '',
-               n.channel || '', n.security || '', n.ubiquiti ? 'ubiquiti' : '',
-               n.best != null ? n.best + ' dBm' : ''].join(' ').toLowerCase();
-    return wanted.every(function (word) { return hay.indexOf(word) >= 0; });
-  };
-  var shown = rows.filter(fits);
-  $('wifi-seen-count').textContent = wanted.length
+  var shown = wanted ? rows.filter(wanted) : rows;
+  $('wifi-seen-count').textContent = wanted
     ? (shown.length + ' of ' + rows.length + ' shown')
     : '';
   if (!shown.length) {
@@ -18583,6 +19389,7 @@ function loadWifiSeen() {
 }
 // Typed into, the list is drawn again from what was already fetched - the
 // controller is not asked a second time for something it has already said.
+qsAttach($('wifi-seen-find'), WIFI_SEEN_QS);
 $('wifi-seen-find').oninput = function () {
   WIFI_PAGES.now.page = 1; WIFI_PAGES.ever.page = 1;
   if (WIFI_SEEN_OPEN) paintWifiSeen(WIFI_SEEN_ROWS);
@@ -18630,14 +19437,8 @@ function renderWifiOthers(st) {
   var all = rows.length;
   if (!WIFI_SEEN_OPEN) {
     var wanted = wifiFindWords();
-    if (wanted.length) {
-      rows = rows.filter(function (n) {
-        var hay = [n.ssid || '(hidden)', n.bssid || '', n.band ? n.band + ' GHz' : '', n.channel || '',
-                   n.security || '', n.seen_by || '', n.ubiquiti ? 'ubiquiti' : ''].join(' ').toLowerCase();
-        return wanted.every(function (w) { return hay.indexOf(w) >= 0; });
-      });
-    }
-    $('wifi-seen-count').textContent = wanted.length ? rows.length + ' of ' + all + ' shown' : '';
+    if (wanted) rows = rows.filter(wanted);
+    $('wifi-seen-count').textContent = wanted ? rows.length + ' of ' + all + ' shown' : '';
   }
   var host = $('wifi-others'); host.innerHTML = '';
   var head = el('div', 'oth-row head');
@@ -18737,6 +19538,26 @@ function signalClass(dbm) {
   // the usual reading of Wi-Fi signal: above -60 is comfortable, below -75 hurts
   return dbm >= -60 ? 'sig-good' : (dbm >= -75 ? 'sig-ok' : 'sig-poor');
 }
+var WIFI_CLIENT_QS = {
+  owner: {},
+  fields: [
+    {k: 'name', label: 'Device', ex: 'phone, Living-room TV', get: function (c) { return [c.name, c.hostname]; }},
+    {k: 'ip', label: 'Address', ex: '192.168.1.20, 192.168.1.*, 192.168.0.0/16', also: ['address'], get: function (c) { return c.ip; }},
+    {k: 'mac', label: 'MAC', ex: '00:00:5e:*', get: function (c) { return c.mac; }},
+    {k: 'vendor', label: 'Maker', ex: 'Apple, Espressif', get: function (c) { return c.vendor; }},
+    {k: 'network', label: 'Network', ex: 'home, guest wifi', also: ['ssid'], get: function (c) { return c.wired ? 'cable' : c.ssid; }},
+    {k: 'ap', label: 'Access point', ex: 'Hall AP', get: function (c) { return c.ap_name; }},
+    {k: 'band', label: 'Band', ex: '2.4 GHz, 5 GHz', get: function (c) { return c.band ? c.band + ' GHz' : ''; }},
+    {k: 'radio', label: 'Radio', ex: 'wifi6, ac', get: function (c) { return c.technology; }},
+    {k: 'owner', label: 'Belongs to', ex: 'a person\u2019s name', get: function (c) { return WIFI_CLIENT_QS.owner[c.mac]; }},
+    {k: 'wired', label: 'On a cable', ex: 'yes, no', get: function (c) { return c.wired ? 'yes' : 'no'; }},
+    {k: 'guest', label: 'Guest', ex: 'yes, no', get: function (c) { return c.guest ? 'yes' : 'no'; }}],
+  rows: function () { return ((STATE.status || {}).wifi_detail || {}).clients || []; },
+  // a word alone: anything the row says, as before
+  text: function (c) {
+    return [c.name, c.hostname, c.mac, c.vendor, c.ip, c.ssid, c.wired ? 'cable wired' : 'wifi', c.ap_name,
+            c.band ? c.band + ' GHz' : '', c.technology, WIFI_CLIENT_QS.owner[c.mac], c.guest ? 'guest' : ''].join(' ');
+  }};
 function renderWifiClients_tab(st) {
   var wifi = st.wifi_detail || {};
   // the whole of the note on hover: drawn on one line, it is cut
@@ -18763,15 +19584,11 @@ function renderWifiClients_tab(st) {
   }
   // (5.47.5) found by anything the row says, in any order, and a page at a time
   var all = rows.length;
-  var words = String(($('wifi-client-find') || {}).value || '').toLowerCase().split(/\s+/).filter(Boolean);
-  if (words.length) {
-    rows = rows.filter(function (c) {
-      var hay = [c.name, c.hostname, c.mac, c.vendor, c.ip, c.ssid, c.wired ? 'cable wired' : 'wifi', c.ap_name,
-                 c.band ? c.band + ' GHz' : '', c.technology, owner[c.mac], c.guest ? 'guest' : ''].join(' ').toLowerCase();
-      return words.every(function (w) { return hay.indexOf(w) >= 0; });
-    });
-  }
-  if ($('wifi-client-count')) $('wifi-client-count').textContent = words.length ? rows.length + ' of ' + all + ' shown' : all + ' in all';
+  // (5.89) every list's search: name:, ip:10.1.0.0/16, ap:, -guest:yes, a OR b ...
+  WIFI_CLIENT_QS.owner = owner;
+  var wantC = qsCompile(String(($('wifi-client-find') || {}).value || ''), WIFI_CLIENT_QS);
+  if (wantC) rows = rows.filter(wantC);
+  if ($('wifi-client-count')) $('wifi-client-count').textContent = wantC ? rows.length + ' of ' + all + ' shown' : all + ' in all';
   var pgc = pageOf(rows, WIFI_PAGES.clients);
   paintPagerInto($('wifi-client-pager'), WIFI_PAGES.clients.page, pgc.pages, function (n) {
     WIFI_PAGES.clients.page = n; renderWifiClients_tab(STATE.status); $('wifi-client-table').parentNode.scrollTop = 0;
@@ -22070,6 +22887,17 @@ function saveEventsAsText() {
   toast(rows.length + ' event(s) saved', true);
 }
 
+// (5.89) every list's search, read by the daemon over every event (device:, kind:, -level:info, a OR b ...),
+// and the same over what came back
+var EVENTS_QS = {
+  partial: true,
+  fields: [
+    {k: 'device', label: 'Device', ex: 'Kitchen sensor, plug*', get: function (r) { return [r.device_name, r.device]; }},
+    {k: 'kind', label: 'Kind', ex: 'rule, plug, alert', get: function (r) { return r.kind; }},
+    {k: 'level', label: 'Level', ex: 'info, warn, crit', get: function (r) { return r.level || 'info'; }},
+    {k: 'text', label: 'What it says', ex: 'went quiet, "turned on"', also: ['detail'], suggest: false, get: function (r) { return r.detail; }}],
+  rows: function () { return EVENTS.rows || []; },
+  text: function (e) { return (e.device_name || '') + ' ' + (e.device || '') + ' ' + (e.detail || '') + ' ' + e.kind; }};
 function paintEvents() {
   var host = $('events-scroll').parentNode;     // (5.47.2) the card; the table scrolls in its own frame
   var bar = $('events-filter');
@@ -22095,7 +22923,8 @@ function paintEvents() {
       clearTimeout(EVENTS.timer);
       EVENTS.timer = setTimeout(loadEvents, 200);      // one query per pause, not per keystroke
     };
-    bar.appendChild(tx);
+    // (5.89) every list's search, read by the daemon over every event: device:, kind:, -level:info, a OR b ...
+    bar.appendChild(qsAttach(tx, EVENTS_QS));
     var pp = el('select'); pp.id = 'evf-perpage'; pp.className = 'evf';
     fillSelect(pp, [25, 50, 100, 200].map(function (n) { return [String(n), '\ud83d\udcc4 ' + n + ' per page']; }), String(EVENTS.perPage));
     pp.onchange = function () { EVENTS.perPage = parseInt(pp.value, 10) || 50; EVENTS.page = 1; paintEvents(); };
@@ -22115,18 +22944,15 @@ function paintEvents() {
     host.insertBefore(pager, $('events-scroll').nextSibling);
   }
   var f = EVENTS.filter;
+  var want = f.text ? qsCompile(f.text, EVENTS_QS) : null;
   var rows = EVENTS.rows.filter(function (e) {
     if (f.kind && e.kind !== f.kind) return false;
     if (f.level && (e.level || 'info') !== f.level) return false;
-    if (f.text) {
-      // word by word, in any order, over the name and the id - as the daemon
-      // searched: the whole phrase against the name alone emptied the table
-      // under "N of M recorded" for "motion kitchen" or a device's address
-      var hay = ((e.device_name || '') + ' ' + (e.device || '') + ' ' + (e.detail || '') + ' ' + e.kind).toLowerCase();
-      var words = f.text.toLowerCase().split(/\s+/).filter(Boolean);
-      if (words.some(function (w) { return hay.indexOf(w) < 0; })) return false;
-    }
-    return true;
+    // word by word, in any order, over the name and the id - as the daemon
+    // searched: the whole phrase against the name alone emptied the table
+    // under "N of M recorded" for "motion kitchen" or a device's address;
+    // (5.89) and the rest of every list's words, as the daemon reads them
+    return !want || want(e);
   });
   EVENTS.shown = rows;                     // what Save as text writes out
   var pages = Math.max(1, Math.ceil(rows.length / EVENTS.perPage));
@@ -29168,17 +29994,27 @@ function renderObject(o, anchor) {
   find.type = 'search';
   find.placeholder = 'Find a member…';
   find.setAttribute('aria-label', 'Find a member');
-  p.appendChild(find);
+  // (5.89) every list's search: name:, kind:proc, value:, a OR b ...
+  var oqs = {
+    phrase: true,
+    fields: [
+      {k: 'name', label: 'Name', ex: 'temperature, set*', get: function (m) { return m.name; }},
+      {k: 'kind', label: 'Kind', ex: 'prop, func, proc', get: function (m) { return m.kind; }},
+      {k: 'value', label: 'What it is now', ex: '21.5, on', get: function (m) { return m.value == null ? '' : String(m.value); }},
+      {k: 'locked', label: 'Kept safe', ex: 'yes, no', get: function (m) { return m.locked ? 'yes' : 'no'; }}],
+    rows: function () { return o.members || []; },
+    text: function (m) { return m.name + '\n' + String(m.value == null ? '' : m.value); }};
+  p.appendChild(qsAttach(find, oqs));
   var body = el('div', 'op-body');
   p.appendChild(body);
   var paint = function () {
-    var q = find.value.trim().toLowerCase();
+    var q = find.value.trim();
+    var want = qsCompile(q, oqs);
     body.innerHTML = '';
     var any = false;
     ['prop', 'func', 'proc'].forEach(function (kind) {
       var rows = (o.members || []).filter(function (m) {
-        return m.kind === kind && (!q || m.name.toLowerCase().indexOf(q) >= 0
-          || String(m.value == null ? '' : m.value).toLowerCase().indexOf(q) >= 0);
+        return m.kind === kind && (!want || want(m));
       });
       if (!rows.length) return;
       any = true;
@@ -31715,12 +32551,34 @@ function ctGroupCount(g) {
   var k = ctFold(g);
   return (CT.book || []).filter(function (c) { return ctFold(c.group) === k; }).length;
 }
+// (5.89) the find box is every list's (qsAttach): name:, number:, group:, -group:Práce, a OR b ...
+var CT_QS = {
+  phrase: true,
+  fields: [
+    {k: 'name', label: 'Name', ex: 'Jana, Nov*', get: function (c) { return c.name; }},
+    {k: 'number', label: 'Number', ex: '601 000, +420*', get: function (c) { return (c.numbers || []).map(function (n) { return n.number; }); },
+     norm: function (s) { return String(s).replace(/[^0-9*]/g, ''); }},
+    {k: 'group', label: 'Group', ex: 'Rodina, Práce', get: function (c) { return c.group; }},
+    {k: 'label', label: 'What the number is', ex: 'mobil, práce', get: function (c) { return (c.numbers || []).map(function (n) { return n.label; }); }},
+    {k: 'note', label: 'Note', ex: 'a word in it', suggest: false, get: function (c) { return c.note; }},
+    {k: 'favourite', label: 'Favourite', ex: 'yes, no', also: ['fav'], get: function (c) { return c.favourite ? 'yes' : 'no'; }}],
+  rows: function () { return CT.book || []; },
+  norm: ctFold,
+  // a word alone: the name, the group, the note - and three digits or more, the numbers
+  text: function (c) { return [c.name, c.group, c.note].join('\n'); },
+  word: function (c, w) {
+    var d = ctDigits(w);
+    return d.length >= 3 && /^[+0-9()\/.\-]+$/.test(w) && (c.numbers || []).some(function (n) { return ctDigits(n.number).indexOf(d) >= 0; });
+  }};
 function ctMatches(c, q) {
   if (!q) return true;
-  var f = ctFold(q), d = ctDigits(q);
-  if (ctFold(c.name).indexOf(f) >= 0 || ctFold(c.group).indexOf(f) >= 0 || ctFold(c.note).indexOf(f) >= 0) return true;
-  if (d.length >= 3) return (c.numbers || []).some(function (n) { return ctDigits(n.number).indexOf(d) >= 0; });
-  return false;
+  // a number typed as one, spaces and all ("601 000 40"): its digits, as they always were
+  var d = ctDigits(q);
+  if (d.length >= 3 && /^[+0-9 ()\/.\-]+$/.test(q.trim()) && /\d\s+\d/.test(q)) {
+    return (c.numbers || []).some(function (n) { return ctDigits(n.number).indexOf(d) >= 0; });
+  }
+  if (ctMatches.q !== q) { ctMatches.q = q; ctMatches.m = qsCompile(q, CT_QS); }
+  return !ctMatches.m || ctMatches.m(c);
 }
 function ctPaint() {
   var host = $('ct-list');
@@ -32574,6 +33432,7 @@ document.addEventListener('DOMContentLoaded', function () {
   $('ct-export-csv').onclick = function () { ctExport('csv'); };
   $('ct-file').onchange = function () { ctReadFile(this.files && this.files[0]); };
   $('ct-find').oninput = function () { CT.find = this.value; ctPaint(); };
+  qsAttach($('ct-find'), CT_QS);
   var depth = 0;
   var showDrop = function (on) { $('ct-drop').hidden = !on; };
   card.addEventListener('dragenter', function (e) {
@@ -35974,7 +36833,24 @@ function drawRouterSheet(r) {
   find.placeholder = 'filter \u2014 an address, a country, a list, a reason';
   var count = el('span', 'muted small');
   var picked = {cc: ''};
-  bar.appendChild(find);
+  var rqs = {
+    fields: [
+      {k: 'ip', label: 'Address', ex: '203.0.113.7, 203.0.113.0/24', also: ['address'],
+       get: function (one) { return [one.address].concat((one.members || []).map(function (m) { return m.ip; })); }},
+      {k: 'country', label: 'Country', ex: 'CN, RU', also: ['cc'], get: function (one) { return one.country; }},
+      {k: 'family', label: 'IPv4 or IPv6', ex: 'IPv4, IPv6', get: function (one) { return one.family; }},
+      {k: 'list', label: 'The list that knew it', ex: 'spamhaus', also: ['feed'],
+       get: function (one) { return (one.on_feeds || []).concat(one.from_feed ? [one.from_feed] : []); }},
+      {k: 'why', label: 'Why', ex: 'a wrong secret', get: function (one) { return one.why; }},
+      {k: 'carried', label: 'On the router', ex: 'yes, no', get: function (one) { return carriedOf(one); }}],
+    rows: function () { return all.map(function (pair) { return pair[0]; }); },
+    text: function (one) {
+      return [one.address, one.country || '', one.family || '', one.from_feed || '', (one.on_feeds || []).join(' '), one.why || '',
+              one.how || '', (one.evidence || []).map(function (e) { return e.detail; }).join(' '),
+              (one.members || []).map(function (m) { return m.ip + ' ' + (m.why || ''); }).join(' ')].join(' ');
+    }};
+  var carriedOf = function (one) { return (r.not_carried || []).indexOf(one) >= 0 ? 'no' : 'yes'; };
+  bar.appendChild(qsAttach(find, rqs));
   bar.appendChild(count);
   host.appendChild(bar);
   var sheet = el('div', 'alertsheet rtr');
@@ -36159,16 +37035,11 @@ function drawRouterSheet(r) {
   };
   var all = (r.carrying || []).map(function (one) { return [one, false]; })
     .concat((r.not_carried || []).map(function (one) { return [one, true]; }));
+  var want = null, wantFor = null;
   var fits = function (one) {
     if (!inCountry(one, picked.cc)) return false;
-    var words = String(find.value || '').toLowerCase().split(/\s+/).filter(Boolean);
-    if (!words.length) return true;
-    var hay = [one.address, one.country || '', one.family || '', one.from_feed || '',
-               (one.on_feeds || []).join(' '), one.why || '', one.how || '',
-               (one.evidence || []).map(function (e) { return e.detail; }).join(' '),
-               (one.members || []).map(function (m) { return m.ip + ' ' + (m.why || ''); }).join(' ')]
-      .join(' ').toLowerCase();
-    return words.every(function (word) { return hay.indexOf(word) >= 0; });
+    if (wantFor !== find.value) { wantFor = find.value; want = qsCompile(wantFor, rqs); }
+    return !want || want(one);
   };
   var fill = function () {
     sheet.innerHTML = '';
@@ -44246,14 +45117,16 @@ function ntfEdit(k) {
     rows.appendChild(lab);
   });
   if (!sensors.length) rows.appendChild(el('p', 'note small', 'No sensor that can trigger is on the dashboard yet.'));
+  // (5.89) every list's search: name:, room:, kind:, -room:Garage, a OR b ...
+  var sqs = qsItems(sensors, function (s) { return (NTF_KINDS[s.kind] || ['', s.kind])[1]; });
   find.oninput = function () {
-    var q = find.value.trim().toLowerCase();
+    var want = qsCompile(find.value, sqs);
     Array.prototype.forEach.call(rows.querySelectorAll('.ntf-opt'), function (o) {
-      o.hidden = !!q && o.dataset.find.indexOf(q) < 0;
+      o.hidden = !!want && !want(sqs.byId[o.dataset.id] || {});
     });
   };
   var bar = el('div', 'ntf-pickbar');
-  bar.appendChild(find);
+  bar.appendChild(qsAttach(find, sqs));
   var allShown = cmdButton('All shown', 'check', 'small');
   allShown.onclick = function () {
     Array.prototype.forEach.call(rows.querySelectorAll('.ntf-opt:not([hidden]) input'), function (cb) {
@@ -45964,7 +46837,8 @@ function dkCapsEdit(opts) {
       find.type = 'search'; find.placeholder = 'Find a thing, a room or a kind…'; find.autocomplete = 'off';
       var count = el('span', 'dk-count');
       var bar = el('div', 'dk-pickbar');
-      bar.appendChild(find);
+      var dqs = qsItems(mine, function (it) { return DK_KIND_WORD[it.kind] || it.kind; });
+      bar.appendChild(qsAttach(find, dqs));
       bar.appendChild(count);
       pick.appendChild(bar);
       var opts_ = el('div', 'dk-opts');
@@ -46012,11 +46886,11 @@ function dkCapsEdit(opts) {
       if (!mine.length) opts_.appendChild(el('p', 'dk-none', c === 'sms' ? 'The SMS keys show once a text gateway is set up '
         + '(Settings - SMS).' : 'Nothing of this kind in the house yet.'));
       find.oninput = function () {
-        var q = find.value.trim().toLowerCase();
+        var want = qsCompile(find.value, dqs);
         Array.prototype.forEach.call(opts_.querySelectorAll('.dk-grp'), function (g) {
           var shown = 0;
           Array.prototype.forEach.call(g.querySelectorAll('.dk-opt'), function (o) {
-            o.hidden = !!q && o.dataset.find.indexOf(q) < 0;
+            o.hidden = !!want && !want(Object.assign({_find: o.dataset.find}, dqs.byId[o.dataset.id] || {}));
             if (!o.hidden) shown += 1;
           });
           g.hidden = !shown;
@@ -46353,11 +47227,13 @@ function ntfRuleEdit(k, rule) {
       rows.appendChild(b);
     });
     if (!devs.length) rows.appendChild(el('p', 'note small', 'No device on the dashboard yet.'));
+    var vqs = qsItems(devs, function (x) { return x.kind || ''; }, [
+      {k: 'source', label: 'Where it comes from', ex: 'zigbee, shelly', get: function (x) { return x.source; }}]);
     find.oninput = function () {
-      var q = find.value.trim().toLowerCase();
-      Array.prototype.forEach.call(rows.querySelectorAll('.ntf-dev'), function (o) { o.hidden = !!q && o.dataset.find.indexOf(q) < 0; });
+      var want = qsCompile(find.value, vqs);
+      Array.prototype.forEach.call(rows.querySelectorAll('.ntf-dev'), function (o) { o.hidden = !!want && !want(vqs.byId[o.dataset.id] || {}); });
     };
-    sDev.appendChild(find);
+    sDev.appendChild(qsAttach(find, vqs));
     sDev.appendChild(rows);
     setTimeout(function () { try { find.focus(); } catch (e) {} }, 0);
   }
@@ -46395,11 +47271,21 @@ function ntfRuleEdit(k, rule) {
     if (S.attrs.length > 8) {
       find = el('input', 'ntf-find');
       find.type = 'search'; find.placeholder = 'Find a reading…'; find.autocomplete = 'off';
+      var aqs = {
+        phrase: true,
+        fields: [
+          {k: 'reading', label: 'Reading', ex: 'Temperature, Battery', also: ['name'], get: function (a) { return a.label; }},
+          {k: 'key', label: 'Its key', ex: 'temperature, local_*', get: function (a) { return a.key; }},
+          {k: 'type', label: 'Type', ex: 'number, binary, enum', get: function (a) { return a.type; }}],
+        rows: function () { return S.attrs || []; }};
       find.oninput = function () {
-        var q = find.value.trim().toLowerCase();
-        Array.prototype.forEach.call(grid.children, function (o) { o.hidden = !!q && o.dataset.find.indexOf(q) < 0; });
+        var want = qsCompile(find.value, aqs);
+        Array.prototype.forEach.call(grid.children, function (o) {
+          var a = (S.attrs || []).filter(function (x) { return x.key === o.dataset.key; })[0];
+          o.hidden = !!want && !want(a || {});
+        });
       };
-      sAttr.appendChild(find);
+      sAttr.appendChild(qsAttach(find, aqs));
     }
     S.attrs.forEach(function (a) {
       var c = el('button', 'ntf-attr' + (S.attr && S.attr.key === a.key ? ' on' : '') + (a.main ? ' main' : ''));
@@ -49031,8 +49917,25 @@ function espGwBadge(b) {
   if (b[2]) s.title = b[2];
   return s;
 }
+// (5.89) the gateways' search is every list's: name:, room:, board:, module:, -online:no, a OR b ...
+var ESP_GW_QS = {
+  phrase: true,
+  fields: [
+    {k: 'name', label: 'Gateway', ex: 'Hall, Garage', get: function (g) { return g.name; }},
+    {k: 'address', label: 'Address', ex: '192.168.1.40, 192.168.1.*', also: ['ip'], get: function (g) { return g.address; }},
+    {k: 'room', label: 'Room', ex: 'Kitchen, Cellar', get: function (g) { return g.room; }},
+    {k: 'board', label: 'Board', ex: 'SLZB-06, ESP32-C6', get: function (g) { return g.board_name || espBoardName(g.board); }},
+    {k: 'module', label: 'A module it runs', ex: 'ble, ir', get: function (g) { return (g.modules || []).map(function (m) { return m.name || m.id; }); }},
+    {k: 'firmware', label: 'Firmware', ex: '1.11.*', also: ['fw'], get: function (g) { return (g.hello || {}).fw; }},
+    {k: 'radio', label: 'Radio', ex: 'EFR32, ZIGMon radio', get: function (g) { var r = espGwRadio(g); return r ? r.words : ''; }},
+    {k: 'online', label: 'Online', ex: 'yes, no', get: function (g) { return g.online === true ? 'yes' : 'no'; }}],
+  rows: function () { return (ESP.d && ESP.d.gateways) || []; },
+  text: function (g) {
+    return [g.name, g.address, g.room, g.id, (g.hello || {}).mac_tail, g.board_name || espBoardName(g.board), (g.hello || {}).fw,
+      espGwRadio(g) ? espGwRadio(g).words : ''].concat((g.modules || []).map(function (m) { return m.name || m.id; })).join(' ');
+  }};
 function espGwShown() {
-  var v = ESP.view, t = (v.q || '').trim().toLowerCase();
+  var v = ESP.view, want = qsCompile((v.q || '').trim(), ESP_GW_QS);
   return (ESP.d.gateways || []).filter(function (g) {
     if (v.f === 'online' && !(g.enabled && g.online === true && !g.cert_bad)) return false;
     if (v.f === 'offline' && !(g.online === false || !g.enabled || g.cert_bad)) return false;
@@ -49040,10 +49943,7 @@ function espGwShown() {
     if (v.f === 'update' && !espGwUpd(g)) return false;
     if (v.board && (g.board || 'generic') !== v.board) return false;
     if (v.radio && ((g.radio_mode || {}).mode || (g.radio2 ? 'efr32' : 'none')) !== v.radio) return false;
-    if (!t) return true;
-    var hay = [g.name, g.address, g.room, g.id, (g.hello || {}).mac_tail, g.board_name || espBoardName(g.board), (g.hello || {}).fw,
-      espGwRadio(g) ? espGwRadio(g).words : ''].concat((g.modules || []).map(function (m) { return m.name || m.id; })).join(' ').toLowerCase();
-    return hay.indexOf(t) >= 0;
+    return !want || want(g);
   });
 }
 function espGwDense() {
@@ -49071,7 +49971,7 @@ function espGwBar() {
   q.type = 'search'; q.placeholder = 'Find a gateway, address, module…'; q.value = ESP.view.q || '';
   q.setAttribute('aria-label', 'Find a gateway');
   q.oninput = function () { ESP.view.q = q.value; espGwList(); };
-  sw.appendChild(q);
+  sw.appendChild(qsAttach(q, ESP_GW_QS));
   tools.appendChild(sw);
   var pick = function (cls, label, key) {
     var s = el('select', 'esp-gwsel ' + cls);
@@ -50426,9 +51326,11 @@ function espRunOn(names, key, assumed) {
   q.setAttribute('aria-label', 'Find a gateway');
   var cnt = el('span', 'espfw-on-n');
   var list = el('div', 'espfw-on-list');
+  var nqs = {phrase: true, fields: [{k: 'name', label: 'Gateway', ex: 'Hall, Garage', get: function (n) { return String(n); }}],
+             rows: function () { return names; }};
   var paint = function () {
-    var t = q.value.trim().toLowerCase();
-    var hit = names.filter(function (n) { return String(n).toLowerCase().indexOf(t) >= 0; });
+    var t = q.value.trim(), want = qsCompile(t, nqs);
+    var hit = want ? names.filter(want) : names;
     list.innerHTML = '';
     hit.forEach(function (n) { list.appendChild(pill(n)); });
     if (!hit.length) list.appendChild(el('span', 'dim', 'no gateway matches'));
@@ -50442,7 +51344,7 @@ function espRunOn(names, key, assumed) {
   more.onclick = function () { st.open = !st.open; show(); if (st.open) setTimeout(function () { try { q.focus(); } catch (e) {} }, 0); };
   q.oninput = function () { st.q = q.value; paint(); };
   var top = el('div', 'espfw-on-top');
-  top.appendChild(q);
+  top.appendChild(qsAttach(q, nqs));
   top.appendChild(cnt);
   pop.appendChild(top);
   pop.appendChild(list);
@@ -51036,9 +51938,19 @@ function espRimgSwitchDialog(f) {
   gws.sort(function (a, b) { return (why(a) ? 1 : 0) - (why(b) ? 1 : 0) || String(a.name).localeCompare(String(b.name)); });
   var chosen = {}, gen, q, list, cnt, warn, go;
   var conf = zText('', 'REPLACE');
+  // (5.89) every list's search: name:, board:, mode:, -mode:zigbee, a OR b ...
+  var rqs = {
+    phrase: true,
+    fields: [
+      {k: 'name', label: 'Gateway', ex: 'Hall, Garage', get: function (g) { return g.name; }},
+      {k: 'board', label: 'Board', ex: 'SLZB-06M', get: function (g) { return espBoardName(g.board); }},
+      {k: 'mode', label: 'What its radio is now', ex: 'ZIGMon radio, Zigbee', get: function (g) { return espRmodeNow(g.radio_mode); }},
+      {k: 'takes', label: 'Can take it', ex: 'yes, no', get: function (g) { return why(g) ? 'no' : 'yes'; }}],
+    rows: function () { return gws; },
+    text: function (g) { return g.name + ' ' + espBoardName(g.board) + ' ' + espRmodeNow(g.radio_mode); }};
   var shown = function () {
-    var t = (q.value || '').trim().toLowerCase();
-    return gws.filter(function (g) { return !t || (g.name + ' ' + espBoardName(g.board) + ' ' + espRmodeNow(g.radio_mode)).toLowerCase().indexOf(t) >= 0; });
+    var want = qsCompile((q.value || '').trim(), rqs);
+    return gws.filter(function (g) { return !want || want(g); });
   };
   var redraw = function () {
     list.innerHTML = '';
@@ -51089,7 +52001,7 @@ function espRimgSwitchDialog(f) {
     q = zText('', 'Find by name, board or mode', 'espfw-rimg-q');
     q.setAttribute('aria-label', 'Find a gateway');
     q.oninput = redraw;
-    tools.appendChild(q);
+    tools.appendChild(qsAttach(q, rqs));
     tools.appendChild(el('span', 'esp-gap'));
     var all = el('button', 'btn small'); all.type = 'button'; all.textContent = 'All shown';
     all.title = 'Every gateway shown that can take it (not those that run it already)';
@@ -52100,13 +53012,24 @@ function espCfgActions(C, pane) {
   tile('unlock', 'Unpair', 'It forgets ZIGMon’s key; its devices leave the dashboard.', 'danger', function () { closeZModal(); espUnpair(g); });
   pane.appendChild(grid);
 }
+// (5.89) a gateway's log lines, with every list's search: level:E, -level:I, a OR b ...
+function ESP_LOG_QS(all, now) {
+  return {
+    phrase: true,
+    fields: [
+      {k: 'level', label: 'Level', ex: 'E, W, I', get: function (x) { var m = /^([EWIDV])\b/.exec(x); return m ? m[1] : ''; }},
+      {k: 'text', label: 'What it says', ex: 'a word in it', suggest: false, get: function (x) { return x; }}],
+    rows: now || function () { return all; },
+    text: function (x) { return x; }};
+}
 function espLogDialog(g, net) {
   var gen, all = [];
   var paint = function () {
     var body = $('zmodal-body'); if (!body || ZM.gen !== gen) return;
     var q = (body.querySelector('.esplog-q') || {}).value || '';
     var re = net ? /\b(net|dns|tcp|https?|ntp|ping|wifi|wi-fi|ip|gateway|test)\b/i : null;
-    var lines = all.filter(function (x) { return (!re || re.test(x)) && (!q || x.toLowerCase().indexOf(q.toLowerCase()) >= 0); });
+    var want = qsCompile(q, ESP_LOG_QS(all));
+    var lines = all.filter(function (x) { return (!re || re.test(x)) && (!want || want(x)); });
     var pre = body.querySelector('pre');
     pre.innerHTML = '';
     lines.forEach(function (x) {
@@ -52122,7 +53045,7 @@ function espLogDialog(g, net) {
     body.classList.add('esplog');
     if (net) body.appendChild(el('p', 'note', 'The network tests run on the gateway’s own Network page (DNS, TCP, HTTPS, NTP, ping); what they found, and what its link has said, is in its log - shown here. Its address, DNS and radio are set under Configuration → Network.'));
     var q = zText('', 'Filter…', 'esplog-q'); q.oninput = paint;
-    body.appendChild(q);
+    body.appendChild(qsAttach(q, ESP_LOG_QS(all, function () { return all; })));
     body.appendChild(el('pre', 'zlines esplog-pre', 'Asking…'));
   }, [{words: 'Refresh', icon: 'refresh', go: function () { load(); }}, {words: 'Close', close: true}], 'medium');
   gen = ZM.gen;
@@ -55026,8 +55949,7 @@ function mqxMatch(t, nowS) {
     MQX.re.lastIndex = 0;
     return MQX.re.test(t.payload || '') || (!!t.binary && MQX.re.test(t.hex || ''));
   }
-  for (var i = 0; i < MQX.terms.length; i++) if (t._lc.indexOf(MQX.terms[i]) < 0) return false;
-  return true;
+  return !MQX.qs || MQX.qs(t);
 }
 function mqxCmp(a, b) {
   if (MQX.sort === 'last') return (b.last - a.last) || (a.topic < b.topic ? -1 : 1);
@@ -55057,7 +55979,7 @@ function mqxPaint() {
   });
   Object.keys(counts).forEach(function (k) { setIf($('mqx-c-' + k), 'textContent', counts[k] ? String(counts[k]) : ''); });
   var list = all.filter(function (t) { return mqxMatch(t, nowS); });
-  var filtering = MQX.chip !== 'all' || MQX.terms.length || MQX.re;
+  var filtering = MQX.chip !== 'all' || MQX.qs || MQX.re;
   setIf($('mqx-found'), 'textContent', filtering ? list.length + ' of ' + all.length : '');
   $('mqx-headrow').hidden = MQX.view !== 'list' || !list.length;
   if (MQX.view === 'tree') mqxPaintTree(list); else mqxPaintList(list);
@@ -55254,7 +56176,7 @@ function mqxAges() {
 function mqxPaintTree(list) {
   var host = $('mqx-list');
   host.classList.add('tree');
-  var searching = MQX.terms.length || MQX.re || MQX.chip !== 'all';
+  var searching = MQX.qs || MQX.re || MQX.chip !== 'all';
   var root = {kids: {}, n: 0, last: 0, count: 0};
   list.forEach(function (t) {
     var parts = t.topic.split('/'), node = root, path = '';
@@ -55524,13 +56446,24 @@ function mqxPaintOff() {
   host.appendChild(card);
 }
 // ---- what the controls do -----------------------------------------------------------------------------------------
+var MQX_QS = {
+  fields: [
+    {k: 'topic', label: 'Topic', ex: 'zigbee2mqtt/*, */availability', get: function (t) { return t.topic; }},
+    {k: 'payload', label: 'Payload', ex: 'online, "state":"ON"', get: function (t) { return t.binary ? t.hex : t.payload; }},
+    {k: 'kind', label: 'What the payload is', ex: 'json, text, binary, empty', get: function (t) { return t._kind; }},
+    {k: 'retained', label: 'Retained', ex: 'yes, no', get: function (t) { return t.retained ? 'yes' : 'no'; }}],
+  rows: function () { return Object.keys(MQX.rows).map(function (k) { return MQX.rows[k]; }); },
+  off: function () { return !!MQX.regex; },              // a regular expression is read as one
+  text: function (t) { return t._lc; }};
 function mqxSetFind() {
   var q = $('mqx-q').value;
-  MQX.find = q; MQX.re = null; MQX.reBad = ''; MQX.terms = [];
+  MQX.find = q; MQX.re = null; MQX.reBad = ''; MQX.terms = []; MQX.qs = null;
   if (MQX.regex && q) {
     try { MQX.re = new RegExp(q, 'i'); } catch (e) { MQX.reBad = e.message; MQX.re = /(?!)/; }
   } else {
-    MQX.terms = q.toLowerCase().split(/\s+/).filter(Boolean);
+    // (5.89) every list's search: topic:, payload:, -retained:yes, a OR b ... - the words marked in the rows
+    MQX.qs = qsCompile(q, MQX_QS);
+    MQX.terms = MQX.qs ? qsWords(q) : [];
   }
   $('mqx-findbox').classList.toggle('bad', !!MQX.reBad);
   MQX.limit = MQX_PAGE;
@@ -55556,6 +56489,7 @@ function mqxSetFind() {
   var findT = null;
   $('mqx-q').oninput = function () { clearTimeout(findT); findT = setTimeout(mqxSetFind, Object.keys(MQX.rows).length > 1500 ? 120 : 0); };
   $('mqx-q').onkeydown = function (e) { if (e.key === 'Escape') { $('mqx-q').value = ''; mqxSetFind(); } };
+  qsAttach($('mqx-q'), MQX_QS);
   var re = $('mqx-re');
   re.classList.toggle('on', MQX.regex); re.setAttribute('aria-pressed', MQX.regex ? 'true' : 'false');
   re.onclick = function () {
