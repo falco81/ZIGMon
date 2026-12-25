@@ -113,7 +113,7 @@ for a, b in (('/etc/nginx/certs/', str(CERTS) + '/'), ('/var/www/zigmon', str(W 
              # nginx -t opens what it listens on: a port of the test's own, and no IPv6
              ('listen      443 ssl http2;', 'listen      127.0.0.1:18443 ssl;'),
              ('listen      [::]:443 ssl http2;', ''), ('listen      80;', 'listen 127.0.0.1:18080;'),
-             ('listen      [::]:80;', '')):
+             ('listen      [::]:80;', ''), ('listen      [::]:8008;', ''), ('listen      8008;', 'listen 127.0.0.1:19907;')):
     conf = conf.replace(a, b)
 NGINX_CONF = ETC / 'nginx' / 'conf.d' / 'zigmon.conf'
 NGINX_CONF.write_text(conf)

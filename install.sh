@@ -1454,6 +1454,10 @@ else:
     text = re.sub(r'\n\s*ssl_stapling(_verify)?\s+on;', '', text)
     text = re.sub(r'\n\s*resolver[^\n]*', '', text)
 text = re.sub(r'(    allow [^\n]*\n)+', allow, text, count=1)
+# (5.90) the audio server on port 8008 takes the same subnets
+au = text.find('listen      8008;')
+if au >= 0:
+    text = text[:au] + re.sub(r'(    allow [^\n]*\n)+', allow, text[au:], count=1)
 if htuser:
     text = text.replace('    # auth_basic           "Sensors";', '    auth_basic           "Sensors";')
     text = text.replace('    # auth_basic_user_file /etc/nginx/zigmon.htpasswd;', '    auth_basic_user_file /etc/nginx/zigmon.htpasswd;')
@@ -1732,6 +1736,7 @@ DEPLOY_CHANGES="
 5.46.0|nginx-ntfy-front.conf|the same: every header in the full log, the phones' login by its shape alone
 5.47.0|nginx-tap-front.conf|more secrets masked: quoted, encoded, across lines, in a Referer or an Origin, a JWT's claims
 5.47.0|nginx-ntfy-front.conf|the same
+5.90.0|nginx-zigmon.conf|new: a plain-HTTP server on port 8008 for one address, the audio of an ESP32-WROOM-32 gateway (signed, one-use tokens)
 "
 
 report_deploy_changes() {

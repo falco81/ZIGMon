@@ -303,7 +303,9 @@ try:
     check(p1.get('priority') == 2 and p2.get('priority') == 2 and p1.get('volume') == 70 and p1.get('title') == 'Notification ping'
           and p1.get('len_ms') == 1000 and p1.get('id') == p2.get('id') == out.get('id'), 'what each was told: %r %r' % (p1, p2))
     u1, u2 = p1.get('url', ''), p2.get('url', '')
-    check(u1 != u2 and '/index.php?api=audio-fetch&t=' in u1 and u1.startswith('https://127.0.0.1/'), 'each its own URL: %r %r' % (u1, u2))
+    check(u1 != u2 and '/index.php?api=audio-fetch&t=' in u2 and u2.startswith('https://127.0.0.1/'), 'each its own URL: %r %r' % (u1, u2))
+    # (5.90) the WROOM-32 has no room for TLS beside Bluetooth: nginx's audio-only plain-HTTP server, by itself
+    check(u1.startswith('http://127.0.0.1:8008/zigmon-audio?api=audio-fetch&t='), 'the WROOM-32 over plain HTTP: %r' % u1)
     t1 = urllib.parse.parse_qs(urllib.parse.urlsplit(u1).query)['t'][0]
     code, data, heads = call('/api/audio/fetch?t=' + t1, raw=True)
     check(code == 404, 'an unsigned fetch refused: %s' % code)

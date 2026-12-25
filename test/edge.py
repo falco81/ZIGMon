@@ -114,7 +114,7 @@ for old, new in (('/etc/nginx/certs/', str(work) + '/'), ('/var/www/zigmon', str
                  ('/var/log/nginx/', str(work / 'logs') + '/'),
                  ('listen      443 ssl http2;', 'listen      127.0.0.1:%d ssl;' % HTTPS_PORT),
                  ('listen      [::]:443 ssl http2;', ''), ('listen      80;', 'listen 127.0.0.1:18080;'),
-                 ('listen      [::]:80;', ''), ('ssl_stapling              on;', ''),
+                 ('listen      [::]:80;', ''), ('listen      [::]:8008;', ''), ('listen      8008;', 'listen 127.0.0.1:19906;'), ('ssl_stapling              on;', ''),
                  ('ssl_stapling_verify       on;', '')):
     conf = conf.replace(old, new)
 conf = conf.replace('include        fastcgi_params;', 'include        /etc/nginx/fastcgi_params;')

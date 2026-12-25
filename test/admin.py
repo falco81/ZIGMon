@@ -89,7 +89,7 @@ for a, b in (('/etc/nginx/certs/', str(CERTS) + '/'), ('/var/www/zigmon', str(W 
              ('include        fastcgi_params;', 'include        /etc/nginx/fastcgi_params;'),
              ('listen      443 ssl http2;', 'listen      127.0.0.1:18444 ssl;'),
              ('listen      [::]:443 ssl http2;', ''), ('listen      80;', 'listen 127.0.0.1:18081;'),
-             ('listen      [::]:80;', '')):
+             ('listen      [::]:80;', ''), ('listen      [::]:8008;', ''), ('listen      8008;', 'listen 127.0.0.1:19898;')):
     conf = conf.replace(a, b)
 NGINX_CONF = ETC / 'nginx' / 'conf.d' / 'zigmon.conf'
 NGINX_CONF.write_text(conf)

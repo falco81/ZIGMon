@@ -273,7 +273,7 @@ for a, b in (('/etc/nginx/certs/', str(CERTS) + '/'), ('/var/www/zigmon', str(W 
              ('include        fastcgi_params;', 'include        /etc/nginx/fastcgi_params;'),
              ('listen      443 ssl http2;', 'listen      127.0.0.1:19633 ssl;'),
              ('listen      [::]:443 ssl http2;', ''), ('listen      80;', 'listen 127.0.0.1:19634;'),
-             ('listen      [::]:80;', ''), ('mqtt.falco81.net', NAME)):
+             ('listen      [::]:80;', ''), ('listen      [::]:8008;', ''), ('listen      8008;', 'listen 127.0.0.1:19897;'), ('mqtt.falco81.net', NAME)):
     conf = conf.replace(a, b)
 NGINX_CONF = ETC / 'nginx' / 'conf.d' / 'zigmon.conf'
 NGINX_CONF.write_text(conf)

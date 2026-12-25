@@ -647,6 +647,7 @@ DEFAULTS = {
     'audio_sound_max_s': 900,     # the longest sound taken into the library
     'audio_record_max_s': 600,    # the longest recording one capture makes
     'audio_url': '',              # how a gateway reaches this server (https://host); empty: this machine's own address
+    'audio_http_port': 8008,      # (5.90) nginx's plain-HTTP audio server (deploy/nginx-zigmon.conf) for a gateway without TLS room
     # the way out to the web through an HTTP proxy (5.35, otp 1.0.166), off
     # until switched on (Control - Proxy) - not the server in front, whose
     # settings are the proxy_* ones
@@ -25709,6 +25710,7 @@ class AudioMixin(object):
         """The address a gateway reaches this server's road by: audio_url when set, else https:// and this
         machine's own address on the way to the gateway (the one nginx serves the dashboard on)."""
         base = str(CONFIG.get('audio_url') or '').strip().rstrip('/')
+        plain = not base and self._aud_plain(row)
         if not base:
             ip = '127.0.0.1'
             try:
@@ -25722,9 +25724,31 @@ class AudioMixin(object):
             except (OSError, ValueError, KeyError):
                 pass
             base = 'https://%s' % ip
+            if plain:
+                # (5.90) a WROOM-32 has no room for TLS beside Bluetooth (PROTOCOL.md 24.4): nginx's audio-only
+                # plain-HTTP server, which hands PHP these two roads and nothing else
+                return 'http://%s:%d/zigmon-audio?api=%s&t=%s' % (ip, int(CONFIG.get('audio_http_port') or 8008),
+                                                                   road, token)
         if not base.endswith('.php'):
             base += '/index.php'
         return '%s?api=%s&t=%s' % (base, road, token)
+
+    def _aud_plain(self, row):
+        """Whether a gateway takes its sound over plain HTTP: the board that cannot do TLS beside Bluetooth, or a
+        gateway whose last status said tls_stream false."""
+        # read without a lock (single dict reads): this is called with the audio lock held, and the gateways'
+        # lock is never taken inside it elsewhere
+        try:
+            rt = (getattr(self, '_esp_rt', None) or {}).get(row['id']) or {}
+            board = (rt.get('hello') or {}).get('board')
+        except (KeyError, TypeError, AttributeError):
+            board = None
+        if (board or row.get('board')) == 'esp32-wroom32':
+            return True
+        one = (self._aud().get('status') or {}).get(row.get('id')) or {}
+        s = one.get('status') if isinstance(one, dict) else None
+        caps = s.get('caps') if isinstance(s, dict) else None
+        return isinstance(caps, dict) and caps.get('tls_stream') is False
 
     def _aud_tls_pin(self, url):
         """The SHA-256 of the certificate ZIGMon's https:// address presents (24.4 tls_sha256: the gateway pins it), read
@@ -26608,7 +26632,8 @@ class AudioMixin(object):
                     upload_max_mb=int(CONFIG.get('audio_upload_max_mb') or 20),
                     sound_max_s=int(CONFIG.get('audio_sound_max_s') or 900),
                     record_max_s=int(CONFIG.get('audio_record_max_s') or 600), rate=AUDIO_RATE, cap_rate=AUDIO_CAP_RATE,
-                    url_http=str(CONFIG.get('audio_url') or '').strip().lower().startswith('http://'),
+                    url_http=str(CONFIG.get('audio_url') or '').strip().lower().startswith('http://')
+                    or not str(CONFIG.get('audio_url') or '').strip(),
                     builtin=[{'id': b[0], 'name': b[1], 'kind': b[2]} for b in AUDIO_BUILTINS])
 
     def audio_post(self, body, by=''):
@@ -36599,7 +36624,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
         'mqtt_explorer': (0, 1),
         # (5.90) the Audio tab
         'audio': (0, 1), 'audio_recordings_days': (0, 3650), 'audio_upload_max_mb': (1, 200),
-        'audio_sound_max_s': (5, 7200), 'audio_record_max_s': (5, 3600), 'audio_url': 'str',
+        'audio_sound_max_s': (5, 7200), 'audio_record_max_s': (5, 3600), 'audio_url': 'str', 'audio_http_port': (1, 65535),
         # the way out to the web through an HTTP proxy (5.35)
         'webproxy': (0, 1), 'webproxy_url': 'str', 'webproxy_user': 'str',
         'webproxy_password': 'str', 'webproxy_no': 'str', 'webproxy_os': (0, 1),
