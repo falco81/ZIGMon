@@ -64,7 +64,11 @@ inline int defaultPin() {
 
 inline void hwWrite(int pin, uint8_t r, uint8_t g, uint8_t b) {
   if (pin < 0) return;
-#if GW_LED_RGBLEDWRITE
+#if GW_IS_WROOM32
+  // (1.12.0) the WROOM-32 profile has no WS2812 (and no RGB settings): the RMT driver is left out of its image - its
+  // interrupt code would take IRAM, which Wi-Fi and Bluetooth Classic fill on a classic ESP32
+  (void)r; (void)g; (void)b;
+#elif GW_LED_RGBLEDWRITE
   rgbLedWrite((uint8_t)pin, r, g, b);
 #else
   neopixelWrite((uint8_t)pin, r, g, b);
@@ -101,6 +105,27 @@ class Out {
 class Out2 {
  public:
   void write(int pin, bool activeLow, bool lit) {
+    // (1.12.0) a pin shared with the serial console's TX (the WROOM-32 DevKit's LED on GPIO 1): taken only while lit,
+    // handed back to UART0 when dark
+    if (pin >= 0 && pin == console_) {
+      if (pin_ != pin) { release(); pin_ = pin; low_ = activeLow; known_ = false; taken_ = false; }
+      low_ = activeLow;
+      if (lit && !taken_) {
+#if defined(ESP_PLATFORM)
+        Serial.flush();
+#endif
+        digitalWrite((uint8_t)pin, activeLow ? LOW : HIGH);
+        pinMode((uint8_t)pin, OUTPUT);
+        taken_ = true;
+      } else if (lit) {
+        digitalWrite((uint8_t)pin, activeLow ? LOW : HIGH);
+      } else if (taken_) {
+        giveBack(pin);
+      }
+      lit_ = lit;
+      known_ = true;
+      return;
+    }
     if (pin != pin_ || activeLow != low_) {
       release();
       pin_ = pin;
@@ -135,6 +160,12 @@ class Out2 {
     known_ = true;
   }
   void release() {
+    if (pin_ >= 0 && pin_ == console_) {   // (1.12.0) the console's TX: back to UART0
+      if (taken_) giveBack(pin_);
+      pin_ = -1;
+      known_ = false;
+      return;
+    }
     if (pin_ >= 0) {
       digitalWrite((uint8_t)pin_, low_ ? HIGH : LOW);
       // (1.7.0) the board's own LED is never let go: on the SLZB-06Mg26U its GPIO 45/46 are strapping
@@ -146,10 +177,21 @@ class Out2 {
   }
   // (1.7.0) The board's own LED on this pin: release() keeps it an output, dark.
   void hold(int pin) { hold_ = pin; }
+  // (1.12.0) This pin is UART0 TX: write() drives it only while lit (see above).
+  void shareConsole(int pin) { console_ = pin; }
   int pin() const { return pin_; }
 
  private:
+  void giveBack(int pin) {
+    digitalWrite((uint8_t)pin, low_ ? HIGH : LOW);
+#if defined(ESP_PLATFORM) && GW_IS_WROOM32   // (a classic ESP32: Serial is UART0, never USB CDC)
+    Serial.setPins(-1, (int8_t)pin);   // UART0's TX on it again (-1: RX stays where it is)
+#endif
+    taken_ = false;
+  }
   int hold_ = -1;
+  int console_ = -1;
+  bool taken_ = false;
   int pin_ = -1;
   bool low_ = false, lit_ = false, known_ = false;
 };

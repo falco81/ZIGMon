@@ -1,0 +1,10 @@
+# (1.12.0) The ESP32-WROOM-32 (4 MB flash, GW_BOARD_WROOM32): its updater and ONE app slot (esp32/README.md, PROTOCOL.md 24.7).
+# The app (Wi-Fi, Bluetooth Classic, the web UI) is about 2.9 MB: two of them do not fit 4 MB. The small updater in
+# "updater" (factory) receives or downloads a new app, checks its SHA-256 and marker as the app's own OTA does, writes app0
+# and boots it; it never erases itself, so a failed update leaves it running (a status page, a retry). NVS and otadata
+# where the other boards have them. tools/build-firmware.sh puts this file in place of partitions.csv for this board only.
+# Name,   Type, SubType, Offset,   Size,     Flags
+nvs,      data, nvs,     0x9000,   0x5000,
+otadata,  data, ota,     0xe000,   0x2000,
+updater,  app,  factory, 0x10000,  0x110000,
+app0,     app,  ota_0,   0x120000, 0x2E0000,

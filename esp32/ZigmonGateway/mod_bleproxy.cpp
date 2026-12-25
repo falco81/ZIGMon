@@ -9,6 +9,10 @@
 //     the proxy's task through a queue.
 // The gateway's own lock modules share the radio: a lock Home Assistant talks to through the proxy should not be
 // driven by the gateway's Tuya or Yeelock module at the same time (a lock serves one connection).
+#include "gw_config.h"
+// (1.12.0) BLE (NimBLE): not on a board without it (the WROOM-32, Bluetooth Classic there)
+#if GW_WITH_NIMBLE
+
 #include "mod_bleproxy.h"
 
 #include <NimBLEDevice.h>
@@ -370,7 +374,7 @@ class Proxy : public Module, public bleproxy::Backend, public blescan::Listener 
  public:
   const char* id() const override { return MOD; }
   const char* name() const override { return "Bluetooth proxy"; }
-  const char* version() const override { return "1.0.0"; }
+  const char* version() const override { return "1.0.1"; }
   const char* icon() const override { return "bluetooth"; }
   const char* description() const override {
     return "The gateway as a Bluetooth proxy for Home Assistant (ESPHome API, port 6053): Home Assistant sees what "
@@ -809,3 +813,5 @@ Module* bleproxyModule() {
 }
 
 }  // namespace gw
+
+#endif  // GW_WITH_NIMBLE

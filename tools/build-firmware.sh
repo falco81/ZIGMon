@@ -53,6 +53,11 @@ LIBS=(
 #                 (the WS2812B on GPIO 27, BOOT 28, the battery's voltage on GPIO 6); a factory image for its first flash
 #                 (its bootloader at 0x2000 is in it: the image is written at 0x0)
 #   slzb-06u      (1.8.0) the SMLIGHT SLZB-06U: the same board and menu as slzb-06mg26u, a TI CC2652P radio (tiradio)
+#   esp32-wroom32 (1.12.0) a classic ESP32-WROOM-32 DevKit: 4 MB DIO flash, no PSRAM, 240 MHz; Bluetooth Classic audio, no
+#                 BLE. Its own partition table (esp32/ZigmonGateway/partitions_esp32-wroom32.csv, put in place of
+#                 partitions.csv for this build only): the updater (esp32/ZigmonUpdater, built here too with the shared files
+#                 tools/esp32_fw_dist.py updater-src copies in) at 0x10000 and one 2.9 MB app slot at 0x120000; its
+#                 factory image holds both (PROTOCOL.md 24.7)
 #   slzb-06mg26u  the SMLIGHT SLZB-06Mg26U: an ESP32-S3R2, 2 MB QSPI PSRAM (PSRAM=enabled), DIO flash (as
 #                 its stock bootloader), USB CDC On Boot ENABLED: its only port is the USB-C on the native
 #                 USB (its GPIO 43/44, UART0, are wired to the board's I2C)
@@ -68,9 +73,12 @@ BUILDS=(
     'esp32c5|ws-c5-wifi6-kit|esp32:esp32:esp32c5:FlashMode=qio,FlashSize=16M,PartitionScheme=custom,PSRAM=enabled,CDCOnBoot=default|{"board":"ESP32C5 Dev Module","flash_mode":"QIO","flash_freq":"80MHz","flash_size":"16MB (128Mb)","partition_scheme":"Custom (the sketch'\''s partitions.csv: 2 x 6 MB app slots)","psram":"Enabled","usb_cdc_on_boot":"Disabled","cpu_frequency":"240MHz (WiFi)","core_debug_level":"None","defines":"GW_BOARD=GW_BOARD_WS_C5KIT (or in gw_config.h)"}'
     'esp32s3|slzb-06mg26u|esp32:esp32:esp32s3:FlashMode=dio,FlashSize=16M,PartitionScheme=custom,PSRAM=enabled,CDCOnBoot=cdc,USBMode=hwcdc|{"board":"ESP32S3 Dev Module","flash_mode":"DIO 80MHz","flash_size":"16MB (128Mb)","partition_scheme":"Custom (the sketch'\''s partitions.csv: 2 x 6 MB app slots)","psram":"QSPI PSRAM","usb_cdc_on_boot":"Enabled","usb_mode":"Hardware CDC and JTAG","cpu_frequency":"240MHz (WiFi)","core_debug_level":"None","defines":"GW_BOARD=GW_BOARD_SLZB06MG26U (or in gw_config.h)"}'
     'esp32s3|slzb-06u|esp32:esp32:esp32s3:FlashMode=dio,FlashSize=16M,PartitionScheme=custom,PSRAM=enabled,CDCOnBoot=cdc,USBMode=hwcdc|{"board":"ESP32S3 Dev Module","flash_mode":"DIO 80MHz","flash_size":"16MB (128Mb)","partition_scheme":"Custom (the sketch'\''s partitions.csv: 2 x 6 MB app slots)","psram":"QSPI PSRAM","usb_cdc_on_boot":"Enabled","usb_mode":"Hardware CDC and JTAG","cpu_frequency":"240MHz (WiFi)","core_debug_level":"None","defines":"GW_BOARD=GW_BOARD_SLZB06U (or in gw_config.h)"}'
+    'esp32|esp32-wroom32|esp32:esp32:esp32:FlashMode=dio,FlashFreq=40,FlashSize=4M,PartitionScheme=custom,PSRAM=disabled,CPUFreq=240|{"board":"ESP32 Dev Module","flash_mode":"DIO","flash_freq":"40MHz","flash_size":"4MB (32Mb)","partition_scheme":"Custom (this folder'\''s partitions.csv: the updater and one 2.9 MB app slot)","psram":"Disabled","cpu_frequency":"240MHz (WiFi/BT)","core_debug_level":"None","defines":"GW_BOARD=GW_BOARD_WROOM32 (or in gw_config.h)"}'
 )
+# (1.12.0) the boards with their own partition table and an updater (tools/esp32_fw_dist.py LAYOUTS)
+layout_table() { case "$1" in esp32-wroom32) echo "partitions_esp32-wroom32.csv" ;; *) echo "" ;; esac; }
 # the -D of a board profile
-board_define() { case "$1" in generic) echo "" ;; slzb-06mg26u) echo "-DGW_BOARD=GW_BOARD_SLZB06MG26U" ;; slzb-06u) echo "-DGW_BOARD=GW_BOARD_SLZB06U" ;; ws-c5-wifi6-kit) echo "-DGW_BOARD=GW_BOARD_WS_C5KIT" ;; *) return 1 ;; esac; }
+board_define() { case "$1" in generic) echo "" ;; slzb-06mg26u) echo "-DGW_BOARD=GW_BOARD_SLZB06MG26U" ;; slzb-06u) echo "-DGW_BOARD=GW_BOARD_SLZB06U" ;; ws-c5-wifi6-kit) echo "-DGW_BOARD=GW_BOARD_WS_C5KIT" ;; esp32-wroom32) echo "-DGW_BOARD=GW_BOARD_WROOM32" ;; *) return 1 ;; esac; }
 
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 SKETCH="$HERE/esp32/ZigmonGateway"
@@ -159,22 +167,35 @@ for b in "${BUILDS[@]}"; do
     IFS='|' read -r chip prof fqbn ide <<<"$b"
     def="$(board_define "$prof")" || { echo "unknown board profile $prof"; exit 1; }
     tag="$chip" && [[ "$prof" == generic ]] || tag="$chip-$prof"
+    table="$(layout_table "$prof")"
+    src="$WORK/src/ZigmonGateway" want_pt="$SKETCH/partitions.csv"
+    if [[ -n "$table" ]]; then
+        # (1.12.0) its own partition table: a copy of the sketch with that table as partitions.csv
+        src="$WORK/src-$prof/ZigmonGateway" want_pt="$SKETCH/$table"
+        mkdir -p "$WORK/src-$prof"
+        cp -r "$SKETCH" "$src"
+        cp "$SKETCH/$table" "$src/partitions.csv"
+    fi
     echo "== compiling $V for $chip, board $prof ($fqbn${def:+ $def})"
     rc=0
     ac compile --fqbn "$fqbn" --warnings all --build-property "compiler.cpp.extra_flags=$def" \
         --build-path "$WORK/build-$tag" --output-dir "$WORK/out-$tag" \
-        "$WORK/src/ZigmonGateway" > "$WORK/compile-$tag.log" 2>&1 || rc=$?
+        "$src" > "$WORK/compile-$tag.log" 2>&1 || rc=$?
     # the sketch's own warnings and errors (the libraries' warnings are theirs)
-    grep -E "(src/ZigmonGateway/[^:]*:[0-9]+:[0-9]+: (warning|error))|error:|Sketch uses|Global variables" \
-        "$WORK/compile-$tag.log" | sed "s#$WORK/src/##" || true
+    grep -E "(src[^/]*/ZigmonGateway/[^:]*:[0-9]+:[0-9]+: (warning|error))|error:|Sketch uses|Global variables" \
+        "$WORK/compile-$tag.log" | sed -E "s#$WORK/src[^/]*/##" || true
     [[ "$rc" -eq 0 ]] || { tail -n 40 "$WORK/compile-$tag.log"; echo "the compile failed"; exit 1; }
-    if grep -qE "src/ZigmonGateway/[^:]*:[0-9]+:[0-9]+: warning" "$WORK/compile-$tag.log"; then
+    if grep -qE "src[^/]*/ZigmonGateway/[^:]*:[0-9]+:[0-9]+: warning" "$WORK/compile-$tag.log"; then
         echo "the sketch has warnings (above): fix them"; exit 1
     fi
     # the sketch's partitions.csv is what the build took, and the app fits its 6 MB slots (a warning over 3 MB)
-    cmp -s "$SKETCH/partitions.csv" "$WORK/build-$tag/partitions.csv" \
-        || { echo "the build did not take esp32/ZigmonGateway/partitions.csv"; exit 1; }
-    python3 -I "$HERE/tools/esp32_fw_dist.py" app-size "$WORK/out-$tag/ZigmonGateway.ino.bin" || exit 1
+    cmp -s "$want_pt" "$WORK/build-$tag/partitions.csv" \
+        || { echo "the build did not take $want_pt"; exit 1; }
+    if [[ -n "$table" ]]; then
+        python3 -I "$HERE/tools/esp32_fw_dist.py" app-size-board "$prof" "$WORK/out-$tag/ZigmonGateway.ino.bin" || exit 1
+    else
+        python3 -I "$HERE/tools/esp32_fw_dist.py" app-size "$WORK/out-$tag/ZigmonGateway.ino.bin" || exit 1
+    fi
     cp "$WORK/out-$tag/ZigmonGateway.ino.bin" "$NEW/ZigmonGateway-$V-$tag.bin"
     # its first flash over USB (every build, 1.7.1: ZIGMon's Flash over USB writes it from the browser):
     # bootloader + partition table + boot_app0 (the first 64 KB of the core's merged image) and the app at
@@ -182,7 +203,30 @@ for b in "${BUILDS[@]}"; do
     merged="$WORK/build-$tag/ZigmonGateway.ino.merged.bin"
     [[ -f "$merged" ]] || { echo "no merged image ($merged)"; exit 1; }
     factory="$NEW/ZigmonGateway-$V-$tag-factory.bin"
-    python3 -I "$HERE/tools/esp32_fw_dist.py" factory "$merged" "$NEW/ZigmonGateway-$V-$tag.bin" "$factory"
+    if [[ -n "$table" ]]; then
+        # (1.12.0) the updater (esp32/ZigmonUpdater + the shared files), with the same board settings; no warning allowed
+        updsrc="$WORK/upd-$tag/ZigmonUpdater"
+        mkdir -p "$updsrc"
+        python3 -I "$HERE/tools/esp32_fw_dist.py" updater-src "$SKETCH" "$updsrc"
+        echo "== compiling the updater for $chip, board $prof"
+        rc=0
+        ac compile --fqbn "$fqbn" --warnings all --build-path "$WORK/build-upd-$tag" --output-dir "$WORK/out-upd-$tag" \
+            "$updsrc" > "$WORK/compile-upd-$tag.log" 2>&1 || rc=$?
+        grep -E "(ZigmonUpdater/[^:]*:[0-9]+:[0-9]+: (warning|error))|error:|Sketch uses" "$WORK/compile-upd-$tag.log" \
+            | sed "s#$WORK/upd-$tag/##" || true
+        [[ "$rc" -eq 0 ]] || { tail -n 40 "$WORK/compile-upd-$tag.log"; echo "the updater's compile failed"; exit 1; }
+        if grep -qE "ZigmonUpdater/[^:]*:[0-9]+:[0-9]+: warning" "$WORK/compile-upd-$tag.log"; then
+            echo "the updater has warnings (above): fix them"; exit 1
+        fi
+        cmp -s "$want_pt" "$WORK/build-upd-$tag/partitions.csv" || { echo "the updater's build did not take $want_pt"; exit 1; }
+        updbin="$NEW/ZigmonGateway-$V-$tag-updater.bin"
+        cp "$WORK/out-upd-$tag/ZigmonUpdater.ino.bin" "$updbin"
+        python3 -I "$HERE/tools/esp32_fw_dist.py" updater-size "$prof" "$updbin" || exit 1
+        python3 -I "$HERE/tools/esp32_fw_dist.py" factory-updater "$merged" "$NEW/ZigmonGateway-$V-$tag.bin" "$factory" "$updbin" "$prof"
+        specs+=("updater|$prof|$updbin")
+    else
+        python3 -I "$HERE/tools/esp32_fw_dist.py" factory "$merged" "$NEW/ZigmonGateway-$V-$tag.bin" "$factory"
+    fi
     specs+=("$chip|$prof|$NEW/ZigmonGateway-$V-$tag.bin|$factory|$fqbn|$ide")
 done
 python3 -I "$HERE/tools/esp32_fw_dist.py" src-zip "$SKETCH" "$NEW/ZigmonGateway-$V.zip"

@@ -156,6 +156,8 @@ Settings2 defaults2() {
   const board::Profile& p = board::current();
   if (p.statusLed >= 0)
     return Settings2{1, p.statusLed, (uint8_t)(p.statusLedLow ? 1 : 0), (uint8_t)(p.statusLedMode < led::N_MODES2 ? p.statusLedMode : 0)};
+  // (1.12.0) a board's user LED on a GPIO that is a setting (the WROOM-32 DevKit: GPIO 1): Identify - dark until it blinks
+  if (p.userLed >= 0) return Settings2{1, p.userLed, 0, (uint8_t)led::M2_IDENTIFY};
   return Settings2{1, -1, 0, (uint8_t)led::M2_OFF};
 }
 
@@ -189,7 +191,7 @@ class Led : public Module {
  public:
   const char* id() const override { return MOD_ID; }
   const char* name() const override { return "Status LED"; }
-  const char* version() const override { return "1.0.0"; }
+  const char* version() const override { return "1.0.1"; }
   const char* icon() const override { return "bolt"; }
   const char* description() const override {
     return board::hasRgb() ? "The board's RGB LED and a second LED: a status signal, a colour set from ZIGMon, identify."
@@ -223,6 +225,8 @@ class Led : public Module {
   bool cliOwnsOnOff() const override { return true; }   // "led off" is the mode: "led disable" switches it
   bool start() override {
     out2_.hold(board::current().statusLed);   // (1.7.0) the board's status LED stays driven dark when let go
+    // (1.12.0) the WROOM-32 DevKit's LED on UART0 TX: driven only while lit, the console's pin otherwise
+    if (board::current().userLedOnConsole) out2_.shareConsole(board::current().userLed);
     out_.write(set_.pin, 0, 0, 0);
     out2_.write(set2_.pin, low2Of(set2_), false);
     signal::setIdentify(&Led::identifyThunk, &Led::availableThunk);
@@ -561,6 +565,28 @@ class Led : public Module {
 
   // (1.3.0) a board without a WS2812: its own LEDs only, by name, at their fixed pins
   void boardSchema(JsonArray f, const board::Profile& bp) {
+    if (bp.userLed >= 0) {   // (1.12.0) a user LED whose GPIO is a setting (the WROOM-32 DevKit: GPIO 1)
+      JsonObject p2 = f.add<JsonObject>();
+      p2["key"] = "pin2"; p2["label"] = "LED GPIO"; p2["type"] = "number"; p2["min"] = -1; p2["max"] = 39;
+      p2["help"] = String("The board's LED: GPIO ") + bp.userLed + " by default, -1 = none. " +
+                   (bp.userLedOnConsole ? "GPIO 1 is also UART0 TX (the serial console): the LED takes it only while it is lit "
+                                          "(the console prints nothing then), so Identify (the default) keeps the console. "
+                                        : "") +
+                   "Many DEVKIT V1 boards have their blue LED on GPIO 2: set 2 there.";
+      JsonObject l2 = f.add<JsonObject>();
+      l2["key"] = "pin2_active_low"; l2["label"] = "LED is active low"; l2["type"] = "bool";
+      l2["help"] = "On when the pin is LOW (the LED wired from 3V3 to the pin).";
+      JsonObject m2 = f.add<JsonObject>();
+      m2["key"] = "mode2"; m2["label"] = "LED mode"; m2["type"] = "select";
+      m2["help"] = "Off, On, Status (slow blink: Wi-Fi connecting; a flash: a job; fast blink: an error) "
+                   "or Identify (dark except while identify runs - the default).";
+      JsonArray mo2 = m2["options"].to<JsonArray>();
+      option(mo2, "off", "Off");
+      option(mo2, "on", "On");
+      option(mo2, "status", "Status");
+      option(mo2, "identify", "Identify");
+      return;
+    }
     if (bp.statusLed >= 0) {
       JsonObject m2 = f.add<JsonObject>();
       m2["key"] = "mode2"; m2["label"] = String(board::statusLedName(bp)) + " mode"; m2["type"] = "select";
@@ -590,6 +616,7 @@ class Led : public Module {
       v["mode2"] = led::mode2Name(set2_.mode);
       if (haveLink()) v["link_mode"] = kLinkModes[set3_.linkMode];
       v["pin2"] = set2_.pin;
+      if (board::current().userLed >= 0) v["pin2_active_low"] = set2_.activeLow != 0;   // (1.12.0)
       return;
     }
     v["pin"] = set_.pin;

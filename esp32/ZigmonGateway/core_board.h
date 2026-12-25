@@ -14,6 +14,9 @@
 //   GW_BOARD_SLZB06U      (1.8.0) SMLIGHT SLZB-06U: the same board (PCB 1.73, the same pins) with a TI CC2652P radio
 //                         instead of the EFR32MG26: Z-Stack coordinator (bridged to TCP 6638) or router, installed
 //                         over the chip's ROM bootloader (core_ti.h, the tiradio module).
+//   GW_BOARD_WROOM32      (1.12.0) a classic ESP32-WROOM-32 DevKit (ESP32-D0WDQ6 rev 1 and later): 4 MB flash, NO PSRAM,
+//                         a plain LED on GPIO 1 (UART0 TX: lit only while it signals, the console gets the pin back
+//                         otherwise; a setting), BOOT on GPIO 0. Bluetooth Classic audio (A2DP, AVRCP) instead of BLE.
 // A profile gives the defaults (the LEDs, the W5500's pins, the network priority), what the board
 // has (Ethernet, a free GPIO header) and how much PSRAM to expect. The pins a board wires to its own
 // parts are claimed for "board" (core_pins.h), so no module can take them. The Ethernet, radio and
@@ -36,18 +39,19 @@
 #  include "sdkconfig.h"
 #endif
 
-#define GW_BOARD_GENERIC_S3 1
-#define GW_BOARD_SLZB06MG26U 2
-#define GW_BOARD_WS_C5KIT 3
-#define GW_BOARD_SLZB06U 4
+// the ids GW_BOARD_GENERIC_S3 (1), GW_BOARD_SLZB06MG26U (2), GW_BOARD_WS_C5KIT (3), GW_BOARD_SLZB06U (4) and (1.12.0)
+// GW_BOARD_WROOM32 (5) are in gw_config.h
 
 #ifndef GW_BOARD
 #  define GW_BOARD GW_BOARD_GENERIC_S3
 #endif
 
 #if GW_BOARD != GW_BOARD_GENERIC_S3 && GW_BOARD != GW_BOARD_SLZB06MG26U && GW_BOARD != GW_BOARD_WS_C5KIT && \
-    GW_BOARD != GW_BOARD_SLZB06U
-#  error "GW_BOARD: GW_BOARD_GENERIC_S3, GW_BOARD_SLZB06MG26U, GW_BOARD_SLZB06U or GW_BOARD_WS_C5KIT"
+    GW_BOARD != GW_BOARD_SLZB06U && GW_BOARD != GW_BOARD_WROOM32
+#  error "GW_BOARD: GW_BOARD_GENERIC_S3, GW_BOARD_SLZB06MG26U, GW_BOARD_SLZB06U, GW_BOARD_WS_C5KIT or GW_BOARD_WROOM32"
+#endif
+#if GW_BOARD == GW_BOARD_WROOM32 && defined(ESP_PLATFORM) && !defined(CONFIG_IDF_TARGET_ESP32)
+#  error "GW_BOARD_WROOM32 is a classic ESP32 board: Tools > Board > ESP32 Dev Module"
 #endif
 // (1.8.0) the SLZB 06xU family: the SLZB-06Mg26U and the SLZB-06U share the board, its pins and its parts
 #define GW_SLZB_U (GW_BOARD == GW_BOARD_SLZB06MG26U || GW_BOARD == GW_BOARD_SLZB06U)
@@ -101,6 +105,8 @@
 #  define GW_BOARD_KEY "slzb-06u"
 #elif GW_BOARD == GW_BOARD_WS_C5KIT
 #  define GW_BOARD_KEY "ws-c5-wifi6-kit"
+#elif GW_BOARD == GW_BOARD_WROOM32
+#  define GW_BOARD_KEY "esp32-wroom32"
 #else
 #  define GW_BOARD_KEY "generic"
 #endif
@@ -163,6 +169,12 @@ struct Profile {
   size_t nReserved;
   // ---- sources and confidence of the pin map (esp32/README.md section 16) ----
   const char* pinSource;
+  // ---- (1.12.0) ----
+  bool noPsram;                // the module has no PSRAM at all (the WROOM-32): tables at their smallest (scaled())
+  int8_t userLed;              // a plain user LED whose GPIO is a setting (the led module's second LED, pin2) by default;
+                               // -1 = none (the WROOM-32 DevKit: GPIO 1)
+  bool userLedOnConsole;       // ... that GPIO is UART0 TX: driven only while lit, the serial console's otherwise
+  bool btClassic;              // Bluetooth Classic audio (A2DP, AVRCP) instead of BLE (no NimBLE in this image)
 };
 
 const Profile& current();                      // the profile this image is built for
@@ -171,6 +183,8 @@ const Profile& of(uint8_t id);                 // GW_BOARD_* (unknown: the gener
 inline const char* key() { return current().key; }
 // (1.8.0) one of SMLIGHT's 06xU boards (the SLZB-06Mg26U, the SLZB-06U): the same PCB, pins and parts
 inline bool isSlzbU(const Profile& p) { return p.id == GW_BOARD_SLZB06MG26U || p.id == GW_BOARD_SLZB06U; }
+// (1.12.0) the classic ESP32-WROOM-32 DevKit: no PSRAM, 4 MB, Bluetooth Classic
+inline bool isWroom32(const Profile& p) { return p.id == GW_BOARD_WROOM32; }
 
 // A board id as a reader takes it: "" / missing means "generic" (old gateways, old manifests).
 // nullptr when it is not a valid id ([a-z][a-z0-9-]{2,15}).
@@ -205,7 +219,8 @@ inline const char* gpioProblem(bool pinsSet) { return gpioProblem(current(), pin
 const char* gpioNote(const Profile& p);
 inline const char* gpioNote() { return gpioNote(current()); }
 
-// A table's size on this board: full, or scaled down (3/4, at least lo) where PSRAM is small.
+// A table's size on this board: full, or scaled down (3/4, at least lo) where PSRAM is small; (1.12.0) lo where there
+// is no PSRAM at all (the WROOM-32: every table in the ~300 KB of internal RAM, beside Wi-Fi and Bluetooth).
 size_t scaled(const Profile& p, size_t full, size_t lo);
 inline size_t scaled(size_t full, size_t lo) { return scaled(current(), full, lo); }
 

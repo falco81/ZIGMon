@@ -134,6 +134,7 @@ const char* phaseName(Phase p) {
 uint32_t partitionMax() {
   const esp_partition_t* run = esp_ota_get_running_partition();
   const esp_partition_t* oth = esp_ota_get_next_update_partition(nullptr);
+  if (ota::updaterLayout()) return run ? run->size : 0;   // (1.12.0) one app slot: the updater rewrites it
   return oth && oth != run ? oth->size : 0;
 }
 
@@ -761,8 +762,17 @@ bool download(const char* base, const gh::Manifest& m, bool downgrade, String& e
   a.downgrade = downgrade;
   a.chip = GW_CHIP_NAME;
   bool needDown = false;
-  if (ota::beginUpdate(ota::By::GitHub, a, err, &needDown)) return false;
   char u[gh::URL_MAX + 96];
+  // (1.12.0) the updater (one app slot) downloads it itself: it needs the address
+  if (ota::updaterLayout()) {
+    if (!gh::joinUrl(base, m.build.file, u, sizeof u)) {
+      err = "the file name in firmware.json is not valid";
+      return false;
+    }
+    a.url = u;
+  }
+  if (ota::beginUpdate(ota::By::GitHub, a, err, &needDown)) return false;
+  if (ota::handedOff()) return true;   // the updater fetches it (its SHA-256 and size from the signed firmware.json)
   Get r;
   uint8_t* buf = nullptr;
   bool ok = false;

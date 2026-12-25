@@ -231,6 +231,7 @@ class HardwareSerial : public Stream {
   size_t write(const uint8_t* buffer, size_t size) override;
   using Print::write;
   operator bool() const;
+  bool setPins(int8_t rxPin, int8_t txPin, int8_t ctsPin = -1, int8_t rtsPin = -1);   // UART only (1.12.0: the WROOM-32's LED)
 };
 extern HardwareSerial Serial;
 

@@ -1,6 +1,8 @@
 // ZIGMon ESP32 Gateway - BLE task and queue.
 #include "core_ble.h"
 
+#include "gw_config.h"
+#if GW_WITH_NIMBLE
 #include <NimBLEDevice.h>
 #include "core_nimble.h"
 
@@ -160,3 +162,31 @@ bool busy() { return g_running; }
 
 }  // namespace ble
 }  // namespace gw
+
+#else  // GW_WITH_NIMBLE: (1.12.0) no BLE in this image (the WROOM-32: Bluetooth Classic). A job is dropped, nothing runs.
+
+namespace gw {
+namespace ble {
+
+bool begin() { return false; }
+bool available() { return false; }
+bool submit(Job* job) {
+  if (job) job->dropped();
+  return false;
+}
+size_t queued() { return 0; }
+bool busy() { return false; }
+void ensureUp() {}
+bool up() { return false; }
+void wake() {}
+void hold(uint32_t, ReleaseFn release) {
+  if (release) release();
+}
+void releaseHeld() {}
+bool holding() { return false; }
+void setPeripheral(Peripheral*) {}
+
+}  // namespace ble
+}  // namespace gw
+
+#endif  // GW_WITH_NIMBLE

@@ -2594,3 +2594,73 @@ sheet (`x/device`) decodes them on the gateway (`ble_decode.h`): every blesense 
 Eddystone UID/URL/TLM/EID, iBeacon, the AD structures as hex. An encrypted frame (BTHome, MiBeacon v4/v5) is read only
 with the key set for that very address in BLE sensors; without it the sheet says "encrypted, no key on this gateway".
 No key is ever guessed or sent, and nothing new goes to ZIGMon.
+
+## 28. Audio and the ESP32-WROOM-32 (1.12.0, ZIGMon 5.90)
+
+Module `audio` (off by default; PROTOCOL.md 24): ZIGMon plays its sounds, sirens and music on the gateway, and records
+or listens live to what the gateway hears. The same module and API on every board; how it sounds depends on the board.
+
+### The ESP32-WROOM-32 DevKit: Bluetooth Classic
+
+Board profile `esp32-wroom32` (`GW_BOARD_WROOM32`): a classic ESP32-WROOM-32 DevKit (ESP32-D0WDQ6 rev 1 or later, 4 MB
+flash, no PSRAM). Arduino IDE: "ESP32 Dev Module", Flash Size 4MB, Flash Mode DIO, PSRAM Disabled, CPU 240 MHz,
+Partition Scheme Custom (the source package's folder `ESP32-WROOM-32/` has the right partitions.csv and its updater).
+
+- **Bluetooth Classic, no BLE.** ESP-IDF's Bluedroid drives A2DP and AVRCP; NimBLE cannot share the controller with it,
+  so this image has no BLE modules (Yeelock, Tuya, BLE sensors, BLE presence, the Bluetooth proxy, the Bluetooth remote,
+  the Bluetooth sniffer, Light remotes). Not on it either: IR and 433 MHz (their interrupt code needs IRAM that Wi-Fi
+  and Bluetooth fill), Ethernet and the data partition (no room in 4 MB). The rest is as on every board: Wi-Fi, the web
+  UI, pairing with ZIGMon, updates from ZIGMon and GitHub, backup and plain export, the log, the CLI, Identify, silent
+  mode, health, GPIO, I2C, 1-Wire, local rules, the Wi-Fi sniffer.
+- **Its LED** is GPIO 1 by default (the blue LED of the boards that put it on UART0 TX; many DEVKIT V1 boards have it
+  on GPIO 2: LEDs page, "LED GPIO"). On GPIO 1 the LED takes the pin only while it is lit, and the serial console gets it
+  back otherwise - the default mode Identify keeps the console usable.
+- **Role Speaker**: the gateway is an A2DP source. On its Audio page: put the speaker in pairing mode, **Scan for
+  speakers** (10 s; the list has the shared search box and "Audio devices only"), **Pair** (Secure Simple Pairing "just
+  works"; old devices get the legacy PIN, 0000 by default). The gateway connects by itself whenever the speaker is on
+  (every 20 s, later up to every 2 min while it stays off; at once when something should play) and suspends the stream
+  8 s after the last sound. A speaker with AVRCP absolute volume follows the slider (and its own buttons move it).
+- **Role Headphones**: the gateway is an A2DP sink "<gateway name> Audio" (or the name set): pair it from the TV's or
+  the phone's Bluetooth settings like headphones. ZIGMon then records its sound or plays it live in the browser; the
+  page's meter shows its level (Test the input).
+- **Memory.** Without PSRAM everything is internal RAM: Bluetooth Classic takes about 70 KB when the module starts
+  (it refuses to start under 90 KB free), a play or a capture another ~60 KB while it runs (a TLS session to ZIGMon, a
+  10 KB task, a 16 KB ring). The status call shows `heap_internal`. The other tables are at their smallest
+  (`board::scaled`). With the module off, Bluetooth's memory is handed back at boot; switching it on restarts the gateway.
+- **The updater.** The app is about 2.9 MB, two of them do not fit 4 MB: the flash holds a small updater (factory
+  partition, 0x10000) and one app slot (0x120000). Every update - from ZIGMon, the web UI or GitHub - restarts into the
+  updater, which takes the image, checks it (SHA-256, the ZGWFW1 marker, ESP-IDF's image check), writes the slot and
+  starts it on trial. It never erases itself: when anything fails it stays up at `https://<gateway>/` (the same
+  certificate) with its state and a retry, and ZIGMon can send again (PROTOCOL.md 24.7).
+- **The first flash**: ZIGMon's Settings → Devices → Flash a new ESP writes `ZigmonGateway-<v>-esp32-esp32-wroom32-factory.bin`
+  (bootloader at 0x1000, the table, the updater, the app), or `esptool.py --chip esp32 write_flash 0x0 <that file>`.
+  From Arduino IDE: Upload `ZigmonUpdater/ZigmonUpdater.ino` (it lands at 0x10000), then write the gateway's exported
+  `ZigmonGateway.ino.bin` at 0x120000 with esptool - never Upload the gateway sketch itself on this board.
+
+### ESP32-S3 and ESP32-C5: I2S
+
+An amplifier and a microphone on I2S, their pins in the module's settings (nothing runs until they are set; all three
+of a device or none; the pin registry refuses a pin another module holds). Role Speaker, Microphone or Both.
+
+| MAX98357A (amplifier) | Gateway | | INMP441 (microphone) | Gateway |
+|---|---|---|---|---|
+| VIN | 5 V (louder) or 3.3 V | | VDD | 3.3 V |
+| GND | GND | | GND | GND |
+| BCLK | `i2s_bclk` (S3: e.g. GPIO 4) | | SCK | `mic_sck` (S3: e.g. GPIO 15) |
+| LRC | `i2s_lrclk` (S3: e.g. GPIO 5) | | WS | `mic_ws` (S3: e.g. GPIO 16) |
+| DIN | `i2s_dout` (S3: e.g. GPIO 6) | | SD | `mic_sd` (S3: e.g. GPIO 17) |
+| SD | `amp_sd` (optional: high while it plays) | | L/R | GND (the left channel) |
+| + / - | a 4-8 ohm speaker | | | |
+
+The amplifier plays ZIGMon's 22 050 Hz stream as it is (both channels); the microphone is read at 16 kHz and is also a
+noise sensor (`audio.level`, dBFS, every 5 s). On the ESP32-C5 (one I2S controller) the microphone pauses while a sound
+plays. Keep the I2S wires short.
+
+### The page and ZIGMon
+
+The Audio page: the state and the role, the volume (and Stop all, Test sound - three generated beeps, no file), what
+plays now with its progress, the queue and what was paused for an alert, the input's level meter (Test the input, 15 s,
+nothing sent anywhere), and on the WROOM-32 the Bluetooth devices (scan, pair, use, forget) or on I2S boards the wiring.
+ZIGMon's calls are `/zigmon/v1/m/audio/...` (signed); sounds are PCM s16le mono 22 050 Hz from ZIGMon, captures PCM
+s16le mono 16 kHz in 8 KB signed POSTs to ZIGMon. Priorities: 3 a siren interrupts everything, 2 (a doorbell) pauses
+music and it resumes where it was, equal priorities queue (8 at most). Tests: `esp32/tests/test_audio.cpp`.

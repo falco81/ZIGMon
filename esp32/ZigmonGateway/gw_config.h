@@ -15,7 +15,7 @@
 #  include "esp_idf_version.h"   // ESP_IDF_VERSION_MAJOR/MINOR
 #endif
 
-#define GW_FW_VERSION        "1.11.3"
+#define GW_FW_VERSION        "1.12.0"
 #define GW_PROTOCOL_VERSION  1
 
 // ---- The board (core_board.h) -----------------------------------------------------------
@@ -26,6 +26,50 @@
 // #define GW_BOARD GW_BOARD_SLZB06MG26U
 // #define GW_BOARD GW_BOARD_SLZB06U
 // #define GW_BOARD GW_BOARD_WS_C5KIT
+// #define GW_BOARD GW_BOARD_WROOM32
+
+// The board ids (core_board.h has the profiles). Here so that the switches below can follow the board.
+#define GW_BOARD_GENERIC_S3 1
+#define GW_BOARD_SLZB06MG26U 2
+#define GW_BOARD_WS_C5KIT 3
+#define GW_BOARD_SLZB06U 4
+#define GW_BOARD_WROOM32 5     // (1.12.0) a classic ESP32-WROOM-32 DevKit: 4 MB flash, no PSRAM, Bluetooth Classic audio
+
+// (1.12.0) The classic ESP32-WROOM-32 profile uses Bluetooth Classic (A2DP, AVRCP) through ESP-IDF's Bluedroid, which
+// cannot share the controller with NimBLE: there every BLE module (yeelock, tuyalock, blesense, blepresence, bleproxy,
+// blehid, blesniff, lightremote and the Wi-Fi sniffer's BLE parts) is built out (GW_WITH_NIMBLE 0).
+#if defined(GW_BOARD) && (GW_BOARD == GW_BOARD_WROOM32)
+#  define GW_IS_WROOM32 1
+#else
+#  define GW_IS_WROOM32 0
+#endif
+#ifndef GW_WITH_NIMBLE
+#  define GW_WITH_NIMBLE (!GW_IS_WROOM32)
+#endif
+#if GW_WITH_NIMBLE && GW_IS_WROOM32
+#  error "GW_BOARD_WROOM32 uses Bluedroid (Bluetooth Classic audio): build it with GW_WITH_NIMBLE 0"
+#endif
+// (1.12.0) Bluetooth Classic audio (the audio module's A2DP source and sink): the WROOM-32 profile only
+#ifndef GW_WITH_BT_CLASSIC
+#  define GW_WITH_BT_CLASSIC GW_IS_WROOM32
+#endif
+#if GW_WITH_BT_CLASSIC && GW_WITH_NIMBLE
+#  error "GW_WITH_BT_CLASSIC needs GW_WITH_NIMBLE 0 (Bluedroid and NimBLE cannot share the controller)"
+#endif
+// (1.12.0) The WROOM-32's 4 MB flash: its app slot (2.9 MB, esp32/README.md) leaves out what it cannot use or has no
+// room for - Ethernet (a W5500 and the core's Ethernet library, ~80 KB) and the data partition's file systems (no data
+// partition fits, ~75 KB). Either can be forced back with -D.
+#if GW_IS_WROOM32 && !defined(GW_WITH_ETH)
+#  define GW_WITH_ETH 0
+#endif
+#ifndef GW_WITH_DATAFS
+#  define GW_WITH_DATAFS (!GW_IS_WROOM32)
+#endif
+// (1.12.0) The audio module (PROTOCOL.md 24): Bluetooth Classic on the WROOM-32, I2S (an amplifier and a MEMS
+// microphone) on the other boards. 0 leaves it out.
+#ifndef GW_WITH_AUDIO
+#  define GW_WITH_AUDIO 1
+#endif
 
 // ---- Limits (contract section 2) -------------------------------------------------------
 #define GW_MAX_BODY              8192     // bytes, any request body
@@ -109,18 +153,20 @@
 // The ir module needs IRremoteESP8266, the rf433 module rc-switch and SmartRC-CC1101-Driver-Lib
 // (README.md, section 2). Set one to 0 to build without its libraries: the module is still listed,
 // but cannot be switched on. Both modules are off by default either way.
+// (1.12.0) Not on the WROOM-32: their interrupt code (IRremoteESP8266's timer, rc-switch's edge interrupt) needs IRAM,
+// and a classic ESP32 with Wi-Fi and Bluetooth Classic has none left (the modules are listed, they cannot be switched on).
 #ifndef GW_WITH_IR
-#  define GW_WITH_IR             1
+#  define GW_WITH_IR             (!GW_IS_WROOM32)
 #endif
 #ifndef GW_WITH_RF433
-#  define GW_WITH_RF433          1
+#  define GW_WITH_RF433          (!GW_IS_WROOM32)
 #endif
 
 // ---- Light remotes (1.2.0, PROTOCOL.md 11.9) --------------------------------------------
 // GW_WITH_LIGHTREMOTE 0 leaves the module out; GW_WITH_RF24 0 builds it without the RF24 library
 // (its BLE backend only: BLE lamps paired and driven by the ESP32's own radio). Off by default.
 #ifndef GW_WITH_LIGHTREMOTE
-#  define GW_WITH_LIGHTREMOTE    1
+#  define GW_WITH_LIGHTREMOTE    GW_WITH_NIMBLE   // (1.12.0) it needs NimBLE (its BLE lamps): out on the WROOM-32
 #endif
 #ifndef GW_WITH_RF24
 #  define GW_WITH_RF24           1
@@ -130,7 +176,7 @@
 // GW_WITH_BLEHID 0 leaves the module out - and NimBLE's GATT server with it (about 140 KB of flash: the
 // SLZB-06Mg26U's image is then back well inside its 3 MB app slot). Off by default when built in.
 #ifndef GW_WITH_BLEHID
-#  define GW_WITH_BLEHID         1
+#  define GW_WITH_BLEHID         GW_WITH_NIMBLE   // (1.12.0) out where there is no NimBLE (the WROOM-32)
 #endif
 
 // ---- Memory (1.0.2) ---------------------------------------------------------------------

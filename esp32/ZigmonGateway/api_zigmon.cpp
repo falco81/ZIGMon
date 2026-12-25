@@ -79,6 +79,42 @@ void command(JsonObjectConst body, https::Response& r) {
   }
 }
 
+// (1.12.0, PROTOCOL.md 24) POST|GET /zigmon/v1/m/<module>/<call>: a module's own signed calls (the audio module's
+// status, play, stop, volume, capture, bt/...). With the lock held.
+static void moduleCall(const char* rest, bool post, JsonObjectConst in, https::Response& r) {
+  char id[16], name[24];
+  size_t k = 0;
+  while (rest[k] && rest[k] != '/' && k < sizeof id - 1) { id[k] = rest[k]; k++; }
+  id[k] = 0;
+  const char* nm = rest[k] == '/' ? rest + k + 1 : "";
+  bool okName = *nm && strlen(nm) < sizeof name;
+  for (const char* p = nm; okName && *p; p++)
+    okName = (*p >= 'a' && *p <= 'z') || (*p >= '0' && *p <= '9') || *p == '_' || *p == '-' || *p == '/';
+  if (!isSlug(id, 13) || !okName) {
+    https::error(r, 404, "not found");
+    return;
+  }
+  copyStr(name, sizeof name, nm);
+  Module* m = registry::find(id);
+  if (!m) {
+    https::error(r, 404, "no such module");
+    return;
+  }
+  if (!m->enabled()) {
+    https::error(r, 409, "the module is switched off");
+    return;
+  }
+  JsonDocument d(jsonAlloc());
+  String err;
+  int st = m->zigmonCall(name, post, in, d.to<JsonObject>(), err);
+  if (st >= 400) {
+    https::error(r, st, err.length() ? err.c_str() : "failed");
+    return;
+  }
+  r.status = st;
+  serializeJson(d, r.body);
+}
+
 static void hello(https::Response& r) {
   JsonDocument d(jsonAlloc());
   d["v"] = GW_PROTOCOL_VERSION;
@@ -126,6 +162,7 @@ static void hello(https::Response& r) {
   d["known_max"] = known::capacity();   // (PROTOCOL.md 11.11) POST /known: what ZIGMon already has, at most this many
   d["wifi_own"] = 1;                    // (PROTOCOL.md 18.5) POST /wifi-own: your network from ZIGMon (UniFi), format 1
   d["zigbee_names"] = 1;                // (PROTOCOL.md 21, 1.3.5) POST /zigbee-names: the house's Zigbee devices by IEEE
+  d["module_calls"] = 1;                // (PROTOCOL.md 24, 1.12.0) /zigmon/v1/m/<module>/<call>: a module's own signed calls
   fallback::hello(d.as<JsonObject>());  // (PROTOCOL.md 20) POST /fallback-rules: format 1, the set's hash, what they did
   if (datafs::mounted()) {          // (1.3.0, PROTOCOL.md 5.2) store-and-forward: events waiting
     d["store_forward"] = true;
@@ -537,6 +574,8 @@ esp_err_t zigmon(httpd_req_t* req) {
       }
     } else if (post && !jsonOk) {
       https::error(r, 400, perr.c_str());
+    } else if (strncmp(route, "/zigmon/v1/m/", 13) == 0) {          // (1.12.0) PROTOCOL.md 24
+      moduleCall(route + 13, post, post && body.length() ? in.as<JsonObjectConst>() : JsonObjectConst(), r);
     } else if (strcmp(route, "/zigmon/v1/command") == 0 && post) {
       if (!body.length()) https::error(r, 400, "empty body");
       else command(in.as<JsonObjectConst>(), r);

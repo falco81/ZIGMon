@@ -23,6 +23,7 @@
 #include "core_sys.h"
 #include "core_util.h"
 #include "gw_config.h"
+#include "updater_ticket.h"
 
 #if defined(CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE) || defined(CONFIG_APP_ROLLBACK_ENABLE)
 #  define GW_OTA_BOOTLOADER_ROLLBACK 1
@@ -487,6 +488,75 @@ void loop() {
 
 // ---- the writer -----------------------------------------------------------------------------------
 
+// ---- (1.12.0) the updater (one app slot: the WROOM-32) -----------------------------------------------------
+namespace {
+bool g_handed = false;
+char g_handToken[33] = "";
+const esp_partition_t* updaterPart() {
+  const esp_partition_t* f = esp_partition_find_first(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_FACTORY, nullptr);
+  const esp_partition_t* o1 = esp_partition_find_first(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_OTA_1, nullptr);
+  const esp_partition_t* run = esp_ota_get_running_partition();
+  // a factory app beside a single OTA slot, the app running from that slot
+  return (f && !o1 && run && run != f && run->subtype == ESP_PARTITION_SUBTYPE_APP_OTA_0) ? f : nullptr;
+}
+
+// The update checked (by beginUpdate): the ticket into NVS, the updater as the boot partition, a restart. 0 or the status.
+int handOff(By by, const BeginArgs& a, const esp_partition_t* upd, String& err) {
+  upd::Ticket t;
+  memset(&t, 0, sizeof t);
+  t.ver = 1;
+  t.by = by == By::Web ? upd::BY_WEB : by == By::GitHub ? upd::BY_GITHUB : upd::BY_ZIGMON;
+  t.downgrade = a.downgrade ? 1 : 0;
+  t.size = a.size;
+  t.at = clockSet() ? nowUnix() : 0;
+  for (int i = 0; i < 64; i++) t.sha256[i] = (char)tolower((unsigned char)a.sha256[i]);
+  copyStr(t.version, sizeof t.version, a.version);
+  copyStr(t.from, sizeof t.from, GW_FW_VERSION);
+  if (by == By::Web) crypto::randomHex(t.token, 16);
+  if (by == By::GitHub) {
+    if (!a.url || !copyStr(t.url, sizeof t.url, a.url)) {
+      err = "the image's address does not fit the updater's ticket";
+      return 400;
+    }
+  }
+  const char* why = upd::problem(t, running() ? running()->size : 0);
+  if (why) {
+    err = String("the updater's ticket: ") + why;
+    return 400;
+  }
+  Preferences p;
+  bool ok = p.begin(upd::NS, false) && p.putBytes(upd::KEY, &t, sizeof t) == sizeof t;
+  p.end();
+  if (!ok) {
+    err = "could not store the updater's ticket (NVS)";
+    return 500;
+  }
+  esp_err_t e = esp_ota_set_boot_partition(upd);
+  if (e != ESP_OK) {
+    Preferences q;
+    if (q.begin(upd::NS, false)) { q.remove(upd::KEY); q.end(); }
+    err = String("could not make the updater the boot partition: ") + esp_err_to_name(e);
+    return 500;
+  }
+  g_handed = true;
+  copyStr(g_handToken, sizeof g_handToken, t.token);
+  otas().st = St::Rebooting;
+  otas().by = by;
+  char msg[128];
+  snprintf(msg, sizeof msg, "update to %s from %s: restarting into the updater (this board has one app slot)", a.version,
+           byWords(by));
+  setLast(true, msg);
+  defer(Deferred::Reboot, 1500);
+  return 0;
+}
+}  // namespace
+
+bool handedOff(char* token) {
+  if (token) copyStr(token, 33, g_handed ? g_handToken : "");
+  return g_handed;
+}
+bool updaterLayout() { return updaterPart() != nullptr; }
+
 int beginUpdate(By by, const BeginArgs& a, String& err, bool* downgradeRequired) {
   if (downgradeRequired) *downgradeRequired = false;
   Guard gd;
@@ -502,8 +572,9 @@ int beginUpdate(By by, const BeginArgs& a, String& err, bool* downgradeRequired)
     err = "a BLE job is running: try again in a moment";
     return 409;
   }
-  const esp_partition_t* target = other();
-  if (!target || target == running()) {
+  const esp_partition_t* upd = updaterPart();   // (1.12.0) one app slot and the updater: checked here, written there
+  const esp_partition_t* target = upd ? running() : other();
+  if (!target || (target == running() && !upd)) {
     err = "this partition scheme has no second app (OTA) partition: build with one that has (Tools > Partition Scheme)";
     return 409;
   }
@@ -528,6 +599,7 @@ int beginUpdate(By by, const BeginArgs& a, String& err, bool* downgradeRequired)
     err = String(a.version) + " is older than the running " + GW_FW_VERSION + ": a downgrade must be asked for";
     return 400;
   }
+  if (upd) return handOff(by, a, upd, err);
   esp_ota_handle_t h = 0;
 #ifdef OTA_WITH_SEQUENTIAL_WRITES
   // Erases sector by sector as the data comes, so begin does not block for seconds.
@@ -1018,6 +1090,7 @@ void status(JsonObject o) {
   r["build"] = buildUnix();
   r["partition"] = run ? run->label : "";
   r["protocol"] = GW_PROTOCOL_VERSION;
+  if (updaterPart()) o["updater"] = true;   // (1.12.0, PROTOCOL.md 24.7) one app slot: updates go through the updater
   const esp_partition_t* oth = other();
   if (oth && oth != run) {
     PartInfo pi;

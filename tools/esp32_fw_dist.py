@@ -85,6 +85,16 @@ RADIO_BOARD = 'slzb-06mg26u'
 RADIO_PRODUCT = 'ZIGMon radio'
 RADIO_MAX = 1024 * 1024
 DIST_URL = 'https://raw.githubusercontent.com/falco81/ZIGMon/main/esp32/dist/'   # core_ghlogic.h DEFAULT_URL
+# (1.12.0) A board whose flash has an updater and ONE app slot (PROTOCOL.md 24.7): its own partition table (a file of the
+# sketch, put in place of partitions.csv for its build and its folder of the source package), the updater (the sketch
+# esp32/ZigmonUpdater, built with the shared files below) in the factory partition, the app further on. Its factory image
+# holds the bootloader, the table, boot_app0, the updater at updater_at and the app at app_at.
+UPDATER = ROOT / 'esp32' / 'ZigmonUpdater'
+UPDATER_NAME = 'ZigmonUpdater'
+UPDATER_SHARED = ('gw_config.h', 'core_proto.h', 'core_proto.cpp', 'core_crypto.h', 'core_crypto.cpp', 'core_crypto_portable.cpp',
+                  'core_util.h', 'core_util.cpp', 'core_otalogic.h', 'core_otalogic.cpp', 'updater_ticket.h')
+LAYOUTS = {'esp32-wroom32': {'table': 'partitions_esp32-wroom32.csv', 'updater_at': 0x10000, 'updater_max': 0x110000,
+                             'app_at': 0x120000, 'app_max': 0x2E0000}}
 
 
 def sketch_files(sketch=SKETCH):
@@ -104,7 +114,31 @@ def sources_sha256(sketch=SKETCH):
     sketch = Path(sketch)
     lines = ''.join('%s  %s\n' % (hashlib.sha256((sketch / f).read_bytes()).hexdigest(), f)
                     for f in sketch_files(sketch))
+    # (1.12.0) the updater's own files too (its shared ones are the sketch's): "../ZigmonUpdater/<file>"
+    upd = sketch.resolve().parent / UPDATER_NAME
+    if upd.is_dir():
+        lines += ''.join('%s  ../%s/%s\n' % (hashlib.sha256((upd / f).read_bytes()).hexdigest(), UPDATER_NAME, f)
+                         for f in sketch_files(upd))
     return hashlib.sha256(lines.encode('utf-8')).hexdigest()
+
+
+def updater_sources(sketch=SKETCH, board='esp32-wroom32'):
+    """(1.12.0) {relative path: bytes} of the updater's sketch folder as it is built: its own files, the shared ones
+    from the gateway's sketch, the board's partition table as partitions.csv."""
+    sketch = Path(sketch)
+    upd = sketch.resolve().parent / UPDATER_NAME
+    out = {f: (upd / f).read_bytes() for f in sketch_files(upd)}
+    for f in UPDATER_SHARED:
+        out[f] = (sketch / f).read_bytes()
+    out['partitions.csv'] = (sketch / LAYOUTS[board]['table']).read_bytes()
+    return out
+
+
+def write_updater_src(sketch, out_dir, board='esp32-wroom32'):
+    out = Path(out_dir)
+    for f, d in updater_sources(sketch, board).items():
+        (out / f).parent.mkdir(parents=True, exist_ok=True)
+        (out / f).write_bytes(d)
 
 
 def gw_version(sketch=SKETCH):
@@ -513,6 +547,7 @@ def embedded_radio(sketch=SKETCH):
 # with gw_config.h already naming the board, and ARDUINO-IDE.txt with the Tools menu to set. (folder, chip, board
 # id, the GW_BOARD line of gw_config.h to uncomment or None, the Tools menu as build-firmware.sh's "ide" JSON says it.)
 _CUSTOM = "Custom (the sketch's partitions.csv: 2 x 6 MB app slots)"
+_CUSTOM_UPD = "Custom (this folder's partitions.csv: the updater and one 2.9 MB app slot)"
 VARIANTS = (
     ('ESP32-S3-N16R8', 'esp32s3', GENERIC, None,
      {"board": "ESP32S3 Dev Module", "flash_mode": "QIO 80MHz", "flash_size": "16MB (128Mb)", "partition_scheme": _CUSTOM,
@@ -534,6 +569,11 @@ VARIANTS = (
      {"board": "ESP32C5 Dev Module", "flash_mode": "QIO", "flash_freq": "80MHz", "flash_size": "16MB (128Mb)",
       "partition_scheme": _CUSTOM, "psram": "Enabled", "usb_cdc_on_boot": "Disabled", "cpu_frequency": "240MHz (WiFi)",
       "core_debug_level": "None"}),
+    # (1.12.0) the classic ESP32-WROOM-32 DevKit: 4 MB, no PSRAM, Bluetooth Classic audio; the updater beside the sketch
+    ('ESP32-WROOM-32', 'esp32', 'esp32-wroom32', 'GW_BOARD_WROOM32',
+     {"board": "ESP32 Dev Module", "flash_mode": "DIO", "flash_freq": "40MHz", "flash_size": "4MB (32Mb)",
+      "partition_scheme": _CUSTOM_UPD, "psram": "Disabled", "cpu_frequency": "240MHz (WiFi/BT)", "core_debug_level": "None",
+      "defines": "GW_BOARD=GW_BOARD_WROOM32 (or in gw_config.h)"}),
 )
 _IDE_WORDS = (('board', 'Board'), ('flash_mode', 'Flash Mode'), ('flash_freq', 'Flash Frequency'), ('flash_size', 'Flash Size'),
               ('partition_scheme', 'Partition Scheme'), ('psram', 'PSRAM'), ('usb_cdc_on_boot', 'USB CDC On Boot'),
@@ -542,13 +582,17 @@ _TITLES = {'ESP32-S3-N16R8': 'an ESP32-S3 board (ESP32-S3-N16R8, DevKitC-1 and c
            'SMLIGHT-SLZB-06Mg26U': 'the SMLIGHT SLZB-06Mg26U',
            'SMLIGHT-SLZB-06U': 'the SMLIGHT SLZB-06U (the same board with a TI CC2652P radio)',
            'Waveshare-ESP32-C5-WIFI6-KIT': 'the Waveshare ESP32-C5-WIFI6-KIT (N16R8, N16R4, ...)',
-           'ESP32-C5-N16R8': 'another ESP32-C5 board (ESP32-C5-DevKitC-1 and clones)'}
+           'ESP32-C5-N16R8': 'another ESP32-C5 board (ESP32-C5-DevKitC-1 and clones)',
+           'ESP32-WROOM-32': 'a classic ESP32-WROOM-32 DevKit (4 MB, no PSRAM: Bluetooth audio, no BLE modules)'}
 
 
-def variant_sources(sketch, define):
-    """{relative path: bytes} of one variant's sketch: the sketch, gw_config.h naming the board."""
+def variant_sources(sketch, define, board=None):
+    """{relative path: bytes} of one variant's sketch: the sketch, gw_config.h naming the board; (1.12.0) a board with
+    its own partition table (LAYOUTS) has it as partitions.csv."""
     sketch = Path(sketch)
     out = {f: (sketch / f).read_bytes() for f in sketch_files(sketch)}
+    if board in LAYOUTS:
+        out['partitions.csv'] = (sketch / LAYOUTS[board]['table']).read_bytes()
     if define:
         line = ('// #define GW_BOARD %s' % define).encode()
         cfg = out['gw_config.h']
@@ -613,6 +657,17 @@ def install_text():
 def ide_text(folder, chip, board, define, ide, version=None):
     lines = ['ZIGMon ESP32 Gateway%s for %s' % (' ' + version if version else '', _TITLES.get(folder, folder)), '',
              'Arduino IDE: File > Open > %s/%s/%s.ino, then Tools:' % (folder, NAME, NAME)]
+    if board in LAYOUTS:
+        L = LAYOUTS[board]
+        lines[2:2] = ['This board has the updater and ONE app slot (4 MB flash). Easiest: the first flash from ZIGMon (Settings >',
+                      'Devices > Flash a new ESP) or esptool with ZigmonGateway-<version>-esp32-esp32-wroom32-factory.bin at 0x0.',
+                      'With Arduino IDE: 1. open %s/%s/%s.ino with the same Tools and Upload it (it goes to 0x%x, the'
+                      % (folder, UPDATER_NAME, UPDATER_NAME, L['updater_at']),
+                      '   updater\'s partition); 2. open the gateway below, Sketch > Export Compiled Binary, and write',
+                      '   ZigmonGateway.ino.bin at 0x%x: esptool.py --chip esp32 write_flash 0x%x ZigmonGateway.ino.bin (or open'
+                      % (L['app_at'], L['app_at']),
+                      '   https://<the gateway>/ - the updater\'s page takes it while no app is installed). Do NOT Upload the gateway',
+                      '   sketch itself from the IDE: the IDE writes it at 0x%x, over the updater.' % L['updater_at'], '']
     for k, w in _IDE_WORDS:
         if ide.get(k):
             lines.append('  %-18s %s' % (w + ':', ide[k]))
@@ -645,7 +700,7 @@ def src_zip_entries(sketch):
     out = [('README.txt', readme_text())]
     web = {}
     for folder, chip, board, define, ide in VARIANTS:
-        files = variant_sources(sketch, define)
+        files = variant_sources(sketch, define, board)
         # (5.83) the web pages' sources once, beside the folders: Arduino IDE builds from web_assets.h (they are embedded
         # there), and five copies of them pushed the package over the 8 MB every ZIGMon since 5.61 takes
         web.update({f[len(WEB_DIR):]: d for f, d in files.items() if f.startswith(WEB_DIR)})
@@ -657,6 +712,11 @@ def src_zip_entries(sketch):
             out.append(('%s/%s/%s' % (folder, NAME, d + '/' if d else ''), None))
         for f in sorted(files, key=lambda s: s.encode('utf-8')):
             out.append(('%s/%s/%s' % (folder, NAME, f), files[f]))
+        if board in LAYOUTS:   # (1.12.0) its updater, a sketch folder beside the gateway's
+            uf = updater_sources(sketch, board)
+            out.append(('%s/%s/' % (folder, UPDATER_NAME), None))
+            for f in sorted(uf, key=lambda s: s.encode('utf-8')):
+                out.append(('%s/%s/%s' % (folder, UPDATER_NAME, f), uf[f]))
     if web:
         out.append((WEB_FOLDER + '/', None))
         for f in sorted(web, key=lambda s: s.encode('utf-8')):
@@ -733,22 +793,40 @@ def _has_bootloader(data):
     return False
 
 
-def make_factory(merged, app, out):
+def make_factory(merged, app, out, updater=None, board=None):
     """The first flash over USB, written at 0x0: the first 64 KB of the core's merged image (bootloader,
-    partition table, boot_app0) and then exactly the app - not padded to the flash size."""
+    partition table, boot_app0) and then exactly the app - not padded to the flash size. (1.12.0) A board with an
+    updater (LAYOUTS): the updater at its offset, 0xFF up to the app's, then the app."""
     m, a = Path(merged).read_bytes(), Path(app).read_bytes()
     if len(m) < APP_AT + len(a) or m[APP_AT:APP_AT + len(a)] != a:
         raise ValueError('%s does not hold %s at 0x%x' % (merged, app, APP_AT))
     head = m[:APP_AT]
     if not _has_bootloader(head):
         raise ValueError('%s does not start with a bootloader' % merged)
+    if board in LAYOUTS:
+        L, u = LAYOUTS[board], Path(updater).read_bytes()
+        if not u or u[0] != 0xE9 or len(u) > L['updater_max']:
+            raise ValueError('%s is not an updater image that fits its 0x%x bytes' % (updater, L['updater_max']))
+        if len(a) > L['app_max']:
+            raise ValueError('%s is over the app slot (0x%x bytes)' % (app, L['app_max']))
+        Path(out).write_bytes(head + u + b'\xff' * (L['app_at'] - L['updater_at'] - len(u)) + a)
+        return
     Path(out).write_bytes(head + a)
 
 
-def check_factory(data, app, table=None):
+def check_factory(data, app, table=None, board=None, updater=None):
     """None when data is the factory image of app (the bootloader, the partition table at 0x8000, the
-    app at 0x10000), else why. table: the partition table it must carry (sketch_partitions()), if any."""
-    if len(data) != APP_AT + len(app) or data[APP_AT:] != app:
+    app at 0x10000), else why. table: the partition table it must carry (sketch_partitions()), if any. (1.12.0) A board
+    with an updater (LAYOUTS): the updater (exactly `updater` when given) at its offset, the app at the app's."""
+    if board in LAYOUTS:
+        L = LAYOUTS[board]
+        if len(data) != L['app_at'] + len(app) or data[L['app_at']:] != app:
+            return 'it does not end with the app image at 0x%x' % L['app_at']
+        if data[L['updater_at']] != 0xE9:
+            return 'it has no updater at 0x%x' % L['updater_at']
+        if updater is not None and data[L['updater_at']:L['updater_at'] + len(updater)] != updater:
+            return 'its updater at 0x%x is not this build\'s' % L['updater_at']
+    elif len(data) != APP_AT + len(app) or data[APP_AT:] != app:
         return 'it does not end with the app image at 0x10000'
     if not _has_bootloader(data):
         return 'it does not start with a bootloader (at 0x0, 0x1000 or 0x2000)'
@@ -759,8 +837,13 @@ def check_factory(data, app, table=None):
     return None
 
 
-def app_size_problem(size, name='the app image'):
-    """None when an app image of size bytes fits the app slots of the layouts in use (OTA_MAX), else why."""
+def app_size_problem(size, name='the app image', board=None):
+    """None when an app image of size bytes fits the app slots of the layouts in use (OTA_MAX), else why. (1.12.0) A
+    board with an updater (LAYOUTS): its one app slot."""
+    if board in LAYOUTS:
+        mx = LAYOUTS[board]['app_max']
+        return None if size <= mx else ('%s is %d bytes, over the %d of its board\'s one app slot (%s): make the image '
+                                        'smaller (esp32/README.md, the WROOM-32\'s flash)' % (name, size, mx, LAYOUTS[board]['table']))
     if size > OTA_MAX:
         return ('%s is %d bytes, over %d (6 MB): it does not fit the app slots of the 2 x 6 MB partition layout '
                 '(the sketch\'s partitions.csv; SMLIGHT\'s 6.3 MB slots on the SLZB-06Mg26U). Make the firmware '
@@ -770,8 +853,10 @@ def app_size_problem(size, name='the app image'):
     return None
 
 
-def app_size_warning(size, name='the app image'):
+def app_size_warning(size, name='the app image', board=None):
     """None when an app image of size bytes also fits the old 3 MB slots (OLD_SLOT), else a warning (no failure)."""
+    if board in LAYOUTS:
+        return None
     if OTA_MAX >= size > OLD_SLOT:
         return ('warning: %s is %d bytes, over %d (3 MB): gateways still on the old 3 MB layout '
                 '("16M Flash (3MB APP/9.9MB FATFS)") can\'t take this over the air - move them to the 6 MB layout '
@@ -820,9 +905,9 @@ def read_partition_table(data):
     return out
 
 
-def sketch_partitions(sketch=SKETCH):
-    """The sketch's own partition table, or None when it has no partitions.csv."""
-    p = Path(sketch) / 'partitions.csv'
+def sketch_partitions(sketch=SKETCH, board=None):
+    """The sketch's own partition table, or None when it has no partitions.csv; (1.12.0) a board's own (LAYOUTS)."""
+    p = Path(sketch) / (LAYOUTS[board]['table'] if board in LAYOUTS else 'partitions.csv')
     return read_partitions_csv(p) if p.is_file() else None
 
 
@@ -831,9 +916,10 @@ def _file_entry(path):
     return {'file': Path(path).name, 'size': len(data), 'sha256': hashlib.sha256(data).hexdigest()}
 
 
-def write_manifest(dist, sketch, version, built_with, builds, radios=()):
+def write_manifest(dist, sketch, version, built_with, builds, radios=(), updaters=None):
     """firmware.json: builds = [(chip, board, bin path, factory path or '', fqbn, Arduino IDE words)]; (1.3.0) radios:
-    the paths of the ZIGMon radio .gbl files in dist (radio_builds)."""
+    the paths of the ZIGMon radio .gbl files in dist (radio_builds); (1.12.0) updaters: {board: the updater's .bin}."""
+    updaters = updaters or {}
     dist = Path(dist)
     out = {'product': PRODUCT, 'name': NAME, 'version': version, 'proto': gw_protocol(sketch), 'builds': []}
     others = []
@@ -842,13 +928,23 @@ def write_manifest(dist, sketch, version, built_with, builds, radios=()):
         v, mchip, proto, build, mboard = inspect_bin_board(data)
         if v != version or mchip != chip or mboard != board:
             raise ValueError('%s carries the marker %s/%s/%s, not %s/%s/%s' % (path, v, mchip, mboard, version, chip, board))
-        why = app_size_problem(len(data), str(path))
+        why = app_size_problem(len(data), str(path), board)
         if why:
             raise ValueError(why)
         e = _file_entry(path)
         e.update(chip=chip, board=board, build=build, fqbn=fqbn, ide=ide)
+        upd = None
+        if board in LAYOUTS:   # (1.12.0) the updater and one app slot
+            if board not in updaters:
+                raise ValueError('the build for %s needs its updater' % board)
+            upd = Path(updaters[board]).read_bytes()
+            L = LAYOUTS[board]
+            e['layout'] = 'updater'
+            e['app_offset'] = L['app_at']
+            e['app_max'] = L['app_max']
+            e['updater'] = dict(_file_entry(updaters[board]), offset=L['updater_at'])
         if factory:
-            why = check_factory(Path(factory).read_bytes(), data, sketch_partitions(sketch))
+            why = check_factory(Path(factory).read_bytes(), data, sketch_partitions(sketch, board), board, upd)
             if why:
                 raise ValueError('%s: %s' % (factory, why))
             e['factory'] = dict(_file_entry(factory), offset=0)
@@ -983,7 +1079,20 @@ def check(dist=DIST, sketch=SKETCH):
     if m.get('source') and int(m['source'].get('size') or 0) > SRC_OLD_MOST:
         bad.append("firmware.json: 'source' is over 8 MiB - ZIGMon up to 5.86 would refuse the whole manifest")
     factories = [dict(e['factory'], _app=e) for e in entries + others if isinstance(e.get('factory'), dict)]
-    for e in entries + others + [src] + factories:
+    # (1.12.0) a board with an updater: its updater image, and its layout as LAYOUTS has it
+    updaters = []
+    for e in entries + others:
+        b = e.get('board')
+        if b in LAYOUTS:
+            L = LAYOUTS[b]
+            if e.get('layout') != 'updater' or e.get('app_offset') != L['app_at'] or e.get('app_max') != L['app_max']:
+                bad.append('the build for %s does not name its layout (the updater, the app at 0x%x)' % (b, L['app_at']))
+            u = e.get('updater')
+            if not isinstance(u, dict) or u.get('offset') != L['updater_at']:
+                bad.append('the build for %s has no updater at 0x%x' % (b, L['updater_at']))
+            else:
+                updaters.append(dict(u, _upd=e))
+    for e in entries + others + [src] + factories + updaters:
         name = str(e.get('file') or '')
         if not re.match(r'^[A-Za-z0-9._-]+$', name):
             bad.append('firmware.json names a file %r' % name)
@@ -1001,12 +1110,22 @@ def check(dist=DIST, sketch=SKETCH):
             if zp:
                 bad.append('esp32/dist/%s does not hold exactly a folder per board with the files of esp32/ZigmonGateway/ (%s)'
                            % (name, '; '.join(zp)))
+        elif '_upd' in e:
+            if not data or data[0] != 0xE9 or len(data) > LAYOUTS[e['_upd'].get('board')]['updater_max']:
+                bad.append('esp32/dist/%s is not an updater image that fits its partition' % name)
         elif '_app' in e:
             try:
                 app = (dist / str(e['_app'].get('file'))).read_bytes()
             except OSError:
                 continue
-            why = check_factory(data, app, sketch_partitions(sketch))
+            b = e['_app'].get('board')
+            upd = None
+            if b in LAYOUTS and isinstance(e['_app'].get('updater'), dict):
+                try:
+                    upd = (dist / str(e['_app']['updater'].get('file'))).read_bytes()
+                except OSError:
+                    upd = None
+            why = check_factory(data, app, sketch_partitions(sketch, b), b, upd)
             if why or e.get('offset') != 0:
                 bad.append('esp32/dist/%s is not the factory image of %s: %s' % (name, e['_app'].get('file'), why or 'offset'))
         else:
@@ -1017,8 +1136,8 @@ def check(dist=DIST, sketch=SKETCH):
                 continue
             if v != m.get('version') or chip != e.get('chip') or chip not in CHIPS:
                 bad.append('esp32/dist/%s carries %s for %s' % (name, v, chip))
-            elif app_size_problem(len(data)):
-                bad.append(app_size_problem(len(data), 'esp32/dist/' + name))
+            elif app_size_problem(len(data), 'x', e.get('board')):
+                bad.append(app_size_problem(len(data), 'esp32/dist/' + name, e.get('board')))
             elif board != e.get('board'):
                 bad.append('esp32/dist/%s is for the board %s, firmware.json says %s' % (name, board, e.get('board')))
     return bad
@@ -1031,26 +1150,45 @@ def main(argv):
         make_src_zip(argv[1], argv[2])
     elif len(argv) >= 6 and argv[0] == 'manifest':
         dist, sketch, version, bw = argv[1], argv[2], argv[3], json.loads(Path(argv[4]).read_text())
-        builds, radios = [], []
+        builds, radios, updaters = [], [], {}
         for b in argv[5:]:
             if b.startswith('radio|'):          # (1.3.0) "radio|<path of the .gbl in dist>"
                 radios.append(b.split('|', 1)[1])
                 continue
+            if b.startswith('updater|'):        # (1.12.0) "updater|<board>|<path of its updater .bin in dist>"
+                _k, ub, up = b.split('|', 2)
+                updaters[ub] = up
+                continue
             chip, board, path, factory, fqbn, ide = b.split('|', 5)
             builds.append((chip, board, path, factory, fqbn, json.loads(ide)))
-        write_manifest(dist, sketch, version, bw, builds, radios)
+        write_manifest(dist, sketch, version, bw, builds, radios, updaters)
     elif len(argv) == 2 and argv[0] == 'radio-inspect':
         print(json.dumps(radio_inspect(Path(argv[1]).read_bytes())))
     elif len(argv) == 4 and argv[0] == 'factory':
         make_factory(argv[1], argv[2], argv[3])
-    elif len(argv) >= 2 and argv[0] == 'app-size':
-        bad = [w for w in (app_size_problem(Path(f).stat().st_size, f) for f in argv[1:]) if w]
+    elif len(argv) == 6 and argv[0] == 'factory-updater':   # (1.12.0) MERGED APP OUT UPDATER BOARD
+        make_factory(argv[1], argv[2], argv[3], argv[4], argv[5])
+    elif len(argv) == 3 and argv[0] == 'updater-src':       # (1.12.0) SKETCH-DIR OUT-DIR: the updater's sketch folder
+        write_updater_src(argv[1], argv[2])
+    elif len(argv) >= 2 and argv[0] in ('app-size', 'app-size-board'):
+        board = None
+        files = argv[1:]
+        if argv[0] == 'app-size-board':                       # (1.12.0) BOARD APP.bin...: the board's own slot
+            board, files = argv[1], argv[2:]
+        bad = [w for w in (app_size_problem(Path(f).stat().st_size, f, board) for f in files) if w]
         for b in bad:
             print(b)
-        for w in (app_size_warning(Path(f).stat().st_size, f) for f in argv[1:]):
+        for w in (app_size_warning(Path(f).stat().st_size, f, board) for f in files):
             if w:
                 print(w)
         return 1 if bad else 0
+    elif len(argv) == 3 and argv[0] == 'updater-size':      # (1.12.0) BOARD UPDATER.bin
+        mx = LAYOUTS[argv[1]]['updater_max']
+        n = Path(argv[2]).stat().st_size
+        if n > mx:
+            print('%s is %d bytes, over its partition\'s %d' % (argv[2], n, mx))
+            return 1
+        return 0
     elif argv and argv[0] == 'check':
         bad = check(*(argv[1:3]))
         for b in bad:

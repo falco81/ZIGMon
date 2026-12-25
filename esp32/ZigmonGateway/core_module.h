@@ -129,6 +129,12 @@ class Module {
     err = "not found";
     return 404;
   }
+  // (1.12.0, PROTOCOL.md 24) Signed calls from ZIGMon: /zigmon/v1/m/<id>/<name> (name: [a-z0-9_/-], the core checked the
+  // signature; with the gateway lock). Only a module that offers some answers anything but 404.
+  virtual int zigmonCall(const char* name, bool post, JsonObjectConst in, JsonObject out, String& err) {
+    err = "not found";
+    return 404;
+  }
 
   // ---- CLI ------------------------------------------------------------------------------------
   virtual void cliHelp(Print& out) {}

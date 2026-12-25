@@ -11,6 +11,8 @@
 // partition (a persistent log, store-and-forward of events, room for learned codes), off until switched on.
 //
 //   Primary target: ESP32-S3-N16R8 (16 MB flash, 8 MB octal PSRAM), board "ESP32S3 Dev Module".
+//   (1.12.0) Also a classic ESP32-WROOM-32 DevKit (4 MB, no PSRAM; GW_BOARD_WROOM32): Bluetooth Classic audio there,
+//   no BLE modules (board "ESP32 Dev Module", esp32/README.md).
 //   Also: classic ESP32 and ESP32-C3 (anything with BLE); the SMLIGHT SLZB-06Mg26U (Ethernet/PoE,
 //   no Zigbee: GW_BOARD in gw_config.h, esp32/README.md section 16).
 //   Arduino core for ESP32 3.x (ESP-IDF 5); libraries: NimBLE-Arduino 1.4.x or 2.x, ArduinoJson 7.x,
@@ -76,16 +78,23 @@
 #include "mod_yeelock.h"
 #include "mod_tuyalock.h"
 #include "mod_bleproxy.h"
+#include "mod_audio.h"
 
 static void registerModules() {
+#if GW_WITH_NIMBLE
   gw::registry::add(gw::yeelockModule());
   gw::registry::add(gw::tuyalockModule());     // (1.4.0) Tuya BLE locks, off by default
   gw::registry::add(gw::bleproxyModule());     // (1.6.0) a Bluetooth proxy for Home Assistant (ESPHome API), off by default
+#endif
   gw::registry::add(gw::ledModule());
+#if GW_WITH_NIMBLE
   gw::registry::add(gw::blesenseModule());     // (1.1.0) off by default
   gw::registry::add(gw::blepresenceModule());  // (1.1.0) off by default
+#endif
+#if !GW_IS_WROOM32   // (1.12.0) no room on the WROOM-32: neither their interrupt code (IRAM) nor their code (its 2.9 MB slot)
   gw::registry::add(gw::irModule());      // (1.1.0) off by default
   gw::registry::add(gw::rf433Module());   // (1.1.0) off by default
+#endif
 #if GW_WITH_LIGHTREMOTE
   gw::registry::add(gw::lightremoteModule());   // (1.2.0) off by default
 #endif
@@ -110,7 +119,12 @@ static void registerModules() {
   gw::registry::add(gw::buttonModule());   // (1.3.0) off by default
   gw::registry::add(gw::healthModule());   // (1.3.0) off by default
   gw::registry::add(gw::wifisniffModule());   // (1.3.0) the Wi-Fi sniffer: its switch is the Wi-Fi mode, off by default
+#if GW_WITH_NIMBLE
   gw::registry::add(gw::blesniffModule());    // (1.11.0) the Bluetooth sniffer (PROTOCOL.md 23), off by default
+#endif
+#if GW_WITH_AUDIO
+  gw::registry::add(gw::audioModule());       // (1.12.0) audio (PROTOCOL.md 24): Bluetooth Classic or I2S, off by default
+#endif
 #if GW_WITH_BLEHID
   gw::registry::add(gw::blehidModule());      // (PROTOCOL.md 19) the gateway as a Bluetooth LE remote (HID); off by default
 #endif

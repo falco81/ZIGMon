@@ -1,0 +1,2401 @@
+// ZIGMon ESP32 Gateway - the audio module (firmware 1.12.0, PROTOCOL.md 24).
+//
+// The gateway as a sound output for ZIGMon (doorbells, sirens, notifications, music) and as a sound input (what a TV
+// sends to it over Bluetooth, an I2S microphone), recordings and live listening stored on ZIGMon only.
+//
+//   ESP32-WROOM-32 (GW_WITH_BT_CLASSIC): Bluetooth Classic through ESP-IDF's Bluedroid - role "speaker": an A2DP source
+//     that plays to a paired Bluetooth speaker (AVRCP absolute volume when the speaker has it, else a software gain);
+//     role "headphones": an A2DP sink a TV or a phone pairs with ("<gateway name> Audio"), its sound captured. One role at
+//     a time. Scan, pair and forget from the gateway's own page.
+//   ESP32-S3 / ESP32-C5: I2S - an amplifier (MAX98357A: BCLK, LRCLK, DIN, optional SD) and a MEMS microphone (INMP441:
+//     SCK, WS, SD), their pins settings (nothing by default: the module does nothing until they are set).
+//
+// Streams (audio_logic.h): play = an HTTP(S) GET of PCM s16le mono 22 050 Hz from ZIGMon (its TLS certificate pinned
+// when ZIGMon gives its SHA-256, the request signed with the device key); capture = chunked POSTs of s16le mono 16 kHz
+// to ZIGMon, signed the same way. Priorities, the queue and ducking: audio::Player.
+//
+// Threading: the Module methods run with the gateway lock. The player, the status and the scan list are guarded by
+// g_mx (taken after the gateway lock, never the other way round, and never across I/O). The play task and the capture
+// task do the network; Bluedroid's callbacks run on its own tasks and only touch g_mx-guarded state briefly; the A2DP
+// data callbacks touch only the lock-free rings below. Entities are emitted from loop() (flags set by the others).
+// NVS (namespace m_audio): "cfg" the settings, "pn" the names of the paired devices.
+#include "mod_audio.h"
+
+#include "gw_config.h"
+
+#if GW_WITH_AUDIO
+
+#include <Preferences.h>
+#include <WiFi.h>
+#include <WiFiClientSecure.h>
+#include <stdlib.h>
+
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+#include "freertos/task.h"
+
+#include "audio_logic.h"
+#include "core_board.h"
+#include "core_config.h"
+#include "core_crypto.h"
+#include "core_events.h"
+#include "core_json.h"
+#include "core_log.h"
+#include "core_mem.h"
+#include "core_net.h"
+#include "core_pins.h"
+#include "core_sys.h"
+#include "core_util.h"
+#include "irrf_common.h"
+
+#if defined(ESP_PLATFORM)
+#  include "esp_heap_caps.h"
+#endif
+
+#if GW_WITH_BT_CLASSIC
+#  include "esp32-hal-bt.h"
+#  include "esp_a2dp_api.h"
+#  include "esp_a2dp_legacy_api.h"
+#  include "esp_avrc_api.h"
+#  include "esp_bt.h"
+#  include "esp_bt_main.h"
+#  include "esp_gap_bt_api.h"
+#  include "nvs.h"
+#else
+#  include "driver/i2s_std.h"
+#  include "soc/soc_caps.h"
+#endif
+
+namespace gw {
+namespace {
+
+using namespace audio;
+using irrf::attrOut;
+using irrf::entityOut;
+using irrf::fieldOut;
+using irrf::jsonBool;
+using irrf::jsonLong;
+using irrf::optionOut;
+
+const char* const MOD = "audio";
+const uint32_t TASK_STACK = 10240;         // TLS (mbedTLS's handshake) runs on it
+const size_t RING_PLAY = 8192;             // samples at 22 050 Hz: 370 ms between the stream and the A2DP source
+const size_t RING_CAP = 8192;              // samples at 16 kHz: 512 ms between the source and the uploads
+const size_t SCAN_MAX = 12;
+const size_t NAMES_MAX = 6;
+const uint32_t CONNECT_WAIT_MS = 15000;    // a play waits this long for the speaker
+const uint32_t IDLE_SUSPEND_MS = 8000;     // the A2DP stream is suspended after this long without sound
+const uint32_t RECONNECT_MIN_S = 20, RECONNECT_MAX_S = 120;
+const uint32_t MONITOR_MAX_S = 30;         // the web page's capture test
+// A TLS session to ZIGMon costs ~37 KB of internal RAM (mbedTLS's 16 KB in and out buffers): on a board without PSRAM
+// (the WROOM-32, Bluetooth Classic up) an https:// stream is refused below this, with the reason (an http:// one works)
+const size_t TLS_STREAM_MIN = 60 * 1024;
+
+size_t freeInternal() {
+#if defined(ESP_PLATFORM)
+  return heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+#else
+  return 1u << 20;
+#endif
+}
+// nullptr when a stream to this URL can be opened now, else why (into buf)
+const char* streamProblem(const Url& u, char* buf, size_t cap) {
+  if (!u.tls || havePsram() || freeInternal() >= TLS_STREAM_MIN) return nullptr;
+  snprintf(buf, cap, "not enough internal RAM for a TLS stream on this board (%u KB free, 60 KB needed): give an http:// URL "
+           "(the request is signed)", (unsigned)(freeInternal() / 1024 % 100000));
+  return buf;
+}
+
+enum State : uint8_t { S_IDLE = 0, S_CONNECTING, S_CONNECTED, S_PLAYING, S_CAPTURING, S_ERROR };
+const char* const kStates[] = {"idle", "connecting", "connected", "playing", "capturing", "error"};
+
+enum Ent : uint8_t { E_STATE = 0, E_VOLUME, E_PLAYING, E_CAPTURING, E_LEVEL, E_STOP, N_ENT };
+const char* const kEnt[N_ENT] = {"audio.state", "audio.volume", "audio.playing", "audio.capturing", "audio.level",
+                                 "audio.stop"};
+
+// ---- a single-producer single-consumer ring of samples (lock-free: the A2DP callbacks touch it) ------------------
+struct Ring {
+  int16_t* buf = nullptr;
+  uint32_t cap = 0;
+  volatile uint32_t head = 0, tail = 0;     // head: written, tail: read (both only grow)
+  volatile uint32_t dropped = 0;
+  bool alloc(size_t n) {
+    if (buf) return true;
+    buf = (int16_t*)bigAlloc(n * sizeof(int16_t));
+    cap = buf ? (uint32_t)n : 0;
+    head = 0;
+    tail = 0;
+    return buf != nullptr;
+  }
+  void release() {
+    int16_t* b = buf;
+    buf = nullptr;
+    cap = 0;
+    head = 0;
+    tail = 0;
+    bigFree(b);
+  }
+  uint32_t used() const { return head - tail; }
+  uint32_t room() const { return cap - used(); }
+  void flush() { tail = head; }
+  size_t push(const int16_t* s, size_t n) {   // what fits
+    if (!buf) return 0;
+    uint32_t r = room();
+    if (n > r) n = r;
+    for (size_t i = 0; i < n; i++) buf[(head + i) % cap] = s[i];
+    head += (uint32_t)n;
+    return n;
+  }
+  size_t pop(int16_t* s, size_t n) {
+    if (!buf) return 0;
+    uint32_t u = used();
+    if (n > u) n = u;
+    for (size_t i = 0; i < n; i++) s[i] = buf[(tail + i) % cap];
+    tail += (uint32_t)n;
+    return n;
+  }
+};
+
+struct Found {
+  uint8_t mac[6];
+  char name[33];
+  int8_t rssi;
+  uint32_t cod;
+};
+
+struct Named {
+  uint8_t mac[6];
+  char name[33];
+};
+
+struct Capture {
+  char id[ID_LEN];
+  char url[URL_LEN];
+  char pin[65];
+  uint32_t seconds;
+  bool live;
+  bool upload;          // false: the web page's test - the level only
+  uint32_t since;       // Unix s (0 when the clock is not set)
+  uint32_t startMs;
+};
+
+// The module's shared state (g_mx)
+SemaphoreHandle_t g_mx = nullptr;
+struct Lk {
+  Lk() { xSemaphoreTake(g_mx, portMAX_DELAY); }
+  ~Lk() { xSemaphoreGive(g_mx); }
+};
+
+Ring g_play;                  // 22 050 Hz mono: the play task -> the A2DP source callback
+Ring g_cap;                   // 16 kHz mono: the A2DP sink callback / the microphone -> the capture task
+volatile uint16_t g_gain = 32767;   // the software gain of the A2DP source (Q15)
+volatile bool g_capWanted = false;  // the source feeds g_cap
+Up2 g_up;                     // only the A2DP source callback uses it
+Down g_down;                  // only the A2DP sink callback / the mic task uses it
+Meter g_meter;                // the level (g_mx)
+
+// ---- the gateway's calls back to ZIGMon -------------------------------------------------------------------------
+class Link {
+ public:
+  ~Link() { close(); }
+  // Opens the connection; pin: the SHA-256 (hex) of ZIGMon's certificate, or "" (then not checked: the request is
+  // signed, and ZIGMon checks the signature and its one-use token).
+  bool open(const Url& u, const char* pin, char* err, size_t cap) {
+    close();
+    u_ = u;
+    if (u.tls) {
+      tls_ = new WiFiClientSecure();
+      if (!tls_) { snprintf(err, cap, "no memory for TLS"); return false; }
+      tls_->setInsecure();
+      tls_->setHandshakeTimeout(10);
+      c_ = tls_;
+    } else {
+      plain_ = new WiFiClient();
+      if (!plain_) { snprintf(err, cap, "no memory"); return false; }
+      c_ = plain_;
+    }
+    if (!c_->connect(u.host, u.port, 8000)) {
+      snprintf(err, cap, "could not connect to %s:%u", u.host, (unsigned)u.port);
+      close();
+      return false;
+    }
+    if (u.tls && pin && pin[0] && !tls_->verify(pin, nullptr)) {
+      snprintf(err, cap, "ZIGMon's certificate is not the pinned one");
+      close();
+      return false;
+    }
+    return true;
+  }
+  void close() {
+    if (c_) c_->stop();
+    delete tls_;
+    delete plain_;
+    tls_ = nullptr;
+    plain_ = nullptr;
+    c_ = nullptr;
+  }
+  bool connected() { return c_ && c_->connected(); }
+  bool write(const void* p, size_t n) {
+    const uint8_t* b = (const uint8_t*)p;
+    uint32_t t0 = millis();
+    while (n) {
+      if (!c_ || !c_->connected()) return false;
+      size_t w = c_->write(b, n);
+      if (w) { b += w; n -= w; t0 = millis(); }
+      else if (millis() - t0 > 10000) return false;
+      else delay(5);
+    }
+    return true;
+  }
+  // Reads until the head is complete (or timeout): the head and any body bytes after it stay in buf.
+  bool readHead(char* buf, size_t cap, size_t* got, int* status, long* clen, bool* chunked, size_t* bodyAt,
+                uint32_t timeoutMs) {
+    *got = 0;
+    uint32_t t0 = millis();
+    while (millis() - t0 < timeoutMs && *got + 1 < cap) {
+      int a = c_ ? c_->available() : 0;
+      if (a > 0) {
+        int r = c_->read((uint8_t*)buf + *got, cap - 1 - *got);
+        if (r > 0) {
+          *got += (size_t)r;
+          buf[*got] = 0;
+          if (parseHead(buf, *got, status, clen, chunked, bodyAt)) return true;
+        }
+      } else if (!c_ || !c_->connected()) {
+        return false;
+      } else {
+        delay(5);
+      }
+    }
+    return false;
+  }
+  // Up to n bytes: >0 read, 0 the end (closed), -1 timeout
+  int read(uint8_t* p, size_t n, uint32_t timeoutMs) {
+    uint32_t t0 = millis();
+    for (;;) {
+      int a = c_ ? c_->available() : 0;
+      if (a > 0) {
+        int r = c_->read(p, n);
+        if (r > 0) return r;
+      } else if (!c_ || !c_->connected()) {
+        return 0;
+      }
+      if (millis() - t0 > timeoutMs) return -1;
+      delay(3);
+    }
+  }
+  const Url& url() const { return u_; }
+
+ private:
+  Url u_;
+  WiFiClientSecure* tls_ = nullptr;
+  WiFiClient* plain_ = nullptr;
+  WiFiClient* c_ = nullptr;
+};
+
+// "name: value" at p, case-insensitively (not strncasecmp: libc's sits in IRAM on a classic ESP32)
+bool headerIs(const char* p, const char* want) {
+  for (; *want; p++, want++) {
+    char c = *p;
+    if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+    if (c != *want) return false;
+  }
+  return true;
+}
+
+// The signed headers of one call (PROTOCOL.md 24.5).
+void signedHeaders(const uint8_t key[32], const char* method, const char* path, const char* audioId, const char* seq,
+                   bool end, const void* body, size_t len, char* out, size_t cap) {
+  char ts[16], nonce[33], sig[65];
+  snprintf(ts, sizeof ts, "%lu", (unsigned long)(clockSet() ? nowUnix() : 0));
+  crypto::randomHex(nonce, 16);
+  sign(key, gatewayId(), ts, nonce, method, path, audioId, seq, end, body, len, sig);
+  snprintf(out, cap, "X-Gw-Id: %s\r\nX-Gw-Ts: %s\r\nX-Gw-Nonce: %s\r\nX-Gw-Sig: %s\r\nX-Zigmon-Audio-Id: %s\r\n",
+           gatewayId(), ts, nonce, sig, audioId);
+}
+
+bool keyCopy(uint8_t key[32]) {
+  Guard g;
+  if (!config::paired()) return false;
+  memcpy(key, config::deviceKey(), 32);
+  return true;
+}
+
+// ---- the module -----------------------------------------------------------------------------------------------------
+class Audio;
+Audio* g_self = nullptr;
+
+class Audio : public Module {
+ public:
+  const char* id() const override { return MOD; }
+  const char* name() const override { return "Audio"; }
+  const char* version() const override { return "1.0.0"; }
+  const char* icon() const override { return "speaker"; }
+  const char* description() const override {
+#if GW_WITH_BT_CLASSIC
+    return "Bluetooth audio: plays ZIGMon's sounds, sirens and music on a paired speaker, or takes a TV's sound for "
+           "recordings and live listening";
+#else
+    return "I2S audio: an amplifier (MAX98357A) plays ZIGMon's sounds and sirens, a MEMS microphone (INMP441) records "
+           "and measures the noise";
+#endif
+  }
+
+  void begin() override {
+    g_self = this;
+    if (!g_mx) g_mx = xSemaphoreCreateMutex();
+    set_ = defaults();
+    caps_ = capsFor(GW_WITH_BT_CLASSIC != 0);
+    load();
+    pl_.clear();
+    LOGI(MOD, "%s; role %s, volume %u%%", caps_.btClassic ? "Bluetooth Classic" : "I2S", roleName(set_.role),
+         (unsigned)set_.volume);
+  }
+
+  bool fitsToStart(char* why, size_t cap) override {
+#if GW_WITH_BT_CLASSIC
+    size_t freeInt = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (freeInt < 90 * 1024) {
+      snprintf(why, cap, "not enough internal RAM for Bluetooth Classic: %u KB free, it takes about 70 KB and 20 KB "
+               "must stay free", (unsigned)(freeInt / 1024));
+      return false;
+    }
+#endif
+    return true;
+  }
+
+  bool start() override {
+#if GW_WITH_BT_CLASSIC
+    // Bluedroid's memory was handed back at boot (btClassicInUse() below read the switch as off): a restart brings it
+    if (btMemReleased(BT_MODE_CLASSIC_BT)) return false;
+    if (!btUp()) {
+      lastError("Bluetooth did not start (see the log)");
+      return true;   // on, in "error": the page says why
+    }
+#endif
+    claimPins();
+    started_ = true;
+    emitAll_ = true;
+    return true;
+  }
+  bool stop() override { return false; }   // Bluedroid and the I2S drivers are let go by the restart that follows
+
+  void loop() override;
+
+  // ---- entities ------------------------------------------------------------------------------------------------
+  void describe(JsonArray out) override {
+    JsonObject s = entityOut(out, kEnt[E_STATE], MOD, "sensor", "Audio state");
+    JsonArray so = s["options"].to<JsonArray>();
+    for (const char* x : kStates) so.add(x);
+    JsonArray sa = s["attrs"].to<JsonArray>();
+    attrOut(sa, "role", "Role", "string", nullptr);
+    attrOut(sa, "peer", "Connected to", "string", nullptr);
+    attrOut(sa, "error", "Last error", "string", nullptr);
+    s["actions"].to<JsonArray>();
+    JsonObject v = entityOut(out, kEnt[E_VOLUME], MOD, "number", "Audio volume");
+    v["unit"] = "%"; v["min"] = 0; v["max"] = 100; v["step"] = 1;
+    v["actions"].to<JsonArray>().add("set");
+    JsonObject p = entityOut(out, kEnt[E_PLAYING], MOD, "binary_sensor", "Audio playing");
+    JsonArray pa = p["attrs"].to<JsonArray>();
+    attrOut(pa, "id", "Sound", "string", nullptr);
+    attrOut(pa, "title", "Title", "string", nullptr);
+    attrOut(pa, "priority", "Priority", "number", nullptr);
+    attrOut(pa, "queue", "Waiting", "number", nullptr);
+    p["actions"].to<JsonArray>();
+    JsonObject c = entityOut(out, kEnt[E_CAPTURING], MOD, "binary_sensor", "Audio capturing");
+    JsonArray ca = c["attrs"].to<JsonArray>();
+    attrOut(ca, "id", "Recording", "string", nullptr);
+    attrOut(ca, "live", "Live", "bool", nullptr);
+    attrOut(ca, "since", "Since", "number", nullptr);
+    c["actions"].to<JsonArray>();
+    JsonObject l = entityOut(out, kEnt[E_LEVEL], MOD, "sensor", "Sound level");
+    l["unit"] = "dBFS";
+    l["actions"].to<JsonArray>();
+    JsonObject b = entityOut(out, kEnt[E_STOP], MOD, "button", "Stop audio");
+    b["actions"].to<JsonArray>().add("press");
+  }
+
+  void state(JsonObject out) override {
+    for (int i = 0; i < N_ENT; i++) entState(i, out[kEnt[i]].to<JsonObject>());
+  }
+  bool stateOf(const char* eid, JsonObject out) override {
+    for (int i = 0; i < N_ENT; i++)
+      if (!strcmp(eid, kEnt[i])) {
+        entState(i, out);
+        return true;
+      }
+    return false;
+  }
+  CommandResult command(const char* eid, const char* action, JsonObjectConst args) override {
+    if (!strcmp(eid, kEnt[E_VOLUME])) {
+      if (strcmp(action, "set")) return CommandResult::fail(400, "unknown action (set)");
+      long v;
+      if (!jsonLong(args["value"], &v) || v < 0 || v > 100) return CommandResult::fail(400, "value: 0 to 100");
+      setVolume((uint8_t)v, true);
+      return CommandResult::accepted(String("audio-vol-") + (unsigned)(++jobN_));
+    }
+    if (!strcmp(eid, kEnt[E_STOP])) {
+      if (strcmp(action, "press")) return CommandResult::fail(400, "unknown action (press)");
+      stopAll();
+      return CommandResult::accepted(String("audio-stop-") + (unsigned)(++jobN_));
+    }
+    return CommandResult::fail(404, "unknown entity");
+  }
+
+  void overview(JsonObject out) override {
+    char t[96];
+    Lk l;
+    State st = stateNow();
+    if (st == S_ERROR) {
+      snprintf(t, sizeof t, "%s", err_[0] ? err_ : "error");
+      out["level"] = "crit";
+    } else if (caps_.btClassic) {
+      const char* who = peerName_[0] ? peerName_ : set_.role == R_SPEAKER ? "no speaker" : "no TV";
+      snprintf(t, sizeof t, "%s: %s, %s", set_.role == R_SPEAKER ? "Speaker" : set_.role == R_HEADPHONES ? "Headphones" : "Off",
+               linkUp_ ? who : macSet(set_.btTarget) || set_.role == R_HEADPHONES ? (set_.role == R_SPEAKER ? "not connected" : "waiting for a TV") : "no speaker paired",
+               kStates[st]);
+      out["level"] = linkUp_ || set_.role == R_HEADPHONES ? "ok" : "warn";
+    } else {
+      bool o = i2sOutSet(set_), i = i2sInSet(set_);
+      snprintf(t, sizeof t, "%s%s%s, %s", o ? "amplifier" : "", o && i ? " + " : "", i ? "microphone" : (o ? "" : "no pins set"),
+               kStates[st]);
+      out["level"] = (o || i) ? "ok" : "warn";
+    }
+    out["text"] = t;
+  }
+
+  // ---- settings ---------------------------------------------------------------------------------------------------
+  void settingsSchema(JsonObject s) override {
+    JsonArray f = s["settings"].to<JsonArray>();
+    JsonObject r = fieldOut(f, "role", "Role", "select",
+                            caps_.btClassic
+                                ? "Speaker: the gateway plays to a paired Bluetooth speaker. Headphones: a TV or a phone pairs "
+                                  "with the gateway and it captures that sound (recordings, live listening). One at a time."
+                                : "Speaker: the amplifier plays. Microphone: the microphone records. Both: both.");
+    JsonArray ro = r["options"].to<JsonArray>();
+    optionOut(ro, "speaker", caps_.btClassic ? "Speaker (plays to a Bluetooth speaker)" : "Speaker (the amplifier)");
+    optionOut(ro, "headphones", caps_.btClassic ? "Headphones (a TV sends its sound here)" : "Microphone");
+    if (!caps_.btClassic) optionOut(ro, "both", "Both");
+    optionOut(ro, "off", "Off (nothing plays, nothing records)");
+    if (caps_.btClassic) {
+      JsonObject t = fieldOut(f, "bt_target", "Speaker", "text", "The paired speaker's address: Scan and Pair on this page.");
+      t["max_len"] = 17;
+      t["web"] = false;
+      JsonObject n = fieldOut(f, "bt_name", "Name for TVs", "text",
+                              "What a TV or a phone shows when it looks for Bluetooth devices (headphones role). Empty: "
+                              "the gateway's name and \"Audio\".");
+      n["max_len"] = 32;
+      JsonObject pin = fieldOut(f, "bt_pin", "Legacy PIN", "text",
+                                "Asked only by old devices without Secure Simple Pairing (most pair with \"just works\").");
+      pin["max_len"] = 16;
+    }
+    JsonObject v = fieldOut(f, "volume", "Volume", "number", "0-100. ZIGMon and the page's slider change it.");
+    v["min"] = 0; v["max"] = 100; v["unit"] = "%"; v["web"] = false;
+    JsonObject mv = fieldOut(f, "max_volume", "Highest volume", "number",
+                             "No sound plays louder: also a siren (which plays at this level unless ZIGMon names a volume).");
+    mv["min"] = 0; mv["max"] = 100; mv["unit"] = "%";
+    fieldOut(f, "ducking", "Pause music for alerts", "bool",
+             "Music (priority 0-1) pauses while a doorbell or a siren (priority 2-3) plays, then goes on where it was.");
+    if (!caps_.btClassic) {
+      pinField(f, "i2s_bclk", "Amplifier BCLK", "MAX98357A BCLK. -1 = none");
+      pinField(f, "i2s_lrclk", "Amplifier LRCLK", "MAX98357A LRC (word select)");
+      pinField(f, "i2s_dout", "Amplifier DIN", "MAX98357A DIN (the gateway's data out)");
+      pinField(f, "amp_sd", "Amplifier SD", "Optional: MAX98357A SD - high while it plays, low (silent, 2 uA) otherwise");
+      pinField(f, "mic_sck", "Microphone SCK", "INMP441 SCK. -1 = none");
+      pinField(f, "mic_ws", "Microphone WS", "INMP441 WS");
+      pinField(f, "mic_sd", "Microphone SD", "INMP441 SD (the gateway's data in); its L/R pin to GND");
+    }
+    JsonObject rm = fieldOut(f, "record_max_s", "Longest recording", "number", "A recording ZIGMon asks for stops after this.");
+    rm["min"] = 1; rm["max"] = 3600; rm["unit"] = "s";
+    JsonObject lm = fieldOut(f, "live_max_s", "Longest live listening", "number", "Live listening stops after this.");
+    lm["min"] = 1; lm["max"] = 7200; lm["unit"] = "s";
+  }
+
+  void settingsGet(JsonObject v) override {
+    char m[18];
+    v["role"] = roleName(set_.role);
+    if (caps_.btClassic) {
+      macText(set_.btTarget, m);
+      v["bt_target"] = macSet(set_.btTarget) ? m : "";
+      v["bt_name"] = set_.btName;
+      v["bt_pin"] = set_.btPin;
+    }
+    v["volume"] = set_.volume;
+    v["max_volume"] = set_.maxVolume;
+    v["ducking"] = set_.ducking != 0;
+    if (!caps_.btClassic) {
+      v["i2s_bclk"] = set_.i2sBclk; v["i2s_lrclk"] = set_.i2sLrclk; v["i2s_dout"] = set_.i2sDout; v["amp_sd"] = set_.ampSd;
+      v["mic_sck"] = set_.micSck; v["mic_ws"] = set_.micWs; v["mic_sd"] = set_.micSd;
+    }
+    v["record_max_s"] = set_.recordMaxS;
+    v["live_max_s"] = set_.liveMaxS;
+  }
+
+  bool settingsSet(JsonObjectConst in, String& err) override {
+    Settings s = set_;
+    long x;
+    bool b;
+    if (!in["role"].isNull()) {
+      int r = parseRole(in["role"].as<const char*>());
+      if (r < 0) { err = "role: speaker, headphones, both or off"; return false; }
+      s.role = (uint8_t)r;
+    }
+    if (!in["bt_target"].isNull()) {
+      if (!parseMac(in["bt_target"].as<const char*>(), s.btTarget)) { err = "bt_target: aa:bb:cc:dd:ee:ff or empty"; return false; }
+    }
+    if (!in["bt_name"].isNull()) {
+      const char* n = in["bt_name"].as<const char*>();
+      if (!n || strlen(n) >= sizeof s.btName) { err = "bt_name: up to 32 characters"; return false; }
+      copyStr(s.btName, sizeof s.btName, n);
+    }
+    if (!in["bt_pin"].isNull()) {
+      const char* n = in["bt_pin"].as<const char*>();
+      if (!n || strlen(n) >= sizeof s.btPin) { err = "bt_pin: 4 to 16 digits"; return false; }
+      copyStr(s.btPin, sizeof s.btPin, n);
+    }
+    struct { const char* k; uint8_t* d; } u8s[] = {{"volume", &s.volume}, {"max_volume", &s.maxVolume}};
+    for (auto& k : u8s) {
+      if (in[k.k].isNull()) continue;
+      if (!jsonLong(in[k.k], &x) || x < 0 || x > 100) { err = String(k.k) + ": 0 to 100"; return false; }
+      *k.d = (uint8_t)x;
+    }
+    if (!in["ducking"].isNull()) {
+      if (!jsonBool(in["ducking"], &b)) { err = "ducking: true or false"; return false; }
+      s.ducking = b ? 1 : 0;
+    }
+    struct { const char* k; int8_t* d; } pk[] = {{"i2s_bclk", &s.i2sBclk}, {"i2s_lrclk", &s.i2sLrclk}, {"i2s_dout", &s.i2sDout},
+                                               {"amp_sd", &s.ampSd},       {"mic_sck", &s.micSck},     {"mic_ws", &s.micWs},
+                                               {"mic_sd", &s.micSd}};
+    for (auto& k : pk) {
+      if (in[k.k].isNull()) continue;
+      if (!jsonLong(in[k.k], &x) || x < -1 || x > 48) { err = String(k.k) + ": -1 to 48"; return false; }
+      *k.d = (int8_t)x;
+    }
+    struct { const char* k; uint16_t* d; long mx; } u16s[] = {{"record_max_s", &s.recordMaxS, 3600}, {"live_max_s", &s.liveMaxS, 7200}};
+    for (auto& k : u16s) {
+      if (in[k.k].isNull()) continue;
+      if (!jsonLong(in[k.k], &x) || x < 1 || x > k.mx) { err = String(k.k) + ": 1 to " + k.mx; return false; }
+      *k.d = (uint16_t)x;
+    }
+    char buf[96];
+    const char* why = check(s, caps_, buf, sizeof buf);
+    if (why) { err = why; return false; }
+    if (!pinsFree(s, err)) return false;
+    bool roleChanged = s.role != set_.role;
+    bool pinsChanged = s.i2sBclk != set_.i2sBclk || s.i2sLrclk != set_.i2sLrclk || s.i2sDout != set_.i2sDout ||
+                       s.ampSd != set_.ampSd || s.micSck != set_.micSck || s.micWs != set_.micWs || s.micSd != set_.micSd;
+    bool nameChanged = strcmp(s.btName, set_.btName) != 0 || strcmp(s.btPin, set_.btPin) != 0;
+    bool volChanged = s.volume != set_.volume || s.maxVolume != set_.maxVolume;
+    {
+      Lk l;
+      set_ = s;
+    }
+    save();
+    claimPins();
+    if (roleChanged) roleChange_ = true;
+    if (pinsChanged) pinsChange_ = true;
+    if (nameChanged) nameChange_ = true;
+    if (volChanged) applyVolume();
+    emitAll_ = true;
+    return true;
+  }
+
+  // ---- web calls: the web UI (x/<name>) and ZIGMon (/zigmon/v1/m/audio/<name>) -----------------------------------
+  int webCall(const char* nm, bool post, JsonObjectConst in, JsonObject out, String& err) override {
+    return call(nm, post, in, out, err, true);
+  }
+  int zigmonCall(const char* nm, bool post, JsonObjectConst in, JsonObject out, String& err) override {
+    return call(nm, post, in, out, err, false);
+  }
+
+  // ---- CLI --------------------------------------------------------------------------------------------------------
+  void cliHelp(Print& p) override {
+    p.println("audio info                      role, state, the peer, volume, what plays");
+    p.println("audio test                      the test sound (three beeps)");
+    p.println("audio stop                      stop everything, clear the queue");
+    p.println("audio volume <0-100>            the volume");
+#if GW_WITH_BT_CLASSIC
+    p.println("audio scan                      look for Bluetooth speakers (10 s), then `audio info`");
+    p.println("audio pair <mac>                pair the speaker and play to it");
+    p.println("audio forget <mac>              forget a paired device");
+#endif
+  }
+  bool cliCommand(Print& p, int argc, char** argv) override;
+  void secretsReadable(JsonArray out) override {
+    if (!caps_.btClassic) return;
+    JsonObject o = out.add<JsonObject>();
+    o["item"] = "Bluetooth legacy PIN";
+    o["bt_pin"] = set_.btPin;
+  }
+
+  // ---- for the tasks and callbacks (g_mx unless said otherwise) -----------------------------------------------------
+  void playTask();
+  void capTask();
+#if GW_WITH_BT_CLASSIC
+  void onGap(esp_bt_gap_cb_event_t ev, esp_bt_gap_cb_param_t* p);
+  void onA2d(esp_a2d_cb_event_t ev, esp_a2d_cb_param_t* p);
+  void onAvrc(esp_avrc_ct_cb_event_t ev, esp_avrc_ct_cb_param_t* p);
+  void onSink(const uint8_t* buf, uint32_t len);   // no lock (the ring)
+#else
+  void micTask();
+#endif
+
+ private:
+  int call(const char* nm, bool post, JsonObjectConst in, JsonObject out, String& err, bool web);
+  void statusOut(JsonObject o);
+  int playReq(JsonObjectConst in, JsonObject out, String& err, bool test);
+  int captureReq(JsonObjectConst in, JsonObject out, String& err, bool monitor);
+  void captureStop(const char* id);
+  void stopAll();
+  void setVolume(uint8_t v, bool save);
+  void applyVolume();
+  uint8_t effectiveVolume(const Item* it) const;
+  State stateNow() const;
+  void entState(int i, JsonObject o);
+  void lastError(const char* e) {
+    Lk l;
+    copyStr(err_, sizeof err_, e);
+    errAt_ = nowUnix();
+    dirty_ = true;
+  }
+  bool ensurePlayTask();
+  bool startCapTask();
+  // pins (I2S)
+  static void pinField(JsonArray f, const char* key, const char* label, const char* help) {
+    JsonObject o = fieldOut(f, key, label, "number", help);
+    o["min"] = -1; o["max"] = 48;
+  }
+  bool pinsFree(const Settings& s, String& err) {
+    char buf[96];
+    struct { int8_t p; bool in; } ps[] = {{s.i2sBclk, false}, {s.i2sLrclk, false}, {s.i2sDout, false}, {s.ampSd, false},
+                                          {s.micSck, false},  {s.micWs, false},    {s.micSd, true}};
+    for (auto& x : ps) {
+      if (x.p < 0) continue;
+      const char* why = pins::problem(x.p, x.in, MOD, buf, sizeof buf);
+      if (why) { err = why; return false; }
+    }
+    return true;
+  }
+  void claimPins() {
+    pins::Claim c[7] = {{set_.i2sBclk, false, "amplifier BCLK"}, {set_.i2sLrclk, false, "amplifier LRCLK"},
+                        {set_.i2sDout, false, "amplifier DIN"},  {set_.ampSd, false, "amplifier SD"},
+                        {set_.micSck, false, "microphone SCK"},  {set_.micWs, false, "microphone WS"},
+                        {set_.micSd, true, "microphone SD"}};
+    pins::set(MOD, c, 7);
+  }
+  void load() {
+    Preferences p;
+    if (!p.begin("m_audio", true)) return;
+    Settings s;
+    if (p.getBytesLength("cfg") == sizeof s && p.getBytes("cfg", &s, sizeof s) == sizeof s && s.ver == 1) {
+      s.btName[sizeof s.btName - 1] = 0;
+      s.btPin[sizeof s.btPin - 1] = 0;
+      char buf[96];
+      if (!check(s, caps_, buf, sizeof buf)) set_ = s;
+    }
+    if (p.getBytesLength("pn") == sizeof names_) p.getBytes("pn", names_, sizeof names_);
+    p.end();
+  }
+  void save() {
+    Preferences p;
+    if (!p.begin("m_audio", false)) return;
+    p.putBytes("cfg", &set_, sizeof set_);
+    p.end();
+  }
+  void saveNames(const Named* n) {
+    Preferences p;
+    if (!p.begin("m_audio", false)) return;
+    p.putBytes("pn", n, sizeof names_);
+    p.end();
+  }
+  const char* nameOf(const uint8_t mac[6]) const {
+    for (const Named& n : names_)
+      if (!memcmp(n.mac, mac, 6) && n.name[0]) return n.name;
+    for (size_t i = 0; i < nFound_; i++)
+      if (!memcmp(found_[i].mac, mac, 6) && found_[i].name[0]) return found_[i].name;
+    return "";
+  }
+  void rememberName(const uint8_t mac[6], const char* name) {   // g_mx held
+    if (!name || !*name) return;
+    int slot = -1;
+    for (size_t i = 0; i < NAMES_MAX; i++)
+      if (!memcmp(names_[i].mac, mac, 6)) slot = (int)i;
+    if (slot < 0)
+      for (size_t i = 0; i < NAMES_MAX; i++)
+        if (!macSet(names_[i].mac)) { slot = (int)i; break; }
+    if (slot < 0) {   // full: the oldest goes
+      memmove(&names_[0], &names_[1], sizeof(Named) * (NAMES_MAX - 1));
+      slot = NAMES_MAX - 1;
+    }
+    memcpy(names_[slot].mac, mac, 6);
+    copyStr(names_[slot].name, sizeof names_[slot].name, name);
+    namesDirty_ = true;
+  }
+#if GW_WITH_BT_CLASSIC
+  bool btUp();
+  void btApplyRole(bool first);
+  void btName();
+  void btConnect();
+  void btMedia(bool on);
+  void pairedOut(JsonArray a);
+#else
+  bool i2sOutOpen();
+  void i2sOutClose();
+  bool startMicTask();
+#endif
+
+ public:
+  // the shared state (g_mx)
+  Settings set_;
+  Caps caps_;
+  Player pl_;
+  Capture cap_ = {};
+  bool capOn_ = false, capStop_ = false;
+  uint32_t capSent_ = 0, capChunks_ = 0;
+  char err_[96] = "";
+  uint32_t errAt_ = 0;
+  bool dirty_ = false, emitAll_ = false, volDirty_ = false, levelDirty_ = false;
+  bool roleChange_ = false, pinsChange_ = false, nameChange_ = false, namesDirty_ = false;
+  bool started_ = false;
+  TaskHandle_t playTask_ = nullptr, capTask_ = nullptr;
+  uint32_t lastSoundMs_ = 0;
+  int16_t levelDb10_ = -960;
+  uint32_t levelAt_ = 0;
+  uint32_t jobN_ = 0;
+  // Bluetooth
+  bool btOk_ = false;
+  bool srcInit_ = false, sinkInit_ = false;
+  bool linkUp_ = false, linking_ = false, mediaUp_ = false, mediaAsk_ = false, absVol_ = false, avrcUp_ = false;
+  uint8_t peer_[6] = {0};
+  char peerName_[33] = "";
+  uint32_t sinkRate_ = 44100;
+  bool scanning_ = false;
+  uint32_t scanAt_ = 0;
+  Found found_[SCAN_MAX];
+  size_t nFound_ = 0;
+  Named names_[NAMES_MAX] = {};
+  uint32_t nextConnectMs_ = 0, connectGapS_ = RECONNECT_MIN_S;
+  uint8_t avrcVolSent_ = 0xFF;
+  uint8_t pendingAvrc_ = 0xFF;
+  // I2S
+#if !GW_WITH_BT_CLASSIC
+  i2s_chan_handle_t tx_ = nullptr;
+  TaskHandle_t micTask_ = nullptr;
+  volatile bool micStop_ = false, micPause_ = false, micClosed_ = true;
+#endif
+};
+
+// ---- the state ------------------------------------------------------------------------------------------------------
+State Audio::stateNow() const {
+  if (!started_ && enabled()) return S_IDLE;
+  if (caps_.btClassic && !btOk_ && started_) return S_ERROR;
+  if (capOn_ && cap_.upload) return S_CAPTURING;
+  if (pl_.playing()) return (caps_.btClassic && !mediaUp_) ? S_CONNECTING : S_PLAYING;
+  if (capOn_) return S_CAPTURING;
+  if (caps_.btClassic) {
+    if (linkUp_) return S_CONNECTED;
+    if (linking_) return S_CONNECTING;
+  }
+  return S_IDLE;
+}
+
+uint8_t Audio::effectiveVolume(const Item* it) const {
+  uint8_t v = set_.volume;
+  if (it && it->volume >= 0) v = (uint8_t)it->volume;
+  else if (it && it->priority >= PRIO_MAX) v = set_.maxVolume;   // a siren: as loud as allowed
+  return v > set_.maxVolume ? set_.maxVolume : v;
+}
+
+// The output's volume now: AVRCP absolute volume on a speaker that has it (the gain then unity), else the gain. (g_mx)
+void Audio::applyVolume() {
+  const Item* it = pl_.current();
+  uint8_t v = effectiveVolume(it);
+  if (caps_.btClassic && absVol_) {
+    g_gain = 32767;
+    pendingAvrc_ = avrcpOf(v);
+  } else {
+    g_gain = gainQ15(v, set_.maxVolume);
+  }
+  volDirty_ = true;
+}
+
+void Audio::setVolume(uint8_t v, bool persist) {
+  {
+    Lk l;
+    set_.volume = v > 100 ? 100 : v;
+    applyVolume();
+  }
+  if (persist) save();
+}
+
+void Audio::entState(int i, JsonObject o) {
+  Lk l;
+  o["available"] = enabled() && started_;
+  switch (i) {
+    case E_STATE: {
+      o["value"] = kStates[stateNow()];
+      JsonObject a = o["attrs"].to<JsonObject>();
+      a["role"] = roleName(set_.role);
+      a["peer"] = linkUp_ ? (peerName_[0] ? peerName_ : "connected") : "";
+      a["error"] = err_;
+      break;
+    }
+    case E_VOLUME: o["value"] = set_.volume; break;
+    case E_PLAYING: {
+      const Item* c = pl_.current();
+      o["value"] = c != nullptr;
+      JsonObject a = o["attrs"].to<JsonObject>();
+      a["id"] = c ? c->id : "";
+      a["title"] = c ? c->title : "";
+      a["priority"] = c ? c->priority : 0;
+      a["queue"] = (unsigned)pl_.queued();
+      break;
+    }
+    case E_CAPTURING: {
+      o["value"] = capOn_ && cap_.upload;
+      JsonObject a = o["attrs"].to<JsonObject>();
+      a["id"] = capOn_ ? cap_.id : "";
+      a["live"] = capOn_ && cap_.live;
+      a["since"] = capOn_ ? cap_.since : 0;
+      break;
+    }
+    case E_LEVEL:
+      if (levelDb10_ <= -960) o["value"] = nullptr;
+      else o["value"] = levelDb10_ / 10.0;
+      break;
+    case E_STOP: o["value"] = nullptr; break;
+  }
+}
+
+// ---- the calls ----------------------------------------------------------------------------------------------------
+void Audio::statusOut(JsonObject o) {
+  Lk l;
+  JsonObject c = o["caps"].to<JsonObject>();
+  c["bt_classic"] = caps_.btClassic;
+  c["a2dp_source"] = caps_.a2dpSource;
+  c["a2dp_sink"] = caps_.a2dpSink;
+  c["i2s_out"] = caps_.i2sOut && i2sOutSet(set_);
+  c["i2s_in"] = caps_.i2sIn && i2sInSet(set_);
+  c["psram"] = havePsram();
+  c["tls_stream"] = havePsram() || freeInternal() >= TLS_STREAM_MIN;   // an https:// play or capture fits now
+  o["role"] = roleName(set_.role);
+  o["state"] = kStates[stateNow()];
+  if (caps_.btClassic && (linkUp_ || linking_)) {
+    JsonObject p = o["peer"].to<JsonObject>();
+    char m[18];
+    macText(peer_, m);
+    p["mac"] = m;
+    p["name"] = peerName_;
+    p["rssi"] = nullptr;
+    for (size_t i = 0; i < nFound_; i++)
+      if (!memcmp(found_[i].mac, peer_, 6)) p["rssi"] = found_[i].rssi;
+    p["connected"] = linkUp_;
+  } else {
+    o["peer"] = nullptr;
+  }
+  o["volume"] = set_.volume;
+  o["max_volume"] = set_.maxVolume;
+  o["abs_volume"] = absVol_;
+  o["ducking"] = set_.ducking != 0;
+  const Item* cur = pl_.current();
+  if (cur) {
+    JsonObject p = o["playing"].to<JsonObject>();
+    p["id"] = cur->id;
+    p["title"] = cur->title;
+    p["priority"] = cur->priority;
+    p["pos_ms"] = (uint32_t)((uint64_t)cur->offset * 1000u / (PLAY_RATE * 2u));
+    p["len_ms"] = cur->lenMs;
+    p["loop"] = cur->loop;
+    p["played"] = cur->played;
+  } else {
+    o["playing"] = nullptr;
+  }
+  JsonArray q = o["queue"].to<JsonArray>();
+  for (size_t i = 0; i < pl_.queued(); i++) {
+    JsonObject e = q.add<JsonObject>();
+    e["id"] = pl_.queuedAt(i).id;
+    e["title"] = pl_.queuedAt(i).title;
+    e["priority"] = pl_.queuedAt(i).priority;
+  }
+  if (const Item* d = pl_.ducked()) {
+    JsonObject e = o["ducked"].to<JsonObject>();
+    e["id"] = d->id;
+    e["title"] = d->title;
+    e["priority"] = d->priority;
+  }
+  if (capOn_) {
+    JsonObject k = o["capturing"].to<JsonObject>();
+    k["id"] = cap_.id;
+    k["since"] = cap_.since;
+    k["live"] = cap_.live;
+    k["upload"] = cap_.upload;
+    k["seconds"] = cap_.seconds;
+    k["elapsed_ms"] = (uint32_t)(millis() - cap_.startMs);
+    k["sent"] = capSent_;
+    k["chunks"] = capChunks_;
+    k["dropped"] = (uint32_t)g_cap.dropped;
+  } else {
+    o["capturing"] = nullptr;
+  }
+  if (levelDb10_ > -960) o["level_db"] = levelDb10_ / 10.0;
+  else o["level_db"] = nullptr;
+  o["last_error"] = err_;
+  o["last_error_at"] = errAt_;
+  o["record_max_s"] = set_.recordMaxS;
+  o["live_max_s"] = set_.liveMaxS;
+  if (!caps_.btClassic) {
+    JsonObject p = o["pins"].to<JsonObject>();
+    p["i2s_bclk"] = set_.i2sBclk; p["i2s_lrclk"] = set_.i2sLrclk; p["i2s_dout"] = set_.i2sDout; p["amp_sd"] = set_.ampSd;
+    p["mic_sck"] = set_.micSck; p["mic_ws"] = set_.micWs; p["mic_sd"] = set_.micSd;
+  }
+  if (caps_.btClassic) {
+    o["bt_name"] = set_.btName[0] ? set_.btName : "";
+    char m[18];
+    macText(set_.btTarget, m);
+    o["bt_target"] = macSet(set_.btTarget) ? m : "";
+    o["bt_target_name"] = macSet(set_.btTarget) ? nameOf(set_.btTarget) : "";
+    o["scanning"] = scanning_;
+  }
+#if defined(ESP_PLATFORM)
+  o["heap_internal"] = (uint32_t)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+#endif
+}
+
+int Audio::call(const char* nm, bool post, JsonObjectConst in, JsonObject out, String& err, bool web) {
+  // ZIGMon's names have '/' (bt/scan, capture/stop); the web UI's have '_'
+  char n[24];
+  copyStr(n, sizeof n, nm);
+  for (char* p = n; *p; p++)
+    if (*p == '/') *p = '_';
+  if (!started_ && strcmp(n, "status")) { err = "the audio module is off: switch it on first"; return 409; }
+  if (!strcmp(n, "status")) {
+    statusOut(out);
+    return 200;
+  }
+  if (!post && strcmp(n, "bt_scan") && strcmp(n, "bt_paired")) { err = "POST"; return 405; }
+  if (!strcmp(n, "play")) return playReq(in, out, err, false);
+  if (!strcmp(n, "test")) return playReq(in, out, err, true);    // the web page's test sound (also ZIGMon's)
+  if (!strcmp(n, "stop")) {
+    const char* id = in["id"] | "";
+    bool any;
+    {
+      Lk l;
+      any = pl_.stop(id, millis());
+      dirty_ = true;
+      applyVolume();
+      if (!pl_.playing()) g_play.flush();
+    }
+    out["ok"] = true;
+    out["stopped"] = any;
+    return 200;
+  }
+  if (!strcmp(n, "volume")) {
+    long v;
+    JsonVariantConst vv = in["volume"];
+    if (vv.isNull()) vv = in["value"];
+    if (!jsonLong(vv, &v) || v < 0 || v > 100) { err = "volume: 0 to 100"; return 400; }
+    setVolume((uint8_t)v, true);
+    out["ok"] = true;
+    out["volume"] = set_.volume;
+    out["abs_volume"] = absVol_;
+    return 200;
+  }
+  if (!strcmp(n, "capture")) return captureReq(in, out, err, false);
+  if (!strcmp(n, "monitor")) return captureReq(in, out, err, true);   // the web page's capture test: the level only
+  if (!strcmp(n, "capture_stop")) {
+    captureStop(in["id"] | "");
+    out["ok"] = true;
+    return 200;
+  }
+#if GW_WITH_BT_CLASSIC
+  if (!strcmp(n, "bt_scan")) {
+    if (post) {
+      Lk l;
+      if (!btOk_) { err = "Bluetooth is not running"; return 409; }
+      if (!scanning_) {
+        nFound_ = 0;
+        esp_err_t e = esp_bt_gap_start_discovery(ESP_BT_INQ_MODE_GENERAL_INQUIRY, 8, 0);   // 8 x 1.28 s = 10.24 s
+        if (e != ESP_OK) { err = "the scan did not start"; return 409; }
+        scanning_ = true;
+        scanAt_ = nowUnix();
+      }
+    }
+    // the bonded ones, to mark them
+    int nb = esp_bt_gap_get_bond_device_num();
+    esp_bd_addr_t bonded[8];
+    if (nb > 8) nb = 8;
+    if (nb < 0 || esp_bt_gap_get_bond_device_list(&nb, bonded) != ESP_OK) nb = 0;
+    Lk l;
+    out["running"] = scanning_;
+    out["at"] = scanAt_;
+    JsonArray a = out["found"].to<JsonArray>();
+    char m[18];
+    for (size_t i = 0; i < nFound_; i++) {
+      JsonObject f = a.add<JsonObject>();
+      macText(found_[i].mac, m);
+      f["mac"] = m;
+      f["name"] = found_[i].name;
+      f["rssi"] = found_[i].rssi;
+      f["cod"] = found_[i].cod;
+      // a speaker, headphones or another audio sink: Audio/Video major class, or the Rendering / Audio service bits
+      f["audio"] = ((found_[i].cod >> 8) & 0x1F) == 4 || (found_[i].cod & (0x40000u | 0x200000u)) != 0;
+      bool pd = false;
+      for (int k = 0; k < nb; k++) pd = pd || !memcmp(bonded[k], found_[i].mac, 6);
+      f["paired"] = pd;
+    }
+    return 200;
+  }
+  if (!strcmp(n, "bt_pair")) {
+    uint8_t mac[6];
+    if (!parseMac(in["mac"] | "", mac) || !macSet(mac)) { err = "mac: aa:bb:cc:dd:ee:ff"; return 400; }
+    {
+      Lk l;
+      if (!btOk_) { err = "Bluetooth is not running"; return 409; }
+      if (scanning_) esp_bt_gap_cancel_discovery();
+      memcpy(set_.btTarget, mac, 6);
+      if (set_.role != R_SPEAKER) { set_.role = R_SPEAKER; roleChange_ = true; }
+      for (size_t i = 0; i < nFound_; i++)
+        if (!memcmp(found_[i].mac, mac, 6)) rememberName(mac, found_[i].name);
+      nextConnectMs_ = 0;
+      connectGapS_ = RECONNECT_MIN_S;
+      if (linkUp_ && memcmp(peer_, mac, 6)) esp_a2d_source_disconnect(peer_);
+    }
+    save();
+    if (!roleChange_) btConnect();
+    out["ok"] = true;
+    return 202;
+  }
+  if (!strcmp(n, "bt_forget")) {
+    uint8_t mac[6];
+    if (!parseMac(in["mac"] | "", mac) || !macSet(mac)) { err = "mac: aa:bb:cc:dd:ee:ff"; return 400; }
+    {
+      Lk l;
+      if (!btOk_) { err = "Bluetooth is not running"; return 409; }
+      if (linkUp_ && !memcmp(peer_, mac, 6)) {
+        if (set_.role == R_SPEAKER) esp_a2d_source_disconnect(peer_);
+        else esp_a2d_sink_disconnect(peer_);
+      }
+      esp_bt_gap_remove_bond_device(mac);
+      if (!memcmp(set_.btTarget, mac, 6)) memset(set_.btTarget, 0, 6);
+      for (Named& x : names_)
+        if (!memcmp(x.mac, mac, 6)) memset(&x, 0, sizeof x);
+      namesDirty_ = true;
+    }
+    save();
+    out["ok"] = true;
+    return 200;
+  }
+  if (!strcmp(n, "bt_paired")) {
+    pairedOut(out["paired"].to<JsonArray>());
+    return 200;
+  }
+#else
+  if (!strncmp(n, "bt_", 3)) { err = "this board has no Bluetooth Classic (I2S audio)"; return 404; }
+#endif
+  (void)web;
+  err = "not found";
+  return 404;
+}
+
+int Audio::playReq(JsonObjectConst in, JsonObject out, String& err, bool test) {
+  Item it;
+  memset(&it, 0, sizeof it);
+  const char* id = in["id"] | (test ? "test" : "");
+  if (!id[0] || strlen(id) >= sizeof it.id) { err = "id: 1-31 characters"; return 400; }
+  copyStr(it.id, sizeof it.id, id);
+  copyStr(it.title, sizeof it.title, in["title"] | (test ? "Test sound" : ""));
+  if (!test) {
+    const char* url = in["url"] | "";
+    Url u;
+    const char* why = parseUrl(url, &u);
+    if (why) { err = why; return 400; }
+    copyStr(it.url, sizeof it.url, url);
+    if (!in["tls_sha256"].isNull() && !parsePin(in["tls_sha256"] | "", it.pin)) { err = "tls_sha256: 64 hex digits"; return 400; }
+    char rb[224];
+    if ((why = streamProblem(u, rb, sizeof rb))) { err = why; return 409; }
+  }
+  long x;
+  it.priority = test ? 1 : 0;
+  if (!in["priority"].isNull()) {
+    if (!jsonLong(in["priority"], &x) || x < 0 || x > PRIO_MAX) { err = "priority: 0 to 3"; return 400; }
+    it.priority = (uint8_t)x;
+  }
+  it.volume = -1;
+  if (!in["volume"].isNull()) {
+    if (!jsonLong(in["volume"], &x) || x < 0 || x > 100) { err = "volume: 0 to 100"; return 400; }
+    it.volume = (int16_t)x;
+  }
+  it.loop = 1;
+  if (!in["loop"].isNull()) {
+    if (!jsonLong(in["loop"], &x) || x == 0 || x < -1 || x > 1000) { err = "loop: 1-1000 plays, or -1 until stopped"; return 400; }
+    it.loop = (int32_t)x;
+  }
+  if (!in["len_ms"].isNull()) {
+    if (!jsonLong(in["len_ms"], &x) || x < 0) { err = "len_ms: milliseconds"; return 400; }
+    it.lenMs = (uint32_t)x;
+  }
+  if (test) it.lenMs = testSoundSamples() * 1000u / PLAY_RATE;
+  if (!in["until_ms"].isNull()) {
+    if (!jsonLong(in["until_ms"], &x) || x < 0 || x > 86400000L) { err = "until_ms: 0 to 86400000"; return 400; }
+    it.untilMs = (uint32_t)x;
+  }
+  if (it.loop == -1 && !it.untilMs) it.untilMs = 600000;   // a sound looping "until stopped" stops after 10 min at most
+  {
+    Lk l;
+    if (!roleWantsOut(set_.role)) { err = "the role does not play (speaker or both)"; return 409; }
+#if GW_WITH_BT_CLASSIC
+    if (!btOk_) { err = "Bluetooth is not running"; return 409; }
+    if (!macSet(set_.btTarget)) { err = "no speaker paired: Scan and Pair on the gateway's Audio page"; return 409; }
+#else
+    if (!i2sOutSet(set_)) { err = "no amplifier: set its I2S pins (BCLK, LRCLK, DIN) first"; return 409; }
+#endif
+    uint8_t at = 0;
+    PlayResult r = pl_.play(it, set_.ducking != 0, millis(), &at);
+    if (r == P_FULL) { err = "the queue is full (8 waiting)"; return 409; }
+    if (r == P_BAD) { err = "bad sound"; return 400; }
+    out["ok"] = true;
+    out["queued_at"] = at;
+    out["state"] = r == P_STARTED ? "playing" : "queued";
+    if (r == P_STARTED) {
+      g_play.flush();
+      applyVolume();
+    }
+    dirty_ = true;
+  }
+  if (!ensurePlayTask()) {
+    Lk l;
+    pl_.stop(it.id, millis());
+    err = "no memory for the play task";
+    return 503;
+  }
+  return 200;
+}
+
+int Audio::captureReq(JsonObjectConst in, JsonObject out, String& err, bool monitor) {
+  Capture c;
+  memset(&c, 0, sizeof c);
+  long x;
+  copyStr(c.id, sizeof c.id, in["id"] | (monitor ? "monitor" : ""));
+  if (!c.id[0] || strlen(in["id"] | (monitor ? "monitor" : "")) >= sizeof c.id) { err = "id: 1-31 characters"; return 400; }
+  c.live = in["live"] | false;
+  c.upload = !monitor;
+  if (!monitor) {
+    const char* url = in["url"] | "";
+    Url u;
+    const char* why = parseUrl(url, &u);
+    if (why) { err = why; return 400; }
+    copyStr(c.url, sizeof c.url, url);
+    if (!in["tls_sha256"].isNull() && !parsePin(in["tls_sha256"] | "", c.pin)) { err = "tls_sha256: 64 hex digits"; return 400; }
+    char rb[224];
+    if ((why = streamProblem(u, rb, sizeof rb))) { err = why; return 409; }
+  }
+  uint32_t mx = monitor ? MONITOR_MAX_S : c.live ? set_.liveMaxS : set_.recordMaxS;
+  c.seconds = monitor ? 10 : 30;
+  if (!in["seconds"].isNull()) {
+    if (!jsonLong(in["seconds"], &x) || x < 1) { err = "seconds: 1 or more"; return 400; }
+    c.seconds = (uint32_t)x;
+  }
+  if (c.seconds > mx) c.seconds = mx;
+  {
+    Lk l;
+    if (!roleWantsIn(set_.role)) {
+      err = caps_.btClassic ? "the role does not listen: set it to headphones (a TV sends its sound here)" : "the role does not record (microphone or both)";
+      return 409;
+    }
+#if GW_WITH_BT_CLASSIC
+    if (!btOk_) { err = "Bluetooth is not running"; return 409; }
+#else
+    if (!i2sInSet(set_)) { err = "no microphone: set its I2S pins (SCK, WS, SD) first"; return 409; }
+#endif
+    if (capOn_) {
+      if (!cap_.upload && !monitor) {
+        capStop_ = true;   // a test that runs gives way to ZIGMon's recording
+      } else {
+        err = "a capture runs already: stop it first";
+        return 409;
+      }
+    }
+  }
+  if (capTask_) {   // a test that was just told to stop: give it a moment
+    for (int i = 0; i < 100 && capTask_; i++) delay(10);
+    if (capTask_) { err = "busy: try again"; return 409; }
+  }
+  {
+    Lk l;
+    c.since = clockSet() ? nowUnix() : 0;
+    c.startMs = millis();
+    cap_ = c;
+    capOn_ = true;
+    capStop_ = false;
+    capSent_ = capChunks_ = 0;
+    g_cap.dropped = 0;
+    dirty_ = true;
+  }
+  if (!startCapTask()) {
+    Lk l;
+    capOn_ = false;
+    err = "no memory for the capture task";
+    return 503;
+  }
+  out["ok"] = true;
+  out["seconds"] = c.seconds;
+  out["rate"] = CAPTURE_RATE;
+  return 200;
+}
+
+void Audio::captureStop(const char* id) {
+  Lk l;
+  if (capOn_ && (!id || !*id || !strcmp(id, cap_.id))) capStop_ = true;
+}
+
+void Audio::stopAll() {
+  Lk l;
+  pl_.stop(nullptr, millis());
+  g_play.flush();
+  if (capOn_) capStop_ = true;
+  applyVolume();
+  dirty_ = true;
+}
+
+// ---- the play task ----------------------------------------------------------------------------------------------
+void playThunk(void*) {
+  g_self->playTask();
+  vTaskDelete(nullptr);
+}
+
+bool Audio::ensurePlayTask() {
+  Lk l;
+  if (playTask_) return true;
+  if (xTaskCreate(playThunk, "gw_audio", TASK_STACK, nullptr, 3, &playTask_) != pdPASS) {
+    playTask_ = nullptr;
+    return false;
+  }
+  return true;
+}
+
+// One sound: its samples to the output, until it ends, fails or what plays changes.
+namespace {
+// what the stream task hands the output: block until it took them all (or the generation changed)
+struct Out {
+  Audio* a;
+  uint32_t gen;
+  bool alive() {
+    Lk l;
+    return a->pl_.generation() == gen && a->pl_.playing();
+  }
+};
+}  // namespace
+
+void Audio::playTask() {
+  static int16_t* buf = nullptr;     // 1024 samples (2 KB), kept
+  if (!buf) buf = (int16_t*)bigAlloc(2048 + 2);
+#if GW_WITH_BT_CLASSIC
+  g_play.alloc(RING_PLAY);
+#endif
+  for (;;) {
+    Item it;
+    uint32_t gen;
+    {
+      Lk l;
+      if (!pl_.playing() || !buf
+#if GW_WITH_BT_CLASSIC
+          || !g_play.buf
+#endif
+      ) {
+        if (pl_.playing()) { pl_.clear(); copyStr(err_, sizeof err_, "no memory for the sound's buffer"); }
+        playTask_ = nullptr;
+        dirty_ = true;
+        return;
+      }
+      it = *pl_.current();
+      gen = pl_.generation();
+      applyVolume();
+      dirty_ = true;
+    }
+    Out o{this, gen};
+    char why[96] = "";
+    bool ok = true;
+#if GW_WITH_BT_CLASSIC
+    // the speaker: connected and its stream started
+    {
+      Lk l;
+      mediaAsk_ = true;
+      nextConnectMs_ = 0;
+    }
+    uint32_t t0 = millis();
+    for (;;) {
+      bool up;
+      {
+        Lk l;
+        up = mediaUp_;
+      }
+      if (up) break;
+      if (!o.alive()) break;
+      if (millis() - t0 > CONNECT_WAIT_MS) {
+        ok = false;
+        snprintf(why, sizeof why, "the speaker did not connect (is it on, in range, not connected elsewhere?)");
+        break;
+      }
+      delay(50);
+    }
+    auto deliver = [&](const int16_t* s, size_t n) -> bool {
+      while (n) {
+        size_t k = g_play.push(s, n);
+        s += k;
+        n -= k;
+        if (n) {
+          if (!o.alive()) return false;
+          delay(8);
+        }
+      }
+      return true;
+    };
+#else
+    if (ok && !i2sOutOpen()) {
+      ok = false;
+      snprintf(why, sizeof why, "the amplifier's I2S did not start");
+    }
+    static int16_t st[2 * 512];
+    auto deliver = [&](const int16_t* s, size_t n) -> bool {
+      uint16_t g = g_gain;
+      while (n) {
+        size_t k = n > 512 ? 512 : n;
+        for (size_t i = 0; i < k; i++) st[2 * i] = st[2 * i + 1] = applyGain(s[i], g);
+        size_t w = 0;
+        if (i2s_channel_write(tx_, st, k * 4, &w, 1000) != ESP_OK) return false;
+        s += k;
+        n -= k;
+        if (!o.alive()) return false;
+      }
+      return true;
+    };
+#endif
+    if (ok && o.alive()) {
+      if (!it.url[0]) {
+        // the test sound, generated
+        uint32_t pos = 0, total = testSoundSamples();
+        while (pos < total && o.alive()) {
+          size_t k = testSound(buf, 1024, pos);
+          if (!k || !deliver(buf, k)) break;
+          pos += (uint32_t)k;
+          Lk l;
+          if (pl_.generation() == gen) pl_.progress((uint32_t)k * 2);
+        }
+      } else {
+        Url u;
+        parseUrl(it.url, &u);
+        uint8_t key[32];
+        Link link;
+        if (!keyCopy(key)) {
+          ok = false;
+          snprintf(why, sizeof why, "not paired with ZIGMon");
+        } else if (!link.open(u, it.pin, why, sizeof why)) {
+          ok = false;
+        } else {
+          char sh[400], head[900];
+          signedHeaders(key, "GET", u.path, it.id, "", false, nullptr, 0, sh, sizeof sh);
+          char range[48] = "";
+          if (it.offset) snprintf(range, sizeof range, "Range: bytes=%lu-\r\n", (unsigned long)it.offset);
+          int hn = snprintf(head, sizeof head,
+                            "GET %s HTTP/1.0\r\nHost: %s\r\nUser-Agent: ZIGMon-Gateway/" GW_FW_VERSION
+                            "\r\nAccept: audio/L16;rate=22050;channels=1\r\n%s%sConnection: close\r\n\r\n",
+                            u.path, u.host, range, sh);
+          secureZero(key, sizeof key);
+          char hb[1024];
+          size_t got = 0, at = 0;
+          int stc = 0;
+          long clen = -1;
+          bool chunked = false;
+          if (hn <= 0 || (size_t)hn >= sizeof head || !link.write(head, (size_t)hn)) {
+            ok = false;
+            snprintf(why, sizeof why, "could not send the request");
+          } else if (!link.readHead(hb, sizeof hb, &got, &stc, &clen, &chunked, &at, 10000)) {
+            ok = false;
+            snprintf(why, sizeof why, "no answer from ZIGMon");
+          } else if (stc != 200 && stc != 206) {
+            ok = false;
+            snprintf(why, sizeof why, "ZIGMon answered HTTP %d", stc);
+          } else {
+            // 200 with an offset asked: ZIGMon took no Range - the bytes already played are skipped here
+            uint32_t skip = (stc == 200) ? it.offset : 0;
+            uint8_t carry = 0;
+            bool hasCarry = false;
+            auto feed = [&](const uint8_t* p, size_t n) -> bool {
+              if (skip) {
+                size_t k = n < skip ? n : skip;
+                p += k;
+                n -= k;
+                skip -= (uint32_t)k;
+              }
+              size_t m = 0;
+              uint8_t* dst = (uint8_t*)buf;
+              if (hasCarry && n) {
+                dst[m++] = carry;
+                dst[m++] = *p++;
+                n--;
+                hasCarry = false;
+              }
+              memcpy(dst + m, p, n);   // n <= 2046 (the read size)
+              m += n;
+              if (m & 1) {
+                carry = dst[m - 1];
+                hasCarry = true;
+                m--;
+              }
+              if (!m) return true;
+              if (!deliver(buf, m / 2)) return false;
+              Lk l;
+              if (pl_.generation() == gen) pl_.progress((uint32_t)m);
+              return true;
+            };
+            bool alive = true;
+            if (got > at) alive = feed((const uint8_t*)hb + at, got - at);
+            uint8_t rb[1536];
+            while (alive && o.alive()) {
+              {
+                Lk l;
+                if (pl_.expired(millis())) { pl_.stop(it.id, millis()); break; }
+              }
+              int r = link.read(rb, sizeof rb, 10000);
+              if (r == 0) break;   // the end of the sound
+              if (r < 0) {
+                ok = false;
+                snprintf(why, sizeof why, "the stream from ZIGMon stalled");
+                break;
+              }
+              alive = feed(rb, (size_t)r);
+            }
+          }
+        }
+        link.close();
+      }
+#if GW_WITH_BT_CLASSIC
+      // the end: let the ring drain to the speaker (unless something else plays now)
+      while (g_play.used() && o.alive()) delay(10);
+#endif
+    }
+#if !GW_WITH_BT_CLASSIC
+    i2sOutClose();
+#endif
+    {
+      Lk l;
+      lastSoundMs_ = millis();
+      if (pl_.generation() == gen) {
+        if (ok) pl_.finished(millis());
+        else {
+          pl_.failed(millis());
+          copyStr(err_, sizeof err_, why);
+          errAt_ = nowUnix();
+          LOGW(MOD, "%s: %s", it.id, why);
+        }
+      }
+      applyVolume();
+      dirty_ = true;
+    }
+  }
+}
+
+// ---- the capture task --------------------------------------------------------------------------------------------
+void capThunk(void*) {
+  g_self->capTask();
+  vTaskDelete(nullptr);
+}
+
+bool Audio::startCapTask() {
+  if (!g_cap.alloc(RING_CAP)) return false;
+  Lk l;
+  if (capTask_) return false;
+  g_cap.flush();
+  g_capWanted = true;
+  if (xTaskCreate(capThunk, "gw_acap", TASK_STACK, nullptr, 3, &capTask_) != pdPASS) {
+    capTask_ = nullptr;
+    g_capWanted = false;
+    return false;
+  }
+  return true;
+}
+
+void Audio::capTask() {
+  Capture c;
+  {
+    Lk l;
+    c = cap_;
+  }
+  Framer* fr = c.upload ? bigNew<Framer>() : nullptr;
+  char why[96] = "";
+  bool ok = true;
+  uint8_t key[32];
+  Link link;
+  Url u;
+  if (c.upload) {
+    parseUrl(c.url, &u);
+    if (!fr) { ok = false; snprintf(why, sizeof why, "no memory for the chunks"); }
+    else if (!keyCopy(key)) { ok = false; snprintf(why, sizeof why, "not paired with ZIGMon"); }
+    else fr->reset();
+  }
+  int16_t tmp[256];
+  Meter meter;
+  uint32_t lastLevel = millis();
+  bool stopByZigmon = false;
+  // one chunk out: POST, keep-alive, the answer read (it may say stop)
+  auto post = [&](bool end) -> bool {
+    for (int attempt = 0; attempt < 2; attempt++) {
+      if (!link.connected() && !link.open(u, c.pin, why, sizeof why)) continue;
+      char seq[12], sh[400], head[900];
+      snprintf(seq, sizeof seq, "%lu", (unsigned long)fr->seq());
+      signedHeaders(key, "POST", u.path, c.id, seq, end, fr->data(), fr->bytes(), sh, sizeof sh);
+      int hn = snprintf(head, sizeof head,
+                        "POST %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: ZIGMon-Gateway/" GW_FW_VERSION
+                        "\r\nContent-Type: audio/L16;rate=16000;channels=1\r\nContent-Length: %u\r\n%sX-Zigmon-Seq: %s\r\n%s"
+                        "X-Zigmon-Live: %s\r\nConnection: keep-alive\r\n\r\n",
+                        u.path, u.host, (unsigned)fr->bytes(), sh, seq, end ? "X-Zigmon-End: 1\r\n" : "", c.live ? "1" : "0");
+      if (hn <= 0 || (size_t)hn >= sizeof head) { snprintf(why, sizeof why, "the request does not fit"); return false; }
+      if (!link.write(head, (size_t)hn) || (fr->bytes() && !link.write(fr->data(), fr->bytes()))) {
+        link.close();
+        snprintf(why, sizeof why, "the connection to ZIGMon broke");
+        continue;
+      }
+      char hb[768];
+      size_t got = 0, at = 0;
+      int st = 0;
+      long clen = -1;
+      bool chunked = false;
+      if (!link.readHead(hb, sizeof hb, &got, &st, &clen, &chunked, &at, 10000)) {
+        link.close();
+        snprintf(why, sizeof why, "no answer from ZIGMon");
+        continue;
+      }
+      // the answer's body: small JSON (Content-Length), read whole; anything else closes the connection afterwards
+      size_t have = got - at;
+      if (clen >= 0 && (size_t)clen > have && clen < (long)sizeof hb - 1) {
+        while (have < (size_t)clen && at + have < sizeof hb - 1) {
+          int r = link.read((uint8_t*)hb + at + have, (size_t)clen - have, 5000);
+          if (r <= 0) break;
+          have += (size_t)r;
+        }
+        hb[at + have] = 0;
+      }
+      bool keep = clen >= 0 && !chunked;
+      for (size_t i = 0; i + 17 < at; i++)
+        if (headerIs(hb + i, "connection: close")) keep = false;
+      if (!keep) link.close();
+      if (st >= 300) {
+        snprintf(why, sizeof why, "ZIGMon refused the recording (HTTP %d)", st);
+        return false;
+      }
+      if (strstr(hb + at, "\"stop\":true") || strstr(hb + at, "\"stop\": true")) stopByZigmon = true;
+      capSent_ += (uint32_t)fr->bytes();
+      capChunks_++;
+      fr->sent();
+      return true;
+    }
+    return false;
+  };
+  for (;;) {
+    bool stop;
+    {
+      Lk l;
+      stop = capStop_ || !started_;
+    }
+    if (stop || stopByZigmon || !ok) break;
+    if (millis() - c.startMs >= c.seconds * 1000u) break;
+    size_t n = g_cap.pop(tmp, sizeof tmp / sizeof tmp[0]);
+    if (!n) {
+      delay(10);
+      continue;
+    }
+    meter.feed(tmp, n);
+    if (millis() - lastLevel >= 250) {
+      Lk l;
+      g_meter.peakDb10 = meter.take();
+      levelDb10_ = g_meter.peakDb10;
+      levelAt_ = millis();
+      levelDirty_ = true;
+      lastLevel = millis();
+    }
+    if (!c.upload) continue;
+    size_t off = 0;
+    while (off < n && ok) {
+      off += fr->add(tmp + off, n - off);
+      if (fr->ready() && !post(false)) ok = false;
+    }
+  }
+  if (c.upload && ok && fr) {
+    if (!post(true)) ok = false;   // the last one: the rest, X-Zigmon-End: 1
+  }
+  link.close();
+  if (c.upload) secureZero(key, sizeof key);
+  if (fr) {
+    fr->~Framer();
+    bigFree(fr);
+  }
+  {
+    Lk l;
+    g_capWanted = false;
+    capOn_ = false;
+    capTask_ = nullptr;
+    dirty_ = true;
+    if (!ok) {
+      copyStr(err_, sizeof err_, why);
+      errAt_ = nowUnix();
+      LOGW(MOD, "recording %s: %s", c.id, why);
+    } else if (c.upload) {
+      LOGI(MOD, "recording %s: %lu bytes in %lu chunks", c.id, (unsigned long)capSent_, (unsigned long)capChunks_);
+    }
+  }
+}
+
+// ---- loop: the entities, the reconnects, the role, the pins -----------------------------------------------------------
+void Audio::loop() {
+  if (!started_) return;
+  const uint32_t now = millis();
+  bool emit[N_ENT] = {false};
+  bool saveN = false;
+  Named namesOut[NAMES_MAX];
+  {
+    Lk l;
+    if (emitAll_) {
+      for (bool& e : emit) e = true;
+      emitAll_ = false;
+    }
+    if (dirty_) {
+      emit[E_STATE] = emit[E_PLAYING] = emit[E_CAPTURING] = true;
+      dirty_ = false;
+    }
+    if (volDirty_) {
+      emit[E_VOLUME] = true;
+      volDirty_ = false;
+    }
+    if (levelDirty_ && now - levelAt_ < 2000) {
+      static uint32_t lastEmit = 0;
+      static int16_t lastDb = -960;
+      // the entity at most every 5 s (every second while recording), and only when it moved by 1 dB
+      if ((now - lastEmit >= (capOn_ ? 1000u : 5000u)) && abs(levelDb10_ - lastDb) >= 10) {
+        emit[E_LEVEL] = true;
+        lastEmit = now;
+        lastDb = levelDb10_;
+      }
+      levelDirty_ = false;
+    }
+    if (namesDirty_) {
+      namesDirty_ = false;
+      memcpy(namesOut, names_, sizeof names_);
+      saveN = true;
+    }
+  }
+  if (saveN) saveNames(namesOut);
+#if GW_WITH_BT_CLASSIC
+  if (btOk_) {
+    if (roleChange_) {
+      roleChange_ = false;
+      btApplyRole(false);
+    }
+    if (nameChange_) {
+      nameChange_ = false;
+      btName();
+    }
+    bool wantConnect = false, wantMedia = false, wantSuspend = false;
+    uint8_t avrc = 0xFF;
+    {
+      Lk l;
+      if (set_.role == R_SPEAKER && macSet(set_.btTarget) && !linkUp_ && !linking_ && !scanning_ &&
+          (int32_t)(now - nextConnectMs_) >= 0) {
+        wantConnect = true;
+      }
+      if (set_.role == R_SPEAKER && linkUp_ && mediaAsk_ && !mediaUp_) wantMedia = true;
+      if (set_.role == R_SPEAKER && linkUp_ && mediaUp_ && !pl_.playing() && now - lastSoundMs_ > IDLE_SUSPEND_MS) wantSuspend = true;
+      if (pendingAvrc_ != 0xFF && avrcUp_ && absVol_ && pendingAvrc_ != avrcVolSent_) avrc = pendingAvrc_;
+      pendingAvrc_ = 0xFF;
+    }
+    if (wantConnect) btConnect();
+    if (wantMedia) btMedia(true);
+    if (wantSuspend) btMedia(false);
+    if (avrc != 0xFF) {
+      static uint8_t tl = 0;
+      tl = (uint8_t)((tl + 1) & 0x0F);
+      if (esp_avrc_ct_send_set_absolute_volume_cmd(tl, avrc) == ESP_OK) avrcVolSent_ = avrc;
+    }
+  }
+#else
+  if (pinsChange_ || roleChange_) {
+    pinsChange_ = roleChange_ = false;
+    // the microphone's task follows the pins and the role
+    if (micTask_) {
+      micStop_ = true;
+      for (int i = 0; i < 100 && micTask_; i++) delay(10);
+    }
+  }
+  bool wantMic;
+  {
+    Lk l;
+    wantMic = roleWantsIn(set_.role) && i2sInSet(set_);
+  }
+  if (wantMic && !micTask_) {
+    static uint32_t lastTry = 0;
+    if (!lastTry || now - lastTry > 10000) {
+      lastTry = now;
+      startMicTask();
+    }
+  }
+#endif
+  for (int i = 0; i < N_ENT; i++)
+    if (emit[i] && i != E_STOP) events::emitEntity(kEnt[i], "state");
+}
+
+bool Audio::cliCommand(Print& p, int argc, char** argv) {
+  const char* sub = argc >= 2 ? argv[1] : "info";
+  if (!strcmp(sub, "info")) {
+    JsonDocument d(jsonAlloc());
+    statusOut(d.to<JsonObject>());
+    serializeJsonPretty(d, p);
+    p.println();
+#if GW_WITH_BT_CLASSIC
+    Lk l;
+    char m[18];
+    for (size_t i = 0; i < nFound_; i++) {
+      macText(found_[i].mac, m);
+      p.printf("  found %s  %4d dBm  cod %06lx  %s\n", m, found_[i].rssi, (unsigned long)found_[i].cod, found_[i].name);
+    }
+#endif
+    return true;
+  }
+  JsonDocument in(jsonAlloc()), out(jsonAlloc());
+  String err;
+  int st = 404;
+  if (!strcmp(sub, "test")) st = call("test", true, in.as<JsonObjectConst>(), out.to<JsonObject>(), err, true);
+  else if (!strcmp(sub, "stop")) st = call("stop", true, in.as<JsonObjectConst>(), out.to<JsonObject>(), err, true);
+  else if (!strcmp(sub, "volume") && argc == 3) {
+    in["volume"] = atoi(argv[2]);
+    st = call("volume", true, in.as<JsonObjectConst>(), out.to<JsonObject>(), err, true);
+  }
+#if GW_WITH_BT_CLASSIC
+  else if (!strcmp(sub, "scan")) st = call("bt_scan", true, in.as<JsonObjectConst>(), out.to<JsonObject>(), err, true);
+  else if ((!strcmp(sub, "pair") || !strcmp(sub, "forget")) && argc == 3) {
+    in["mac"] = argv[2];
+    st = call(!strcmp(sub, "pair") ? "bt_pair" : "bt_forget", true, in.as<JsonObjectConst>(), out.to<JsonObject>(), err, true);
+  }
+#endif
+  else return false;
+  if (st >= 400) p.println(err);
+  else {
+    serializeJson(out, p);
+    p.println();
+  }
+  return true;
+}
+
+// =================================================================================================================
+#if GW_WITH_BT_CLASSIC
+// ---- Bluetooth Classic (Bluedroid) --------------------------------------------------------------------------------
+void gapCb(esp_bt_gap_cb_event_t ev, esp_bt_gap_cb_param_t* p) { if (g_self) g_self->onGap(ev, p); }
+void a2dCb(esp_a2d_cb_event_t ev, esp_a2d_cb_param_t* p) { if (g_self) g_self->onA2d(ev, p); }
+void avrcCb(esp_avrc_ct_cb_event_t ev, esp_avrc_ct_cb_param_t* p) { if (g_self) g_self->onAvrc(ev, p); }
+void sinkCb(const uint8_t* buf, uint32_t len) { if (g_self) g_self->onSink(buf, len); }
+
+// The A2DP source asks for len bytes of 44.1 kHz stereo s16 (on Bluedroid's task, every few ms): from the ring,
+// upsampled; silence when it runs dry. No lock.
+int32_t srcCb(uint8_t* data, int32_t len) {
+  if (!data || len <= 0) return 0;
+  int16_t* out = (int16_t*)data;
+  size_t frames = (size_t)len / 4;
+  size_t want = frames / 2;               // 2 output frames per input sample
+  static int16_t in[256];
+  size_t done = 0;                         // frames written
+  uint16_t g = g_gain;
+  while (want) {
+    size_t k = want > 256 ? 256 : want;
+    size_t got = g_play.pop(in, k);
+    if (!got) break;
+    g_up.run(in, got, out + done * 2, g);
+    done += 2 * got;
+    want -= got;
+  }
+  if (done < frames) memset(out + done * 2, 0, (frames - done) * 4);
+  return (int32_t)(frames * 4);
+}
+
+void Audio::onSink(const uint8_t* buf, uint32_t len) {
+  // the TV's sound: 16-bit stereo at sinkRate_ -> 16 kHz mono into the capture ring, and the level
+  static int16_t tmp[512];
+  const int16_t* st = (const int16_t*)buf;
+  size_t frames = len / 4;
+  static uint32_t lastLevel = 0;
+  static Meter m;
+  while (frames) {
+    size_t k = frames > 1024 ? 1024 : frames;    // 1024 frames at 44.1 kHz give 372 samples
+    size_t n = g_down.run(st, k, tmp, sizeof tmp / sizeof tmp[0]);
+    st += 2 * k;
+    frames -= k;
+    m.feed(tmp, n);
+    if (g_capWanted) {
+      size_t w = g_cap.push(tmp, n);
+      if (w < n) g_cap.dropped = g_cap.dropped + (uint32_t)(n - w);
+    }
+  }
+  uint32_t now = millis();
+  if (now - lastLevel >= 250 && !g_capWanted) {
+    // nobody records: the level of the TV's sound still updates the meter (the capture task does it while it runs)
+    lastLevel = now;
+    if (xSemaphoreTake(g_mx, 0) == pdTRUE) {
+      levelDb10_ = m.take();
+      levelAt_ = now;
+      levelDirty_ = true;
+      xSemaphoreGive(g_mx);
+    }
+  }
+}
+
+bool Audio::btUp() {
+  if (btOk_) return true;
+  net::bleStarting();   // Wi-Fi modem sleep: the radio is shared (coexistence)
+  btMemRelease(BT_MODE_BLE);   // only Classic here: BLE's controller memory back to the heap (a no-op when done at boot)
+  esp_err_t e;
+  if (esp_bt_controller_get_status() == ESP_BT_CONTROLLER_STATUS_IDLE) {
+    esp_bt_controller_config_t cfg = BT_CONTROLLER_INIT_CONFIG_DEFAULT();
+    cfg.mode = ESP_BT_MODE_CLASSIC_BT;
+    if ((e = esp_bt_controller_init(&cfg)) != ESP_OK) { LOGE(MOD, "BT controller init: %s", esp_err_to_name(e)); return false; }
+  }
+  if (esp_bt_controller_get_status() == ESP_BT_CONTROLLER_STATUS_INITED &&
+      (e = esp_bt_controller_enable(ESP_BT_MODE_CLASSIC_BT)) != ESP_OK) {
+    LOGE(MOD, "BT controller enable: %s", esp_err_to_name(e));
+    return false;
+  }
+  if (esp_bluedroid_get_status() == ESP_BLUEDROID_STATUS_UNINITIALIZED && (e = esp_bluedroid_init()) != ESP_OK) {
+    LOGE(MOD, "Bluedroid init: %s", esp_err_to_name(e));
+    return false;
+  }
+  if (esp_bluedroid_get_status() == ESP_BLUEDROID_STATUS_INITIALIZED && (e = esp_bluedroid_enable()) != ESP_OK) {
+    LOGE(MOD, "Bluedroid enable: %s", esp_err_to_name(e));
+    return false;
+  }
+  esp_bt_gap_register_callback(gapCb);
+  // Secure Simple Pairing, "just works" (no display, no keyboard); legacy devices get the PIN
+  esp_bt_sp_param_t pt = ESP_BT_SP_IOCAP_MODE;
+  esp_bt_io_cap_t io = ESP_BT_IO_CAP_NONE;
+  esp_bt_gap_set_security_param(pt, &io, sizeof io);
+  btName();
+  // AVRCP first (the A2DP profiles look for it), then the role's A2DP
+  esp_avrc_ct_init();
+  esp_avrc_ct_register_callback(avrcCb);
+  esp_a2d_register_callback(a2dCb);
+  btOk_ = true;
+  btApplyRole(true);
+  LOGI(MOD, "Bluetooth Classic up (%u KB of internal RAM free)",
+       (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) / 1024));
+  return true;
+}
+
+void Audio::btName() {
+  char n[48];
+  {
+    Lk l;
+    if (set_.btName[0]) copyStr(n, sizeof n, set_.btName);
+    else snprintf(n, sizeof n, "%.32s Audio", config::net().name);
+    n[32] = 0;
+  }
+  esp_bt_gap_set_device_name(n);
+  esp_bt_pin_code_t pin;
+  uint8_t pl;
+  {
+    Lk l;
+    pl = (uint8_t)strlen(set_.btPin);
+    memcpy(pin, set_.btPin, pl);
+  }
+  esp_bt_gap_set_pin(ESP_BT_PIN_TYPE_FIXED, pl, pin);
+}
+
+// The role's A2DP profile: the source (a speaker) or the sink (a TV sends here); the other one let go.
+void Audio::btApplyRole(bool first) {
+  uint8_t role;
+  {
+    Lk l;
+    role = set_.role;
+    if (linkUp_) {
+      if (srcInit_) esp_a2d_source_disconnect(peer_);
+      if (sinkInit_) esp_a2d_sink_disconnect(peer_);
+    }
+  }
+  if (!first && (linkUp_ || linking_)) delay(600);
+  if (srcInit_ && role != R_SPEAKER) {
+    esp_a2d_source_deinit();
+    srcInit_ = false;
+    delay(200);
+  }
+  if (sinkInit_ && role != R_HEADPHONES) {
+    esp_a2d_sink_deinit();
+    sinkInit_ = false;
+    delay(200);
+  }
+  if (role == R_SPEAKER && !srcInit_) {
+    esp_a2d_source_register_data_callback(srcCb);
+    if (esp_a2d_source_init() == ESP_OK) srcInit_ = true;
+    else lastError("the A2DP source did not start");
+    // connectable for the paired speaker reconnecting by itself; not visible to others
+    esp_bt_gap_set_scan_mode(ESP_BT_CONNECTABLE, ESP_BT_NON_DISCOVERABLE);
+  } else if (role == R_HEADPHONES && !sinkInit_) {
+    esp_a2d_sink_register_data_callback(sinkCb);
+    if (esp_a2d_sink_init() == ESP_OK) sinkInit_ = true;
+    else lastError("the A2DP sink did not start");
+    // a pair of headphones, visible to a TV's Bluetooth list
+    esp_bt_cod_t cod;
+    memset(&cod, 0, sizeof cod);
+    cod.major = ESP_BT_COD_MAJOR_DEV_AV;
+    cod.minor = 0x06;   // headphones
+    cod.service = ESP_BT_COD_SRVC_AUDIO | ESP_BT_COD_SRVC_RENDERING;
+    esp_bt_gap_set_cod(cod, ESP_BT_INIT_COD);
+    esp_bt_gap_set_scan_mode(ESP_BT_CONNECTABLE, ESP_BT_GENERAL_DISCOVERABLE);
+  } else if (role == R_OFF) {
+    esp_bt_gap_set_scan_mode(ESP_BT_NON_CONNECTABLE, ESP_BT_NON_DISCOVERABLE);
+  }
+  g_down.reset(sinkRate_);
+  g_up.reset();
+  {
+    Lk l;
+    nextConnectMs_ = millis() + 1500;
+    connectGapS_ = RECONNECT_MIN_S;
+    dirty_ = true;
+  }
+  if (!first) LOGI(MOD, "role: %s", roleName(role));
+}
+
+void Audio::btConnect() {
+  uint8_t mac[6];
+  {
+    Lk l;
+    if (!srcInit_ || !macSet(set_.btTarget) || linkUp_ || linking_) return;
+    memcpy(mac, set_.btTarget, 6);
+    memcpy(peer_, mac, 6);
+    copyStr(peerName_, sizeof peerName_, nameOf(mac));
+    linking_ = true;
+    // the next try: later and later while the speaker stays off (a play asks again at once)
+    nextConnectMs_ = millis() + connectGapS_ * 1000u;
+    connectGapS_ = connectGapS_ * 2 > RECONNECT_MAX_S ? RECONNECT_MAX_S : connectGapS_ * 2;
+    dirty_ = true;
+  }
+  if (esp_a2d_source_connect(mac) != ESP_OK) {
+    Lk l;
+    linking_ = false;
+  }
+}
+
+void Audio::btMedia(bool on) {
+  {
+    Lk l;
+    if (on) mediaAsk_ = false;
+    else lastSoundMs_ = millis();   // asked once: wait another idle period before asking again
+  }
+  esp_a2d_media_ctrl(on ? ESP_A2D_MEDIA_CTRL_CHECK_SRC_RDY : ESP_A2D_MEDIA_CTRL_SUSPEND);
+}
+
+void Audio::pairedOut(JsonArray a) {
+  int n = esp_bt_gap_get_bond_device_num();
+  if (n <= 0) return;
+  if (n > 16) n = 16;
+  esp_bd_addr_t list[16];
+  if (esp_bt_gap_get_bond_device_list(&n, list) != ESP_OK) return;
+  Lk l;
+  char m[18];
+  for (int i = 0; i < n; i++) {
+    JsonObject o = a.add<JsonObject>();
+    macText(list[i], m);
+    o["mac"] = m;
+    o["name"] = nameOf(list[i]);
+    o["target"] = !memcmp(list[i], set_.btTarget, 6);
+    o["connected"] = linkUp_ && !memcmp(list[i], peer_, 6);
+  }
+}
+
+void Audio::onGap(esp_bt_gap_cb_event_t ev, esp_bt_gap_cb_param_t* p) {
+  switch (ev) {
+    case ESP_BT_GAP_DISC_RES_EVT: {
+      Found f;
+      memset(&f, 0, sizeof f);
+      memcpy(f.mac, p->disc_res.bda, 6);
+      f.rssi = -127;
+      for (int i = 0; i < p->disc_res.num_prop; i++) {
+        esp_bt_gap_dev_prop_t& pr = p->disc_res.prop[i];
+        if (pr.type == ESP_BT_GAP_DEV_PROP_COD && pr.len >= 4) memcpy(&f.cod, pr.val, 4);
+        else if (pr.type == ESP_BT_GAP_DEV_PROP_RSSI && pr.len >= 1) f.rssi = *(int8_t*)pr.val;
+        else if (pr.type == ESP_BT_GAP_DEV_PROP_BDNAME && pr.len > 0) {
+          size_t k = (size_t)pr.len < sizeof f.name - 1 ? (size_t)pr.len : sizeof f.name - 1;
+          memcpy(f.name, pr.val, k);
+          f.name[k] = 0;
+        } else if (pr.type == ESP_BT_GAP_DEV_PROP_EIR && !f.name[0]) {
+          uint8_t l = 0;
+          uint8_t* nm = esp_bt_gap_resolve_eir_data((uint8_t*)pr.val, ESP_BT_EIR_TYPE_CMPL_LOCAL_NAME, &l);
+          if (!nm) nm = esp_bt_gap_resolve_eir_data((uint8_t*)pr.val, ESP_BT_EIR_TYPE_SHORT_LOCAL_NAME, &l);
+          if (nm && l) {
+            size_t k = l < sizeof f.name - 1 ? l : sizeof f.name - 1;
+            memcpy(f.name, nm, k);
+            f.name[k] = 0;
+          }
+        }
+      }
+      for (char* c = f.name; *c; c++)
+        if ((unsigned char)*c < 0x20 || *c == '"' || *c == '\\') *c = '?';
+      Lk l;
+      for (size_t i = 0; i < nFound_; i++)
+        if (!memcmp(found_[i].mac, f.mac, 6)) {
+          if (f.name[0]) copyStr(found_[i].name, sizeof found_[i].name, f.name);
+          if (f.rssi != -127) found_[i].rssi = f.rssi;
+          if (f.cod) found_[i].cod = f.cod;
+          return;
+        }
+      if (nFound_ < SCAN_MAX) found_[nFound_++] = f;
+      break;
+    }
+    case ESP_BT_GAP_DISC_STATE_CHANGED_EVT: {
+      Lk l;
+      scanning_ = p->disc_st_chg.state == ESP_BT_GAP_DISCOVERY_STARTED;
+      if (!scanning_) {
+        // names not heard in the scan: asked one by one (the answers come as READ_REMOTE_NAME)
+        for (size_t i = 0; i < nFound_; i++)
+          if (!found_[i].name[0]) {
+            esp_bt_gap_read_remote_name(found_[i].mac);
+            break;
+          }
+      }
+      dirty_ = true;
+      break;
+    }
+    case ESP_BT_GAP_READ_REMOTE_NAME_EVT: {
+      Lk l;
+      bool next = false;
+      for (size_t i = 0; i < nFound_; i++) {
+        if (!memcmp(found_[i].mac, p->read_rmt_name.bda, 6)) {
+          if (p->read_rmt_name.stat == ESP_BT_STATUS_SUCCESS) copyStr(found_[i].name, sizeof found_[i].name, (const char*)p->read_rmt_name.rmt_name);
+          else copyStr(found_[i].name, sizeof found_[i].name, "(no name)");
+          next = true;
+          continue;
+        }
+        if (next && !found_[i].name[0] && !scanning_) {
+          esp_bt_gap_read_remote_name(found_[i].mac);
+          break;
+        }
+      }
+      break;
+    }
+    case ESP_BT_GAP_AUTH_CMPL_EVT: {
+      Lk l;
+      if (p->auth_cmpl.stat == ESP_BT_STATUS_SUCCESS) {
+        rememberName(p->auth_cmpl.bda, (const char*)p->auth_cmpl.device_name);
+        if (!memcmp(p->auth_cmpl.bda, peer_, 6) || !linkUp_)
+          copyStr(peerName_, sizeof peerName_, (const char*)p->auth_cmpl.device_name);
+        LOGI(MOD, "paired with %s", (const char*)p->auth_cmpl.device_name);
+      } else {
+        copyStr(err_, sizeof err_, "pairing failed (wrong PIN, or the device refused)");
+        errAt_ = nowUnix();
+      }
+      dirty_ = true;
+      break;
+    }
+    case ESP_BT_GAP_PIN_REQ_EVT: {
+      esp_bt_pin_code_t pin;
+      uint8_t pl;
+      {
+        Lk l;
+        pl = (uint8_t)strlen(set_.btPin);
+        memcpy(pin, set_.btPin, pl);
+      }
+      esp_bt_gap_pin_reply(p->pin_req.bda, true, pl, pin);
+      break;
+    }
+    case ESP_BT_GAP_CFM_REQ_EVT:
+      esp_bt_gap_ssp_confirm_reply(p->cfm_req.bda, true);   // "just works"
+      break;
+    default: break;
+  }
+}
+
+void Audio::onA2d(esp_a2d_cb_event_t ev, esp_a2d_cb_param_t* p) {
+  switch (ev) {
+    case ESP_A2D_CONNECTION_STATE_EVT: {
+      Lk l;
+      esp_a2d_connection_state_t s = p->conn_stat.state;
+      if (s == ESP_A2D_CONNECTION_STATE_CONNECTED) {
+        linkUp_ = true;
+        linking_ = false;
+        memcpy(peer_, p->conn_stat.remote_bda, 6);
+        const char* nm = nameOf(peer_);
+        if (nm[0]) copyStr(peerName_, sizeof peerName_, nm);
+        connectGapS_ = RECONNECT_MIN_S;
+        if (pl_.playing()) mediaAsk_ = true;
+        // the sink role: the TV connected - keep it out of sight of others meanwhile
+        if (set_.role == R_HEADPHONES) esp_bt_gap_set_scan_mode(ESP_BT_CONNECTABLE, ESP_BT_NON_DISCOVERABLE);
+        LOGI(MOD, "connected: %s", peerName_[0] ? peerName_ : "a device");
+      } else if (s == ESP_A2D_CONNECTION_STATE_CONNECTING) {
+        linking_ = true;
+      } else if (s == ESP_A2D_CONNECTION_STATE_DISCONNECTED) {
+        if (linkUp_) LOGI(MOD, "disconnected: %s", peerName_[0] ? peerName_ : "the device");
+        linkUp_ = linking_ = mediaUp_ = false;
+        absVol_ = avrcUp_ = false;
+        avrcVolSent_ = 0xFF;
+        g_play.flush();
+        if (set_.role == R_HEADPHONES) {
+          peerName_[0] = 0;
+          esp_bt_gap_set_scan_mode(ESP_BT_CONNECTABLE, ESP_BT_GENERAL_DISCOVERABLE);
+        }
+      }
+      dirty_ = true;
+      break;
+    }
+    case ESP_A2D_AUDIO_STATE_EVT: {
+      Lk l;
+      mediaUp_ = p->audio_stat.state == ESP_A2D_AUDIO_STATE_STARTED;
+      if (mediaUp_) lastSoundMs_ = millis();
+      dirty_ = true;
+      break;
+    }
+    case ESP_A2D_AUDIO_CFG_EVT: {
+      if (p->audio_cfg.mcc.type == ESP_A2D_MCT_SBC) {
+        uint8_t sf = p->audio_cfg.mcc.cie.sbc_info.samp_freq;
+        uint32_t r = (sf & ESP_A2D_SBC_CIE_SF_48K) ? 48000 : (sf & ESP_A2D_SBC_CIE_SF_32K) ? 32000
+                     : (sf & ESP_A2D_SBC_CIE_SF_16K) ? 16000 : 44100;
+        sinkRate_ = r;
+        g_down.reset(r);
+      }
+      break;
+    }
+    case ESP_A2D_MEDIA_CTRL_ACK_EVT: {
+      if (p->media_ctrl_stat.cmd == ESP_A2D_MEDIA_CTRL_CHECK_SRC_RDY) {
+        if (p->media_ctrl_stat.status == ESP_A2D_MEDIA_CTRL_ACK_SUCCESS) esp_a2d_media_ctrl(ESP_A2D_MEDIA_CTRL_START);
+        else {
+          Lk l;
+          mediaAsk_ = true;   // asked again from loop()
+        }
+      } else if (p->media_ctrl_stat.cmd == ESP_A2D_MEDIA_CTRL_START &&
+                 p->media_ctrl_stat.status != ESP_A2D_MEDIA_CTRL_ACK_SUCCESS) {
+        Lk l;
+        mediaAsk_ = true;
+      }
+      break;
+    }
+    default: break;
+  }
+}
+
+void Audio::onAvrc(esp_avrc_ct_cb_event_t ev, esp_avrc_ct_cb_param_t* p) {
+  switch (ev) {
+    case ESP_AVRC_CT_CONNECTION_STATE_EVT: {
+      {
+        Lk l;
+        avrcUp_ = p->conn_stat.connected;
+        if (!avrcUp_) absVol_ = false;
+      }
+      if (p->conn_stat.connected) esp_avrc_ct_send_get_rn_capabilities_cmd(1);
+      break;
+    }
+    case ESP_AVRC_CT_GET_RN_CAPABILITIES_RSP_EVT: {
+      esp_avrc_rn_evt_cap_mask_t m = p->get_rn_caps_rsp.evt_set;
+      bool abs = esp_avrc_rn_evt_bit_mask_operation(ESP_AVRC_BIT_MASK_OP_TEST, &m, ESP_AVRC_RN_VOLUME_CHANGE);
+      {
+        Lk l;
+        absVol_ = abs && set_.role == R_SPEAKER;
+        avrcVolSent_ = 0xFF;
+        applyVolume();
+      }
+      if (abs) esp_avrc_ct_send_register_notification_cmd(2, ESP_AVRC_RN_VOLUME_CHANGE, 0);
+      break;
+    }
+    case ESP_AVRC_CT_CHANGE_NOTIFY_EVT: {
+      if (p->change_ntf.event_id == ESP_AVRC_RN_VOLUME_CHANGE) {
+        uint8_t a = p->change_ntf.event_parameter.volume;
+        {
+          Lk l;
+          avrcVolSent_ = a;
+          // turned on the speaker itself: that is the volume now (unless a sound plays at its own level)
+          if (!pl_.playing() || effectiveVolume(pl_.current()) == set_.volume) {
+            set_.volume = volumeOfAvrcp(a);
+            if (set_.volume > set_.maxVolume) set_.volume = set_.maxVolume;
+            volDirty_ = true;
+          }
+        }
+        esp_avrc_ct_send_register_notification_cmd(2, ESP_AVRC_RN_VOLUME_CHANGE, 0);   // notifications are one-shot
+      }
+      break;
+    }
+    case ESP_AVRC_CT_SET_ABSOLUTE_VOLUME_RSP_EVT: {
+      Lk l;
+      avrcVolSent_ = p->set_volume_rsp.volume;
+      break;
+    }
+    default: break;
+  }
+}
+
+#else  // GW_WITH_BT_CLASSIC
+// ---- I2S (ESP32-S3, ESP32-C5) ---------------------------------------------------------------------------------------
+bool Audio::i2sOutOpen() {
+  Settings s;
+  {
+    Lk l;
+    s = set_;
+  }
+  if (tx_) return true;
+#if SOC_I2S_NUM < 2
+  // one I2S controller (the ESP32-C5): the microphone gives it up while a sound plays
+  if (micTask_) {
+    micPause_ = true;
+    for (int i = 0; i < 100 && !micClosed_; i++) delay(10);
+  }
+#endif
+  i2s_chan_config_t cc = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_AUTO, I2S_ROLE_MASTER);
+  cc.auto_clear = true;   // silence when the DMA runs dry (no buzz between pieces)
+  if (i2s_new_channel(&cc, &tx_, nullptr) != ESP_OK) { tx_ = nullptr; return false; }
+  i2s_std_config_t sc = {};
+  sc.clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(PLAY_RATE);
+  sc.slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_STEREO);
+  sc.gpio_cfg.mclk = I2S_GPIO_UNUSED;
+  sc.gpio_cfg.bclk = (gpio_num_t)s.i2sBclk;
+  sc.gpio_cfg.ws = (gpio_num_t)s.i2sLrclk;
+  sc.gpio_cfg.dout = (gpio_num_t)s.i2sDout;
+  sc.gpio_cfg.din = I2S_GPIO_UNUSED;
+  if (i2s_channel_init_std_mode(tx_, &sc) != ESP_OK || i2s_channel_enable(tx_) != ESP_OK) {
+    i2s_del_channel(tx_);
+    tx_ = nullptr;
+    return false;
+  }
+  if (s.ampSd >= 0) {
+    pinMode((uint8_t)s.ampSd, OUTPUT);
+    digitalWrite((uint8_t)s.ampSd, HIGH);   // the amplifier on
+  }
+  return true;
+}
+
+void Audio::i2sOutClose() {
+  if (!tx_) return;
+  int8_t sd;
+  {
+    Lk l;
+    sd = set_.ampSd;
+  }
+  if (sd >= 0) digitalWrite((uint8_t)sd, LOW);   // shut down: no hiss, 2 uA
+  i2s_channel_disable(tx_);
+  i2s_del_channel(tx_);
+  tx_ = nullptr;
+  micPause_ = false;
+}
+
+void micThunk(void*) {
+  g_self->micTask();
+  vTaskDelete(nullptr);
+}
+
+bool Audio::startMicTask() {
+  if (!g_cap.alloc(RING_CAP)) return false;
+  micStop_ = false;
+  micPause_ = false;
+  if (xTaskCreate(micThunk, "gw_amic", 4096, nullptr, 4, &micTask_) != pdPASS) {
+    micTask_ = nullptr;
+    return false;
+  }
+  return true;
+}
+
+// The microphone runs while the role and the pins say so: 16 kHz, its level always (the noise sensor audio.level),
+// its samples into the capture ring while a capture runs.
+void Audio::micTask() {
+  Settings s;
+  {
+    Lk l;
+    s = set_;
+  }
+  static int32_t raw[256];
+  static int16_t pcm[256];
+  Meter m;
+  uint32_t lastLevel = millis();
+  i2s_chan_handle_t rx = nullptr;
+  while (!micStop_) {
+    if (micPause_) {
+      if (rx) {
+        i2s_channel_disable(rx);
+        i2s_del_channel(rx);
+        rx = nullptr;
+      }
+      micClosed_ = true;
+      delay(20);
+      continue;
+    }
+    if (!rx) {
+      i2s_chan_config_t cc = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_AUTO, I2S_ROLE_MASTER);
+      if (i2s_new_channel(&cc, nullptr, &rx) != ESP_OK) {
+        rx = nullptr;
+        delay(500);
+        continue;
+      }
+      i2s_std_config_t sc = {};
+      sc.clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(CAPTURE_RATE);
+      sc.slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_32BIT, I2S_SLOT_MODE_MONO);
+      sc.slot_cfg.slot_mask = I2S_STD_SLOT_LEFT;   // the INMP441's L/R pin to GND
+      sc.gpio_cfg.mclk = I2S_GPIO_UNUSED;
+      sc.gpio_cfg.bclk = (gpio_num_t)s.micSck;
+      sc.gpio_cfg.ws = (gpio_num_t)s.micWs;
+      sc.gpio_cfg.dout = I2S_GPIO_UNUSED;
+      sc.gpio_cfg.din = (gpio_num_t)s.micSd;
+      if (i2s_channel_init_std_mode(rx, &sc) != ESP_OK || i2s_channel_enable(rx) != ESP_OK) {
+        i2s_del_channel(rx);
+        rx = nullptr;
+        LOGW(MOD, "the microphone's I2S did not start");
+        delay(5000);
+        continue;
+      }
+      micClosed_ = false;
+    }
+    size_t got = 0;
+    if (i2s_channel_read(rx, raw, sizeof raw, &got, 200) != ESP_OK || !got) continue;
+    size_t n = got / 4;
+    for (size_t i = 0; i < n; i++) {
+      int32_t v = raw[i] >> 14;   // 24 bits in the top of 32; >> 14 is 12 dB above the plain 16-bit cut (an INMP441 is quiet)
+      pcm[i] = (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
+    }
+    m.feed(pcm, n);
+    if (g_capWanted) {
+      size_t w = g_cap.push(pcm, n);
+      if (w < n) g_cap.dropped = g_cap.dropped + (uint32_t)(n - w);
+    }
+    if (millis() - lastLevel >= 250 && !g_capWanted) {
+      lastLevel = millis();
+      Lk l;
+      levelDb10_ = m.take();
+      levelAt_ = millis();
+      levelDirty_ = true;
+    }
+  }
+  if (rx) {
+    i2s_channel_disable(rx);
+    i2s_del_channel(rx);
+  }
+  micClosed_ = true;
+  Lk l;
+  micTask_ = nullptr;
+}
+#endif  // GW_WITH_BT_CLASSIC
+
+}  // namespace
+
+Module* audioModule() { return bigStatic<Audio>(); }
+
+}  // namespace gw
+
+#if GW_WITH_BT_CLASSIC
+// (1.12.0) The Arduino core hands Bluetooth Classic's controller memory back to the heap at boot unless this says it is
+// used: so only while the audio module is switched on (its switch read from NVS; switched on later, the module asks
+// for a restart). BLE's memory is always handed back (bleInUse() stays false: no BLE in this image).
+extern "C" bool btClassicInUse(void) {
+  nvs_handle_t h;
+  uint8_t on = 0;
+  if (nvs_open("m_audio", NVS_READONLY, &h) == ESP_OK) {
+    if (nvs_get_u8(h, "enabled", &on) != ESP_OK) on = 0;
+    nvs_close(h);
+  }
+  return on != 0;
+}
+#endif
+
+#else  // GW_WITH_AUDIO
+
+namespace gw {
+Module* audioModule() { return nullptr; }
+}  // namespace gw
+
+#endif  // GW_WITH_AUDIO

@@ -135,3 +135,34 @@ void runDeferred() {
 }
 
 }  // namespace gw
+
+// (1.12.0) The classic ESP32-WROOM-32 build: its IRAM (128 KB) is full of Wi-Fi, Bluetooth Classic and the code the
+// Arduino core's PSRAM cache workaround keeps there - libc's localtime_r among it (newlib's own lcltime_r.o, 657 bytes,
+// placed in IRAM by the core's linker script). This one is the same computation (newlib's lcltime_r.c: the zone that
+// tzset() parsed, its DST limits for the year) and stays in flash; every caller is unchanged. Other boards: newlib's.
+#if GW_IS_WROOM32 && defined(ESP_PLATFORM) && defined(__XTENSA__)   // (the device build: not the host syntax check)
+extern "C" {
+#include <sys/_tz_structs.h>   // no extern "C" of its own
+int __tzcalc_limits(int year);
+}
+extern "C" struct tm* localtime_r(const time_t* __restrict tp, struct tm* __restrict res) {
+  tzset();
+  __tzinfo_type* const tz = __gettzinfo();
+  struct tm u;
+  gmtime_r(tp, &u);
+  const int year = u.tm_year + 1900;
+  int isdst = 0;
+  if (_daylight) {
+    if (year == tz->__tzyear || __tzcalc_limits(year))
+      isdst = tz->__tznorth ? (*tp >= tz->__tzrule[0].change && *tp < tz->__tzrule[1].change)
+                            : (*tp >= tz->__tzrule[0].change || *tp < tz->__tzrule[1].change);
+    else
+      isdst = -1;
+  }
+  const long offset = isdst == 1 ? tz->__tzrule[1].offset : tz->__tzrule[0].offset;
+  const time_t local = *tp - (time_t)offset;
+  gmtime_r(&local, res);
+  res->tm_isdst = isdst;
+  return res;
+}
+#endif

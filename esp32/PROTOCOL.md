@@ -2692,3 +2692,148 @@ answer or log.
   AP: `match: "likely"`), `clients` items when the station is that address (as ZIGMon gave it). Zigbee and Bluetooth
   entries never match a Wi-Fi address.
 
+
+## 24. Audio (module `audio`, firmware 1.12.0, ZIGMon 5.90, additive)
+
+The gateway as a sound output for ZIGMon (doorbells, sirens, notifications, music, several gateways at once) and as a
+sound input (what a TV sends to it, an I2S microphone: recordings and live listening, stored on ZIGMon only). The module
+is off by default (11.1) and has the same id and API on every board; `caps` says what the board has.
+
+### 24.1 Hardware
+
+| Board profile | Audio |
+|---|---|
+| `esp32-wroom32` (`GW_BOARD_WROOM32`, a classic ESP32-WROOM-32 DevKit: 4 MB flash, no PSRAM) | **Bluetooth Classic** (ESP-IDF's Bluedroid): role `speaker` = an A2DP source that plays to a paired Bluetooth speaker (AVRCP absolute volume when the speaker offers it, else a software gain); role `headphones` = an A2DP sink a TV or a phone pairs with (it is visible as `bt_name`), its sound captured. One role at a time. **No BLE** in this image (NimBLE and Bluedroid cannot share the controller): yeelock, tuyalock, blesense, blepresence, bleproxy, blehid, blesniff and lightremote are not built (not listed in `hello.modules`); neither are `ir`, `rf433` (their interrupt code needs IRAM the classic ESP32 does not have beside Wi-Fi and Bluetooth), Ethernet and the data partition (no room in 4 MB). Everything else is as on the other boards. Its LED: GPIO 1 by default (UART0 TX: lit only while it signals, the console's otherwise), a setting. |
+| every ESP32-S3 / ESP32-C5 profile | **I2S**: an amplifier (MAX98357A: `i2s_bclk`, `i2s_lrclk`, `i2s_dout`, optional `amp_sd`) and a MEMS microphone (INMP441: `mic_sck`, `mic_ws`, `mic_sd`), the pins settings, none by default (nothing runs until they are set). Role `speaker` = the amplifier, `headphones` (shown as "Microphone") = the microphone, `both`. On the ESP32-C5 (one I2S controller) the microphone pauses while a sound plays. |
+
+### 24.2 Settings (`/zigmon/v1/config` section `module.audio` and the gateway's page, as every module)
+
+| Key | Type | Default | |
+|---|---|---|---|
+| `role` | `speaker` \| `headphones` \| `both` \| `off` | `speaker` | `both` only on I2S (`microphone` is accepted for `headphones`) |
+| `bt_target` | `aa:bb:cc:dd:ee:ff` or `""` | `""` | Bluetooth: the speaker (set by `bt/pair`) |
+| `bt_name` | text ≤ 32 | `""` = `<gateway name> Audio` | Bluetooth: the name a TV sees |
+| `bt_pin` | 4-16 digits | `0000` | Bluetooth: the legacy PIN (Secure Simple Pairing "just works" when offered) |
+| `volume`, `max_volume` | 0-100 | 60, 100 | nothing plays above `max_volume` |
+| `ducking` | bool | true | music (priority 0-1) pauses while priority ≥ 2 plays, then resumes where it was |
+| `i2s_bclk` … `mic_sd` | -1 or a GPIO | -1 | I2S boards only; all three of a device or none |
+| `record_max_s`, `live_max_s` | 1-3600, 1-7200 | 120, 600 | a capture's `seconds` is capped by these |
+
+### 24.3 The formats
+
+- ZIGMon → gateway (play): raw PCM **s16le, mono, 22 050 Hz** (`audio/L16;rate=22050;channels=1`) over HTTP(S) GET. The
+  gateway upsamples it to 44 100 Hz stereo for A2DP (linear interpolation, the channel duplicated) or plays it as it is
+  on I2S (both channels). A play resumed after ducking asks `Range: bytes=<offset>-`; an answer 200 instead of 206 is
+  taken too (the gateway skips the bytes itself).
+- Gateway → ZIGMon (capture): raw PCM **s16le, mono, 16 000 Hz**, POSTed in chunks of at most 8 192 bytes (256 ms). The
+  A2DP sink's 44.1/48 kHz stereo is averaged to mono, low-passed ([1 2 1]/4) and decimated (linear interpolation);
+  the microphone is read at 16 kHz (24 bits of 32, shifted to 16 with 12 dB of gain).
+
+### 24.4 The calls (signed as every ZIGMon call; `POST|GET /zigmon/v1/m/audio/<call>`)
+
+(1.12.0) `/zigmon/v1/m/<module>/<call>` is new and generic: a module's own signed calls (`hello` says `"module_calls":1`).
+404 for a module without them, 409 while the module is switched off. The gateway's web UI has the same calls under
+`/api/m/audio/x/<call>` (`/` written `_`: `bt_scan`), plus `test` and `monitor` below.
+
+- `GET status` → `{caps:{bt_classic,a2dp_source,a2dp_sink,i2s_out,i2s_in,psram,tls_stream}, role, state, peer:{mac,name,rssi,connected}|null,
+  volume, max_volume, abs_volume, ducking, playing:{id,title,priority,pos_ms,len_ms,loop,played}|null,
+  queue:[{id,title,priority}], ducked?:{id,title,priority}, capturing:{id,since,live,upload,seconds,elapsed_ms,sent,chunks,dropped}|null,
+  level_db (dBFS)|null, last_error, last_error_at, record_max_s, live_max_s, heap_internal}`; Bluetooth also `bt_name,
+  bt_target, bt_target_name, scanning`; I2S `pins:{i2s_bclk,…}`. `state`: `idle|connecting|connected|playing|capturing|error`.
+- `POST play {id, url, title?, priority?:0-3, volume?:0-100, loop?, len_ms?, until_ms?, tls_sha256?}` → `{ok, queued_at, state:"playing"|"queued"}`.
+  - `id` 1-31 characters (the same id again replaces the waiting or playing one); `url` `http(s)://host[:port]/path?query`
+    (≤ 319); `priority` default 0 (3 = a siren). Higher priority preempts what plays; equal or lower waits in the queue
+    (8 at most: 409), highest priority first. With `ducking`, a sound of priority ≥ 2 over music (< 2) pauses the music,
+    which resumes where it was once nothing of a higher priority than the music waits; without it (or over priority ≥ 2)
+    the preempted sound is dropped.
+  - `loop`: the plays in all, 1 (default) to 1000, or **-1 = until stopped**; `until_ms` stops a looping sound after that
+    long (a `-1` loop without `until_ms` stops after 10 minutes at most). `volume`: this sound's level (else the module's;
+    a priority 3 sound without one plays at `max_volume`). `len_ms`: its length, for the progress.
+  - **`tls_sha256`** (additive to the draft spec): the SHA-256 of ZIGMon's TLS certificate (DER, 64 hex, `:` allowed).
+    When given, the gateway's GET checks it (the TLS pin); without it the certificate is not checked (as 15.3's notice):
+    the request is signed (24.5) and the URL's one-use token is ZIGMon's.
+  - The gateway GETs `url` with the headers of 24.5 (`seq` empty, `end` 0) and `Accept: audio/L16;rate=22050;channels=1`,
+    HTTP/1.0, the body read to its end. 409 when the role does not play, no speaker is paired, or no amplifier is wired.
+  - **RAM on a board without PSRAM** (the WROOM-32, `caps.psram: false`): a TLS session costs ~37 KB of internal RAM
+    (mbedTLS's 16 KB buffers each way), and with Bluetooth Classic up and ZIGMon's own HTTPS session open little is left.
+    An `https://` play or capture is refused (409, the free RAM in the error) while `caps.tls_stream` is false; an
+    `http://` URL always works (the request is signed, the token is one-use; a capture's sound then crosses the LAN
+    unencrypted - ZIGMon's choice). ZIGMon should give such a gateway `http://` URLs, or try `https://` and fall back.
+- `POST stop {id?}` → `{ok, stopped:bool}`: that sound (playing, waiting or paused), or everything and the queue.
+- `POST volume {volume}` (also `{value}`) → `{ok, volume, abs_volume}`: saved; AVRCP absolute volume to the speaker when it
+  offers it (the speaker's own buttons then change `volume` too), else the software gain.
+- `POST capture {id, seconds, live:bool, url, tls_sha256?}` → `{ok, seconds (as capped), rate:16000}`: the gateway POSTs
+  chunks to `url` until `seconds` passed or `capture/stop`. Each POST (HTTP/1.1, keep-alive): `Content-Type:
+  audio/L16;rate=16000;channels=1`, `X-Zigmon-Audio-Id`, `X-Zigmon-Seq` (0, 1, …), `X-Zigmon-Live: 0|1`, the last one
+  `X-Zigmon-End: 1` (it may be empty), and the headers of 24.5. ZIGMon answers 2xx (`{"stop":true}` ends the capture),
+  ≥ 300 ends it with an error. One capture at a time (409). Bluetooth: the TV's sound (role `headphones`); I2S: the
+  microphone (role `headphones` or `both`).
+- `POST capture/stop {id?}` → `{ok}`.
+- Bluetooth: `POST bt/scan` → starts a 10 s inquiry; `GET bt/scan` → `{running, at, found:[{mac,name,rssi,cod,audio,paired}]}`
+  (12 at most; `audio`: an audio/video Class of Device or the rendering/audio service bits); `POST bt/pair {mac}` → 202:
+  the speaker becomes `bt_target` (the role `speaker`) and the gateway connects (pairing happens then);
+  `POST bt/forget {mac}` → its bond deleted (and `bt_target` cleared when it was it); `GET bt/paired` →
+  `{paired:[{mac,name,target,connected}]}`. On an I2S board they answer 404.
+- The web UI only: `POST test` (a short generated beep, three tones, no file: priority 1), `POST monitor {seconds?}` (the
+  input's level for ≤ 30 s, nothing sent anywhere).
+
+### 24.5 The gateway's calls to ZIGMon: their signature
+
+`X-Gw-Id: <gateway id>`, `X-Gw-Ts: <Unix s, 0 while the clock is not set>`, `X-Gw-Nonce: <32 hex>`, `X-Gw-Sig` =
+
+    hex(HMAC-SHA256(device key, "zigmon-gw-audio-v1\n" + gateway id + "\n" + ts + "\n" + nonce + "\n" + method + "\n" +
+                    path (with its query) + "\n" + audio id + "\n" + seq + "\n" + end ("1" or "0") + "\n" + hex(SHA256(body))))
+
+Vectors (key = bytes 0x00..0x1f, id `gw-test-01`, ts `1767225600`, nonce `00112233445566778899aabbccddeeff`):
+- `POST`, path `/index.php?api=esp-audio-up&t=abc`, audio id `rec-1`, seq `3`, end `1`, body `01 00 02 00` →
+  `c44558cdfe7d1a8788985c4073d375b3ea89878e7b8b510325916e37e1f4aea6`
+- `GET`, path `/index.php?api=esp-audio&t=xyz`, audio id `snd-7`, seq empty, end `0`, empty body →
+  `69e0d373c1ba6ecace6f793d801dd3c60a3a438df30d221a2063adf3237e0133`
+
+(esp32/tests/test_audio.cpp checks both.) ZIGMon should check the signature, the ts (its skew rule) and the nonce, and
+spend the URL's token once.
+
+### 24.6 Entities (only while the module is on)
+
+| Entity | Type | `value` | |
+|---|---|---|---|
+| `audio.state` | `sensor` (ENTITY `options`: the six states) | the state | attrs `role`, `peer`, `error` |
+| `audio.volume` | `number` (0-100, `%`, action `set {value}`) | the volume | |
+| `audio.playing` | `binary_sensor` | something plays | attrs `id`, `title`, `priority`, `queue` |
+| `audio.capturing` | `binary_sensor` | a capture for ZIGMon runs | attrs `id`, `live`, `since` |
+| `audio.level` | `sensor` (`dBFS`) | the input's level, or null | emitted at most every 5 s (every 1 s while capturing) and when it moved by 1 dB; the I2S microphone measures all the time its role allows (a noise sensor) |
+| `audio.stop` | `button` (`press`) | null | stops everything |
+
+### 24.7 One app slot: the updater (the WROOM-32's 4 MB)
+
+The WROOM-32's app (Wi-Fi, Bluetooth Classic, the web UI) is about 2.9 MB: two app slots do not fit 4 MB. Its table
+(`partitions_esp32-wroom32.csv`): NVS 0x9000 and otadata 0xE000 as on every board, the **updater** (a factory app,
+`esp32/ZigmonUpdater`, ~1.05 MB of its 1.06 MB partition) at 0x10000 and **one** app slot `app0` (0x2E0000 bytes) at
+0x120000. The updater never erases itself, so no update can leave the gateway without it.
+
+- **ZIGMon's OTA (10.2)**: `POST /firmware/begin` is checked by the app as before (size ≤ the slot, the SHA-256's form,
+  the version, `downgrade`, the chip), which then answers `{"ok":true,"chunk":16384,"updater":true,"restart_s":2}`,
+  writes a ticket (`updater_ticket.h`: size, SHA-256, version, the running version for the downgrade rule) and restarts
+  into the updater (`GET /firmware`'s `updater: true` says beforehand that it will). The updater comes up in 5-15 s on the
+  same address with the same certificate and device key and serves the same signed `/zigmon/v1/hello` (`"updater":true`,
+  `"modules":[]`, `state`) and `/zigmon/v1/firmware` (`running.partition: "updater"`, `state`:
+  `updater|receiving|verifying|rebooting`, `updater:{state,error,target}`), `firmware/begin` (the same body; it may be
+  sent again - the same SHA-256 and size keep what was received), `firmware/chunk?offset=` and `finish`/`abort`. **ZIGMon:
+  after an answer with `updater: true`, wait (retry `GET /firmware` or the first chunk for up to 90 s) and send `begin`
+  again, then the chunks from offset 0**; everything else answers 503 meanwhile.
+- **The gateway's own upload (System → Firmware)**: the same, the answer carries `token`; the page waits for the updater
+  and sends the chunks to `/upd/chunk?offset=` with `X-Upd-Token`, then `/upd/finish`.
+- **GitHub (12)**: the app checks firmware.json's release signature and picks the build, the ticket names the image's
+  URL, size and SHA-256; the updater downloads it (redirects followed; a failed download is tried again every minute,
+  five times; the page has "Try again").
+- The updater checks the image as the app's OTA does: the SHA-256 of the whole image, the ZGWFW1 marker (chip `esp32`,
+  board `esp32-wroom32`, the version announced, the downgrade rule), ESP-IDF's own image check; then `app0` becomes the
+  boot partition, on trial (10.2's rollback: an app that is not confirmed goes back to the updater, which then waits for
+  a new image). Nothing received within 10 minutes (and so nothing erased): it boots the app again. A transfer that
+  broke off: it stays in the updater (`https://<gateway>/` shows its state; ZIGMon can send again).
+- Its page `https://<gateway>/` (and `GET /upd/status`, open: state, progress, error, the app's version) also takes a
+  first install when there is no app and no admin password yet (a gateway just flashed with the updater alone).
+- firmware.json: the board's build (in `board_builds`) carries `"layout":"updater"`, `"app_offset":1179648`,
+  `"app_max":3014656`, `"updater":{file,size,sha256,offset:65536}`; its `factory` (offset 0) holds the bootloader at
+  0x1000, the table, boot_app0, the updater at 0x10000 and the app at 0x120000 (ZIGMon's Flash over USB writes it whole).
+  Only the app is updated over the air; the updater changes with a USB flash.
