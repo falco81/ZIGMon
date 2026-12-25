@@ -6421,6 +6421,205 @@ SCHEMA += SCHEMA_SHELLY_BACKUPS
 
 
 
+# ---- the search words of every list (5.89) ----------------------------------------------------------------------
+# The page's search boxes (qsParse/qsCompile in web/index.php) read what is typed one way everywhere: a space is
+# AND, OR or | either, -word or NOT word not, ( ) a group, field:a,b any of them, * anything, "quoted words" as
+# they are; a word alone is looked for anywhere in the row. The lists searched here rather than on the page
+# (Events, the presses, the story of the blocked addresses, the requests at the server in front) read it the same
+# way: qs_sql turns it into a WHERE condition. Never raises - what cannot be read is a word like any other.
+_QS_SEP = re.compile(r'[\s()|]')
+
+
+def qs_lex(s):
+    out, i, n = [], 0, len(s)
+    while i < n:
+        c = s[i]
+        if c.isspace():
+            i += 1
+            continue
+        if c in '()':
+            out.append({'t': c})
+            i += 1
+            continue
+        if c == '|':
+            while i < n and s[i] == '|':
+                i += 1
+            out.append({'t': 'or'})
+            continue
+        if c == '&' and (i + 1 >= n or s[i + 1] == '&' or s[i + 1].isspace()):
+            while i < n and s[i] == '&':
+                i += 1
+            continue
+        neg = False
+        while i < n and s[i] == '-' and i + 1 < n and not (s[i + 1].isspace() or s[i + 1] in ')|'):
+            if neg:
+                out.append({'t': 'not'})               # --word: not not
+            neg = True
+            i += 1
+        if neg and s[i] == '(':
+            out.append({'t': 'not'})
+            continue
+        raw, quoted = '', False
+        while i < n:
+            c = s[i]
+            if c == '"':
+                e = s.find('"', i + 1)
+                if e < 0:
+                    e = n
+                raw += s[i:min(e + 1, n)]
+                quoted = True
+                i = e + 1
+                continue
+            if _QS_SEP.match(c):
+                break
+            raw += c
+            i += 1
+        if not quoted and raw == '-':
+            continue                                    # a minus with nothing after it yet
+        if not neg and not quoted and raw in ('OR', 'AND', 'NOT'):
+            if raw != 'AND':
+                out.append({'t': raw.lower()})
+            continue
+        if neg:
+            out.append({'t': 'not'})
+        term = {'t': 'term', 'raw': raw.replace('"', ''), 'f': '', 'v': []}
+        m = re.match(r'^([A-Za-z_][\w.-]*):(.*)$', raw, re.S)
+        if m:
+            term['f'] = m.group(1).lower()
+            parts, cur, q = [], '', False
+            for ch in m.group(2):
+                if ch == '"':
+                    q = not q
+                    continue
+                if ch == ',' and not q:
+                    parts.append(cur)
+                    cur = ''
+                    continue
+                cur += ch
+            parts.append(cur)
+            term['v'] = [x for x in parts if x != '']
+        else:
+            term['v'] = [term['raw']] if term['raw'] else []
+        if not term['v'] and not term['f']:
+            continue
+        out.append(term)
+    return out
+
+
+def qs_parse(text):
+    """The tree of what is typed, as the page's qsParse makes it; None for nothing."""
+    try:
+        toks = qs_lex(str(text or ''))
+    except Exception:                                   # noqa: BLE001 - a search never fails
+        return None
+    at = [0]
+
+    def both(t, parts):
+        parts = [p for p in parts if p]
+        return None if not parts else parts[0] if len(parts) == 1 else {'t': t, 'c': parts}
+
+    def unary():
+        tk = toks[at[0]]
+        if tk['t'] == 'not':
+            at[0] += 1
+            if at[0] >= len(toks) or toks[at[0]]['t'] in ('or', ')'):
+                return None
+            u = unary()
+            return {'t': 'not', 'c': u} if u else None
+        if tk['t'] == '(':
+            at[0] += 1
+            g = orx()
+            if at[0] < len(toks) and toks[at[0]]['t'] == ')':
+                at[0] += 1
+            return g
+        at[0] += 1
+        return tk if tk['t'] == 'term' else None
+
+    def andx():
+        parts = []
+        while at[0] < len(toks) and toks[at[0]]['t'] not in ('or', ')'):
+            parts.append(unary())
+        return both('and', parts)
+
+    def orx():
+        parts = [andx()]
+        while at[0] < len(toks) and toks[at[0]]['t'] == 'or':
+            at[0] += 1
+            parts.append(andx())
+        return both('or', parts)
+
+    try:
+        res = orx()
+        while at[0] < len(toks):
+            at[0] += 1
+            res = both('and', [res, orx()])
+        return res
+    except Exception:                                   # noqa: BLE001
+        return both('and', [{'t': 'term', 'f': '', 'raw': w, 'v': [w]} for w in str(text).split()])
+
+
+def _qs_like(v, whole):
+    """One value as a LIKE pattern: a piece of the text, or with * the whole value (case as SQLite's LIKE)."""
+    v = str(v)
+    esc = v.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')
+    if '*' in v:
+        if not v.strip('*'):
+            return '_%'                                 # "*": anything at all, so long as there is something
+        return esc.replace('*', '%')
+    return '%' + esc + '%' if not whole else esc
+
+
+def qs_sql(text, fields, anywhere, most=16, phrase=False):
+    """(condition, args) for what was typed - ('', []) for nothing. fields: {key: [sql, ...]}, each sql a
+    condition with ? for the LIKE pattern (as many ? as it has, all given the same); anywhere: the sqls a word
+    alone is looked for in. A field the list has not is a word, as on the page. At most `most` words."""
+    ast = qs_parse(text)
+    if not ast:
+        return '', []
+    # phrase: a list that always looked for what was typed as one piece of text keeps doing so for plain
+    # words; the moment a word of the syntax is in it, it is read as the rest are (as the page's qsCompile)
+    if phrase and not re.search(r'["*()|]', str(text)):
+        kids = [ast] if ast['t'] == 'term' else ast['c'] if ast['t'] == 'and' else []
+        if kids and all(n['t'] == 'term' and (not n['f'] or n['f'] not in fields) and len(n['v']) == 1 for n in kids):
+            whole = str(text).strip()
+            ast = {'t': 'term', 'f': '', 'raw': whole, 'v': [whole]}
+    count = [0]
+    args = []
+
+    def any_of(sqls, pattern):
+        bits = []
+        for frag in sqls:
+            bits.append('COALESCE((%s), 0)' % frag)
+            args.extend([pattern] * frag.count('?'))
+        return '(' + ' OR '.join(bits) + ')' if bits else '0'
+
+    def build(node):
+        if node['t'] in ('and', 'or'):
+            kids = [k for k in (build(c) for c in node['c']) if k]
+            if not kids:
+                return ''
+            return kids[0] if len(kids) == 1 else '(' + (' AND ' if node['t'] == 'and' else ' OR ').join(kids) + ')'
+        if node['t'] == 'not':
+            inner = build(node['c'])
+            return 'NOT ' + inner if inner else ''
+        count[0] += 1
+        if count[0] > most:
+            return ''
+        sqls = fields.get(node['f']) if node['f'] else None
+        if sqls:
+            if not node['v']:
+                return ''                               # "room:" - still being typed
+            return '(' + ' OR '.join(any_of(sqls, _qs_like(v, '*' in v)) for v in node['v']) + ')'
+        word = node['raw'] if node['f'] else node['v'][0]
+        return any_of(anywhere, _qs_like(word, '*' in word))
+
+    try:
+        cond = build(ast)
+    except Exception:                                   # noqa: BLE001
+        cond, args = '', []
+    return (cond, args) if cond else ('', [])
+
+
 class StorageError(Exception):
     pass
 
@@ -7354,6 +7553,10 @@ class Storage(object):
                                    (int(limit),)).fetchall()
         return [r['ip'] for r in rows]
 
+    TAP_FIELDS = {k: ["%s LIKE ? ESCAPE '\\'" % c] for k, c in (
+        ('link', 'link'), ('what', 'what'), ('who', 'who'), ('address', 'who'), ('factor', 'factor'), ('way', 'way'),
+        ('message', 'message'), ('state', 'state'))}
+
     def tap_log(self, limit=200, text='', state=''):
         """The newest presses, and how many there are in all.
 
@@ -7363,10 +7566,10 @@ class Storage(object):
         old ones, not the new.
         """
         where, args = [], []
-        for word in [w for w in str(text or '').split() if w][:6]:
-            where.append('(link LIKE ? OR what LIKE ? OR who LIKE ? OR factor LIKE ? '
-                         'OR way LIKE ? OR message LIKE ? OR state LIKE ?)')
-            args.extend(['%%%s%%' % word] * 7)
+        # (5.89) the words of every list's search: link:, address:, -state:done, a OR b ...
+        cond, args = qs_sql(text, self.TAP_FIELDS, [f[0] for k, f in self.TAP_FIELDS.items() if k != 'address'])
+        if cond:
+            where.append(cond)
         if state:
             where.append('state = ?')
             args.append(str(state))
@@ -7552,11 +7755,15 @@ class Storage(object):
             self.db.execute('INSERT INTO block_events (ts, ip, what, why, auto, by) VALUES (?,?,?,?,?,?)',
                             (ts, ip, what, why, auto, by))
 
+    BLOCK_FIELDS = {k: ["%s LIKE ? ESCAPE '\\'" % c] for k, c in (
+        ('address', 'ip'), ('ip', 'ip'), ('what', 'what'), ('why', 'why'), ('by', 'by'))}
+
     def block_events(self, limit=200, text=''):
         where, args = [], []
-        for word in [w for w in str(text or '').split() if w][:6]:
-            where.append('(ip LIKE ? OR what LIKE ? OR why LIKE ? OR by LIKE ?)')
-            args.extend(['%%%s%%' % word] * 4)
+        # (5.89) the words of every list's search
+        cond, args = qs_sql(text, self.BLOCK_FIELDS, [f[0] for k, f in self.BLOCK_FIELDS.items() if k != 'ip'])
+        if cond:
+            where.append(cond)
         clause = (' WHERE ' + ' AND '.join(where)) if where else ''
         limit = max(1, min(int(limit or 200), 2000))
         if where:
@@ -8138,6 +8345,10 @@ class Storage(object):
             pace()
         return gone
 
+    PROXY_FIELDS = {k: ["%s LIKE ? ESCAPE '\\'" % c] for k, c in (
+        ('path', 'uri'), ('agent', 'ua'), ('host', 'host'), ('header', 'fields'), ('body', 'body'),
+        ('found', 'kinds'), ('client', 'ip'))}
+
     def proxy_requests_list(self, ip='', q='', which='', found=False, before=0, limit=100, offset=0,
                             counted=None):
         """Newest first, a page at a time (before: the id the last page
@@ -8158,10 +8369,12 @@ class Storage(object):
             where.append('id < ?')
             args.append(int(before))
         if q:
-            like = '%' + str(q)[:80].replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_') + '%'
-            where.append("(uri LIKE ? ESCAPE '\\' OR ua LIKE ? ESCAPE '\\' OR host LIKE ? ESCAPE '\\' "
-                         "OR fields LIKE ? ESCAPE '\\' OR body LIKE ? ESCAPE '\\' OR kinds LIKE ? ESCAPE '\\')")
-            args += [like] * 6
+            # (5.89) the words of every list's search: path:, agent:, -host:x, a OR b ...
+            cond, more = qs_sql(str(q)[:400], self.PROXY_FIELDS,
+                                [f[0] for k, f in self.PROXY_FIELDS.items() if k not in ('found', 'client')], phrase=True)
+            if cond:
+                where.append(cond)
+                args += more
         limit = max(1, min(int(limit or 100), 200))
         offset = max(0, min(int(offset or 0), 10 ** 7))
         cond = (' WHERE ' + ' AND '.join(where)) if where else ''
@@ -8312,6 +8525,13 @@ class Storage(object):
                   " OR device IN (SELECT id FROM devices WHERE name LIKE ? ESCAPE '\\'"
                   " OR alias LIKE ? ESCAPE '\\'))")
 
+    EVENT_FIELDS = {
+        'device': ["device LIKE ? ESCAPE '\\' OR device IN (SELECT id FROM devices WHERE name LIKE ? ESCAPE '\\'"
+                   " OR alias LIKE ? ESCAPE '\\')"],
+        'kind': ["kind LIKE ? ESCAPE '\\'"],
+        'level': ["COALESCE(level, 'info') LIKE ? ESCAPE '\\'"],
+        'text': ["detail LIKE ? ESCAPE '\\'"]}
+
     @staticmethod
     def _level_term(level):
         """The level filter (5.44). A level other than info is asked as
@@ -8342,11 +8562,12 @@ class Storage(object):
         if level:
             where.append(self._level_term(level))
             args.append(level)
-        for word in [w for w in str(text or '').split() if w][:4]:
-            # every word must appear somewhere in the row, in any order
-            where.append(self.EVENT_WORD)
-            like = '%' + word.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_') + '%'
-            args += [like] * 5
+        # every word must appear somewhere in the row, in any order - and (5.89) the words of every
+        # list's search: device:, kind:, level:, text:, a OR b, -word
+        cond, more = qs_sql(text, self.EVENT_FIELDS, [self.EVENT_WORD])
+        if cond:
+            where.append(cond)
+            args += more
         sql = 'SELECT * FROM events'
         if where:
             sql += ' WHERE ' + ' AND '.join(where)
@@ -8380,10 +8601,10 @@ class Storage(object):
         if level:
             where.append(self._level_term(level))
             args.append(level)
-        for word in [w for w in str(text or '').split() if w][:4]:
-            where.append(self.EVENT_WORD)
-            like = '%' + word.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_') + '%'
-            args += [like] * 5
+        cond, more = qs_sql(text, self.EVENT_FIELDS, [self.EVENT_WORD])
+        if cond:
+            where.append(cond)
+            args += more
         sql = 'SELECT COUNT(*) FROM events' + (' WHERE ' + ' AND '.join(where) if where else '')
         if not where:
             # "of how many altogether" is asked again on every keystroke of a
@@ -72696,7 +72917,7 @@ class ApiHandler(BaseHTTPRequestHandler):
             if path == '/api/events':
                 limit = max(1, min(1000, int(q.get('limit', 100))))
                 device_id = d.store.resolve(q.get('device')) if q.get('device') else None
-                text = (q.get('q') or '').strip()[:120]
+                text = (q.get('q') or '').strip()[:300]
                 kind = (q.get('kind') or '').strip()[:32] or None
                 level = (q.get('level') or '').strip()[:8] or None
                 # (5.44) the guard's own events - a wrong password for whom from
