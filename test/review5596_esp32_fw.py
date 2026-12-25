@@ -474,7 +474,7 @@ try:
     src = (HERE / 'web' / 'index.php').read_text(encoding='utf-8')
     check("parallel: together" in src and "parallel=body.get('parallel') is True" in (HERE / 'zigmon.py').read_text(encoding='utf-8'),
           'the switch reaches the daemon')
-    check("'esp-gwb esp-gwb-more', '+' + (shown.length - 1)" in src, 'a tile shows its first badge whole and how many more (they were cut off)')
+    check("var ESP_GWT_ROWS = 3;" in src and "'+' + rest.length + ' more'" in src, 'a tile shows its lines whole in a block of a fixed height, and how many more')
 
     print('install requests from the gateway')
     since = len(events())

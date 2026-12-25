@@ -43,7 +43,7 @@ fs.mkdirSync(cfg.shots, {recursive: true});
       const rows = Array.from(s.querySelectorAll('.espfw-tr:not(.espfw-th)'));
       // (5.62.1) the gateway's tile says the update; its firmware row and Configure are in its sheet
       const hall = document.querySelector('#esp-host .esp-gwt');
-      const badge = hall && (hall.querySelector('.esp-gwt-f .esp-gwb.info') || {}).textContent;
+      const badge = hall && (hall.querySelector('.esp-gwt-st .esp-gwt-sl.info .esp-gwt-sw') || {}).textContent;
       if (hall) espGwOpen(hall.dataset.gw, 'firmware');
       const sh = document.querySelector('#esp-sheet .esp-sh-box');
       const res = {rows: rows.map(r => r.querySelector('.espfw-v b').textContent + ' ' + r.querySelector('.espfw-chip').textContent),
@@ -98,6 +98,38 @@ fs.mkdirSync(cfg.shots, {recursive: true});
     // (5.86) the tile says the whole hardware model on a line of its own
     const model = await p.evaluate(() => Array.from(document.querySelectorAll('#esp-host .esp-gwt .esp-gwt-model')).map(e => e.textContent));
     ok(model.length >= 2 && model.every(m => /ESP32/.test(m)) && model.indexOf('ESP32-S3 (generic board)') >= 0, W + 'the models on the tiles: ' + model);
+    // (5.89.1) design B: a line per thing in a block of a fixed height - every tile as tall, whatever it says
+    const foot = await p.evaluate(() => {
+      const base = {enabled: true, online: true, key_set: true, address: '10.0.0.9', modules: [], hello: {net: 'eth'}};
+      const mk = extra => { const t = espGwTile(Object.assign({id: 'x' + Math.random(), name: 'Test'}, base, extra)); t.style.width = '380px'; return t; };
+      const box = document.createElement('div'); box.style.cssText = 'position:absolute;left:0;top:0;display:flex;gap:10px;align-items:flex-start';
+      const none = mk({fw: {}});
+      const two = mk({fw: {job: {state: 'sending', progress: 38, done: false, kind: 'firmware'}}, radio_fw: {job: {state: 'sending', progress: 12, done: false}}});
+      const four = mk({fw: {update: '1.11.3', api: true}, radio_fw: {update: '1.1.4'}, new_n: 2, key_set: false});
+      const unknown = mk({fw: {job: {state: 'sending', done: false, kind: 'firmware'}}});
+      [none, two, four, unknown].forEach(t => box.appendChild(t)); document.body.appendChild(box);
+      const lines = t => Array.from(t.querySelectorAll('.esp-gwt-sl')).map(l => l.className.replace('esp-gwt-sl ', '') + ':' + l.querySelector('.esp-gwt-sw').textContent
+        + (l.querySelector('.esp-gwt-sp') ? '|' + l.querySelector('.esp-gwt-sp').textContent : '') + (l.querySelector('.esp-gwt-sbtn') ? '|' + l.querySelector('.esp-gwt-sbtn').textContent : ''));
+      const r = {h: [none, two, four, unknown].map(t => Math.round(t.getBoundingClientRect().height)),
+        sh: [none, two, four, unknown].map(t => Math.round(t.querySelector('.esp-gwt-st').getBoundingClientRect().height)),
+        none: lines(none), two: lines(two), four: lines(four), unknown: lines(unknown),
+        fill: (two.querySelector('.esp-gwt-sb i') || {style: {}}).style.width,
+        over: [none, two, four].some(t => { const a = t.querySelector('.esp-gwt-st').getBoundingClientRect(), b = t.querySelector('.esp-gwt-f').getBoundingClientRect(); return a.bottom > b.top + 0.5; })};
+      // the Open/Update button opens its section and not just the sheet
+      const btn = four.querySelector('.esp-gwt-sbtn'); r.btnTitle = btn && btn.title;
+      box.id = 'gwt-foot-test'; box.style.background = '#0d1117'; box.style.padding = '12px'; box.style.zIndex = 99999;
+      return r;
+    });
+    ok(foot.h.every(h => h === foot.h[0]) && foot.sh.every(h => h === foot.sh[0]), W + 'the tiles are not all as tall: ' + foot.h + ' / ' + foot.sh);
+    ok(foot.none.length === 1 && /^fine:All good/.test(foot.none[0]), W + 'nothing to say: ' + foot.none);
+    ok(foot.two.length === 2 && foot.two[0] === 'busy:Updating|38 %' && foot.two[1] === 'busy:Radio updating|12 %' && foot.fill === '38%', W + 'two jobs, a bar each: ' + foot.two + ' ' + foot.fill);
+    ok(foot.four.length === 3 && /^warn:No key\|Open$/.test(foot.four[0]) && foot.four[1] === 'info:Update 1.11.3|Update\u2026' && /^more:\+2 more/.test(foot.four[2]),
+       W + 'four things, two and how many more: ' + foot.four);
+    ok(foot.unknown.length === 1 && foot.unknown[0] === 'busy:Updating|', W + 'a job without a per cent: ' + foot.unknown);
+    ok(!foot.over, W + 'the status block runs into the buttons');
+    ok(/section/.test(foot.btnTitle || ''), W + 'the button: ' + foot.btnTitle);
+    try { await (await p.$('#gwt-foot-test')).screenshot({path: cfg.shots + '/' + vw[2] + '-tile-status.png'}); } catch (e) { out.said.push('tile-status: ' + String(e).slice(0, 120)); }
+    await p.evaluate(() => document.getElementById('gwt-foot-test').remove());
     // (5.86) Update all: each gateway its own hardware's newest, shown before it starts
     await p.evaluate(() => Array.from(document.querySelectorAll('#esp-fw-host .espfw-h .btn')).find(b => /Update all/.test(b.textContent)).click());
     await p.waitForSelector('#zmodal .espfw-pick .espfw-gw');

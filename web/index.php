@@ -7082,6 +7082,27 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .esp-gwt-f{display:flex;align-items:center;gap:8px;margin:auto -15px 0;padding:0 15px;border-top:1px solid var(--line);min-width:0;height:38px;
     background:rgba(0,0,0,.1);border-radius:0 0 13px 13px}
   .esp-gwt-bs{display:flex;align-items:center;gap:5px;flex:1 1 auto;min-width:0;overflow:hidden}
+  /* (5.89.1) the status block: always room for three lines, so every tile is as tall */
+  .esp-gwt-st{display:flex;flex-direction:column;gap:2px;margin:auto -15px 0;padding:6px 15px;border-top:1px solid var(--line);
+    height:calc(3 * 26px + 2 * 2px + 12px);box-sizing:border-box;min-width:0}
+  .esp-gwt-st + .esp-gwt-f{margin-top:0}
+  .esp-gwt-sl{display:flex;align-items:center;gap:8px;height:26px;min-width:0;font-size:12.5px;font-weight:600;color:var(--tx-dim)}
+  .esp-gwt-sl.busy,.esp-gwt-sl.info{color:var(--info)} .esp-gwt-sl.warn{color:var(--warn)} .esp-gwt-sl.crit{color:var(--crit)}
+  .esp-gwt-sl.wait{color:var(--tx-dim)} .esp-gwt-sl.fine{color:var(--ok)} .esp-gwt-sl.dimmed,.esp-gwt-sl.more{color:var(--tx-mut);font-weight:500}
+  .esp-gwt-si{width:14px;height:14px;flex:0 0 14px;display:inline-grid;place-items:center}
+  .esp-gwt-si.spin::before{content:'';width:9px;height:9px;border-radius:50%;border:2px solid currentColor;border-right-color:transparent;animation:esp-spin .8s linear infinite}
+  .esp-gwt-si.dot::before{content:'';width:7px;height:7px;border-radius:50%;background:currentColor}
+  .esp-gwt-sw{flex:0 1 auto;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .esp-gwt-sb{flex:1 1 40px;min-width:40px;height:5px;border-radius:3px;background:rgba(255,255,255,.07);overflow:hidden;margin-left:4px}
+  .esp-gwt-sb i{display:block;height:100%;border-radius:3px;background:currentColor;transition:width .4s}
+  .esp-gwt-sb.idle i{width:30% !important;opacity:.55;animation:esp-gwt-slide 1.4s ease-in-out infinite}
+  @keyframes esp-gwt-slide{0%{transform:translateX(-100%)}100%{transform:translateX(340%)}}
+  .esp-gwt-sp{flex:0 0 42px;text-align:right;font:11.5px var(--mono,ui-monospace,monospace);color:var(--tx-dim);font-variant-numeric:tabular-nums}
+  .esp-gwt-sfill{flex:1 1 auto}
+  .esp-gwt-sbtn{flex:0 0 auto;font:inherit;font-size:11.5px;font-weight:650;padding:2px 10px;border-radius:999px;cursor:pointer;
+    color:currentColor;background:transparent;border:1px solid currentColor;opacity:.9;transition:background .15s,opacity .15s}
+  .esp-gwt-sbtn:hover,.esp-gwt-sbtn:focus-visible{opacity:1;background:rgba(255,255,255,.06);outline:none}
+  .esp-gwt-fsp{flex:1 1 auto}
   .esp-gwt-fine{font-size:12px;color:var(--ok);white-space:nowrap;overflow:hidden;text-overflow:ellipsis} .esp-gwt-fine.dim{color:var(--tx-mut)}
   .esp-gwt-go{display:inline-flex;align-items:center;gap:2px;font-size:12px;font-weight:600;color:var(--tx-dim);flex:0 0 auto;transition:color .15s}
   .esp-gwt:hover .esp-gwt-go,.esp-gwt:focus-visible .esp-gwt-go{color:var(--info)}
@@ -49929,14 +49950,14 @@ function espGwBadges(g) {
   // (5.86.1) only what is being sent spins: one that waits its turn says so; a radio's update is the radio badge's
   var waits = function (j) { return j.state === 'queued' || j.state === 'waiting'; };
   if (f.job && !f.job.done && f.job.kind !== 'radio' && f.job.kind !== 'rmode')
-    out.push(waits(f.job) ? ['wait', 'Update queued', 'Its firmware update waits for its turn', 'firmware'] : ['busy', 'Updating', 'Its firmware is being updated', 'firmware']);
+    out.push(waits(f.job) ? ['wait', 'Update queued', 'Its firmware update waits for its turn', 'firmware'] : ['busy', 'Updating', 'Its firmware is being updated', 'firmware', espJobPct(f.job)]);
   else if (f.update && f.api !== false) out.push(['info', 'Update ' + f.update, 'Firmware ' + f.update + ' is in the repository; it runs ' + (f.version || '?'), 'firmware']);
-  if (rm && (rm.switch || (rm.job && !rm.job.done))) out.push(['busy', 'Switching radio', 'Its radio mode is being switched', 'radio']);
+  if (rm && (rm.switch || (rm.job && !rm.job.done))) out.push(['busy', 'Switching radio', 'Its radio mode is being switched', 'radio', rm.switch ? espJobPct(rm.switch) : espJobPct(rm.job)]);
   else if (r2 && !espRadioOther(g) && (r2.state === 'no_answer' || r2.state === 'foreign' || r2.state === 'bootloader'))
     out.push(['warn', r2.state === 'no_answer' ? 'Radio not answering' : r2.state === 'foreign' ? 'Radio: other firmware' : 'Radio: bootloader only', 'EFR32: ' + ESP_R2_WORDS[r2.state], 'radio']);
   else if (rm && (rm.mode_state === 'needs_image' || rm.mode_state === 'bootloader' || rm.mode_state === 'no_answer'))
     out.push(['warn', 'Radio mode: ' + ESP_RMODE_TAG[rm.mode_state], ESP_RMODE_WORDS[rm.mode_state] || '', 'radio']);
-  if (rf.job && !rf.job.done) out.push(waits(rf.job) ? ['wait', 'Radio queued', 'Its radio update waits for its turn', 'radio'] : ['busy', 'Radio updating', 'Its radio firmware is being updated', 'radio']);
+  if (rf.job && !rf.job.done) out.push(waits(rf.job) ? ['wait', 'Radio queued', 'Its radio update waits for its turn', 'radio'] : ['busy', 'Radio updating', 'Its radio firmware is being updated', 'radio', espJobPct(rf.job)]);
   else if (rf.update) out.push(['info', 'Radio ' + rf.update, 'Radio firmware ' + rf.update + ' is in the repository', 'radio']);
   if (g.enabled && !g.key_set) out.push(['warn', 'No key', 'No signing key is set for it', 'address']);
   // (5.63) it asked for an image on its own page while install requests from gateways are not allowed: Send now / Ignore
@@ -49946,6 +49967,11 @@ function espGwBadges(g) {
   if (g.new_n) out.push(['info', g.new_n + ' new \u2013 choose in Detect', g.new_n + ' thing' + (g.new_n === 1 ? '' : 's')
     + ' it carries came after you chose what to use: nothing of ' + (g.new_n === 1 ? 'it' : 'them') + ' is recorded until ticked in Detect again', 'modules']);
   return out;
+}
+/* (5.89.1) how far a running job is, 0-100, or null when it does not say */
+function espJobPct(j) {
+  var p = j && Number(j.progress);
+  return j && j.progress != null && isFinite(p) ? Math.max(0, Math.min(100, Math.round(p))) : null;
 }
 function espGwNeeds(g) { return espGwBadges(g).some(function (b) { return b[0] === 'crit' || b[0] === 'warn'; }); }
 function espGwUpd(g) { return !!(((g.fw || {}).update && (g.fw || {}).api !== false) || (g.radio_fw || {}).update); }
@@ -50178,6 +50204,33 @@ function espGwOpenOn(node, g) {
   node.onclick = function () { espGwOpen(g.id); };
   node.onkeydown = function (ev) { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); espGwOpen(g.id); } };
 }
+var ESP_GWT_ROWS = 3;   // (5.89.1) the status lines a gateway's tile always keeps room for
+var ESP_GWT_IC = {firmware: 'layers', radio: 'radio', modules: 'chip', address: 'key'};
+/* (5.89.1) one line of a tile's status block: [class, words, title, section, per cent] */
+function espGwStLine(g, b) {
+  var l = el('div', 'esp-gwt-sl ' + b[0]);
+  if (b[2]) l.title = b[2];
+  var ic = el('span', 'esp-gwt-si');
+  if (b[0] === 'busy') ic.classList.add('spin');
+  else ic.innerHTML = espSvg(ESP_GWT_IC[b[3]] || 'chip', 13);
+  l.appendChild(ic);
+  l.appendChild(el('span', 'esp-gwt-sw', b[1]));
+  if (b[0] === 'busy' || b[0] === 'wait') {
+    var bar = el('span', 'esp-gwt-sb' + (b[4] == null ? ' idle' : ''));
+    var fill = el('i'); fill.style.width = (b[4] == null ? 0 : b[4]) + '%'; bar.appendChild(fill);
+    l.appendChild(bar);
+    l.appendChild(el('span', 'esp-gwt-sp', b[4] == null ? (b[0] === 'wait' ? 'queued' : '') : b[4] + ' %'));
+  } else if (b[3] && (b[0] === 'info' || b[0] === 'warn' || b[0] === 'crit')) {
+    l.appendChild(el('span', 'esp-gwt-sfill'));
+    var go = el('button', 'esp-gwt-sbtn', b[0] === 'info' && /^(Update|Radio) /.test(b[1]) ? 'Update\u2026' : 'Open');
+    go.type = 'button';
+    go.title = (b[0] === 'info' ? 'Open its ' : 'See it in its ') + b[3] + ' section';
+    go.onclick = function (ev) { ev.stopPropagation(); espGwOpen(g.id, b[3]); };
+    go.onkeydown = function (ev) { ev.stopPropagation(); };
+    l.appendChild(go);
+  }
+  return l;
+}
 function espGwTile(g) {
   var stt = espGwStatus(g), badges = espGwBadges(g);
   var t = el('div', 'esp-gwt ' + stt[0] + (espGwNeeds(g) && stt[0] === 'on' ? ' attn' : ''));
@@ -50235,24 +50288,33 @@ function espGwTile(g) {
   if (!mods.length) mm.appendChild(el('span', 'esp-gwt-off', 'No module detected yet'));
   else mm.appendChild(el('span', 'esp-gwt-off', on.length + ' on' + (off ? ' · ' + off + ' off' : '')));
   t.appendChild(mm);
-  var ft = el('div', 'esp-gwt-f');
-  var bw = el('div', 'esp-gwt-bs');
-  // (5.86.1) the first one whole and how many more (they were cut off side by side); all of them in its title
+  // (5.89.1) design B: what wants attention, one line each - a running job with its bar and per cent, an update or a
+  // warning with a button to its section - in a block of a fixed height (ESP_GWT_ROWS lines), so every tile is as tall
+  var st = el('div', 'esp-gwt-st');
   var shown = badges.filter(function (b) { return b[1] !== 'Switched off' && b[1] !== 'Offline' && b[1] !== 'Certificate changed'; });
-  // the one shown whole is the one that matters most: what wants you first, then what runs, then an update on offer
   var RANK = {crit: 0, warn: 1, busy: 2, wait: 3, info: 4, dim: 5};
   shown = shown.map(function (b, i) { return [b, i]; }).sort(function (a, b) {
     return ((RANK[a[0][0]] == null ? 9 : RANK[a[0][0]]) - (RANK[b[0][0]] == null ? 9 : RANK[b[0][0]])) || a[1] - b[1];
   }).map(function (x) { return x[0]; });
-  if (shown.length) bw.appendChild(espGwBadge(shown[0]));
-  if (shown.length > 1) {
-    var more = el('span', 'esp-gwb esp-gwb-more', '+' + (shown.length - 1));
-    more.title = shown.slice(1).map(function (b) { return b[1]; }).join(' · ');
-    bw.appendChild(more);
+  var fit = shown.length > ESP_GWT_ROWS ? shown.slice(0, ESP_GWT_ROWS - 1) : shown;
+  fit.forEach(function (b) { st.appendChild(espGwStLine(g, b)); });
+  if (shown.length > fit.length) {
+    var rest = shown.slice(fit.length);
+    var mr = el('div', 'esp-gwt-sl more');
+    mr.appendChild(el('span', 'esp-gwt-si'));
+    mr.appendChild(el('span', 'esp-gwt-sw', '+' + rest.length + ' more'));
+    mr.title = rest.map(function (b) { return b[1]; }).join(' · ');
+    st.appendChild(mr);
   }
-  if (!bw.children.length && stt[0] === 'on') bw.appendChild(el('span', 'esp-gwt-fine', 'All good'));
-  else if (!bw.children.length) bw.appendChild(el('span', 'esp-gwt-fine dim', g.error ? g.error : stt[1]));
-  ft.appendChild(bw);
+  if (!shown.length) {
+    var ok = el('div', 'esp-gwt-sl ' + (stt[0] === 'on' ? 'fine' : 'dimmed'));
+    ok.appendChild(el('span', 'esp-gwt-si dot'));
+    ok.appendChild(el('span', 'esp-gwt-sw', stt[0] === 'on' ? 'All good' : g.error ? g.error : stt[1]));
+    st.appendChild(ok);
+  }
+  t.appendChild(st);
+  var ft = el('div', 'esp-gwt-f');
+  ft.appendChild(el('span', 'esp-gwt-fsp'));
   var idt = espIdentifyBtn(g, 'esp-gwt-web esp-id-pill', true);   // (5.82.0) next to its web page
   if (idt) ft.appendChild(idt);
   var web = espGwWebLink(g, 'esp-gwt-web', 'Web page');
