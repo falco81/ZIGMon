@@ -6323,22 +6323,23 @@ function qsTake(i) {
       await withBusy(b, async () => { await api('/m/audio/x/bt_scan', {}); ui.scanWas = true; ui.scanRunning = true; ctx.au.found = []; auDrawFound(ctx); await audioRefresh(ctx, true); });
     } }, icon('search'), 'Scan for speakers');
     ui.scanNote = h('div.help', 'Put the speaker in pairing mode (usually: hold its Bluetooth button until it blinks), then Scan. The scan takes 10 s.');
-    ui.q = h('input', { type: 'search', placeholder: 'Filter: name, address, kind', 'aria-label': 'Filter the devices found', autocomplete: 'off', spellcheck: 'false' });
+    const box = h('input', { type: 'search', placeholder: 'Filter: name, address, kind', 'aria-label': 'Filter the devices found', autocomplete: 'off', spellcheck: 'false' });
+    ui.q = box;
     ui.qs = AU_QS(() => ctx.au.found);
-    ui.q.addEventListener('input', () => auDrawFound(ctx, true));
+    box.addEventListener('input', () => auDrawFound(ctx, true));
     ui.audioOnly = h('input.toggle', { type: 'checkbox', checked: true, 'aria-label': 'Audio devices only' });
     ui.audioOnly.addEventListener('change', () => auDrawFound(ctx, true));
     ui.foundCount = h('span.dim.small');
     ui.list = h('div.list.au-found');
     ui.paired = h('div.list.au-paired');
     return h('div.card.au-bt', h('h2', icon('bt'), 'Bluetooth devices', h('span.right', ui.foundCount)), ui.scanNote,
-      h('div.ws-bar.au-bar', h('label.ws-search', icon('search'), qsAttach(ui.q, ui.qs)), h('label.learn-filter', ui.audioOnly, h('span', 'Audio devices only'))),
+      h('div.ws-bar.au-bar', h('label.ws-search', icon('search'), qsAttach(box, ui.qs)), h('label.learn-filter', ui.audioOnly, h('span', 'Audio devices only'))),
       ui.list, h('div.sub-h', 'Paired'), ui.paired, foot(h('div.left'), ui.scan));
   }
   function auDrawFound(ctx, force) {
     const ui = ctx.au.ui, st = ctx.au.st;
     if (!ui || !ui.list) return;
-    const m = qsCompile(ui.q.value, ui.qs);
+    const box = ui.q, m = qsCompile(box.value, ui.qs);
     let shown = ctx.au.found.filter((f) => !ui.audioOnly.checked || f.audio);
     if (m) shown = shown.filter(m);
     shown.sort((a, b) => (b.audio - a.audio) || (b.rssi - a.rssi));
