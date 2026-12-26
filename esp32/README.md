@@ -2636,3 +2636,39 @@ nothing sent anywhere), and the wiring of the amplifier and the microphone.
 ZIGMon's calls are `/zigmon/v1/m/audio/...` (signed); sounds are PCM s16le mono 22 050 Hz from ZIGMon, captures PCM
 s16le mono 16 kHz in 8 KB signed POSTs to ZIGMon. Priorities: 3 a siren interrupts everything, 2 (a doorbell) pauses
 music and it resumes where it was, equal priorities queue (8 at most). Tests: `esp32/tests/test_audio.cpp`.
+
+## 29. M5Stack Core2 (1.14.0, ZIGMon 5.92)
+
+Board `m5stack-core2` (`-DGW_BOARD=GW_BOARD_M5CORE2`; the source package's folder `M5Stack-Core2/`): a classic
+ESP32-D0WDQ6-V3 with 8 MB PSRAM and 16 MB flash, so the same two 6 MB slots and updates as every other board (from
+ZIGMon, from GitHub, over USB). v1.0 (an AXP192 power chip) and v1.1 (an AXP2101) alike: the chip is read at boot.
+
+| Part | Pins / bus | Source |
+|---|---|---|
+| ILI9342C display (320 x 240) | SPI: SCLK 18, MOSI 23, MISO 38, CS 5, DC 15; reset and backlight through the power chip | M5GFX board_detect (esp32_d0wdq6), M5Stack schematic |
+| FT6336U touch | internal I2C (SDA 21, SCL 22) at 0x38, INT 39; y 240-279 = the three buttons under the display | M5GFX, M5Unified (touch buttons) |
+| AXP192 / AXP2101 | internal I2C at 0x34; chip id register 0x03 (0x03 / 0x4A) | M5Unified utility/power |
+| NS4168 speaker | I2S: BCLK 12, LRCK 0, DATA 2; amplifier on AXP192 GPIO2 / AXP2101 ALDO3 | M5Unified (`_speaker_enabled_cb_core2`) |
+| SPM1423 microphone | PDM: CLK 0, DATA 34 | M5Unified (not used yet, see below) |
+| Vibration motor | AXP192 LDO3 / AXP2101 DLDO1 | M5Unified Power_Class |
+| Green LED | AXP192 GPIO1 PWM (0x92, 0x9A) / AXP2101 CHGLED (0x69) | M5Unified Power_Class |
+| Battery | AXP192 0x78 (12 bit, 1.1 mV) / AXP2101 0x34 (14 bit, 1 mV); charging: AXP192 0x00 bit 2, AXP2101 0x01 bits 6:5 | M5Unified |
+| SD card | CS 4 (reserved, not used) | M5Stack schematic |
+
+What it runs: Wi-Fi, the web page, pairing with ZIGMon, every module that needs no BLE (Bluetooth Classic takes the radio:
+no Yeelock, Tuya, BLE sensors, presence, BLE proxy, Bluetooth sniffer or remote), no IR, 433 MHz or WS2812 (their interrupt
+code would not fit the classic ESP32's IRAM). New: the **screen** module (on by default: pages Home - clock, name,
+address, Wi-Fi, ZIGMon, warnings -, the deck's pages, Audio, Gateway; previous / home / next under the display or a swipe;
+the backlight dims after a set time, wakes on a touch, can be off in silent mode; Identify flashes it, buzzes and lights the
+green LED), the **deck** module (PROTOCOL.md 25) and, in the audio module (1.1.0), **Sounds to**: the built-in speaker or a
+Bluetooth speaker.
+
+**IRAM.** The core's precompiled ESP-IDF links most of libc into IRAM on a classic ESP32 (the PSRAM cache workaround's
+`CONFIG_SPIRAM_CACHE_LIB*_IN_IRAM`); with Wi-Fi, Bluetooth Classic and the display that overflows the 128 KB.
+`tools/esp32_iram_ld.py` writes a copy of the core's `sections.ld` with libc's optional groups in flash (as ESP-IDF does
+with those options off; memcpy, memset, memcmp, strcat, strcmp, strlen and itoa stay in IRAM) and `tools/build-firmware.sh`
+puts it first on the linker's path; the build fails with less than 2 KB of IRAM to spare. 1.14.0: about 3.6 KB to spare.
+
+Not done yet / not verified: the built-in PDM microphone (recordings on the Core2 come from Bluetooth headphones only);
+everything above is untested on a real Core2 (the pins and registers are M5Stack's own libraries').
+

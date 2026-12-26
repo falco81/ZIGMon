@@ -16073,7 +16073,8 @@ class EspGateways(object):
     ESP_DECK_ICONS = {'plug': 'plug', 'socket': 'plug', 'light': 'light', 'bulb': 'light', 'heating': 'thermo',
                       'thermo': 'thermo', 'radiator': 'thermo', 'lock': 'lock', 'alarm': 'bell', 'bell': 'bell',
                       'siren': 'siren', 'speaker': 'speaker', 'audio': 'speaker', 'scene': 'scene', 'star': 'scene',
-                      'shield': 'shield', 'security': 'shield', 'door': 'door', 'window': 'door', 'fan': 'fan'}
+                      'shield': 'shield', 'security': 'shield', 'door': 'door', 'window': 'door', 'fan': 'fan',
+                      'switch': 'power', 'power': 'power', 'button': 'power'}
     ESP_DECK_ON_WORDS = ('on', 'open', 'unlocked', 'playing', 'armed', 'heating', 'true')
 
     @staticmethod
@@ -16217,6 +16218,8 @@ class EspGateways(object):
         if not self.esp_deck_board(row, rt):
             return
         lay = self.esp_deck_layout(row)
+        if not lay['rev']:
+            return                                       # never laid out: its screen says it waits for ZIGMon
         boot = (rt.get('hello') or {}).get('boot')
         if force or rt.get('deck_sent') != lay['rev'] or rt.get('deck_boot') != boot:
             self._esp_call(row, 'POST', '/m/deck/layout', lay)

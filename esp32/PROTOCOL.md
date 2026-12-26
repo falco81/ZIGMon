@@ -2809,3 +2809,35 @@ spend the URL's token once.
 1.12's ESP32-WROOM-32 (4 MB flash) had a factory **updater** beside one app slot: an update restarted into it
 (`firmware/begin` answered `"updater":true`). 1.13.0 removed the board and the updater with it: no released build has
 that layout, `GET /firmware` never says `updater`, firmware.json has no `layout`/`updater` entries. The number is kept.
+
+## 25. The deck: touch tiles on an M5Stack Core2 (module `deck`, firmware 1.14.0, ZIGMon 5.92, additive)
+
+The M5Stack Core2 (board `m5stack-core2`) has a 320 x 240 touch screen. Its `screen` module (on by default on that board
+only) shows the gateway's own pages; its `deck` module (off by default) shows pages of tiles that ZIGMon lays out from the
+Stream Deck's catalogue and runs with its own grants. The gateway keeps no layout across a restart: ZIGMon sends it after
+each hello. Only a gateway whose hello says `board: m5stack-core2` is sent one.
+
+### 25.1 The calls (signed as every ZIGMon call; `POST|GET /zigmon/v1/m/deck/<call>`)
+
+| Call | Body / answer |
+|---|---|
+| `POST layout` | `{"rev":N,"pages":[{"name","cols":1-4,"rows":1-3,"tiles":[TILE...]}]}` (8 pages at most, a page at most cols x rows tiles) -> `{"ok":true,"rev":N}`; 400 with `error` on anything wrong (nothing changes then) |
+| `POST state` | `{"rev":N,"tiles":[{"id","state"?,"value"?,"label"?}]}` -> `{"ok":true,"updated":n}`: every tile with that id on any page |
+| `GET status` | `{"on","have","rev","pages","presses"}` |
+
+TILE: `{"id"` (ZIGMon's item id, `[A-Za-z0-9:._-]`, 1-47), `"label"` (23 bytes of UTF-8 at most, cut at a character),
+`"icon"` (plug, light, power, thermo, lock, bell, siren, speaker, scene, shield, door, fan, grid; anything else a dot),
+`"state"` (`on`, `off`, `alert`, `busy`, `unknown`), `"value"` (a reading's text, 15 bytes), `"hold"` (true: a press must
+be held 0.7 s)`}`.
+
+### 25.2 A press: the gateway event `deck_press`
+
+`{"what":"deck_press","tile":"<id>","rev":N}` (an event of the gateway, no entity). ZIGMon runs the item as a Stream Deck
+key with this gateway's grants (Settings -> Devices -> the gateway -> Deck: the same capabilities, each off until allowed;
+a capability's hold is the tile's `hold`), then sends the tile's new state with `POST state`. Until then the tile shows
+`busy`. ZIGMon sends the states that changed every 3 s while the gateway is online.
+
+### 25.3 Entities
+
+`deck.presses` (sensor, the presses since boot).
+

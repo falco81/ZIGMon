@@ -269,6 +269,9 @@ class FakeGateway(object):
         # (ZIGMon 5.61) a board profile ('slzb-06mg26u'): said in hello and GET /firmware, and an image
         # for another board refused at finish, as the firmware does; None = a gateway from before (generic)
         self.board = board
+        # (ZIGMon 5.92, esp32 PROTOCOL.md 25) an M5Stack Core2's deck: what ZIGMon pushed
+        self.deck_layouts = []           # every POST m/deck/layout: its body
+        self.deck_states = []            # every POST m/deck/state: its body
         self.fw = fw or ('1.1.0' if ir or rf433 else FW if led else '1.0.0')
         self.booted_at = None             # set by a restart of its own: hello's uptime counts from it
         # (firmware 1.0.3) the OTA writer, the offer, a request; what the tests turn
@@ -1002,6 +1005,20 @@ class FakeGateway(object):
             if vkey(self.fw) < (1, 0, 3):
                 return self.answer(h, 404, {'ok': False, 'error': 'unknown'}, nonce)
             return self.section10(h, method, what, url, raw, body, nonce)
+        if what.startswith('m/deck/') and self.board == 'm5stack-core2':
+            call = what[len('m/deck/'):]
+            with self.lock:
+                if call == 'layout' and method == 'POST':
+                    self.deck_layouts.append(json.loads(json.dumps(body)))
+                    return self.answer(h, 200, {'ok': True, 'rev': body.get('rev')}, nonce)
+                if call == 'state' and method == 'POST':
+                    self.deck_states.append(json.loads(json.dumps(body)))
+                    return self.answer(h, 200, {'ok': True, 'updated': len(body.get('tiles') or [])}, nonce)
+                if call == 'status':
+                    last = self.deck_layouts[-1] if self.deck_layouts else None
+                    return self.answer(h, 200, {'on': True, 'have': last is not None, 'rev': (last or {}).get('rev', 0),
+                                                'pages': len((last or {}).get('pages') or []), 'presses': 0}, nonce)
+            return self.answer(h, 404, {'ok': False, 'error': 'not found'}, nonce)
         if what.startswith('m/audio/') and self.audio:
             code, out = self.audio_handle(method, what[len('m/audio/'):], url, body)
             return self.answer(h, code, out, nonce)
