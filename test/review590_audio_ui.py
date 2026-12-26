@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """(5.90) The Audio tab on the page (Playwright), design D "the mixing desk" - against a daemon with three fake gateways
-with the audio module (test/mockesp.py): a WROOM-32 with a Bluetooth speaker (playing the doorbell), a WROOM-32 as
+with the audio module (test/mockesp.py): a Bluetooth gateway with a speaker (playing the doorbell), another as
 headphones for a TV (listened to live: signed chunks keep coming), an ESP32-S3 with I2S out and a microphone (idle);
 a library with uploads, recordings over three days.
 
@@ -104,10 +104,10 @@ d.audio_view, d.audio_status_view = counted_view, counted_status
 api = zigmon.ApiServer(d)
 api.start()
 time.sleep(0.3)
-hall = mockesp.FakeGateway(P1, name='Hall gateway', gw_id=G1, fw='1.12.0', model='esp32', board='esp32-wroom32',
-                           audio='wroom32', led=False).start()
-lounge = mockesp.FakeGateway(P2, name='Lounge gateway', gw_id=G2, fw='1.12.0', model='esp32', board='esp32-wroom32',
-                             audio='wroom32', led=False).start()
+hall = mockesp.FakeGateway(P1, name='Hall gateway', gw_id=G1, fw='1.12.0', model='esp32', board='generic',
+                           audio='bt', led=False).start()
+lounge = mockesp.FakeGateway(P2, name='Lounge gateway', gw_id=G2, fw='1.12.0', model='esp32', board='generic',
+                             audio='bt', led=False).start()
 lounge.audio_state['role'] = 'headphones'
 lounge.audio_peer = {'mac': 'AA:BB:CC:00:11:22', 'name': 'Living room TV', 'rssi': -64}
 garage = mockesp.FakeGateway(P3, name='Garage gateway', gw_id=G3, fw='1.12.0', audio='i2s').start()

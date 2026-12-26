@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """(5.90) Audio on the gateways - the daemon's side (esp32/PROTOCOL.md 24), against two fake gateways with the audio
-module (test/mockesp.py: a WROOM-32 with Bluetooth Classic, an ESP32-S3 with I2S).
+module (test/mockesp.py: a gateway with Bluetooth Classic, an ESP32-S3 with I2S).
 
   * off as it comes (audio 0): every road says only that it is off; a viewer and somebody not signed in are refused
     whatever the switch says; the editors are offered no audio target;
@@ -85,8 +85,8 @@ d.notify = lambda *a, **k: None
 api = zigmon.ApiServer(d)
 api.start()
 time.sleep(0.3)
-hall = mockesp.FakeGateway(GW1_PORT, name='Hall gateway', gw_id=GW1, fw='1.12.0', model='esp32', board='esp32-wroom32',
-                           audio='wroom32', led=False).start()
+hall = mockesp.FakeGateway(GW1_PORT, name='Hall gateway', gw_id=GW1, fw='1.12.0', model='esp32', board='generic',
+                           audio='bt', led=False).start()
 garage = mockesp.FakeGateway(GW2_PORT, name='Garage gateway', gw_id=GW2, fw='1.12.0', audio='i2s').start()
 
 
@@ -293,7 +293,7 @@ try:
     gws = {g['id']: g for g in out.get('gateways') or []}
     h, g = gws.get(GW1) or {}, gws.get(GW2) or {}
     check(code == 200 and h.get('caps', {}).get('a2dp_source') and h.get('out') and h.get('in') and h.get('role') == 'speaker'
-          and h.get('peer', {}).get('name') == 'Fake BT speaker' and h.get('board_name') == 'ESP32-WROOM-32 (classic, 4 MB)'
+          and h.get('peer', {}).get('name') == 'Fake BT speaker' and h.get('board_name') == 'ESP32 board (generic)'
           and g.get('caps', {}).get('i2s_out') and g.get('volume') == 60, 'the status: %s %r' % (code, out))
 
     print('play on two gateways at once')
@@ -304,8 +304,8 @@ try:
           and p1.get('len_ms') == 1000 and p1.get('id') == p2.get('id') == out.get('id'), 'what each was told: %r %r' % (p1, p2))
     u1, u2 = p1.get('url', ''), p2.get('url', '')
     check(u1 != u2 and '/index.php?api=audio-fetch&t=' in u2 and u2.startswith('https://127.0.0.1/'), 'each its own URL: %r %r' % (u1, u2))
-    # (5.90) the WROOM-32 has no room for TLS beside Bluetooth: nginx's audio-only plain-HTTP server, by itself
-    check(u1.startswith('http://127.0.0.1:8008/zigmon-audio?api=audio-fetch&t='), 'the WROOM-32 over plain HTTP: %r' % u1)
+    # (5.91) no plain-HTTP road any more (the ESP32-WROOM-32 went): every gateway over https
+    check(u1.startswith('https://127.0.0.1/index.php?api=audio-fetch&t='), 'the Bluetooth gateway over https too: %r' % u1)
     t1 = urllib.parse.parse_qs(urllib.parse.urlsplit(u1).query)['t'][0]
     code, data, heads = call('/api/audio/fetch?t=' + t1, raw=True)
     check(code == 404, 'an unsigned fetch refused: %s' % code)
@@ -533,21 +533,6 @@ try:
     check(code == 200 and d.audio_siren_on() and garage.audio_plays[-1]['priority'] == 3, 'the deck sounded the siren: %s %r' % (code, out))
     code, out = d._deck_audio_do(inst, mine, items['audio:stop'], 'on', {})
     check(code == 200 and not d.audio_siren_on(), 'the deck stopped it: %s %r' % (code, out))
-
-    print('the WROOM-32\'s update through its updater (PROTOCOL.md 24.7)')
-    hall.fw_updater = True
-    img = mockesp.fw_image('1.12.1', chip='esp32', size=50000, board='esp32-wroom32')
-    code, out = call('/api/esp/firmware', {'part': 1, 'of': 1, 'upload_id': 'aa' * 6, 'notes': '',
-                                           'data': base64.b64encode(img).decode()}, S)
-    check(code == 200, 'the WROOM-32 image taken into the repository: %s %r' % (code, out))
-    fwid = next((f['id'] for f in d.esp_fw_repo() if f['version'] == '1.12.1' and f['board'] == 'esp32-wroom32'), None)
-    code, out = call('/api/esp', {'action': 'fw_update', 'ids': [GW1], 'fw': fwid}, S)
-    bid = (out.get('batch') or {}).get('id')
-    done = until(lambda: next((x for x in d.esp_fw_view().get('batches') or [] if x['id'] == bid and x['done']), None), 60, 0.2)
-    item = ((done or {}).get('items') or [{}])[0]
-    check(done and item.get('state') == 'done' and hall.fw == '1.12.1' and hall.updater_restarts == 1
-          and hall.chunks and hall.chunks[0][0] == 0, 'updated through the updater: %r restarts %d fw %s'
-          % ({k: item.get(k) for k in ('state', 'words', 'note')}, hall.updater_restarts, hall.fw))
 
     print('switched off: closed at once')
     d.save_config_overrides({'audio': 0})

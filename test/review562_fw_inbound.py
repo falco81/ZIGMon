@@ -172,32 +172,11 @@ try:
     gws({'address': '192.168.50.7', 'announce': True})
     check([r['source'] for r in item('espannounce')['rules']] == ['192.168.50.7'], 'one gateway: %r'
           % item('espannounce')['rules'])
-    # -- (5.90.1) the audio of an ESP32-WROOM-32: its plain-HTTP port, from such gateways only -------------
+    # -- (5.91) no plain-HTTP audio port any more (the ESP32-WROOM-32 went): never an item for it -------------
     gws({'address': '192.168.50.20', 'board': 'esp32-wroom32'},
-        {'address': '192.168.50.21', 'board': 'esp32s3'},
-        {'address': '192.168.50.22', 'board': 'esp32-wroom32', 'enabled': False},
-        {'address': 'zigmon-gw-aabbcc.local', 'board': 'esp32-wroom32'})
-    zigmon.CONFIG.update({'audio': False, 'audio_url': '', 'audio_http_port': 8008})
-    check(item('audiohttp') is None, 'the Audio tab off, its port let in')
-    zigmon.CONFIG['audio'] = True
-    it = item('audiohttp')
-    check(it is not None and it['on'], 'a WROOM-32 with the Audio tab on: no firewall item')
-    if it:
-        got = sorted((r['family'], r['proto'], r['port'], r['source']) for r in it['rules'])
-        check(got == [(4, 'tcp', '8008', '192.168.50.20')], 'the audio rules: %r' % got)
-        every_backend(it['rules'], port='8008')
-        check('8008' in it['why'] and 'one-use token' in it['why'], 'its words: %r' % it['why'])
-    zigmon.CONFIG['audio_http_port'] = 8010
-    check([r['port'] for r in (item('audiohttp') or {}).get('rules', [])] == ['8010'], 'another port not followed')
-    zigmon.CONFIG['audio_url'] = 'https://zigmon.example'
-    check(item('audiohttp') is None, 'an audio_url of its own, and the plain port still let in')
-    zigmon.CONFIG.update({'audio_url': '', 'audio_http_port': 8008})
-    fw(True, ['audiohttp'])
-    check(not [r for r in d.fw_rules_out() if r.get('source') == '192.168.50.20'],
-          'the audio rules switched off are still handed to root')
-    fw()
-    gws({'address': '192.168.50.21', 'board': 'esp32s3'})
-    check(item('audiohttp') is None, 'no WROOM-32, the audio port still let in')
+        {'address': '192.168.50.21', 'board': 'esp32s3'})
+    zigmon.CONFIG.update({'audio': True, 'audio_url': ''})
+    check(item('audiohttp') is None and 'audio_http_port' not in zigmon.CONFIG, 'a plain-HTTP audio port still let in')
     zigmon.CONFIG['audio'] = False
     gws()
     check([x['key'] for x in d.fw_auto()] == BASE_KEYS, 'the gateways gone, items stay: %r'

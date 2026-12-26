@@ -29574,8 +29574,7 @@ var SETTINGS_LAYOUT = [
   // (5.90) the Audio tab: drawn on Diagnostics
   ['The Audio tab', [
     ['audio', 'The Audio tab',
-     'A tab after MQTT for the gateways with the audio module (a WROOM-32 with a Bluetooth speaker or a TV paired, or an '
-     + 'ESP32-S3 / C5 with an I2S amplifier and microphone): each as a channel strip with its volume, what plays and what it '
+     'A tab after MQTT for the gateways with the audio module (an ESP32-S3 / C5 with an I2S amplifier and microphone): each as a channel strip with its volume, what plays and what it '
      + 'hears; a library of sounds (six made here - sirens, an alarm, a doorbell, a ping, a countdown - and your own files); '
      + 'playing on several at once; the siren; recordings, which stay on this server only; listening live in the browser. '
      + 'Rules, buttons and schedules get "play a sound", "record" and "stop the sound". For administrators only. A gateway '
@@ -29587,12 +29586,7 @@ var SETTINGS_LAYOUT = [
     ['audio_url', 'How a gateway reaches ZIGMon',
      'The address a gateway fetches a sound from and sends what it hears to, as <code>https://host</code>. Empty: this '
      + 'machine\u2019s own address on the way to the gateway (https, its certificate pinned by the gateway). Set it when the gateways '
-     + 'reach ZIGMon by another name or port - and for an ESP32-WROOM-32, which has no PSRAM for an encrypted stream beside '
-     + 'Bluetooth: an <code>http://</code> address that reaches index.php there (every call is still signed and its token used once)'],
-    ['audio_http_port', 'Plain-HTTP port for a WROOM-32',
-     'With the address above empty, an ESP32-WROOM-32 is sent to <code>http://</code> this machine on this port, the nginx '
-     + 'server block of deploy/nginx-zigmon.conf that passes only the two signed audio calls with a one-use token. While zigmon looks '
-     + 'after the firewall it lets this port in by itself, from those gateways’ own addresses only'],
+     + 'reach ZIGMon by another name or port'],
   ]],
   ['The performance meter in the header', [
     ['perf_meter', 'The performance meter in the header',
@@ -38834,7 +38828,7 @@ function drawFwBody(d) {
   h2.appendChild(el('span', 'tag dim', n.name || ''));
   body.appendChild(h2);
   body.appendChild(el('p', 'note', 'Worked out from what is set up, and changed with it: the page lists above, the broker, '
-    + 'pushes from battery sensors switched on, the TVs’ answers to a search, the ESP32 gateways that tell ZIGMon their address, the audio port of an ESP32-WROOM-32.'));
+    + 'pushes from battery sensors switched on, the TVs’ answers to a search, the ESP32 gateways that tell ZIGMon their address.'));
   var grid = el('div', 'fw-auto');
   (n.auto || []).forEach(function (item) {
     var card = el('div', 'fw-auto-card' + (item.on ? '' : ' off'));
@@ -48170,7 +48164,7 @@ var ESP_MOD = {yeelock: 'Xiaomi Yeelock locks over Bluetooth - several on one ga
                // (5.87, gateway 1.11.0)
                blesniff: 'Listens to Bluetooth adverts: devices and trackers near, alerts for a tracker following, popup spam and your devices\u2019 names used',
                // (5.90, gateway 1.12.0)
-               audio: 'Sound: plays to a paired Bluetooth speaker or hears a TV (WROOM-32), or an I2S amplifier and microphone - the Audio tab'};
+               audio: 'Sound: an I2S amplifier and microphone wired to it - the Audio tab'};
 ESP_SVG.climate = '<rect x="3" y="5" width="18" height="8.5" rx="2"/><path d="M6.5 10.5h11"/><path d="M8 16.5c0 1.4-1 1.6-1 3M12 16.5c0 1.4-1 1.6-1 3M16 16.5c0 1.4-1 1.6-1 3"/>';
 ESP_SVG.snow = '<path d="M12 3v18M4.2 7.5l15.6 9M19.8 7.5l-15.6 9"/><path d="M9.5 4.5 12 6.5l2.5-2M9.5 19.5 12 17.5l2.5 2"/>';
 ESP_SVG.flame = '<path d="M12 21a6 6 0 0 0 6-6c0-3.5-2.5-5.5-3.5-8-1 1.6-1.8 2.4-3 2.8C11.8 7 11 4.6 9 3c0 3.8-3 6.2-3 12a6 6 0 0 0 6 6z"/>';
@@ -53952,14 +53946,10 @@ var FL_BOARDS = {
   'esp32s3/slzb-06mg26u': ['SMLIGHT SLZB-06Mg26U', 'Ethernet and the EFR32MG26 radio. This replaces SMLIGHT’s SLZB-OS - back it up first if you may want it back.'],
   'esp32s3/slzb-06u': ['SMLIGHT SLZB-06U', 'Ethernet and the TI CC2652P radio (Z-Stack coordinator or router). This replaces SMLIGHT’s SLZB-OS - back it up first if you may want it back.'],
   'esp32c5/generic': ['ESP32-C5 N16R8 board', 'Wi-Fi 6 on 2.4 and 5 GHz, Bluetooth 5: 16 MB flash, 8 MB PSRAM.'],
-  'esp32c5/ws-c5-wifi6-kit': ['Waveshare ESP32-C5-WIFI6-KIT', 'Its RGB LED (GPIO 27), BOOT button (GPIO 28) and battery sensor (GPIO 6) known.'],
-  // (5.90) the classic ESP32 (ESP32-D0WDQ6 and later): 4 MB flash, no PSRAM - Bluetooth Classic audio, no BLE modules
-  'esp32/esp32-wroom32': ['ESP32-WROOM-32 (classic, 4 MB)', 'Bluetooth Classic audio: a speaker paired to it, or a TV pairing to it. Wi-Fi, the web page, '
-    + 'pairing with ZIGMon, updates, IR and 433 MHz if wired; no BLE modules. Its LED on GPIO 1 (the board\u2019s), changeable.']
+  'esp32c5/ws-c5-wifi6-kit': ['Waveshare ESP32-C5-WIFI6-KIT', 'Its RGB LED (GPIO 27), BOOT button (GPIO 28) and battery sensor (GPIO 6) known.']
 };
-/* (5.90) the flash a build needs: a board's own (the WROOM-32's 4 MB), else the 16 MB of two 6 MB app slots */
-var FL_FLASH_NEED = {'esp32-wroom32': 4};
-function flNeedMb(board, chip) { return FL_FLASH_NEED[board] || (chip === 'esp32' && !board ? 4 : 16); }
+/* the flash a build needs: the 16 MB of two 6 MB app slots */
+function flNeedMb() { return 16; }
 ESP_SVG.usb = '<path d="M12 3v13"/><path d="M9 5.5L12 2.5l3 3"/><circle cx="12" cy="18.5" r="2.5"/><path d="M12 12l-4.5-2.5V7"/><rect x="6" y="5.5" width="3" height="2" rx=".5"/><path d="M12 10l4.5-2.2V6"/><circle cx="16.5" cy="5.2" r="1.2"/>';
 ESP_SVG.flash = '<path d="M13 2.5L5 13.5h6l-1 8 8-11h-6z"/>';
 ESP_SVG.disk = '<rect x="4" y="3.5" width="16" height="17" rx="2"/><path d="M8 3.5v5h8v-5"/><rect x="8" y="13" width="8" height="5" rx="1"/>';
@@ -54156,10 +54146,10 @@ function flLoad() {
 }
 /* (5.90.1) Into the ESP's bootloader: first the usual reset over DTR/RTS (twice, a short and a long hold); when that
    finds nothing, once more without touching DTR/RTS - for a board whose reset lines do not reach the chip as esptool
-   expects (an old ESP32-WROOM-32 DevKit with a CP2102: its auto-reset does not catch the bootloader, or the reset
+   expects (an old classic-ESP32 DevKit with a CP2102: its auto-reset does not catch the bootloader, or the reset
    throws a chip already waiting there, put in with BOOT and RESET, back out of it). A chip held in the bootloader by its
    buttons answers then. On the same port, a new transport each time. */
-/* (5.90.2) A USB-to-UART bridge (a CP210x, a CH34x, an FTDI) runs at 460800 baud, not 921600: an old ESP32-WROOM-32
+/* (5.90.2) A USB-to-UART bridge (a CP210x, a CH34x, an FTDI) runs at 460800 baud, not 921600: an old classic-ESP32
    DevKit's CP2102 wrote at 921600 but lost bytes reading the flash back ("Serial data stream stopped"), so neither what
    is on it nor a backup could be read. A native USB port (the S3's, the SLZB's) keeps 921600. */
 var FL_BRIDGE_VIDS = [0x10c4, 0x1a86, 0x0403];
@@ -54267,7 +54257,7 @@ function flTalk(b) {
     flRelease(mine).then(function () {
       flConnectStep(new Error('It did not answer as an ESP in its bootloader (' + String((e && e.message) || e).slice(0, 160)
         + '). Hold BOOT down, press and let go of RESET (EN), keep BOOT down and choose the port again - let go of BOOT once '
-        + 'the console says "Detecting chip type". An old ESP32-WROOM-32 DevKit often needs this.'));
+        + 'the console says "Detecting chip type". An old DevKit with a CP2102 often needs this.'));
     });
   });
 }
@@ -54344,8 +54334,7 @@ function flProbe(mine) {
     var parts = flParts(t);
     var apps = parts.filter(function (p) { return p.type === 0 && (p.sub === 0x10 || p.sub === 0x11); });
     var od = parts.filter(function (p) { return p.type === 1 && p.sub === 0; })[0];
-    // (5.90) two app slots, or (a 4 MB classic ESP32) one beside a small updater in factory: the program is in ota_0
-    if ((apps.length !== 2 && apps.length !== 1) || !od) return null;
+    if (apps.length !== 2 || !od) return null;
     return rd(od.off, 0x2000).then(function (o) {
       var best = flOtaRead(o), slot = best && apps.length === 2 ? (best.seq - 1) % 2 : 0, app = apps[slot];
       return rd(app.off, 32).then(function (hd) {
@@ -54390,8 +54379,7 @@ function flBoardStep() {
     if (FL !== mine) return;
     var r = mine.builds, builds = ((r && r.builds) || []).filter(function (x) { return x.chip === mine.chip; });
     if (!mine.board || !builds.some(function (x) { return x.board === mine.board; })) {
-      var guess = mine.onIt ? mine.onIt.board : mine.chip === 'esp32c5' && mine.vid === 0x1a86 ? 'ws-c5-wifi6-kit'
-        : mine.chip === 'esp32' ? 'esp32-wroom32' : 'generic';
+      var guess = mine.onIt ? mine.onIt.board : mine.chip === 'esp32c5' && mine.vid === 0x1a86 ? 'ws-c5-wifi6-kit' : 'generic';
       mine.guess = builds.some(function (x) { return x.board === guess; }) ? guess : '';
       mine.board = mine.guess || (builds[0] && builds[0].board) || '';
     }
@@ -54485,8 +54473,6 @@ function flBoardStep() {
           return c;
         };
         tg.appendChild(tchoice('zigmon', 'chip', 'ZIGMon Gateway', !builds.length ? 'Not built for ' + (mine.chipName || 'this chip') + ' yet.'
-          : mine.chip === 'esp32' ? 'ZIGMon’s gateway firmware, signed: the ESP32-WROOM-32 build - Bluetooth Classic audio, IR, 433 MHz, '
-          + 'updates from ZIGMon (no BLE modules on a classic ESP32).'
           : 'ZIGMon’s gateway firmware, signed: Ethernet, the radio, every module, updates from ZIGMon.', '', !builds.length));
         if (slzbBoard || (slzb && !builds.length))
           tg.appendChild(tchoice('slzbos', 'radio', 'SMLIGHT SLZB-OS', 'SMLIGHT’s own firmware, the newest release, fetched by ZIGMon from '
@@ -54579,8 +54565,7 @@ function flBackupStep() {
       var row = el('div', 'fl-choices' + (onIt ? ' three' : ''));
       if (onIt) {
         row.appendChild(choice(false, 'refresh', 'Update it - keep its settings', 'ZIGMon Gateway ' + mine.onIt.fw + ' runs on it: the new firmware goes '
-          + 'into ' + (mine.onIt.apps.length > 1 ? 'the slot it is not running (' + mine.onIt.apps[1 - mine.onIt.slot].label + ')' : 'its program slot ('
-          + mine.onIt.apps[0].label + ', beside the updater)') + ', then it starts from there. Wi-Fi, the pairing '
+          + 'into the slot it is not running (' + mine.onIt.apps[1 - mine.onIt.slot].label + '), then it starts from there. Wi-Fi, the pairing '
           + 'and every setting stay. About ' + Math.max(1, Math.round(3.6 * 1048576 / (mine.vid === 0x303a ? 400000 : 75000) / 60)) + ' min.', 'usual', true));
         row.appendChild(choice(false, 'flash', 'Start over', 'Everything on it is erased, and it is set up again from the start.', ''));
       } else
@@ -54813,8 +54798,7 @@ function flFlashStep() {
   var up = !!(mine.update && mine.onIt);
   flShow(4, function (main) {
     if (up) main.appendChild(flHero('refresh', 'Ready to update', 'Firmware ' + r.version + ' for the ' + words[0] + ' - written into '
-      + (mine.onIt.apps.length > 1 ? mine.onIt.apps[1 - mine.onIt.slot].label + ', the slot it is not running'
-         : mine.onIt.apps[0].label + ', its program slot beside the updater') + ', then it starts from there. Its settings stay.'));
+      + mine.onIt.apps[1 - mine.onIt.slot].label + ', the slot it is not running, then it starts from there. Its settings stay.'));
     else
     main.appendChild(flHero('flash', 'Ready to flash', 'Firmware ' + r.version + ' for the ' + words[0] + ' - written at 0x0 with its '
       + 'bootloader and partition table, then checked.'));
@@ -55728,18 +55712,7 @@ function flSlotWrite(mine, u8, phase) {
   if (u8.length <= 0x10000 || u8[0x10000] !== 0xE9) return Promise.reject(new Error('the image has no program where it should - nothing written'));
   var app = u8.slice(0x10000), same = true, mt = u8.slice(0x8000, 0x8000 + on.table.length);
   for (var i = 0; i < on.table.length && same; i++) if (mt[i] !== on.table[i]) same = false;
-  if (same && on.apps.length === 1) {
-    // (5.90) one program slot beside the updater (a 4 MB classic ESP32): the image's own ota_0 into it, booted from there
-    var one = on.apps[0], io = flParts(mt).filter(function (p) { return p.type === 0 && p.sub === 0x10; })[0];
-    var src = io && u8.length > io.off ? u8.slice(io.off, Math.min(u8.length, io.off + io.size)) : app;
-    if (src[0] !== 0xE9) return Promise.reject(new Error('the image has no program for ' + one.label + ' - nothing written'));
-    if (src.length > one.size) return Promise.reject(new Error('the firmware (' + sizeText(src.length) + ') is larger than ' + one.label + ' - nothing written'));
-    var seq1 = (on.seq || 0) + 1;
-    if ((seq1 - 1) % 2 !== 0) seq1++;
-    var sec1 = on.otadata.off + (on.otaIdx === 0 ? 0x1000 : 0);
-    files = [{data: src, address: one.off}, {data: flOtaSector(seq1), address: sec1}];
-    how = 'into ' + one.label + ' at 0x' + one.off.toString(16) + ', otadata sequence ' + seq1 + ' at 0x' + sec1.toString(16);
-  } else if (same) {
+  if (same) {
     var to = 1 - on.slot, part = on.apps[to];
     if (app.length > part.size) return Promise.reject(new Error('the firmware (' + sizeText(app.length) + ') is larger than ' + part.label + ' - nothing written'));
     var seq = on.seq ? on.seq + 1 : to + 1;
@@ -56839,7 +56812,7 @@ function audTakeStatus(r) {
 function audSoundOf(id) { return ((AUD.data || {}).sounds || []).filter(function (s) { return s.id === id; })[0] || null; }
 function audSoundByTitle(t) { return ((AUD.data || {}).sounds || []).filter(function (s) { return s.name === t; })[0] || null; }
 function audGw(id) { return AUD.gws.filter(function (g) { return g.id === id; })[0] || null; }
-function audIsBt(g) { return !!(g.caps && g.caps.bt_classic) || g.board === 'esp32-wroom32'; }
+function audIsBt(g) { return !!(g.caps && g.caps.bt_classic); }
 function audCanOut(g) { return !!g.online && !!g.out && g.role !== 'headphones' && g.role !== 'microphone' && g.role !== 'off'; }
 function audCanIn(g) {
   if (!g.online || !g.in || g.role === 'off') return false;
@@ -56848,7 +56821,6 @@ function audCanIn(g) {
 function audOutRole(g) { return !!g.out && g.role !== 'headphones' && g.role !== 'microphone'; }
 function audInRole(g) { return !!g.in && (audIsBt(g) ? g.role === 'headphones' : g.role !== 'speaker'); }
 function audBoardShort(g) {
-  if (g.board === 'esp32-wroom32') return 'WROOM-32';
   var m = String(g.model || '').toLowerCase();
   return m === 'esp32s3' ? 'ESP32-S3' : m === 'esp32c5' ? 'ESP32-C5' : m === 'esp32' ? 'ESP32' : (g.board_name || 'ESP32');
 }
@@ -56909,8 +56881,8 @@ function audPaintOff() {
   var mark = el('div', 'mark'); mark.innerHTML = audSvg('spk', 26); card.appendChild(mark);
   var admin = isAdmin();
   card.appendChild(el('h2', '', !admin ? 'The Audio tab is for an administrator' : 'The Audio tab is off'));
-  card.appendChild(el('p', '', 'The gateways with the audio module as a mixing desk: a Bluetooth speaker or a TV paired with an '
-    + 'ESP32-WROOM-32, or an amplifier and a microphone wired to an ESP32-S3 or C5. Sounds played on several at once, the '
+  card.appendChild(el('p', '', 'The gateways with the audio module as a mixing desk: an amplifier and a microphone wired to an '
+    + 'ESP32-S3 or C5. Sounds played on several at once, the '
     + 'siren, what they hear recorded and listened to live.'));
   var ul = el('ul');
   ['A gateway is asked how it is only while this tab is open, every 2 s; listening live stops when you leave.',
@@ -57052,7 +57024,7 @@ function audPaintTop() {
     lb.classList.toggle('on', !!AUD.listen);
     lb.querySelector('span').textContent = AUD.listen ? 'Stop listening' : 'Listen live';
     lb.disabled = !AUD.listen && !AUD.gws.some(audCanIn);
-    lb.title = lb.disabled ? 'No gateway that hears is online (a WROOM-32 as headphones, or a microphone wired)' : '';
+    lb.title = lb.disabled ? 'No gateway that hears is online (a microphone wired)' : '';
   }
 }
 
@@ -57290,7 +57262,7 @@ function audStripUpdate(s, g) {
     lines = ['\u25a0 ' + String(g.state || 'idle').toUpperCase(),
              audInRole(g) && isNum(g.level) ? 'MIC  ' + Math.round(g.level) + ' dBFS  (noise)' : 'VOL ' + (isNum(g.volume) ? g.volume : '\u2014') + (isNum(g.max_volume) ? ' \u00b7 MAX ' + g.max_volume : ''),
              g.last_error ? 'LAST ERROR: ' + String(g.last_error).toUpperCase()
-               : g.tls_stream === false && AUD.data && !AUD.data.url_http ? 'NEEDS AN http:// ADDRESS: SETTINGS \u2192 DIAGNOSTICS' : 'READY'];
+               : 'READY'];
     cls = 'd';
   }
   s.lcd.className = 'aud-lcd' + (cls ? ' ' + cls : '');
@@ -57400,7 +57372,7 @@ function audPaintLive() {
     if (!host.querySelector('.aud-empty')) {
       host.textContent = ''; AUD.strips = {}; AUD.master = null;
       var e = el('div', 'aud-empty');
-      e.appendChild(document.createTextNode('No gateway with the audio module yet. Flash an ESP32-WROOM-32 (Bluetooth speaker or TV) or wire an '
+      e.appendChild(document.createTextNode('No gateway with the audio module yet. Wire an '
         + 'I2S amplifier and microphone to an ESP32-S3 or C5, switch its Audio module on in its settings, then Detect it under '
         + 'Settings \u2192 Devices \u2192 ESP32 gateways.'));
       host.appendChild(e);

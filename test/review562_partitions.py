@@ -182,18 +182,12 @@ sh = (ROOT / 'tools' / 'build-firmware.sh').read_text()
 r = subprocess.run(['bash', '-c', 'eval "$(sed -n "/^BUILDS=(/,/^)/p" "$1")"; printf "%s\\n" "${BUILDS[@]}"', '-',
                     str(ROOT / 'tools' / 'build-firmware.sh')], capture_output=True, text=True)
 rows = [x.split('|', 3) for x in r.stdout.splitlines() if x]
-# (5.80) the ESP32-C5's two, (5.83) the SLZB-06U, (5.90) the ESP32-WROOM-32
-check(r.returncode == 0 and len(rows) == 6 and all(len(x) == 4 for x in rows),
-      'build-firmware.sh: the six builds: %s %r' % (r.returncode, [x[:2] for x in rows]))
-check(['esp32', 'esp32-wroom32'] in [x[:2] for x in rows], 'build-firmware.sh: no ESP32-WROOM-32 build')
+# (5.80) the ESP32-C5's two, (5.83) the SLZB-06U; (5.91) the ESP32-WROOM-32 gone
+check(r.returncode == 0 and len(rows) == 5 and all(len(x) == 4 for x in rows),
+      'build-firmware.sh: the five builds: %s %r' % (r.returncode, [x[:2] for x in rows]))
+check(not [x for x in rows if x[1] == 'esp32-wroom32' or x[0] == 'esp32'], 'build-firmware.sh: an ESP32-WROOM-32 build still')
 for chip, prof, fqbn, ide in (x for x in rows if len(x) == 4):
     words = json.loads(ide)
-    if prof == 'esp32-wroom32':
-        # its own table, put in place of partitions.csv for that build, on a 4 MB flash
-        check(words.get('partition_scheme', '').startswith('Custom (this folder') and 'updater' in words.get('partition_scheme', ''),
-              '%s: the Arduino IDE words do not say Custom, its own partitions.csv: %r' % (prof, words.get('partition_scheme')))
-        check('PartitionScheme=custom' in fqbn and 'FlashSize=4M' in fqbn and 'PSRAM=disabled' in fqbn, '%s: %s' % (prof, fqbn))
-        continue
     check(words.get('partition_scheme') == "Custom (the sketch's partitions.csv: 2 x 6 MB app slots)",
           '%s: the Arduino IDE words do not say Custom, the sketch\'s partitions.csv: %r' % (prof, words.get('partition_scheme')))
     # boards.txt (core 3.3.13): PartitionScheme.custom has build.partitions empty, upload.maximum_size 16 MB

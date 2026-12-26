@@ -647,7 +647,6 @@ DEFAULTS = {
     'audio_sound_max_s': 900,     # the longest sound taken into the library
     'audio_record_max_s': 600,    # the longest recording one capture makes
     'audio_url': '',              # how a gateway reaches this server (https://host); empty: this machine's own address
-    'audio_http_port': 8008,      # (5.90) nginx's plain-HTTP audio server (deploy/nginx-zigmon.conf) for a gateway without TLS room
     # the way out to the web through an HTTP proxy (5.35, otp 1.0.166), off
     # until switched on (Control - Proxy) - not the server in front, whose
     # settings are the proxy_* ones
@@ -12326,8 +12325,7 @@ ESP_FW_BOARD = 'generic'
 ESP_FW_BOARD_RE = re.compile(r'^[a-z][a-z0-9-]{2,15}$')
 ESP_FW_BOARD_NAMES = {'generic': 'ESP32 board (generic)', 'slzb-06mg26u': 'SMLIGHT SLZB-06Mg26U',
                       'ws-c5-wifi6-kit': 'Waveshare ESP32-C5-WIFI6-KIT',   # (5.80)
-                      'slzb-06u': 'SMLIGHT SLZB-06U',                      # (5.83) the same board with a TI CC2652P
-                      'esp32-wroom32': 'ESP32-WROOM-32 (classic, 4 MB)'}   # (5.90) Bluetooth Classic audio, no BLE
+                      'slzb-06u': 'SMLIGHT SLZB-06U'}                      # (5.83) the same board with a TI CC2652P
 
 
 def esp_board(v):
@@ -13092,7 +13090,6 @@ class EspGateways(object):
     """The ESP32 gateways, mixed into the Daemon: kept in meta esp_gateways, one thread each."""
     ESP_WAIT_S = 25                 # the long poll the gateway holds (the contract's most)
     ESP_TIMEOUT_S = 10.0            # an ordinary request
-    ESP_LEAN_POLL_S = 3.0           # (5.90.2) a gateway without PSRAM: its events asked for this often, no long poll held
     ESP_KEEP_IDLE_S = 20.0          # (5.86.1) a kept command connection idle longer: a new one (the gateway may have closed it)
     ESP_BACKOFF_S = (2.0, 60.0)     # after a failure: from, to (doubled each time)
     ESP_CERT_BACKOFF_S = 300.0      # a certificate that is not the pinned one: asked again only this often
@@ -13178,26 +13175,8 @@ class EspGateways(object):
 
     def _esp_call(self, row, method, path, obj=None, timeout=None, raw=None, keep=None):
         host, port, _ = esp_address(row['address'])
-        if self._esp_lean(row):
-            # (5.90.2) a gateway without PSRAM fits one TLS session beside its own work: ZIGMon's calls to it one at a time
-            lock = self._esp_rt_of(row['id']).setdefault('lean_lock', threading.RLock())
-            with lock:
-                return esp_signed(host, port, row['fingerprint'], row['key'], method, ESP_BASE + path, obj,
-                                  timeout or self.ESP_TIMEOUT_S, raw=raw, keep=keep)
         return esp_signed(host, port, row['fingerprint'], row['key'], method, ESP_BASE + path, obj,
                           timeout or self.ESP_TIMEOUT_S, raw=raw, keep=keep)
-
-    def _esp_lean(self, row):
-        """(5.90.2) A gateway without PSRAM - the ESP32-WROOM-32: one TLS session (~36 KB of its internal RAM) leaves no
-        room for a second, so ZIGMon holds no long poll there (its events asked every ESP_LEAN_POLL_S, wait=0) and
-        sends its calls one at a time; its own page and Detect then find room. Its firmware 1.12.1 also closes a
-        connection after the answer when RAM is short."""
-        try:
-            rt = (getattr(self, '_esp_rt', None) or {}).get(row['id']) or {}
-            hello = rt.get('hello') or {}
-        except (KeyError, TypeError, AttributeError):
-            hello = {}
-        return (hello.get('board') or row.get('board')) == 'esp32-wroom32'
 
     def _esp_name_of(self, row, ent):
         dev = self.store.device(self.esp_device_id(row['id'], ent['id'])) or {}
@@ -15380,8 +15359,7 @@ class EspGateways(object):
                     self._esp_fallback_safe(row, rt)       # (PROTOCOL.md 20) fallback rules, opt-in per gateway
                 if not self._esp_current(gwid, gen):
                     return
-                lean = self._esp_lean(row)                # (5.90.2) no long poll held on a gateway without PSRAM
-                wait_s = 0 if lean else self.ESP_WAIT_S
+                wait_s = self.ESP_WAIT_S
                 _s, ev = self._esp_call(row, 'GET', '/events?after=%d&wait=%d' % (after, wait_s),
                                         timeout=wait_s + self.ESP_TIMEOUT_S,
                                         keep=keep_ev if rt.get('keep_ev') is keep_ev else None)
@@ -15479,12 +15457,6 @@ class EspGateways(object):
                         self.esp_detect(gwid, quiet=True)
                     except (EspError, ValueError) as e:
                         log('ESP32 gateway %s: describing it again: %s' % (row.get('name'), getattr(e, 'words', None) or e), 'debug')
-                if lean:
-                    # (5.90.2) the next ask in ESP_LEAN_POLL_S, its connection let go meanwhile so its page finds room;
-                    # a command or a stop wakes it sooner
-                    keep_ev.close()
-                    rt['wake'].wait(self.ESP_LEAN_POLL_S)
-                    rt['wake'].clear()
             except EspError as e:
                 if not self._esp_current(gwid, gen):
                     return
@@ -16553,7 +16525,6 @@ class EspGateways(object):
     ESP_FW_PAUSE_S = 15             # between two gateways of one update
     ESP_FW_NET_PAUSE_S = 2.0        # (5.82.0) the first pause before that; it doubles
     ESP_FW_NET_RETRIES = 6          # (5.82.0) a firmware piece sent again after a dropped connection, at most
-    ESP_FW_UPDATER_S = 90           # (5.90, PROTOCOL.md 24.7) how long its updater is waited for after the app restarts into it
     ESP_FW_RATE_BPS = 1048576 / 60.0  # the contract's most: 1 MB a minute (0: as fast as it takes them)
     # (5.85.0) every released gateway firmware since 1.1.0 takes 4 MB a minute (GW_OTA_RATE_PER_MIN, after 1 MB at
     # once): those are sent 3.5 times the contract's pace - 3.5 MB a minute, a 3.4 MB image in about a minute instead
@@ -17529,25 +17500,6 @@ class EspGateways(object):
                 rt['rmode_last'] = last
         self.bump()
 
-    def _esp_fw_updater_begin(self, row, it, fw, down, first):
-        """(5.90, esp32 PROTOCOL.md 24.7) After begin answered "updater": true: wait for the updater (GET /firmware says
-        running.partition "updater"), then begin again with the same body - its answer, or None after ESP_FW_UPDATER_S."""
-        pause = first.get('restart_s')
-        self._stop.wait(min(15.0, float(pause)) if isinstance(pause, (int, float)) and not isinstance(pause, bool) and pause > 0 else 2.0)
-        until = time.time() + self.ESP_FW_UPDATER_S
-        while time.time() < until and not self._stop.is_set() and not it.get('cancel'):
-            try:
-                _s, f = self._esp_call(row, 'GET', '/firmware', timeout=8.0)
-                if (f.get('running') or {}).get('partition') == 'updater' or f.get('state') in ('updater', 'receiving'):
-                    _s, b = self._esp_call(row, 'POST', '/firmware/begin', {'size': fw['size'], 'sha256': fw['sha256'],
-                                                                             'version': fw['version'], 'downgrade': bool(down)},
-                                           timeout=60.0)
-                    return b
-            except EspError:
-                pass                                       # restarting: not answering yet, or 503 meanwhile
-            self._stop.wait(2.0)
-        return None
-
     def _esp_fw_abort(self, row):
         try:
             self._esp_call(row, 'POST', '/firmware/abort', {})
@@ -17625,18 +17577,6 @@ class EspGateways(object):
                 if e.status == 409:
                     return self._esp_fw_end(batch, it, 'failed', 'it is busy (%s) - try again later' % e.words)
                 return self._esp_fw_end(batch, it, 'failed', 'it refused to begin: %s' % e.words)
-            if b.get('updater') is True:
-                # (5.90, esp32 PROTOCOL.md 24.7) one app slot (the WROOM-32's 4 MB): the app restarts into its updater,
-                # which comes back on the same address, key and certificate - begin is sent to it again, then every chunk
-                it['note'] = 'restarting into its updater'
-                it['state'] = 'updater'
-                rt['fw_busy']['state'] = 'updater'
-                self.bump()
-                b = self._esp_fw_updater_begin(row, it, fw, down, b)
-                if b is None:
-                    return self._esp_fw_end(batch, it, 'failed', 'its updater did not come up within %d s - it runs %s, or '
-                                            'waits in its updater for a new try' % (self.ESP_FW_UPDATER_S, cur or 'what it ran'))
-                it.pop('note', None)
             chunk = b.get('chunk')
             chunk = int(chunk) if isinstance(chunk, int) and not isinstance(chunk, bool) else 16384
             chunk = max(512, min(65536, chunk))
@@ -25737,7 +25677,6 @@ class AudioMixin(object):
         """The address a gateway reaches this server's road by: audio_url when set, else https:// and this
         machine's own address on the way to the gateway (the one nginx serves the dashboard on)."""
         base = str(CONFIG.get('audio_url') or '').strip().rstrip('/')
-        plain = not base and self._aud_plain(row)
         if not base:
             ip = '127.0.0.1'
             try:
@@ -25751,31 +25690,9 @@ class AudioMixin(object):
             except (OSError, ValueError, KeyError):
                 pass
             base = 'https://%s' % ip
-            if plain:
-                # (5.90) a WROOM-32 has no room for TLS beside Bluetooth (PROTOCOL.md 24.4): nginx's audio-only
-                # plain-HTTP server, which hands PHP these two roads and nothing else
-                return 'http://%s:%d/zigmon-audio?api=%s&t=%s' % (ip, int(CONFIG.get('audio_http_port') or 8008),
-                                                                   road, token)
         if not base.endswith('.php'):
             base += '/index.php'
         return '%s?api=%s&t=%s' % (base, road, token)
-
-    def _aud_plain(self, row):
-        """Whether a gateway takes its sound over plain HTTP: the board that cannot do TLS beside Bluetooth, or a
-        gateway whose last status said tls_stream false."""
-        # read without a lock (single dict reads): this is called with the audio lock held, and the gateways'
-        # lock is never taken inside it elsewhere
-        try:
-            rt = (getattr(self, '_esp_rt', None) or {}).get(row['id']) or {}
-            board = (rt.get('hello') or {}).get('board')
-        except (KeyError, TypeError, AttributeError):
-            board = None
-        if (board or row.get('board')) == 'esp32-wroom32':
-            return True
-        one = (self._aud().get('status') or {}).get(row.get('id')) or {}
-        s = one.get('status') if isinstance(one, dict) else None
-        caps = s.get('caps') if isinstance(s, dict) else None
-        return isinstance(caps, dict) and caps.get('tls_stream') is False
 
     def _aud_tls_pin(self, url):
         """The SHA-256 of the certificate ZIGMon's https:// address presents (24.4 tls_sha256: the gateway pins it), read
@@ -26065,7 +25982,7 @@ class AudioMixin(object):
         return {'id': pid, 'results': dict(play['results']), 'urls': len(urls)}
 
     def _aud_may_out(self, row):
-        """Whether "every output" includes this gateway: not when its last status says it only hears (a WROOM-32 as
+        """Whether "every output" includes this gateway: not when its last status says it only hears (
         headphones, a microphone alone, audio off); a gateway not asked yet is tried (it refuses what it cannot)."""
         with self._aud()['lock']:
             s = (self._aud()['status'].get(row['id']) or {}).get('status')
@@ -26659,8 +26576,6 @@ class AudioMixin(object):
                     upload_max_mb=int(CONFIG.get('audio_upload_max_mb') or 20),
                     sound_max_s=int(CONFIG.get('audio_sound_max_s') or 900),
                     record_max_s=int(CONFIG.get('audio_record_max_s') or 600), rate=AUDIO_RATE, cap_rate=AUDIO_CAP_RATE,
-                    url_http=str(CONFIG.get('audio_url') or '').strip().lower().startswith('http://')
-                    or not str(CONFIG.get('audio_url') or '').strip(),
                     builtin=[{'id': b[0], 'name': b[1], 'kind': b[2]} for b in AUDIO_BUILTINS])
 
     def audio_post(self, body, by=''):
@@ -36651,7 +36566,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
         'mqtt_explorer': (0, 1),
         # (5.90) the Audio tab
         'audio': (0, 1), 'audio_recordings_days': (0, 3650), 'audio_upload_max_mb': (1, 200),
-        'audio_sound_max_s': (5, 7200), 'audio_record_max_s': (5, 3600), 'audio_url': 'str', 'audio_http_port': (1, 65535),
+        'audio_sound_max_s': (5, 7200), 'audio_record_max_s': (5, 3600), 'audio_url': 'str',
         # the way out to the web through an HTTP proxy (5.35)
         'webproxy': (0, 1), 'webproxy_url': 'str', 'webproxy_user': 'str',
         'webproxy_password': 'str', 'webproxy_no': 'str', 'webproxy_os': (0, 1),
@@ -43327,31 +43242,6 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                                  % (('gateway', 's', 'its', '', 'it') if len(ann) == 1 else
                                     ('gateways', '', 'their', 'es', 'them')),
                           'rules': both('tcp', '443', 'ESP32 gateway announce', hosts) if hosts else []})
-        # (5.90.1) the audio of an ESP32-WROOM-32 (no TLS beside Bluetooth): nginx's plain-HTTP server on
-        # audio_http_port, from each such gateway's own address only - while the Audio tab is on and no
-        # audio_url of one's own says another way
-        if CONFIG.get('audio') and not str(CONFIG.get('audio_url') or '').strip():
-            hosts = []
-            for r in gws:
-                if r.get('enabled', True) is False:
-                    continue
-                try:
-                    if not self._aud_plain(r):
-                        continue
-                    host = esp_address(r.get('address'))[0]
-                    hosts.append(str(ipaddress.ip_address(host.split('%', 1)[0])))
-                except (ValueError, TypeError, AttributeError, KeyError):
-                    continue                    # known by a name: no address to let in
-            hosts = list(dict.fromkeys(hosts))
-            if hosts:
-                port = str(int(CONFIG.get('audio_http_port') or 8008))
-                items.append({'key': 'audiohttp', 'title': 'Audio over plain HTTP (ESP32-WROOM-32)',
-                              'why': 'tcp %s from the %s with no room for TLS beside Bluetooth, at the address%s '
-                                     'known now: nginx\'s audio-only server, which takes signed calls with a '
-                                     'one-use token and nothing else' % (
-                                         port, 'gateway' if len(hosts) == 1 else '%d gateways' % len(hosts),
-                                         '' if len(hosts) == 1 else 'es'),
-                              'rules': both('tcp', port, 'ESP32 audio', hosts)})
         for item in items:
             item['fixed'] = False
             item['on'] = item['key'] not in off

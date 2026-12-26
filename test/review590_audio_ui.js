@@ -129,10 +129,10 @@ let b = null;
     const S = n => desk.strips.find(s => s.name === n) || {};
     ok(desk.strips.length === 4 && desk.master && desk.siren, V + 'three strips and the Master: ' + desk.strips.map(s => s.name).join(','));
     ok(vw[2] === 'phone' ? S('Hall gateway').fader && S('Hall gateway').keys.length === 3 : /^▶ DOORBELL CHIME\s+P2/.test(S('Hall gateway').lcd) && /NEXT: Notification ping · Countdown beeps/.test(S('Hall gateway').lcd)
-       && S('Hall gateway').sub === 'WROOM-32 · BT speaker' && /Fake BT speaker/.test(S('Hall gateway').peer) && /Connected/.test(S('Hall gateway').peer)
+       && S('Hall gateway').sub === 'ESP32 · BT speaker' && /Fake BT speaker/.test(S('Hall gateway').peer) && /Connected/.test(S('Hall gateway').peer)
        && S('Hall gateway').keys.join() === 'Stop,Skip,Mute' && S('Hall gateway').fader, V + 'the hall strip: ' + JSON.stringify(S('Hall gateway')));
     ok(/^● LIVE/.test(S('Lounge gateway').lcd) && /16 kHz mono/.test(S('Lounge gateway').lcd) && /NOT RECORDING/.test(S('Lounge gateway').lcd)
-       && S('Lounge gateway').sub === 'WROOM-32 · BT headphones' && /Living room TV/.test(S('Lounge gateway').peer)
+       && S('Lounge gateway').sub === 'ESP32 · BT headphones' && /Living room TV/.test(S('Lounge gateway').peer)
        && S('Lounge gateway').keys.join() === 'Listen,Rec,End' && !S('Lounge gateway').fader && S('Lounge gateway').lit > 4
        && /\bp\b/.test(S('Lounge gateway').led), V + 'the lounge strip (heard live, VU lit): ' + JSON.stringify(S('Lounge gateway')));
     ok(/^■ IDLE/.test(S('Garage gateway').lcd) && /MIC\s+-52 dBFS/.test(S('Garage gateway').lcd) && S('Garage gateway').sub === 'ESP32-S3 · I2S out + mic'
