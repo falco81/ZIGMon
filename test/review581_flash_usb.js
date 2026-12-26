@@ -216,7 +216,7 @@ export class ESPLoader {
       ok(s2.chip === 'ESP32-C5' && s2.facts.some((f) => /16MB/.test(f)) && s2.facts.some((f) => /C0:FF:EE:58:1A:A1/.test(f)) && s2.facts.some((f) => /CH340/.test(f)),
         W + 'the chip read: ' + JSON.stringify(s2));
       ok(JSON.stringify(s2.boards) === JSON.stringify(['generic', 'ws-c5-wifi6-kit*!']), W + 'the boards (the Waveshare likely over a CH343): ' + JSON.stringify(s2.boards));
-      ok(s2.filters && s2.filters.indexOf(0x303a) >= 0 && s2.filters.indexOf(0x1a86) >= 0 && s2.baud === 921600 && s2.next, W + 'the port asked: ' + JSON.stringify(s2));
+      ok(s2.filters && s2.filters.indexOf(0x303a) >= 0 && s2.filters.indexOf(0x1a86) >= 0 && s2.baud === 460800 && s2.next, W + 'the port asked: ' + JSON.stringify(s2));
       await shot('2-board');
       await p.click('#zmodal .fl-board[data-board="generic"]');
       ok(await p.evaluate(() => document.querySelector('#zmodal .fl-board.on').dataset.board === 'generic'), W + 'a board picked');
@@ -500,7 +500,7 @@ export class ESPLoader {
           t: Array.from(document.querySelectorAll('#zmodal .fl-choice[data-target]')).map((x) => x.dataset.target + (x.classList.contains('on') ? '*' : '') + (x.disabled ? '-' : '')),
           boards: document.querySelectorAll('#zmodal .fl-board').length, next: document.querySelector('#zmodal-foot .btn.primary').disabled}));
         ok(/2 of 5/.test(await p.textContent('#zmodal-title')), W + 'SLZB-OS chosen: five steps at once');
-        ok(/SLZB-OS is on it/.test(sb.on) && JSON.stringify(sb.t) === JSON.stringify(['zigmon-', 'slzbos*']) && sb.boards === 0 && !sb.next,
+        ok(/SLZB-OS is on it/.test(sb.on) && JSON.stringify(sb.t) === JSON.stringify(['zigmon-', 'slzbos*', 'own']) && sb.boards === 0 && !sb.next,
           W + 'a classic SLZB-06 with SLZB-OS: ' + JSON.stringify(sb));
         await shot('2-slzbos');
         await p.click('#zmodal-foot .btn.primary');

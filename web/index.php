@@ -7692,6 +7692,15 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .fl-term-pre{margin:0;padding:10px 12px;max-height:200px;overflow:auto;font-size:11.5px;line-height:1.45;color:#9fe6a0;white-space:pre-wrap;overflow-wrap:anywhere}
   .fl-said{margin:0}
   .fl-sig{align-items:center}
+  .fl-own{display:flex;flex-direction:column;gap:10px} /* (5.90.2) an image of your own */
+  .fl-drop{display:flex;align-items:center;justify-content:flex-start;gap:14px;min-height:84px;padding:16px 18px;border:1.5px dashed var(--line);border-radius:14px;
+    background:var(--panel2);color:var(--tx-dim);cursor:pointer;text-align:left;transition:border-color .12s,background .12s,color .12s}
+  .fl-drop:hover,.fl-drop:focus-visible,.fl-drop.over{border-color:var(--info);background:var(--info-bg);color:var(--tx);outline:none}
+  .fl-drop-i{width:44px;height:44px;border-radius:12px;display:flex;align-items:center;justify-content:center;flex:0 0 auto;
+    background:linear-gradient(135deg,rgba(88,166,255,.22),rgba(63,185,80,.16));color:var(--info)}
+  .fl-drop-t{display:flex;flex-direction:column;gap:3px;min-width:0} .fl-drop-t b{font-size:14px;color:var(--tx)} .fl-drop-t span{font-size:12.5px}
+  .fl-own-warn{display:flex;gap:10px;align-items:flex-start;padding:11px 14px;border-radius:12px;line-height:1.45;font-size:12.5px;
+    background:var(--warn-bg);border:1px solid rgba(210,153,34,.35);color:var(--tx)} .fl-own-warn svg{color:var(--warn);flex:0 0 auto;margin-top:1px}
   .fl-gw{display:flex;align-items:center;gap:13px;padding:13px 15px;border-radius:14px;background:var(--ok-bg);border:1px solid rgba(63,185,80,.35)}
   .fl-gw-ic{width:44px;height:44px;border-radius:12px;background:var(--ok);color:#0d1117}
   .fl-gw div{display:flex;flex-direction:column;gap:2px;min-width:0} .fl-gw b{font-size:15px}
@@ -48121,6 +48130,7 @@ var ESP_SVG = {
   battery: '<rect x="3" y="7.5" width="16" height="9" rx="2"/><path d="M21 10.5v3"/>',
   // (5.63) what a sensor of the Wi-Fi sniffer is: the stations heard, the alerts, a channel's load
   devices: '<rect x="2.5" y="5" width="13" height="9.5" rx="1.5"/><path d="M1.5 17.5h11"/><rect x="16.5" y="8" width="5.5" height="11" rx="1.3"/><path d="M19 16.6h.5"/>',
+  upload: '<path d="M12 16V4"/><path d="M7 9l5-5 5 5"/><path d="M4 20h16"/>',   // (5.90.2) the USB flasher's own image
   shieldalert: '<path d="M12 2.8l7.5 2.8v5.6c0 4.8-3.2 8.1-7.5 9.9-4.3-1.8-7.5-5.1-7.5-9.9V5.6z"/><path d="M12 8v5M12 15.8v.4"/>',
   gauge: '<path d="M4 16a8 8 0 1 1 16 0"/><path d="M12 16l4-5"/><circle cx="12" cy="16" r="1.2" fill="currentColor"/>'
 };
@@ -54149,10 +54159,19 @@ function flLoad() {
    expects (an old ESP32-WROOM-32 DevKit with a CP2102: its auto-reset does not catch the bootloader, or the reset
    throws a chip already waiting there, put in with BOOT and RESET, back out of it). A chip held in the bootloader by its
    buttons answers then. On the same port, a new transport each time. */
+/* (5.90.2) A USB-to-UART bridge (a CP210x, a CH34x, an FTDI) runs at 460800 baud, not 921600: an old ESP32-WROOM-32
+   DevKit's CP2102 wrote at 921600 but lost bytes reading the flash back ("Serial data stream stopped"), so neither what
+   is on it nor a backup could be read. A native USB port (the S3's, the SLZB's) keeps 921600. */
+var FL_BRIDGE_VIDS = [0x10c4, 0x1a86, 0x0403];
+function flBaud(port) {
+  var info = {};
+  try { info = (port && port.getInfo && port.getInfo()) || {}; } catch (e) {}
+  return FL_BRIDGE_VIDS.indexOf(info.usbVendorId) >= 0 ? 460800 : 921600;
+}
 function flMain(mine, m) {
   function once(mode) {
     mine.transport = new m.Transport(mine.port, true);
-    mine.loader = new m.ESPLoader({transport: mine.transport, baudrate: 921600, romBaudrate: 115200,
+    mine.loader = new m.ESPLoader({transport: mine.transport, baudrate: flBaud(mine.port), romBaudrate: 115200,
       terminal: {clean: function () {}, writeLine: function (s) { flLog(s); }, write: function (s) { flLog(s); }}});
     return mine.loader.main(mode);
   }
@@ -54381,12 +54400,14 @@ function flBoardStep() {
     // (5.83) what goes on it: ZIGMon's gateway firmware, or (an SLZB) SMLIGHT's own SLZB-OS back
     var slzb = FL_SLZB[mine.chip] || null;
     var slzbBoard = !!slzb && (mine.chip === 'esp32' || String(mine.board).indexOf('slzb') === 0 || mine.onSlzbOs);
-    if (!builds.length && slzb) mine.target = 'slzbos';
-    if (!slzbBoard) mine.target = 'zigmon';
+    if (!builds.length && slzb && mine.target !== 'own') mine.target = 'slzbos';
+    if (!slzbBoard && mine.target === 'slzbos') mine.target = 'zigmon';
     if (!mine.target) mine.target = 'zigmon';
-    if (mine.target === 'slzbos') small = false;      // SLZB-OS fits the 4 MB of a classic SLZB-06
-    var can = !!(mine.chip && !small && (mine.target === 'slzbos' ? slzb : builds.length));
-    mine.steps = mine.target === 'slzbos' ? FL_STEPS_SLZB : FL_STEPS;   // SLZB-OS: no set-up, no pairing
+    if (mine.target === 'slzbos' || mine.target === 'own') small = false;   // SLZB-OS fits a classic SLZB-06; an own image: its size
+    var own = mine.own;
+    var can = !!(mine.chip && !small && (mine.target === 'slzbos' ? slzb : mine.target === 'own' ? own && !own.err && own.sha && mine.ownTrust
+      : builds.length));
+    mine.steps = flStepsFor(mine);   // SLZB-OS, another firmware: no set-up, no pairing
     flShow(2, function (main) {
       var card = el('div', 'fl-chip');
       var art = el('span', 'fl-chip-art');
@@ -54445,7 +54466,7 @@ function flBoardStep() {
         main.appendChild(s);
         return;
       }
-      if (slzbBoard || (slzb && !builds.length)) {
+      {   // (5.90.2) always: ZIGMon's firmware, (an SLZB) SLZB-OS, or an image of your own
         main.appendChild(el('h3', 'fl-h', 'What goes on it?'));
         var tg = el('div', 'fl-choices');
         var tchoice = function (val, icon, title, words, tag, off) {
@@ -54467,11 +54488,15 @@ function flBoardStep() {
           : mine.chip === 'esp32' ? 'ZIGMon’s gateway firmware, signed: the ESP32-WROOM-32 build - Bluetooth Classic audio, IR, 433 MHz, '
           + 'updates from ZIGMon (no BLE modules on a classic ESP32).'
           : 'ZIGMon’s gateway firmware, signed: Ethernet, the radio, every module, updates from ZIGMon.', '', !builds.length));
-        tg.appendChild(tchoice('slzbos', 'radio', 'SMLIGHT SLZB-OS', 'SMLIGHT’s own firmware, the newest release, fetched by ZIGMon from '
-          + 'updates.smlight.tech - not signed by ZIGMon. For ' + slzb.name + '.', mine.onSlzbOs ? 'back to factory' : ''));
+        if (slzbBoard || (slzb && !builds.length))
+          tg.appendChild(tchoice('slzbos', 'radio', 'SMLIGHT SLZB-OS', 'SMLIGHT’s own firmware, the newest release, fetched by ZIGMon from '
+            + 'updates.smlight.tech - not signed by ZIGMon. For ' + slzb.name + '.', mine.onSlzbOs ? 'back to factory' : ''));
+        tg.appendChild(tchoice('own', 'upload', 'Your own image', 'A full image from your computer - a build to try before it is '
+          + 'released, or another firmware - written at 0x0. Not signed by ZIGMon: checked for this chip, its SHA-256 shown.', ''));
         main.appendChild(tg);
       }
       if (mine.target === 'slzbos') return;
+      if (mine.target === 'own') return flOwnPicker(main, mine, draw);
       main.appendChild(el('h3', 'fl-h', 'Which board is it?'));
       if (!r) {
         var wait = el('p', 'note', mine.buildsErr ? 'ZIGMon could not read what there is to flash: ' + mine.buildsErr
@@ -54511,8 +54536,9 @@ function flBoardStep() {
         {spacer: true},
         {words: 'Another port', icon: 'prev', go: function () { flRelease(mine).then(function () { mine.board = ''; flConnectStep(); }); }},
         {words: 'Next', icon: 'next', cls: 'primary', disabled: !can, go: function () {
-          mine.steps = mine.target === 'slzbos' ? FL_STEPS_SLZB : FL_STEPS;
+          mine.steps = flStepsFor(mine);
           if (mine.target === 'slzbos') { mine.update = false; mine.board = ''; }
+          if (mine.target === 'own') mine.update = false;   // an own image: always the whole flash at 0x0
           flBackupStep();
         }}]);
   };
@@ -54523,7 +54549,7 @@ function flBoardStep() {
 /* ---- 3. Backup ---- */
 function flBackupStep() {
   var mine = FL;
-  var onIt = mine.target !== 'slzbos' && mine.onIt && mine.onIt.chip === mine.chip;
+  var onIt = mine.target === 'zigmon' && mine.onIt && mine.onIt.chip === mine.chip;
   if (mine.backupAsked !== true) {
     if (onIt) { mine.update = true; mine.backup = false; }      // (5.82.1) a working gateway: update it, keep its settings
     else if (mine.onSlzbOs || String(mine.board).indexOf('slzb') === 0) mine.backup = true;   // (5.83) SLZB-OS and its settings
@@ -54631,11 +54657,156 @@ function flProgressSet(frac, words, title) {
   var h = document.querySelector('#zmodal .fl-prog-h span'); if (h && title) h.textContent = title;
 }
 
+/* ---- (5.90.2) An image of your own: a full image written at 0x0 (a build to try before it is released - the
+   ...-factory.bin of tools/build-firmware.sh, Arduino's .merged.bin - or another firmware). It is not signed by ZIGMon,
+   so it is checked for what can be checked and shown: its bootloader at this chip's offset, built for this chip (the
+   image header's chip id), a partition table at 0x8000, not bigger than the flash; its SHA-256 on screen, and you say you
+   trust it. An app image alone (...ino.bin) is refused: without its bootloader and table the ESP would not start - that
+   one goes in over the air (the gateway's page -> Firmware). A ZIGMon gateway image (its marker) goes on to the set-up
+   and pairing; another firmware ends at Done. ---- */
+var FL_CHIP_ID = {esp32: 0, esp32s2: 2, esp32c3: 5, esp32s3: 9, esp32c6: 13, esp32h2: 16, esp32c5: 23};
+var FL_PHASES_OWN = {get: 'Your file read', check: 'Its SHA-256 taken'};
+var FL_STEPS_OWN = ['Connect', 'Board', 'Backup', 'Flash', 'Done'];
+function flStepsFor(mine) {
+  if (mine.target === 'slzbos') return FL_STEPS_SLZB;
+  if (mine.target === 'own') return mine.own && mine.own.mark ? FL_STEPS : FL_STEPS_OWN;
+  return FL_STEPS;
+}
+function flBootAt(chip) { return chip === 'esp32c5' ? 0x2000 : chip === 'esp32' || chip === 'esp32s2' ? 0x1000 : 0; }
+function flOwnCheck(u8, chip, flashBytes) {
+  var bootAt = flBootAt(chip);
+  var hasTable = u8.length > 0x8020 && u8[0x8000] === 0xAA && u8[0x8001] === 0x50;
+  if (u8.length < 0x8020 || (!hasTable && u8[0] === 0xE9))
+    return {err: 'This is an app image only (it starts with the app header, no bootloader and no partition table at 0x8000): '
+      + 'over USB it would not start. Give the full image - the …-factory.bin, or Arduino’s Sketch → Export Compiled Binary '
+      + '…ino.merged.bin - or send this one over the air: the gateway’s page → Firmware.'};
+  if (u8[bootAt] !== 0xE9)
+    return {err: 'No bootloader at 0x' + bootAt.toString(16) + ', where ' + chip + ' starts one: this image is not a full image for this chip.'};
+  if (!hasTable) return {err: 'No partition table at 0x8000: this is not a full image to write at 0x0.'};
+  var id = u8[bootAt + 12] | (u8[bootAt + 13] << 8), want = FL_CHIP_ID[chip];
+  if (want !== undefined && id !== want) {
+    var named = Object.keys(FL_CHIP_ID).filter(function (k) { return FL_CHIP_ID[k] === id; })[0];
+    return {err: 'Built for ' + (named || 'another chip (id ' + id + ')') + ', not for this ' + chip + ': nothing will be written.'};
+  }
+  if (flashBytes && u8.length > flashBytes)
+    return {err: 'It is ' + sizeText(u8.length) + ', bigger than this ESP’s flash (' + sizeText(flashBytes) + ').'};
+  var mark = flFindMark(u8);
+  if (mark && mark.chip !== chip) return {err: 'A ZIGMon gateway image for ' + mark.chip + ', not for this ' + chip + '.'};
+  return {mark: mark};
+}
+function flOwnTake(mine, file, redraw) {
+  var bytesOf = function (s) { var m = /^(\d+)(KB|MB)$/.exec(s || ''); return m ? +m[1] * (m[2] === 'MB' ? 1048576 : 1024) : 0; };
+  mine.ownTrust = false;
+  mine.own = {name: file.name, size: file.size, reading: true};
+  redraw();
+  file.arrayBuffer().then(function (buf) {
+    var u8 = new Uint8Array(buf), c = flOwnCheck(u8, mine.chip, bytesOf(mine.flashSize));
+    if (c.err) { mine.own = {name: file.name, size: file.size, err: c.err}; return; }
+    return crypto.subtle.digest('SHA-256', u8).then(function (h) {
+      mine.own = {name: file.name, size: file.size, u8: u8, sha: flHex(new Uint8Array(h)), mark: c.mark};
+      flLog('your image: ' + file.name + ', ' + u8.length + ' bytes, SHA-256 ' + mine.own.sha
+        + (c.mark ? ' - ZIGMon Gateway ' + c.mark.fw + ' (' + c.mark.chip + '/' + c.mark.board + ')' : ' - another firmware'));
+    });
+  }).catch(function (e) {
+    mine.own = {name: file.name, size: file.size, err: 'It could not be read: ' + ((e && e.message) || e)};
+  }).then(function () { if (FL === mine) redraw(); });
+}
+function flOwnPicker(main, mine, redraw) {
+  var wrap = el('div', 'fl-own');
+  main.appendChild(el('h3', 'fl-h', 'Your image'));
+  var own = mine.own;
+  var dz = dropZone('', '.bin', function (files) { flOwnTake(mine, files[0], redraw); });
+  dz.classList.add('fl-drop');
+  dz._says.textContent = '';
+  var di = el('span', 'fl-drop-i'); di.innerHTML = espSvg('upload', 22);
+  var dt = el('span', 'fl-drop-t');
+  dt.appendChild(el('b', '', own && !own.reading ? 'Another file…' : 'Drop the image here, or choose it'));
+  dt.appendChild(el('span', '', 'The full image written at 0x0: …-factory.bin, or Arduino’s …ino.merged.bin'));
+  dz.insertBefore(dt, dz.firstChild); dz.insertBefore(di, dz.firstChild);
+  wrap.appendChild(dz);
+  if (own && own.reading) wrap.appendChild(el('p', 'note', 'Reading ' + own.name + '…'));
+  else if (own && own.err) {
+    var bad = el('div', 'fl-unsup');
+    bad.innerHTML = espSvg('shieldalert', 22);
+    bad.appendChild(el('span', '', own.name + ': ' + own.err));
+    wrap.appendChild(bad);
+  } else if (own && own.sha) {
+    var sum = el('div', 'fl-sum');
+    var row = function (k, v, mono) { var d = el('div', 'fl-sum-r'); d.appendChild(el('span', '', k)); d.appendChild(el('b', mono ? 'esp-mono' : '', v)); sum.appendChild(d); };
+    row('File', own.name, true);
+    row('Size', sizeText(own.size) + ' · written at 0x0');
+    row('What it is', own.mark ? 'ZIGMon Gateway ' + own.mark.fw + ' · ' + own.mark.chip + '/' + own.mark.board : 'Another firmware (no ZIGMon marker)');
+    row('SHA-256', own.sha.slice(0, 32) + '…', true);
+    wrap.appendChild(sum);
+    var warn = el('div', 'fl-own-warn');
+    warn.innerHTML = espSvg('shieldalert', 16);
+    warn.appendChild(el('span', '', 'Not signed by ZIGMon: checked only that it is a full image for this ' + (mine.chipName || mine.chip)
+      + '. Flash only an image you built yourself or trust where it came from.'
+      + (own.mark ? ' After it: the set-up over USB and pairing, as with ZIGMon’s own.' : ' After it: nothing of ZIGMon’s is set up.')));
+    wrap.appendChild(warn);
+    var opt = el('label', 'fl-opt');
+    var sw = zSwitch(!!mine.ownTrust);
+    sw.input.onchange = function () { mine.ownTrust = sw.input.checked; redraw(); };
+    opt.appendChild(sw);
+    var ot = el('span', '');
+    ot.appendChild(el('b', '', 'I trust this image'));
+    ot.appendChild(el('span', '', 'I built it, or I know where it came from.'));
+    opt.appendChild(ot);
+    wrap.appendChild(opt);
+  }
+  main.appendChild(wrap);
+}
+function flOwnBytes(mine) {
+  var o = mine.own || {};
+  if (!o.u8 || !o.sha) return Promise.reject(new Error('no image chosen'));
+  return crypto.subtle.digest('SHA-256', o.u8).then(function (h) {
+    if (flHex(new Uint8Array(h)) !== o.sha) throw new Error('your file changed since it was checked - nothing written');
+    mine.fw = {version: o.mark ? o.mark.fw : o.name, file: o.name, sha256: o.sha};
+    return o.u8;
+  });
+}
+function flOwnFlashStep() {
+  var mine = FL, o = mine.own || {};
+  flShow(4, function (main) {
+    main.appendChild(flHero('upload', 'Ready to flash your image', o.name + ' - written at 0x0 with its bootloader and partition table, '
+      + 'then checked.'));
+    var sum = el('div', 'fl-sum');
+    var row = function (k, v, mono) { var d = el('div', 'fl-sum-r'); d.appendChild(el('span', '', k)); d.appendChild(el('b', mono ? 'esp-mono' : '', v)); sum.appendChild(d); };
+    row('ESP', (mine.chipName || '') + (mine.mac ? ' · ' + mine.mac.toUpperCase() : ''));
+    row('Image', o.mark ? 'ZIGMon Gateway ' + o.mark.fw + ' · ' + o.mark.board : 'Another firmware');
+    row('File', o.name + ' · ' + sizeText(o.size || 0), true);
+    row('SHA-256', String(o.sha || '').slice(0, 16) + '…', true);
+    if (mine.backupFile) row('Backup', mine.backupFile.name + ' (' + sizeText(mine.backupFile.size) + ')', true);
+    row('Signed', 'no - your own file');
+    main.appendChild(sum);
+    var er = el('label', 'fl-opt');
+    var sw = zSwitch(mine.erase);
+    sw.input.onchange = function () { mine.erase = sw.input.checked; };
+    er.appendChild(sw);
+    var et = el('span', '');
+    et.appendChild(el('b', '', 'Erase the whole flash first'));
+    et.appendChild(el('span', '', 'Recommended: nothing old stays behind - no earlier Wi-Fi, no keys, no other firmware’s settings.'));
+    er.appendChild(et);
+    main.appendChild(er);
+  }, [{words: 'Back', icon: 'prev', go: function () { flBackupStep(); }},
+      {spacer: true},
+      {words: 'Cancel', icon: 'close', close: true},
+      {words: 'Flash it', icon: 'bolt', cls: 'primary', id: 'fl-go', go: function () { flFlashRun(); }}]);
+}
+function flOwnDone() {
+  var mine = FL, o = mine.own || {};
+  flShow(5, function (main) {
+    main.appendChild(flHero('check', 'Your image is on it', o.name + ' was written and verified, and the ESP restarted into it. '
+      + 'It is another firmware, so ZIGMon sets nothing up on it.'));
+  }, [{spacer: true}, {words: 'Close', icon: 'close', cls: 'primary', close: true}]);
+}
+
 /* ---- 4. Flash ---- */
 var FL_PHASES = [['get', 'Firmware from ZIGMon', 'download'], ['check', 'Its SHA-256 checked', 'shield'], ['erase', 'Flash erased', 'refresh'],
                  ['write', 'Written', 'flash'], ['verify', 'Verified', 'check'], ['restart', 'Restarted', 'refresh']];
 function flFlashStep() {
   if (FL.target === 'slzbos') return flSlzbFlashStep();   // (5.83) SMLIGHT's own firmware back
+  if (FL.target === 'own') return flOwnFlashStep();       // (5.90.2) an image of your own
   var mine = FL, r = mine.builds || {};
   var bd = ((r.builds || []).filter(function (x) { return x.chip === mine.chip && x.board === mine.board; }))[0] || {};
   var words = FL_BOARDS[mine.chip + '/' + mine.board] || [bd.board_name || mine.board, ''];
@@ -54675,7 +54846,7 @@ function flFlashStep() {
       {words: up ? 'Update it' : 'Flash it', icon: up ? 'refresh' : 'bolt', cls: 'primary', id: 'fl-go', go: function () { flFlashRun(); }}]);
 }
 function flFlashRun() {
-  var mine = FL, r = mine.builds || {}, up = !!(mine.update && mine.onIt);
+  var mine = FL, r = mine.builds || {}, ownImg = mine.target === 'own', up = !!(mine.update && mine.onIt && !ownImg);
   var bd = ((r.builds || []).filter(function (x) { return x.chip === mine.chip && x.board === mine.board; }))[0] || {};
   var phase = function (k, state) {
     var li = document.querySelector('#zmodal .fl-ph[data-k="' + k + '"]');
@@ -54683,7 +54854,7 @@ function flFlashRun() {
   };
   flBusy(true);
   flShow(4, function (main) {
-    var w = flProgress('flash', 'Getting the firmware…', 'Keep it plugged in: an interrupted write leaves it waiting for the next try, nothing worse.');
+    var w = flProgress('flash', ownImg ? 'Reading your file…' : 'Getting the firmware…', 'Keep it plugged in: an interrupted write leaves it waiting for the next try, nothing worse.');
     main.appendChild(w);
     var ul = el('ol', 'fl-phases');
     FL_PHASES.forEach(function (p) {
@@ -54692,16 +54863,17 @@ function flFlashRun() {
       li.dataset.k = p[0];
       var i = el('span', 'fl-ph-i'); i.innerHTML = espSvg(p[2], 14);
       li.appendChild(i);
-      li.appendChild(el('span', '', p[1]));
+      li.appendChild(el('span', '', ownImg && FL_PHASES_OWN[p[0]] ? FL_PHASES_OWN[p[0]] : p[1]));
       ul.appendChild(li);
     });
     main.appendChild(ul);
   }, [{words: 'Flashing…', icon: 'bolt', cls: 'primary', disabled: true, go: function () {}}]);
   phase('get', 'now');
   var slzbos = mine.target === 'slzbos';
-  post('esp-admin', slzbos ? {action: 'fw_slzb_factory', family: (FL_SLZB[mine.chip] || {}).family}
-                           : {action: 'fw_factory', chip: mine.chip, board: mine.board}).then(function (f) {
+  (ownImg ? flOwnBytes(mine) : post('esp-admin', slzbos ? {action: 'fw_slzb_factory', family: (FL_SLZB[mine.chip] || {}).family}
+                           : {action: 'fw_factory', chip: mine.chip, board: mine.board})).then(function (f) {
     if (FL !== mine) throw {stopped: true};
+    if (ownImg) return f;
     var bin = atob(f.data || ''), u8 = new Uint8Array(bin.length);
     for (var i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
     phase('get', 'done'); phase('check', 'now');
@@ -54737,11 +54909,12 @@ function flFlashRun() {
   }).then(function () {
     if (FL !== mine) return;
     phase('restart', 'done');
-    flLog((up ? 'updated: ' : 'flashed: ') + (slzbos ? 'SLZB-OS ' : 'firmware ') + mine.fw.version + ' for ' + mine.chip + (slzbos ? '' : '/' + mine.board));
+    if (ownImg) flLog('flashed: your image ' + mine.own.name + ' (SHA-256 ' + mine.own.sha.slice(0, 16) + '…)');
+    else flLog((up ? 'updated: ' : 'flashed: ') + (slzbos ? 'SLZB-OS ' : 'firmware ') + mine.fw.version + ' for ' + mine.chip + (slzbos ? '' : '/' + mine.board));
     return flRelease(mine).then(function () {
       flBusy(false);
       mine.flashed = true;
-      if (slzbos) flSlzbDone(); else flSetupStep();
+      if (slzbos) flSlzbDone(); else if (ownImg && !mine.own.mark) flOwnDone(); else flSetupStep();
     });
   }).catch(function (e) {
     if (e && e.stopped) return;

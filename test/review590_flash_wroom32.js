@@ -67,7 +67,8 @@ const ESPTOOL = FAKE_ESPTOOL.replace("['Wi-Fi 6', 'BT 5 (LE)', 'Embedded PSRAM 8
       bname: (document.querySelector('#zmodal .fl-board.on b') || {}).textContent, unsup: !!document.querySelector('#zmodal .fl-unsup'),
       next: !document.querySelector('#zmodal-foot .btn.primary').disabled}));
     ok(s2.chip === 'ESP32' && s2.facts.some((f) => /4MB/.test(f)) && !s2.feats.some((f) => /PSRAM/.test(f)), 'the chip read: ' + JSON.stringify(s2));
-    ok(JSON.stringify(s2.t) === JSON.stringify(['zigmon*', 'slzbos']) && /Bluetooth Classic audio/.test(s2.words), 'ZIGMon\'s build beside SLZB-OS: ' + JSON.stringify(s2.t) + ' ' + s2.words);
+    ok(JSON.stringify(s2.t) === JSON.stringify(['zigmon*', 'slzbos', 'own']) && /Bluetooth Classic audio/.test(s2.words), 'ZIGMon\'s build beside SLZB-OS and an own image: ' + JSON.stringify(s2.t) + ' ' + s2.words);
+    ok(await p.evaluate(() => window.__fl.baud) === 460800, '(5.90.2) a CP210x bridge: 460800 baud, not 921600: ' + await p.evaluate(() => window.__fl.baud));
     ok(JSON.stringify(s2.boards) === JSON.stringify(['esp32-wroom32*!']) && s2.bname === 'ESP32-WROOM-32 (classic, 4 MB)' && !s2.unsup && s2.next,
        'the WROOM-32 board, likely, 4 MB enough: ' + JSON.stringify(s2));
     await shot('2-board');
@@ -91,6 +92,80 @@ const ESPTOOL = FAKE_ESPTOOL.replace("['Wi-Fi 6', 'BT 5 (LE)', 'Embedded PSRAM 8
        'written at 0x0 (its bootloader at 0x1000 inside), erased first: ' + JSON.stringify(w && w.all));
     await p.waitForSelector('#zmodal .fl-gw, #zmodal .fl-said', {timeout: 30000}).catch(() => {});
     await shot('4-flashed');
+    // ---- (5.90.2) your own image: an app image alone and another chip's image refused, a full one flashed at 0x0 ----
+    const image = (o) => {
+      const u = Buffer.alloc(o.size || 0x40000, 0xff);
+      const at = o.bootAt === undefined ? 0x1000 : o.bootAt;
+      if (!o.appOnly) { u[at] = 0xe9; u[at + 1] = 3; u[at + 12] = o.chipId || 0; u[at + 13] = 0; u[0x8000] = 0xaa; u[0x8001] = 0x50; }
+      else { u[0] = 0xe9; u[1] = 6; }
+      if (o.mark) u.write(o.mark, 0x30000, 'latin1');
+      return u;
+    };
+    const pick = async (name, buf) => {
+      await p.setInputFiles('#zmodal .fl-drop input[type=file]', {name, mimeType: 'application/octet-stream', buffer: buf});
+      await p.waitForFunction((n) => { const o = window.FL && FL.own; return o && o.name === n && !o.reading; }, name);
+    };
+    await p.evaluate(() => { window.__fl.writeOpts = null; window.__fl.after = null; window.__fl.baud = 0; });
+    await again({chip: 'ESP32', flash: '4MB', vid: 0x303a}, '#zmodal .fl-board');
+    ok(await p.evaluate(() => window.__fl.baud) === 921600, 'a native USB port keeps 921600 baud');
+    await p.click('#zmodal .fl-choice[data-target="own"]');
+    await p.waitForSelector('#zmodal .fl-drop');
+    const o0 = await p.evaluate(() => ({boards: document.querySelectorAll('#zmodal .fl-board').length, next: !document.querySelector('#zmodal-foot .btn.primary').disabled,
+      drop: document.querySelector('#zmodal .fl-drop').textContent}));
+    ok(o0.boards === 0 && !o0.next && /Drop the image here/.test(o0.drop) && /factory\.bin/.test(o0.drop), 'own image: a drop zone, no boards, Next off until a file: ' + JSON.stringify(o0));
+    await shot('own-0-empty');
+    await pick('ZigmonGateway.ino.bin', image({appOnly: true}));
+    const o1 = await p.evaluate(() => ({bad: (document.querySelector('#zmodal .fl-unsup') || {}).textContent || '', next: !document.querySelector('#zmodal-foot .btn.primary').disabled}));
+    ok(/app image only/.test(o1.bad) && /over the air/.test(o1.bad) && !o1.next, 'an app image alone refused, pointed to the update over the air: ' + JSON.stringify(o1));
+    await pick('s3-factory.bin', image({bootAt: 0x1000, chipId: 9}));
+    const o2 = await p.evaluate(() => ({bad: (document.querySelector('#zmodal .fl-unsup') || {}).textContent || '', next: !document.querySelector('#zmodal-foot .btn.primary').disabled}));
+    ok(/Built for esp32s3, not for this esp32/.test(o2.bad) && !o2.next, 'another chip\'s image refused: ' + JSON.stringify(o2));
+    await pick('big.bin', image({size: 4 * 1048576 + 4096}));
+    ok(/bigger than this ESP/.test(await p.textContent('#zmodal .fl-unsup')), 'an image bigger than the flash refused');
+    const mine = image({mark: 'ZGWFW1|1.12.1|esp32|1|124|esp32-wroom32|'});
+    await pick('ZigmonGateway-1.12.1-esp32-esp32-wroom32-factory.bin', mine);
+    const o3 = await p.evaluate(() => ({sum: (document.querySelector('#zmodal .fl-own .fl-sum') || {}).textContent || '', warn: (document.querySelector('#zmodal .fl-own-warn') || {}).textContent || '',
+      next: !document.querySelector('#zmodal-foot .btn.primary').disabled, steps: document.querySelectorAll('#zmodal .fl-stepper li').length}));
+    const sha = require('crypto').createHash('sha256').update(mine).digest('hex');
+    ok(/ZIGMon Gateway 1\.12\.1 · esp32\/esp32-wroom32/.test(o3.sum) && o3.sum.indexOf(sha.slice(0, 32)) >= 0 && /Not signed by ZIGMon/.test(o3.warn) && !o3.next,
+       'a full image: what it is, its SHA-256, not signed - Next waits for the trust switch: ' + JSON.stringify(o3));
+    await p.click('#zmodal .fl-own .fl-opt');
+    await p.waitForFunction(() => !document.querySelector('#zmodal-foot .btn.primary').disabled);
+    await shot('own-1-picked');
+    await p.click('#zmodal-foot .btn.primary');
+    await p.waitForSelector('#zmodal .fl-choice[data-backup]');
+    ok(await p.evaluate(() => !document.querySelector('#zmodal .fl-choice[data-backup="update"]')), 'an own image: no update in place offered');
+    await p.click('#zmodal-foot .btn.primary');
+    await p.waitForSelector('#fl-go');
+    const o4 = await p.textContent('#zmodal .fl-sum');
+    ok(/your own file/.test(o4) && /ZIGMon Gateway 1\.12\.1/.test(o4), 'ready: your file named, not signed: ' + o4);
+    await shot('own-2-ready');
+    const nAsked = asked.length;
+    await p.click('#fl-go');
+    await p.waitForFunction(() => window.__fl.after === 'hard_reset' && window.__fl.writeOpts, null, {timeout: 30000});
+    const wo = await p.evaluate(() => window.__fl.writeOpts);
+    const md5 = require('crypto').createHash('md5').update(mine).digest('hex');
+    ok(wo && wo.n === 1 && wo.address === 0 && wo.length === mine.length && wo.md5 === md5 && !asked.slice(nAsked).some((x) => x.action === 'fw_factory'),
+       'your bytes written at 0x0, nothing fetched from ZIGMon: ' + JSON.stringify(wo && wo.all));
+    await p.waitForFunction(() => FL.step >= 5, null, {timeout: 30000});
+    ok(await p.evaluate(() => /Set up/.test((document.querySelector('#zmodal .fl-stepper li.now') || {}).textContent || '')), 'a ZIGMon gateway image: on to the set-up');
+    // another firmware (no marker): ends at Done
+    await p.evaluate(() => { window.__fl.writeOpts = null; window.__fl.after = null; });
+    await again({chip: 'ESP32', flash: '4MB', vid: 0x10c4}, '#zmodal .fl-board');
+    await p.click('#zmodal .fl-choice[data-target="own"]');
+    await p.waitForSelector('#zmodal .fl-drop');
+    await pick('other-firmware.bin', image({}));
+    ok(/Another firmware/.test(await p.textContent('#zmodal .fl-own .fl-sum')), 'no marker: another firmware');
+    await p.click('#zmodal .fl-own .fl-opt');
+    await p.click('#zmodal-foot .btn.primary');
+    await p.waitForSelector('#zmodal .fl-choice[data-backup]');
+    await p.click('#zmodal-foot .btn.primary');
+    await p.waitForSelector('#fl-go');
+    await p.click('#fl-go');
+    await p.waitForFunction(() => window.__fl.after === 'hard_reset', null, {timeout: 30000});
+    await p.waitForFunction(() => /Your image is on it/.test((document.querySelector('#zmodal .fl-hero') || {}).textContent || ''), null, {timeout: 30000});
+    ok(await p.evaluate(() => document.querySelectorAll('#zmodal .fl-stepper li').length) === 5, 'another firmware: five steps, ends at Done');
+    await shot('own-3-done');
     // ---- an ESP32-S3 with 4 MB: still refused ----
     await again({chip: 'ESP32-S3', flash: '4MB', vid: 0x303a}, '#zmodal .fl-unsup');
     ok(/needs 16 MB/.test(await p.textContent('#zmodal .fl-unsup')), 'a 4 MB ESP32-S3 still refused');
