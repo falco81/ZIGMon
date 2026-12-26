@@ -2423,7 +2423,9 @@ H&T Gen3 and a Plug M Gen3 over `shellies/`:
 * a polled sensor, GET and POST webhook pushes, and a push carrying nothing usable
 * the installer's dry run
 
-Current version: **5.90.1**
+Current version: **5.90.2**
+
+5.90.2 — **The ESP32-WROOM-32's serial console after the first flash** (gateway firmware 1.12.1). The DevKit's LED is GPIO 1, which is also UART0 TX: at boot the led module darkened that LED before it knew the pin was the console's, so GPIO 1 became a plain output and nothing after the bootloader reached the USB port - *Set up over USB* (after a flash or on its own) never saw the gateway's prompt. The early write now knows the console pin first (the LED takes GPIO 1 only while it is lit, as it already did once the module ran) and the sketch puts UART0 back on RX 3 / TX 1 right after `Serial.begin()`. led module 1.0.2. Test: test/review5902_wroom_console.
 
 5.90.1 — **The firewall lets the WROOM-32's audio in by itself; tiles as tall as they need; USB flashing of an old WROOM-32 DevKit.** Settings → Firewall → *What zigmon lets in by itself* has a new item, **Audio over plain HTTP (ESP32-WROOM-32)**: tcp `audio_http_port` (8008) from each ESP32-WROOM-32 gateway's own address, only while the Audio tab is on and no `audio_url` of one's own is set; it can be switched off like the others (the nginx block on port 8008 is still taken from deploy/nginx-zigmon.conf by hand). The gateways' tiles are as tall as their status lines need, every line whole, and the tiles of one row take the height of the tallest. Flash a new ESP / Set up over USB: when the usual reset over DTR/RTS does not bring the chip into its bootloader (an old ESP32-WROOM-32 DevKit with a CP2102), it asks once more without a reset, so a chip held in its bootloader with BOOT answers; the advice says to keep BOOT down until "Detecting chip type". Tests: test/review562_fw_inbound, test/review590_flash_wroom32, test/review5596_esp32_fw, test/review567_esp_gw_sheet.
 

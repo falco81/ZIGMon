@@ -191,7 +191,7 @@ class Led : public Module {
  public:
   const char* id() const override { return MOD_ID; }
   const char* name() const override { return "Status LED"; }
-  const char* version() const override { return "1.0.1"; }
+  const char* version() const override { return "1.0.2"; }
   const char* icon() const override { return "bolt"; }
   const char* description() const override {
     return board::hasRgb() ? "The board's RGB LED and a second LED: a status signal, a colour set from ZIGMon, identify."
@@ -789,6 +789,9 @@ class Led : public Module {
   static bool availableThunk() { return g_self && g_self->canIdentify(); }
 
   void earlyPin(int pin, int pin2, bool low2) {
+    // (1.12.1) the console's TX known before the first write: the WROOM-32 DevKit's LED (GPIO 1) dark at boot
+    // means UART0's, never a plain output - that silenced the serial console (the USB set-up) after the bootloader
+    if (board::current().userLedOnConsole) out2_.shareConsole(board::current().userLed);
     out_.write(pin, 0, 0, 0);
     out2_.write(pin2, low2, false);
   }

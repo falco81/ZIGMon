@@ -149,6 +149,10 @@ void setup() {
   gw::mem::begin();
 
   Serial.begin(115200);
+#if GW_IS_WROOM32
+  // (1.12.1) UART0 on its own pins again (RX 3, TX 1), whatever touched GPIO 1 (the DevKit's LED) before
+  Serial.setPins(3, 1);
+#endif
   // USB CDC (native USB on the S3/C3) needs a moment for the host to open the port.
   uint32_t t0 = millis();
   while (!Serial && millis() - t0 < 1500) delay(10);

@@ -142,8 +142,8 @@
    "led_write.h",
    "mod_led.cpp"
   ],
-  "sha": "aa70c8eba8cd6627",
-  "version": "1.0.1"
+  "sha": "8d9b5222baffa72e",
+  "version": "1.0.2"
  },
  "lightremote": {
   "files": [
