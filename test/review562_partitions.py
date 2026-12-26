@@ -72,8 +72,7 @@ with zipfile.ZipFile(work / 'src.zip') as z:
     names = z.namelist()
     check(sorted(names) == d.expected_zip_names(), 'the source zip is not exactly the sketch folder')
     for f, board in ((v[0], v[2]) for v in d.VARIANTS):
-        # (1.12.0) the WROOM-32's folder holds its own table (the updater and one app slot) as partitions.csv
-        want_csv = (d.SKETCH / d.LAYOUTS[board]['table']).read_bytes() if board in d.LAYOUTS else csv.read_bytes()
+        want_csv = csv.read_bytes()   # (1.13.0) every folder the sketch's own table (the WROOM-32's went)
         check(f + '/ZigmonGateway/partitions.csv' in names and z.read(f + '/ZigmonGateway/partitions.csv') == want_csv,
               'the source zip does not hold %s/ZigmonGateway/partitions.csv as the sketch has it' % f)
         # next to the .ino, where Arduino IDE (core 3.x, {build.source.path}) looks for it
