@@ -2,7 +2,6 @@
 #include "core_memdiag.h"
 
 #include "esp_heap_caps.h"
-#include "nvs.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #if __has_include("mbedtls/platform.h")
@@ -75,11 +74,11 @@ static void tlsFree(void* p) { heap_caps_free(p); }
 // the core's precompiled mbedTLS). Taken from the heap while the gateway runs, they rarely find a free
 // block that big once Wi-Fi and the modules have cut the heap up: the session then fails and the browser
 // or ZIGMon sees "connection reset". So they are taken here, first thing, while the heap is in one piece,
-// and handed to mbedTLS for each new session: two sessions (one while the audio module holds Bluetooth
-// Classic's memory). Everything else mbedTLS asks for stays on the heap.
+// and handed to mbedTLS for each new session: one session (the buffers of two left Wi-Fi 1 KB on the
+// hardware); another connection closes the idle one (lru_purge). Everything else stays on the heap.
 static constexpr size_t TLS_SLOT = 16800;       // one record buffer (16 717 B on this core), rounded up
 static constexpr size_t TLS_SLOT_MIN = 16000;   // smaller requests are not record buffers
-static constexpr int TLS_SLOTS_MAX = 4;
+static constexpr int TLS_SLOTS_MAX = 2;   // one session: two did not fit beside Wi-Fi (1 KB left)
 static void* g_slot[TLS_SLOTS_MAX];
 static bool g_slotUsed[TLS_SLOTS_MAX];
 static int g_slots = 0;
@@ -119,21 +118,8 @@ static void poolFree(void* p) {
   heap_caps_free(p);
 }
 
-// The audio module's switch, read straight from NVS (as btClassicInUse() does): Bluetooth Classic's memory
-// is then kept and there is room for one session only.
-static bool audioOn() {
-  nvs_handle_t h;
-  uint8_t on = 0;
-  if (nvs_open("m_audio", NVS_READONLY, &h) == ESP_OK) {
-    if (nvs_get_u8(h, "enabled", &on) != ESP_OK) on = 0;
-    nvs_close(h);
-  }
-  return on != 0;
-}
-
 static void poolBegin() {
-  int want = audioOn() ? 2 : TLS_SLOTS_MAX;
-  for (int i = 0; i < want; i++) {
+  for (int i = 0; i < TLS_SLOTS_MAX; i++) {
     void* p = heap_caps_malloc(TLS_SLOT, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     if (!p) break;
     g_slot[g_slots++] = p;

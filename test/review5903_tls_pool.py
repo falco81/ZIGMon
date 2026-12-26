@@ -1,9 +1,9 @@
 """(5.90.3 / gateway 1.12.2) On a board without PSRAM (the ESP32-WROOM-32) a TLS session needs two record buffers
 of about 16.7 KB each. Taken from the heap while the gateway runs, they rarely found a free block that big once
 Wi-Fi and the modules had cut the heap up: "an allocation of 16717 bytes failed in task httpd", the session failed
-and the browser or ZIGMon saw "connection reset" - the gateway's page lagged and kept dropping. The buffers for
-two sessions (one while the audio module holds Bluetooth Classic's memory) are now taken first thing at boot and
-handed to mbedTLS; the HTTPS server takes as many sessions as have buffers, and keeps them alive."""
+and the browser or ZIGMon saw "connection reset" - the gateway's page lagged and kept dropping. The buffers for one
+session are now taken first thing at boot and handed to mbedTLS (two sessions' worth left Wi-Fi 1 KB on the
+hardware); the HTTPS server takes one session, keeps it alive, and another connection takes over the idle one."""
 import os, re, sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -25,8 +25,8 @@ check(slot is not None and smin is not None and int(smin.group(1)) <= 16717 <= i
 check(smin is not None and int(smin.group(1)) > 8192, 'only record buffers take a slot, not the small allocations')
 m = re.search(r'static void poolBegin\(\) \{(.*?)\n\}', md, re.S)
 pb = m.group(1) if m else ''
-check('audioOn() ? 2 : TLS_SLOTS_MAX' in pb and re.search(r'TLS_SLOTS_MAX = 4;', md) is not None,
-      'buffers for two sessions, for one while the audio module is on')
+check(re.search(r'TLS_SLOTS_MAX = 2;', md) is not None and 'i < TLS_SLOTS_MAX' in pb,
+      'buffers for one session: those of two left Wi-Fi 1 KB on the hardware')
 check('mbedtls_platform_set_calloc_free(poolCalloc, poolFree)' in pb, 'mbedTLS allocates through the kept slots')
 check('g_slots &= ~1;' in pb, 'whole sessions only (two buffers each)')
 check('heap_caps_free(g_slot[i])' in pb, 'the slots go back to the heap when the hook is refused')
