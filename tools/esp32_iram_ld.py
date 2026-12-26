@@ -5,7 +5,8 @@ most of libc is linked into IRAM (ESP-IDF components/newlib/src/libc.lf). Those 
 without the PSRAM cache workaround all of libc is in flash - so this writes a copy of the core's sections.ld with
 the optional groups (time, io, numparser, char, mem, str, rand, env, file, misc, jmp, math) in flash, as ldgen writes
 it with those options off. The members the fragment always keeps in IRAM (memcpy, memset, memcmp, strcat, strcmp,
-strlen, itoa) stay there. Usage: esp32_iram_ld.py <core sections.ld> <out dir>."""
+strlen, itoa) stay there. Usage: esp32_iram_ld.py <core sections.ld> <out dir>
+                    or: esp32_iram_ld.py --check <the build's .elf> (fails with less than 2 KB of IRAM to spare)."""
 import re
 import sys
 
@@ -54,7 +55,36 @@ def patch(text):
     return text, moved
 
 
+IRAM_SIZE = 0x20000      # the classic ESP32's iram0_0_seg (memory.ld)
+IRAM_MARGIN = 2048
+
+
+def iram_used(elf):
+    """.iram0.vectors + .iram0.text of a 32-bit little-endian ELF (the bytes the linker placed in iram0_0_seg)."""
+    import struct
+    b = open(elf, 'rb').read()
+    if b[:4] != b'\x7fELF' or b[4] != 1 or b[5] != 1:
+        raise ValueError('not a 32-bit little-endian ELF')
+    shoff, = struct.unpack_from('<I', b, 0x20)
+    shentsize, shnum, shstrndx = struct.unpack_from('<HHH', b, 0x2E)
+    secs = [struct.unpack_from('<IIIIIIIIII', b, shoff + i * shentsize) for i in range(shnum)]
+    stro = secs[shstrndx][4]
+
+    def name(off):
+        e = b.index(b'\0', stro + off)
+        return b[stro + off:e].decode()
+    return sum(s[5] for s in secs if name(s[0]) in ('.iram0.vectors', '.iram0.text'))
+
+
 def main(argv):
+    if len(argv) == 2 and argv[0] == '--check':
+        used = iram_used(argv[1])
+        free = IRAM_SIZE - used
+        print('IRAM: %d of %d bytes used, %d to spare' % (used, IRAM_SIZE, free))
+        if free < IRAM_MARGIN:
+            print('under %d bytes of IRAM to spare: refused (move code out of IRAM first)' % IRAM_MARGIN)
+            return 1
+        return 0
     if len(argv) != 2:
         print(__doc__)
         return 2

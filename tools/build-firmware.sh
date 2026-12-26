@@ -41,6 +41,7 @@ LIBS=(
     "rc-switch@2.6.4"
     "SmartRC-CC1101-Driver-Lib@2.5.7"
     "RF24@1.4.11"                       # (1.2.0) the Light remotes module's nRF24L01+ (GW_WITH_RF24)
+    "M5GFX@0.3.2"                       # (1.14.0) the M5Stack Core2's display and touch panel (GW_WITH_SCREEN)
 )
 # chip | board profile (core_board.h; "generic" = no -DGW_BOARD) | FQBN with the board menu (ids from
 # the core's boards.txt) | the same in IDE words
@@ -53,6 +54,11 @@ LIBS=(
 #                 (the WS2812B on GPIO 27, BOOT 28, the battery's voltage on GPIO 6); a factory image for its first flash
 #                 (its bootloader at 0x2000 is in it: the image is written at 0x0)
 #   slzb-06u      (1.8.0) the SMLIGHT SLZB-06U: the same board and menu as slzb-06mg26u, a TI CC2652P radio (tiradio)
+#   m5stack-core2 (1.14.0) the M5Stack Core2: a classic ESP32 (ESP32 Dev Module), 16 MB QIO flash, 8 MB PSRAM
+#                 (PSRAM=enabled), the CLI on its USB-UART bridge. Its IRAM (128 KB) does not hold Wi-Fi, Bluetooth
+#                 Classic and the display with the core's sections.ld, which links most of libc into IRAM (the PSRAM
+#                 cache workaround's options): tools/esp32_iram_ld.py writes a copy with libc's optional groups in
+#                 flash, passed first on the linker's search path; the build fails under 2 KB of IRAM to spare
 #   slzb-06mg26u  the SMLIGHT SLZB-06Mg26U: an ESP32-S3R2, 2 MB QSPI PSRAM (PSRAM=enabled), DIO flash (as
 #                 its stock bootloader), USB CDC On Boot ENABLED: its only port is the USB-C on the native
 #                 USB (its GPIO 43/44, UART0, are wired to the board's I2C)
@@ -65,12 +71,13 @@ LIBS=(
 BUILDS=(
     'esp32s3|generic|esp32:esp32:esp32s3:FlashMode=qio,FlashSize=16M,PartitionScheme=custom,PSRAM=opi,CDCOnBoot=default|{"board":"ESP32S3 Dev Module","flash_mode":"QIO 80MHz","flash_size":"16MB (128Mb)","partition_scheme":"Custom (the sketch'\''s partitions.csv: 2 x 6 MB app slots)","psram":"OPI PSRAM","usb_cdc_on_boot":"Disabled","usb_mode":"Hardware CDC and JTAG","cpu_frequency":"240MHz (WiFi)","core_debug_level":"None"}'
     'esp32c5|generic|esp32:esp32:esp32c5:FlashMode=qio,FlashSize=16M,PartitionScheme=custom,PSRAM=enabled,CDCOnBoot=default|{"board":"ESP32C5 Dev Module","flash_mode":"QIO","flash_freq":"80MHz","flash_size":"16MB (128Mb)","partition_scheme":"Custom (the sketch'\''s partitions.csv: 2 x 6 MB app slots)","psram":"Enabled","usb_cdc_on_boot":"Disabled","cpu_frequency":"240MHz (WiFi)","core_debug_level":"None"}'
+    'esp32|m5stack-core2|esp32:esp32:esp32:FlashMode=qio,FlashSize=16M,PartitionScheme=custom,PSRAM=enabled,CPUFreq=240|{"board":"ESP32 Dev Module","flash_mode":"QIO","flash_freq":"80MHz","flash_size":"16MB (128Mb)","partition_scheme":"Custom (the sketch'\''s partitions.csv: 2 x 6 MB app slots)","psram":"Enabled","cpu_frequency":"240MHz (WiFi/BT)","core_debug_level":"None","defines":"GW_BOARD=GW_BOARD_M5CORE2 (or in gw_config.h)","sections_ld":"tools/esp32_iram_ld.py: the core'\''s sections.ld with libc'\''s optional groups in flash (README_ARDUINO.txt)"}'
     'esp32c5|ws-c5-wifi6-kit|esp32:esp32:esp32c5:FlashMode=qio,FlashSize=16M,PartitionScheme=custom,PSRAM=enabled,CDCOnBoot=default|{"board":"ESP32C5 Dev Module","flash_mode":"QIO","flash_freq":"80MHz","flash_size":"16MB (128Mb)","partition_scheme":"Custom (the sketch'\''s partitions.csv: 2 x 6 MB app slots)","psram":"Enabled","usb_cdc_on_boot":"Disabled","cpu_frequency":"240MHz (WiFi)","core_debug_level":"None","defines":"GW_BOARD=GW_BOARD_WS_C5KIT (or in gw_config.h)"}'
     'esp32s3|slzb-06mg26u|esp32:esp32:esp32s3:FlashMode=dio,FlashSize=16M,PartitionScheme=custom,PSRAM=enabled,CDCOnBoot=cdc,USBMode=hwcdc|{"board":"ESP32S3 Dev Module","flash_mode":"DIO 80MHz","flash_size":"16MB (128Mb)","partition_scheme":"Custom (the sketch'\''s partitions.csv: 2 x 6 MB app slots)","psram":"QSPI PSRAM","usb_cdc_on_boot":"Enabled","usb_mode":"Hardware CDC and JTAG","cpu_frequency":"240MHz (WiFi)","core_debug_level":"None","defines":"GW_BOARD=GW_BOARD_SLZB06MG26U (or in gw_config.h)"}'
     'esp32s3|slzb-06u|esp32:esp32:esp32s3:FlashMode=dio,FlashSize=16M,PartitionScheme=custom,PSRAM=enabled,CDCOnBoot=cdc,USBMode=hwcdc|{"board":"ESP32S3 Dev Module","flash_mode":"DIO 80MHz","flash_size":"16MB (128Mb)","partition_scheme":"Custom (the sketch'\''s partitions.csv: 2 x 6 MB app slots)","psram":"QSPI PSRAM","usb_cdc_on_boot":"Enabled","usb_mode":"Hardware CDC and JTAG","cpu_frequency":"240MHz (WiFi)","core_debug_level":"None","defines":"GW_BOARD=GW_BOARD_SLZB06U (or in gw_config.h)"}'
 )
 # the -D of a board profile
-board_define() { case "$1" in generic) echo "" ;; slzb-06mg26u) echo "-DGW_BOARD=GW_BOARD_SLZB06MG26U" ;; slzb-06u) echo "-DGW_BOARD=GW_BOARD_SLZB06U" ;; ws-c5-wifi6-kit) echo "-DGW_BOARD=GW_BOARD_WS_C5KIT" ;; *) return 1 ;; esac; }
+board_define() { case "$1" in generic) echo "" ;; slzb-06mg26u) echo "-DGW_BOARD=GW_BOARD_SLZB06MG26U" ;; slzb-06u) echo "-DGW_BOARD=GW_BOARD_SLZB06U" ;; ws-c5-wifi6-kit) echo "-DGW_BOARD=GW_BOARD_WS_C5KIT" ;; m5stack-core2) echo "-DGW_BOARD=GW_BOARD_M5CORE2" ;; *) return 1 ;; esac; }
 
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 SKETCH="$HERE/esp32/ZigmonGateway"
@@ -161,8 +168,18 @@ for b in "${BUILDS[@]}"; do
     tag="$chip" && [[ "$prof" == generic ]] || tag="$chip-$prof"
     src="$WORK/src/ZigmonGateway" want_pt="$SKETCH/partitions.csv"
     echo "== compiling $V for $chip, board $prof ($fqbn${def:+ $def})"
+    # (1.14.0) a classic ESP32: the core's sections.ld with libc's optional groups in flash, first on the linker's path
+    elf=()
+    if [[ "$chip" == esp32 ]]; then
+        sdk="$CACHE/data/packages/esp32/tools/esp32-libs/$CORE_VERSION"
+        python3 -I "$HERE/tools/esp32_iram_ld.py" "$sdk/ld/sections.ld" "$WORK/ld-$tag" || exit 1
+        plat="$CACHE/data/packages/esp32/hardware/esp32/$CORE_VERSION/platform.txt"
+        flags="$(sed -n 's/^compiler.c.elf.flags=//p' "$plat")"
+        [[ -n "$flags" ]] || { echo "no compiler.c.elf.flags in $plat"; exit 1; }
+        elf=(--build-property "compiler.c.elf.flags=\"-L$WORK/ld-$tag\" $flags")
+    fi
     rc=0
-    ac compile --fqbn "$fqbn" --warnings all --build-property "compiler.cpp.extra_flags=$def" \
+    ac compile --fqbn "$fqbn" --warnings all --build-property "compiler.cpp.extra_flags=$def" "${elf[@]}" \
         --build-path "$WORK/build-$tag" --output-dir "$WORK/out-$tag" \
         "$src" > "$WORK/compile-$tag.log" 2>&1 || rc=$?
     # the sketch's own warnings and errors (the libraries' warnings are theirs)
@@ -176,6 +193,9 @@ for b in "${BUILDS[@]}"; do
     cmp -s "$want_pt" "$WORK/build-$tag/partitions.csv" \
         || { echo "the build did not take $want_pt"; exit 1; }
     python3 -I "$HERE/tools/esp32_fw_dist.py" app-size "$WORK/out-$tag/ZigmonGateway.ino.bin" || exit 1
+    if [[ "$chip" == esp32 ]]; then   # (1.14.0) the classic ESP32's IRAM: at least 2 KB to spare
+        python3 -I "$HERE/tools/esp32_iram_ld.py" --check "$WORK/build-$tag/ZigmonGateway.ino.elf" || exit 1
+    fi
     cp "$WORK/out-$tag/ZigmonGateway.ino.bin" "$NEW/ZigmonGateway-$V-$tag.bin"
     # its first flash over USB (every build, 1.7.1: ZIGMon's Flash over USB writes it from the browser):
     # bootloader + partition table + boot_app0 (the first 64 KB of the core's merged image) and the app at
