@@ -5,6 +5,7 @@
 #include <Preferences.h>
 
 #include "core_cli.h"
+#include "core_core2.h"
 #include "core_efr32.h"
 #include "core_ti.h"
 #include "core_eth.h"
@@ -182,9 +183,15 @@ static bool g_idOn = false;
 static uint32_t g_idStart = 0, g_idDur = 0;
 static int8_t g_idPh = -1;
 static int idRgb() { const Profile& p = current(); return p.rgbLed == -2 ? led::defaultPin() : p.rgbLed; }
-static bool idAvail() { const Profile& p = current(); return p.statusLed >= 0 || g_linkOut >= 0 || idRgb() >= 0; }
+// (1.14.0) the M5Stack Core2: its green LED (the power chip's), the screen flashing (mod_screen.cpp watches
+// signal::identifyLeftS()) and a buzz of its motor at the start
+static bool idAvail() {
+  const Profile& p = current();
+  return p.statusLed >= 0 || g_linkOut >= 0 || idRgb() >= 0 || core2hw::ready();
+}
 static void idShow(bool lit) {
   const Profile& p = current();
+  if (core2hw::ready()) core2hw::led(lit ? 255 : 0);
   ledLevel(p.statusLed, (g_pol & 1) != 0, lit);
   if (g_linkOut >= 0) ledLevel(g_linkOut, g_run.linkLedLow, lit);
   const int rp = idRgb();
@@ -204,6 +211,7 @@ static bool idRun(uint32_t seconds, String& err) {
   g_idStart = millis();
   g_idDur = seconds * 1000u;
   g_idPh = -1;
+  if (core2hw::ready()) core2hw::vibrate(250);
   return true;
 }
 static void idTick() {

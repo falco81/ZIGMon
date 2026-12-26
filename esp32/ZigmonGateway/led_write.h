@@ -64,7 +64,11 @@ inline int defaultPin() {
 
 inline void hwWrite(int pin, uint8_t r, uint8_t g, uint8_t b) {
   if (pin < 0) return;
-#if GW_LED_RGBLEDWRITE
+#if !GW_WITH_RGB_LED
+  // (1.14.0) no WS2812 on this board (the M5Stack Core2): the RMT driver is left out of its image - its interrupt code
+  // would take IRAM, which Wi-Fi and Bluetooth Classic fill on a classic ESP32
+  (void)r; (void)g; (void)b;
+#elif GW_LED_RGBLEDWRITE
   rgbLedWrite((uint8_t)pin, r, g, b);
 #else
   neopixelWrite((uint8_t)pin, r, g, b);

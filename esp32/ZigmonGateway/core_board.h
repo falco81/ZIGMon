@@ -11,6 +11,9 @@
 //   GW_BOARD_SLZB06MG26U  SMLIGHT SLZB-06Mg26U: an ESP32-S3R2 (2 MB quad PSRAM, 16 MB flash), a
 //                         WIZnet W5500 Ethernet (PoE or USB-C power) and an EFR32MG26 Zigbee radio,
 //                         which this firmware keeps in reset (no Zigbee here).
+//   GW_BOARD_M5CORE2      (1.14.0) M5Stack Core2 (v1.0 with an AXP192, v1.1 with an AXP2101): a classic ESP32-D0WDQ6-V3,
+//                         8 MB PSRAM, 16 MB flash, an ILI9342C 320x240 display and an FT6336U touch panel, an NS4168
+//                         I2S speaker, an SPM1423 PDM microphone, a vibration motor. Bluetooth Classic audio, no BLE.
 //   GW_BOARD_SLZB06U      (1.8.0) SMLIGHT SLZB-06U: the same board (PCB 1.73, the same pins) with a TI CC2652P radio
 //                         instead of the EFR32MG26: Z-Stack coordinator (bridged to TCP 6638) or router, installed
 //                         over the chip's ROM bootloader (core_ti.h, the tiradio module).
@@ -44,8 +47,11 @@
 #endif
 
 #if GW_BOARD != GW_BOARD_GENERIC_S3 && GW_BOARD != GW_BOARD_SLZB06MG26U && GW_BOARD != GW_BOARD_WS_C5KIT && \
-    GW_BOARD != GW_BOARD_SLZB06U
-#  error "GW_BOARD: GW_BOARD_GENERIC_S3, GW_BOARD_SLZB06MG26U, GW_BOARD_SLZB06U or GW_BOARD_WS_C5KIT"
+    GW_BOARD != GW_BOARD_SLZB06U && GW_BOARD != GW_BOARD_M5CORE2
+#  error "GW_BOARD: GW_BOARD_GENERIC_S3, GW_BOARD_SLZB06MG26U, GW_BOARD_SLZB06U, GW_BOARD_WS_C5KIT or GW_BOARD_M5CORE2"
+#endif
+#if GW_BOARD == GW_BOARD_M5CORE2 && defined(ESP_PLATFORM) && !defined(CONFIG_IDF_TARGET_ESP32)
+#  error "GW_BOARD_M5CORE2 is a classic ESP32 board: Tools > Board > ESP32 Dev Module, PSRAM Enabled"
 #endif
 // (1.8.0) the SLZB 06xU family: the SLZB-06Mg26U and the SLZB-06U share the board, its pins and its parts
 #define GW_SLZB_U (GW_BOARD == GW_BOARD_SLZB06MG26U || GW_BOARD == GW_BOARD_SLZB06U)
@@ -99,6 +105,8 @@
 #  define GW_BOARD_KEY "slzb-06u"
 #elif GW_BOARD == GW_BOARD_WS_C5KIT
 #  define GW_BOARD_KEY "ws-c5-wifi6-kit"
+#elif GW_BOARD == GW_BOARD_M5CORE2
+#  define GW_BOARD_KEY "m5stack-core2"
 #else
 #  define GW_BOARD_KEY "generic"
 #endif
@@ -169,6 +177,8 @@ const Profile& of(uint8_t id);                 // GW_BOARD_* (unknown: the gener
 inline const char* key() { return current().key; }
 // (1.8.0) one of SMLIGHT's 06xU boards (the SLZB-06Mg26U, the SLZB-06U): the same PCB, pins and parts
 inline bool isSlzbU(const Profile& p) { return p.id == GW_BOARD_SLZB06MG26U || p.id == GW_BOARD_SLZB06U; }
+// (1.14.0) the M5Stack Core2: its power chip, display and touch (core_core2.h)
+inline bool isCore2(const Profile& p) { return p.id == GW_BOARD_M5CORE2; }
 
 // A board id as a reader takes it: "" / missing means "generic" (old gateways, old manifests).
 // nullptr when it is not a valid id ([a-z][a-z0-9-]{2,15}).

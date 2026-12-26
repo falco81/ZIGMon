@@ -1,0 +1,243 @@
+// ZIGMon ESP32 Gateway - (1.14.0) the M5Stack Core2's portable logic: its power chip's registers (an AXP192 on
+// v1.0, an AXP2101 on v1.1), the battery from their ADC bytes, the screen's layout and the deck's pages
+// (PROTOCOL.md 25). No hardware here: core_core2.cpp does the I2C, mod_screen.cpp and mod_deck.cpp draw.
+// Unit-tested in esp32/tests/test_core2.cpp.
+//
+// The registers: M5Unified 0.3.2 (utility/Power_Class.inl, utility/power/AXP192_Class.inl, AXP2101_Class.inl) and
+// M5GFX 0.3.2 (board_detect/m5/pmic_ops.hpp), which bring the display, its backlight and the touch panel up
+// themselves. What is left to the gateway: the speaker's amplifier (AXP192 GPIO2, AXP2101 ALDO3), the vibration
+// motor (AXP192 LDO3, AXP2101 DLDO1), the green LED (AXP192 GPIO1 as PWM, AXP2101 CHGLED) and the battery.
+#pragma once
+
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+
+namespace gw {
+namespace core2 {
+
+// ---- the power chip --------------------------------------------------------------------------------------------
+constexpr uint8_t PMIC_ADDR = 0x34;      // both chips answer here
+constexpr uint8_t REG_CHIP_ID = 0x03;    // AXP192: 0x03, AXP2101: 0x4A
+enum Pmic : uint8_t { PMIC_NONE = 0, PMIC_AXP192 = 1, PMIC_AXP2101 = 2 };
+
+inline Pmic pmicFromId(int id) { return id == 0x03 ? PMIC_AXP192 : id == 0x4A ? PMIC_AXP2101 : PMIC_NONE; }
+inline const char* pmicName(Pmic p) { return p == PMIC_AXP192 ? "AXP192" : p == PMIC_AXP2101 ? "AXP2101" : "none"; }
+
+// One register write: new = (old & keep) | set. keep 0 = the whole register written.
+struct RegOp {
+  uint8_t reg;
+  uint8_t set;
+  uint8_t keep;
+};
+constexpr size_t MAX_OPS = 4;
+
+// The speaker's amplifier (the NS4168's enable): AXP192 GPIO2 floating (on) or low (off), AXP2101 ALDO3 3.3 V.
+inline size_t speakerOps(Pmic p, bool on, RegOp* out) {
+  if (p == PMIC_AXP192) {
+    out[0] = {0x93, (uint8_t)(on ? 0x06 : 0x05), 0x00};
+    return 1;
+  }
+  if (p == PMIC_AXP2101) {
+    out[0] = {0x94, 28, 0x00};                                   // ALDO3: (3300 - 500) / 100
+    out[1] = {0x90, (uint8_t)(on ? 0x04 : 0x00), (uint8_t)(on ? 0xFF : 0xFB)};
+    return 2;
+  }
+  return 0;
+}
+
+// The vibration motor: AXP192 LDO3 (reg 0x28 low nibble, enable 0x12 bit 3), AXP2101 DLDO1 (0x99, enable 0x90 bit 7).
+// strength 0 = off, 1..100 = its voltage between the motor's least and most.
+inline size_t vibrationOps(Pmic p, uint8_t strength, RegOp* out) {
+  if (strength > 100) strength = 100;
+  if (p == PMIC_AXP192) {
+    // 2.0 .. 3.3 V: (mV - 1800) / 100 in the low nibble
+    uint8_t v = strength ? (uint8_t)(2 + (strength * 13 + 50) / 100) : 0;   // 2..15
+    if (v > 15) v = 15;
+    out[0] = {0x28, v, 0xF0};
+    out[1] = {0x12, (uint8_t)(strength ? 0x08 : 0x00), (uint8_t)(strength ? 0xFF : 0xF7)};
+    return 2;
+  }
+  if (p == PMIC_AXP2101) {
+    // 1.0 .. 3.3 V: (mV - 500) / 100, at most 0x1C
+    uint8_t v = strength ? (uint8_t)(5 + (strength * 23 + 50) / 100) : 0;   // 5..28
+    if (v > 0x1C) v = 0x1C;
+    out[0] = {0x99, v, 0x00};
+    out[1] = {0x90, (uint8_t)(strength ? 0x80 : 0x00), (uint8_t)(strength ? 0xFF : 0x7F)};
+    return 2;
+  }
+  return 0;
+}
+
+// The green LED: AXP192 GPIO1 as PWM (0x92 = 0x02, duty in 0x9A, 255 = dark: the LED is on the low side),
+// AXP2101 CHGLED (0x69: 0x05 = dark, 0x35 = lit, no brightness in between).
+inline size_t ledOps(Pmic p, uint8_t brightness, RegOp* out) {
+  if (p == PMIC_AXP192) {
+    out[0] = {0x92, 0x02, 0x00};
+    out[1] = {0x9A, (uint8_t)(255 - brightness), 0x00};
+    return 2;
+  }
+  if (p == PMIC_AXP2101) {
+    out[0] = {0x69, (uint8_t)(brightness ? 0x35 : 0x05), 0x00};
+    return 1;
+  }
+  return 0;
+}
+
+// The ADC channels the battery needs: AXP192 0x82 bit 7 (battery voltage), AXP2101 0x30 (all of them).
+inline size_t adcOps(Pmic p, RegOp* out) {
+  if (p == PMIC_AXP192) { out[0] = {0x82, 0x80, 0xFF}; return 1; }
+  if (p == PMIC_AXP2101) { out[0] = {0x30, 0x3F, 0x00}; return 1; }
+  return 0;
+}
+
+// Where the battery is read: the voltage's two ADC bytes and the status byte.
+inline uint8_t battVoltReg(Pmic p) { return p == PMIC_AXP192 ? 0x78 : p == PMIC_AXP2101 ? 0x34 : 0; }
+inline uint8_t statusReg(Pmic p) { return p == PMIC_AXP192 ? 0x00 : p == PMIC_AXP2101 ? 0x01 : 0; }
+
+// The battery's voltage in mV from its two ADC bytes: AXP192 12 bits, 1.1 mV a step; AXP2101 14 bits, 1 mV a step.
+inline uint16_t battMv(Pmic p, uint8_t hi, uint8_t lo) {
+  if (p == PMIC_AXP192) return (uint16_t)((((uint32_t)hi << 4) | (lo & 0x0F)) * 11u / 10u);
+  if (p == PMIC_AXP2101) return (uint16_t)((((uint32_t)hi & 0x3F) << 8) | lo);
+  return 0;
+}
+// Charging, from the status byte: AXP192 reg 0x00 bit 2 (the battery's current direction), AXP2101 reg 0x01 bits 6:5 = 01.
+inline bool charging(Pmic p, uint8_t status) {
+  if (p == PMIC_AXP192) return (status & 0x04) != 0;
+  if (p == PMIC_AXP2101) return (status & 0x60) == 0x20;
+  return false;
+}
+// No battery (or not read): under 2.5 V. A Core2's LiPo: 3.3 V empty .. 4.15 V full, about linear between.
+inline bool battPresent(uint16_t mv) { return mv >= 2500; }
+inline int battPercent(uint16_t mv) {
+  if (!battPresent(mv)) return -1;
+  if (mv <= 3300) return 0;
+  if (mv >= 4150) return 100;
+  return (int)((mv - 3300) * 100u / 850u);
+}
+
+// ---- the screen (320 x 240) ------------------------------------------------------------------------------------
+constexpr int SCREEN_W = 320;
+constexpr int SCREEN_H = 240;
+// The three touch buttons under the panel: the touch area runs below the display (y 240..279); each a third wide.
+constexpr int TOUCH_BTN_Y = 240;
+inline int touchButton(int x, int y) {     // 0..2, -1 = not a button
+  if (y < TOUCH_BTN_Y || x < 0 || x >= SCREEN_W) return -1;
+  return x * 3 / SCREEN_W;
+}
+// A swipe across the screen: dx at least 60 px and twice as long as dy. +1 = to the next page (finger to the left).
+inline int swipe(int x0, int y0, int x1, int y1) {
+  int dx = x1 - x0, dy = y1 - y0;
+  int ax = dx < 0 ? -dx : dx, ay = dy < 0 ? -dy : dy;
+  if (ax < 60 || ax < 2 * ay) return 0;
+  return dx < 0 ? 1 : -1;
+}
+inline int nextPage(int page, int step, int pages) {
+  if (pages <= 0) return 0;
+  int p = (page + step) % pages;
+  return p < 0 ? p + pages : p;
+}
+// Wi-Fi bars from the RSSI: 0..4.
+inline int wifiBars(int rssi) {
+  if (rssi == 0 || rssi < -90) return 0;
+  return rssi >= -55 ? 4 : rssi >= -65 ? 3 : rssi >= -75 ? 2 : 1;
+}
+
+// A rectangle.
+struct Rect {
+  int16_t x, y, w, h;
+};
+inline bool inside(const Rect& r, int x, int y) { return x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h; }
+
+// The deck's grid: cols x rows tiles in the area under the status bar (y 28..236), a gap between them.
+constexpr int DECK_TOP = 28;
+constexpr int DECK_BOTTOM = 236;
+constexpr int DECK_GAP = 6;
+inline Rect tileRect(int cols, int rows, int index) {
+  if (cols < 1) cols = 1;
+  if (rows < 1) rows = 1;
+  int c = index % cols, r = index / cols;
+  int w = (SCREEN_W - DECK_GAP * (cols + 1)) / cols;
+  int h = (DECK_BOTTOM - DECK_TOP - DECK_GAP * (rows - 1)) / rows;
+  return Rect{(int16_t)(DECK_GAP + c * (w + DECK_GAP)), (int16_t)(DECK_TOP + r * (h + DECK_GAP)), (int16_t)w, (int16_t)h};
+}
+inline int tileAt(int cols, int rows, int x, int y) {
+  for (int i = 0; i < cols * rows; i++)
+    if (inside(tileRect(cols, rows, i), x, y)) return i;
+  return -1;
+}
+
+// ---- the deck's pages (PROTOCOL.md 25) -------------------------------------------------------------------------
+constexpr int DECK_MAX_PAGES = 8;
+constexpr int DECK_MAX_TILES = 12;      // a page: 1x1 .. 4x3
+constexpr size_t DECK_ID = 48;          // a tile's id: ZIGMon's item id, [A-Za-z0-9:._-]
+constexpr size_t DECK_LABEL = 24;
+constexpr size_t DECK_ICON = 16;
+constexpr size_t DECK_VALUE = 16;
+
+enum TileState : uint8_t { T_UNKNOWN = 0, T_OFF = 1, T_ON = 2, T_ALERT = 3, T_BUSY = 4 };
+inline const char* tileStateName(TileState s) {
+  return s == T_OFF ? "off" : s == T_ON ? "on" : s == T_ALERT ? "alert" : s == T_BUSY ? "busy" : "unknown";
+}
+inline TileState tileStateOf(const char* s) {
+  if (!s) return T_UNKNOWN;
+  if (strcmp(s, "off") == 0) return T_OFF;
+  if (strcmp(s, "on") == 0) return T_ON;
+  if (strcmp(s, "alert") == 0) return T_ALERT;
+  if (strcmp(s, "busy") == 0) return T_BUSY;
+  return T_UNKNOWN;
+}
+
+struct Tile {
+  char id[DECK_ID];
+  char label[DECK_LABEL];
+  char icon[DECK_ICON];
+  char value[DECK_VALUE];   // a reading ("21.5 °C"), "" = none
+  uint8_t state;            // TileState
+  bool hold;                // a press must be held 0.7 s (alarms, sirens)
+};
+struct Page {
+  char name[DECK_LABEL];
+  uint8_t cols, rows;
+  uint8_t n;
+  Tile tiles[DECK_MAX_TILES];
+};
+struct Deck {
+  uint8_t nPages;
+  uint32_t rev;             // ZIGMon's revision of the layout
+  Page pages[DECK_MAX_PAGES];
+};
+
+inline bool validTileId(const char* s) {
+  size_t n = s ? strlen(s) : 0;
+  if (n < 1 || n >= DECK_ID) return false;
+  for (size_t i = 0; i < n; i++) {
+    char c = s[i];
+    if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == ':' || c == '.' ||
+          c == '_' || c == '-'))
+      return false;
+  }
+  return true;
+}
+// Printable text only, cut to the field (UTF-8 kept whole: a cut never splits a character).
+inline void copyText(char* dst, size_t cap, const char* src) {
+  size_t o = 0;
+  if (src)
+    for (size_t i = 0; src[i] && o + 1 < cap; i++) {
+      unsigned char c = (unsigned char)src[i];
+      if (c < 0x20 || c == 0x7F) continue;
+      if (c >= 0x80) {   // a UTF-8 sequence: all of it or none
+        size_t len = c >= 0xF0 ? 4 : c >= 0xE0 ? 3 : c >= 0xC0 ? 2 : 1;
+        if (o + len >= cap) break;
+        for (size_t k = 0; k < len && src[i + k]; k++) dst[o++] = src[i + k];
+        i += len - 1;
+        continue;
+      }
+      dst[o++] = (char)c;
+    }
+  dst[o] = 0;
+}
+inline bool validGrid(int cols, int rows) { return cols >= 1 && cols <= 4 && rows >= 1 && rows <= 3; }
+
+}  // namespace core2
+}  // namespace gw
