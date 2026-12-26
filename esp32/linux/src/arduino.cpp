@@ -9,7 +9,9 @@
 
 #include <arpa/inet.h>
 #include <fcntl.h>
+#include <errno.h>
 #include <poll.h>
+#include <termios.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -139,23 +141,50 @@ size_t Stream::readBytes(char* buf, size_t len) {
   return n;
 }
 
-// ---- the serial console: stdin/stdout (the systemd unit points it at the USB gadget's ttyGS0, or a terminal) --------
+// ---- the serial console: stdin/stdout, and the USB gadget's serial port when ZGW_CONSOLE names one ----------------
+// The service runs with stdin /dev/null and stdout the journal; ZGW_CONSOLE=/dev/ttyGS0 (g_serial) is opened when it
+// appears (raw, no echo: the CLI echoes) and tried again every 3 s while it is not there. The output goes to both.
 HardwareSerial Serial;
 static int g_peek = -1;
 static std::mutex g_outMx;
+static int g_con = -1;
+static unsigned long g_conTry = 0;
+static void conPoll() {
+  const char* path = getenv("ZGW_CONSOLE");
+  if (!path || !*path || g_con >= 0) return;
+  unsigned long now = millis();
+  if (g_conTry && now - g_conTry < 3000) return;
+  g_conTry = now ? now : 1;
+  int fd = open(path, O_RDWR | O_NOCTTY | O_NONBLOCK | O_CLOEXEC);
+  if (fd < 0) return;
+  struct termios t;
+  if (tcgetattr(fd, &t) == 0) {
+    cfmakeraw(&t);
+    t.c_oflag |= OPOST | ONLCR;
+    tcsetattr(fd, TCSANOW, &t);
+  }
+  g_con = fd;
+}
+static int inFd() { conPoll(); return g_con >= 0 ? g_con : 0; }
 void HardwareSerial::begin(unsigned long) {
   int fl = fcntl(0, F_GETFL);
   if (fl >= 0) fcntl(0, F_SETFL, fl | O_NONBLOCK);
+  conPoll();
 }
 int HardwareSerial::available() {
   if (g_peek >= 0) return 1;
-  struct pollfd p = {0, POLLIN, 0};
+  struct pollfd p = {inFd(), POLLIN, 0};
   return poll(&p, 1, 0) > 0 && (p.revents & POLLIN) ? 1 : 0;
 }
 int HardwareSerial::read() {
   if (g_peek >= 0) { int c = g_peek; g_peek = -1; return c; }
   unsigned char c;
-  ssize_t n = ::read(0, &c, 1);
+  int fd = inFd();
+  ssize_t n = ::read(fd, &c, 1);
+  if (fd == g_con && (n == 0 || (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK))) {   // the PC went away
+    close(g_con);
+    g_con = -1;
+  }
   return n == 1 ? c : -1;
 }
 int HardwareSerial::peek() {
@@ -168,6 +197,7 @@ size_t HardwareSerial::write(const uint8_t* b, size_t n) {
   std::lock_guard<std::mutex> g(g_outMx);
   size_t k = fwrite(b, 1, n, stdout);
   fflush(stdout);
+  if (g_con >= 0 && ::write(g_con, b, n) < 0 && errno != EAGAIN) { close(g_con); g_con = -1; }
   return k;
 }
 HardwareSerial::operator bool() const { return true; }

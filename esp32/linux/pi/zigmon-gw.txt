@@ -1,0 +1,98 @@
+# ZIGMon Gateway for Raspberry Pi - first start settings
+#
+# Fill in your Wi-Fi below, save this file on the SD card and put the card in the Pi.
+# Only the two Wi-Fi lines are needed: everything else can be set later on the gateway's web page.
+#
+# How to write a value:   key = value
+#   - a line starting with # is a note and is never used (the examples below are notes too);
+#   - spaces around "=" do not matter; put a value in "quotes" if it starts or ends with a space;
+#   - Notepad, Windows line ends and UTF-8 are all fine.
+#
+# On its first start the gateway uses this file, then rewrites it as zigmon-gw.applied.txt with every
+# password removed, so no password stays readable on the card. To use it again, edit it and rename it
+# back to zigmon-gw.txt.
+
+# ---------------------------------------------------------------- REQUIRED ----
+
+# The name of your Wi-Fi network (2.4 GHz: the Zero 2 W has no 5 GHz).
+# example: wifi_ssid = MyHomeWiFi
+wifi_ssid =
+
+# The Wi-Fi password (8-63 characters).
+# example: wifi_password = correct horse battery
+wifi_password =
+
+# ---------------------------------------------------------------- OPTIONAL ----
+# Remove the # at the start of a line to use it.
+
+# Your country, two letters: Wi-Fi channels are allowed by it (default: GB).
+# example: wifi_country = CZ
+#wifi_country =
+
+# yes when your Wi-Fi network does not show its name.
+# example: wifi_hidden = yes
+#wifi_hidden = no
+
+# A fixed address instead of one from your router (DHCP): the address with its prefix, the router, DNS servers.
+# example: static_ip = 192.168.1.50/24
+# example: static_gateway = 192.168.1.1
+# example: static_dns = 192.168.1.1, 1.1.1.1
+#static_ip =
+#static_gateway =
+#static_dns =
+
+# The name ZIGMon shows for this gateway.
+# example: name = Obyvak Pi
+#name =
+
+# The network name (letters, digits and -, made lower case): the gateway is then at https://<hostname>.local
+# Default: zigmon-gw- and the end of its Wi-Fi address.
+# example: hostname = zigmon-obyvak
+#hostname =
+
+# The time zone, as in the list of tz database names.
+# example: timezone = Europe/Prague
+#timezone =
+
+# The gateway web page's admin password (8-64 characters). Without it the page asks for one on the first visit.
+# example: admin_password = choose a long one
+#admin_password =
+
+# Tell ZIGMon where this gateway is, so you only press Pair there (ZIGMon's address, https).
+# example: zigmon_address = https://192.168.1.10
+#zigmon_address =
+
+# ---------------------------------------------------------------- SSH (advanced) ----
+# Remote login to the Pi itself. Off unless you turn it on here or on the gateway's System page.
+
+# on or off.
+# example: ssh = on
+#ssh = off
+
+# The user you log in as (lower case letters, digits, - and _; not root).
+# example: ssh_user = admin
+#ssh_user =
+
+# Your public key (the one line from a .pub file): logging in with it needs no password.
+# example: ssh_public_key = ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleExampleExampleExampleExampleExample user@pc
+#ssh_public_key =
+
+# The user's password (needed only for password login or sudo).
+# example: ssh_password = another long one
+#ssh_password =
+
+# yes lets the user also run commands as root (sudo).
+# example: ssh_sudo = yes
+#ssh_sudo = no
+
+# yes allows logging in with a password instead of only a key. Less safe: anyone may try passwords.
+# example: ssh_password_login = yes
+#ssh_password_login = no
+
+# yes allows logging in as root. Less safe. With ssh_password_login = no, root may log in only with a key.
+# example: ssh_root_login = yes
+#ssh_root_login = no
+
+# root's password (only with ssh_root_login = yes and password login).
+# example: root_password = a third long one
+#root_password =

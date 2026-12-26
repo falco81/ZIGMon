@@ -1,0 +1,15 @@
+# (Pi) The first start settings from the SD card (zigmon-gw.txt on the boot partition), applied as root before the
+# gateway starts; does nothing when the file is not there (after its first run it is zigmon-gw.applied.txt).
+[Unit]
+Description=ZIGMon Gateway: first start settings from the SD card
+After=NetworkManager.service systemd-remount-fs.service
+Before=zigmon-gw.service network-online.target
+ConditionPathExists=/boot/firmware/zigmon-gw.txt
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I /opt/zigmon-gw/zigmon-gw-firstboot.py --boot /boot/firmware
+StandardOutput=journal
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,105 @@
+# (Pi) The ZIGMon Gateway's SD card image for the Raspberry Pi Zero 2 W (esp32/linux/, esp32/linux/pi/): builds the
+# gateway for 64-bit Raspberry Pi OS (esp32/linux/build.sh, cross-compiled), downloads Raspberry Pi OS Lite (Bookworm,
+# arm64) from downloads.raspberrypi.com and checks it against the SHA-256 Raspberry Pi publishes next to it, then puts
+# the gateway into it (esp32/linux/pi/image.sh: nothing runs inside the image, so no emulation).
+#
+# Kept as run artifacts: zigmon-gw-pi-<version>.img.xz and its .sha256 (write it with Raspberry Pi Imager, "Use custom",
+# then fill in zigmon-gw.txt on the card's boot partition), and zigmon-gw-pi-install-<version>.tar.gz (the program and
+# install.sh, for a Pi that already runs Raspberry Pi OS Lite). Nothing is signed or committed here.
+#
+# Runs: by hand (workflow_dispatch, once this file is on the default branch; base_url may name another Raspberry Pi OS
+# Lite arm64 .img.xz on downloads.raspberrypi.com) and on a push to the working branch that changes esp32/linux/ or this
+# file.
+name: Raspberry Pi gateway image
+
+on:
+  workflow_dispatch:
+    inputs:
+      base_url:
+        description: 'Raspberry Pi OS Lite arm64 .img.xz (downloads.raspberrypi.com)'
+        required: false
+        default: 'https://downloads.raspberrypi.com/raspios_lite_arm64_latest'
+  push:
+    branches:
+      - claude/adoring-bell-mrcunj
+    paths:
+      - 'esp32/linux/**'
+      - 'esp32/ZigmonGateway/**'
+      - '.github/workflows/pi-image.yml'
+
+permissions: {}
+
+concurrency:
+  group: pi-image-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  image:
+    name: Build the SD card image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq g++-aarch64-linux-gnu mtools xz-utils fdisk curl > /dev/null
+
+      - name: ArduinoJson (the version the firmware build pins)
+        run: |
+          v="$(grep -oE 'ArduinoJson@[0-9.]+' tools/build-firmware.sh | head -1 | cut -d@ -f2)"
+          mkdir -p "$RUNNER_TEMP/aj"
+          curl -fsSL -o "$RUNNER_TEMP/aj/ArduinoJson.h" "https://github.com/bblanchon/ArduinoJson/releases/download/v$v/ArduinoJson-v$v.h"
+          echo "ARDUINOJSON=$RUNNER_TEMP/aj" >> "$GITHUB_ENV"
+
+      - name: Build the gateway for the Pi
+        id: build
+        run: |
+          bin="$(CROSS=aarch64-linux-gnu- OUT="$RUNNER_TEMP/out" DEPS="$RUNNER_TEMP/deps" bash esp32/linux/build.sh | tail -1)"
+          aarch64-linux-gnu-strip -o "$RUNNER_TEMP/zigmon-gw" "$bin"
+          ver="$(grep -oE 'GW_FW_VERSION +"[^"]+"' esp32/ZigmonGateway/gw_config.h | cut -d'"' -f2)"
+          echo "version=$ver" >> "$GITHUB_OUTPUT"
+
+      - name: Raspberry Pi OS Lite (arm64), checked against Raspberry Pi's SHA-256
+        env:
+          BASE_URL: ${{ inputs.base_url || 'https://downloads.raspberrypi.com/raspios_lite_arm64_latest' }}
+        run: |
+          case "$BASE_URL" in https://downloads.raspberrypi.com/*) ;; *) echo "base_url must be on downloads.raspberrypi.com"; exit 1 ;; esac
+          final="$(curl -fsSL -o "$RUNNER_TEMP/base.img.xz" -w '%{url_effective}' "$BASE_URL")"
+          case "$final" in https://downloads.raspberrypi.com/*.img.xz) ;; *) echo "unexpected image address: $final"; exit 1 ;; esac
+          want="$(curl -fsSL "$final.sha256" | awk '{print $1}')"
+          got="$(sha256sum "$RUNNER_TEMP/base.img.xz" | awk '{print $1}')"
+          echo "base image: $final"
+          echo "sha256: $got"
+          [ -n "$want" ] && [ "$want" = "$got" ] || { echo "the SHA-256 does not match Raspberry Pi's ($want)"; exit 1; }
+
+      - name: Put the gateway into the image
+        run: |
+          ver="${{ steps.build.outputs.version }}"
+          mkdir -p dist
+          sudo bash esp32/linux/pi/image.sh --base "$RUNNER_TEMP/base.img.xz" --bin "$RUNNER_TEMP/zigmon-gw" \
+            --out "dist/zigmon-gw-pi-$ver.img.xz"
+          sudo chown -R "$(id -u):$(id -g)" dist
+          # the same program and installer for a Pi that already runs Raspberry Pi OS Lite
+          stage="$RUNNER_TEMP/zigmon-gw-pi-install-$ver"
+          mkdir -p "$stage/linux/pi"
+          cp esp32/linux/zigmon-gw.service "$stage/linux/"
+          cp esp32/linux/pi/install.sh esp32/linux/pi/zigmon-gw-firstboot.py esp32/linux/pi/zigmon-gw-firstboot.service \
+            esp32/linux/pi/zigmon-gw.txt "$stage/linux/pi/"
+          cp "$RUNNER_TEMP/zigmon-gw" "$stage/linux/pi/zigmon-gw"
+          tar -C "$RUNNER_TEMP" -czf "dist/zigmon-gw-pi-install-$ver.tar.gz" "zigmon-gw-pi-install-$ver"
+          (cd dist && sha256sum *.tar.gz > "zigmon-gw-pi-install-$ver.tar.gz.sha256")
+          ls -la dist
+
+      - name: Keep the image
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: zigmon-gw-pi-${{ steps.build.outputs.version }}
+          path: dist/
+          retention-days: 30
+          compression-level: 0

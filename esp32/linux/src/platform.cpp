@@ -19,6 +19,7 @@
 
 void setup();
 void loop();
+void gwLinuxFirstboot();
 
 static char** g_argv = nullptr;
 static std::string g_data;
@@ -147,6 +148,7 @@ int main(int argc, char** argv) {
   sigaction(SIGINT, &sa, nullptr);
   setvbuf(stdout, nullptr, _IOLBF, 0);
   setup();
+  gwLinuxFirstboot();   // the SD card's first start settings, once (firstboot.cpp)
   while (!g_stop) loop();
   gwLinuxNvsFlush();
   unlink(dataFile("running").c_str());

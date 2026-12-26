@@ -3,7 +3,9 @@
 real code: no fake gateway.
 
   * esp32/linux/build.sh builds it for this machine (the same sketch, -DGW_BOARD=GW_BOARD_RPIZERO2W);
-  * it starts with an empty data folder: a certificate made, the HTTPS server on ZGW_HTTPS_PORT, the CLI on stdin;
+  * it starts with an empty data folder but the SD card's first start values (firstboot.json): a certificate made, the
+    HTTPS server on ZGW_HTTPS_PORT, the CLI on stdin; the name, host name, time zone and admin password taken, what
+    was and was not applied in its log (never the password), the file deleted;
   * `pair` on its CLI gives a code; ZIGMon probes the address (the fingerprint the CLI shows), pairs with the code,
     holds the long poll (online), Detect lists its modules and entities with the Pi's board id and name;
   * a command from ZIGMon's dashboard (the status LED off) answers 202 and its result comes back as an event over the
@@ -93,6 +95,13 @@ ACT = W / 'act'
 ACT.mkdir()
 (ACT / 'trigger').write_text('[mmc0] none\n')
 (ACT / 'brightness').write_text('0\n')
+# the SD card's first start values, as zigmon-gw-firstboot.py leaves them (test/review593_pizero_firstboot.py)
+(W / 'gw').mkdir()
+FB = W / 'gw' / 'firstboot.json'
+FB.write_text(json.dumps({'name': 'Kitchen Pi', 'hostname': 'kitchen-pi', 'admin_password': 'admin pass 12',
+                          'timezone': 'Europe/Prague', 'tz_posix': 'CET-1CEST,M3.5.0,M10.5.0/3', 'wifi_ssid': 'Home',
+                          'applied': ['Wi-Fi: Home'], 'problems': ['static_ip: an address with its prefix']}))
+FB.chmod(0o600)
 genv = dict(os.environ, ZGW_DATA=str(W / 'gw'), ZGW_HTTPS_PORT=str(GW_PORT), ZGW_HTTP_PORT='0', ZGW_ACT_LED=str(ACT),
             ZGW_MAC_SALT='review593')
 proc = subprocess.Popen([BIN], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=genv)
@@ -119,6 +128,14 @@ def cli(line):
 check(until(lambda: 'ZIGMon Gateway CLI' in out(), 15), 'the CLI never came: %s' % out()[-1500:])
 check('board rpi-zero2w' in out() and 'Raspberry Pi Zero 2 W' in out(), 'the board at boot: %s' % out()[:600])
 check(until(lambda: 'listening on :443' in out(), 5), 'the HTTPS server: %s' % out()[-800:])
+
+print('the SD card\'s first start values')
+check(until(lambda: 'the admin password set from the SD card' in out(), 5), 'the admin password: %s' % out()[-800:])
+for want in ('from the SD card: Wi-Fi: Home', 'from the SD card, NOT applied: static_ip:', 'name: Kitchen Pi',
+             'host name: kitchen-pi', 'time zone: Europe/Prague'):
+    check(want in out(), 'not in the log: %r' % want)
+check(not FB.exists(), 'firstboot.json left behind')
+check('admin pass 12' not in out(), 'the admin password in the log')
 
 # the web UI's page, as a browser gets it
 ctx = ssl.create_default_context()
@@ -206,8 +223,8 @@ try:
     g = g or {}
     check(g.get('board') == 'rpi-zero2w' and g.get('board_name') == 'Raspberry Pi Zero 2 W', 'the board: %r %r' %
           (g.get('board'), g.get('board_name')))
-    check((g.get('hello') or {}).get('model') == 'linux' and (g.get('hello') or {}).get('identify') is True,
-          'the hello: %r' % g.get('hello'))
+    check((g.get('hello') or {}).get('model') == 'linux' and (g.get('hello') or {}).get('identify') is True
+          and (g.get('hello') or {}).get('name') == 'Kitchen Pi', 'the hello: %r' % g.get('hello'))
     BOOT0 = g.get('boot')
 
     print('detect')

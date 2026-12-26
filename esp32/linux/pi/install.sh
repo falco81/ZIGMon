@@ -1,0 +1,100 @@
+#!/usr/bin/env bash
+# (Pi) Install the ZIGMon Gateway on Raspberry Pi OS Lite (Bookworm, 64-bit), on the Pi itself or into an SD image.
+#
+#   sudo ./install.sh                                   on a running Pi: installs, enables and starts it
+#   sudo ./install.sh --root /mnt/rootfs --boot /mnt/rootfs/boot/firmware     into a mounted image (image.sh does this)
+#
+# Puts in place: /opt/zigmon-gw/zigmon-gw (the program next to this script, or --bin), the first start reader
+# (zigmon-gw-firstboot.py: the SD card's zigmon-gw.txt), their systemd units (enabled), the zigmon-gw system user, a
+# udev rule giving it the green ACT LED, a polkit rule letting it ask NetworkManager to join a Wi-Fi network, the USB
+# gadget serial console (dtoverlay=dwc2 in config.txt, g_serial), and the zigmon-gw.txt template on the boot partition
+# when none is there. Running it again changes nothing that is already right (no duplicate lines).
+set -euo pipefail
+here="$(cd "$(dirname "$0")" && pwd)"
+ROOT=/
+BOOT=/boot/firmware
+BIN="$here/zigmon-gw"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --root) ROOT="$2"; shift 2 ;;
+    --boot) BOOT="$2"; shift 2 ;;
+    --bin) BIN="$2"; shift 2 ;;
+    *) echo "unknown option $1"; exit 2 ;;
+  esac
+done
+live=0
+[ "$ROOT" = "/" ] && live=1
+[ "$(id -u)" = 0 ] || { echo "run it as root (sudo)"; exit 1; }
+[ -x "$BIN" ] || { echo "no program at $BIN (--bin <path>)"; exit 1; }
+[ -d "$BOOT" ] || { echo "no boot partition at $BOOT (--boot <dir>)"; exit 1; }
+R="${ROOT%/}"
+
+install -d -m 0755 "$R/opt/zigmon-gw"
+install -m 0755 "$BIN" "$R/opt/zigmon-gw/zigmon-gw"
+install -m 0755 "$here/zigmon-gw-firstboot.py" "$R/opt/zigmon-gw/zigmon-gw-firstboot.py"
+install -d -m 0755 "$R/etc/systemd/system/multi-user.target.wants"
+install -m 0644 "$here/../zigmon-gw.service" "$R/etc/systemd/system/zigmon-gw.service"
+install -m 0644 "$here/zigmon-gw-firstboot.service" "$R/etc/systemd/system/zigmon-gw-firstboot.service"
+for u in zigmon-gw zigmon-gw-firstboot; do
+  ln -sfn "/etc/systemd/system/$u.service" "$R/etc/systemd/system/multi-user.target.wants/$u.service"
+done
+
+# the system user (useradd --root works on an image without running anything inside it)
+if ! grep -q '^zigmon-gw:' "$R/etc/passwd"; then
+  if [ "$live" = 1 ]; then
+    useradd --system --home-dir /var/lib/zigmon-gw --no-create-home --shell /usr/sbin/nologin --user-group zigmon-gw
+  else
+    useradd --root "$R" --system --home-dir /var/lib/zigmon-gw --no-create-home --shell /usr/sbin/nologin --user-group zigmon-gw
+  fi
+fi
+install -d -m 0700 "$R/var/lib/zigmon-gw"
+uid="$(awk -F: '$1=="zigmon-gw"{print $3}' "$R/etc/passwd")"
+gid="$(awk -F: '$1=="zigmon-gw"{print $4}' "$R/etc/passwd")"
+chown "$uid:$gid" "$R/var/lib/zigmon-gw"
+
+# the ACT LED for the zigmon-gw group (identify, the status, silent mode)
+install -d -m 0755 "$R/etc/udev/rules.d"
+cat > "$R/etc/udev/rules.d/90-zigmon-gw-led.rules" <<'RULES'
+# ZIGMon Gateway: the green ACT LED is the gateway's status LED (identify, silent mode)
+SUBSYSTEM=="leds", KERNEL=="ACT", RUN+="/bin/chgrp zigmon-gw /sys%p/brightness /sys%p/trigger", RUN+="/bin/chmod g+w /sys%p/brightness /sys%p/trigger"
+RULES
+
+# NetworkManager for the zigmon-gw user: joining a Wi-Fi network from the gateway's web page
+install -d -m 0755 "$R/etc/polkit-1/rules.d"
+cat > "$R/etc/polkit-1/rules.d/50-zigmon-gw.rules" <<'RULES'
+// ZIGMon Gateway: its service may change Wi-Fi networks (the gateway's web page, Network)
+polkit.addRule(function(action, subject) {
+  if (subject.user == "zigmon-gw" && action.id.indexOf("org.freedesktop.NetworkManager.") == 0) {
+    return polkit.Result.YES;
+  }
+});
+RULES
+
+# the USB gadget serial console: the Pi's USB data port plugged into a PC shows a serial port with the gateway's CLI
+install -d -m 0755 "$R/etc/modules-load.d"
+echo "g_serial" > "$R/etc/modules-load.d/zigmon-gw.conf"
+cfg="$BOOT/config.txt"
+touch "$cfg"
+if ! grep -qE '^\s*dtoverlay=dwc2(,|\s*$)' "$cfg"; then
+  printf '\n# ZIGMon Gateway: the USB gadget serial console\n[all]\ndtoverlay=dwc2\n' >> "$cfg"
+fi
+# no login prompt on that port: it is the gateway's CLI
+ln -sfn /dev/null "$R/etc/systemd/system/serial-getty@ttyGS0.service"
+
+# the first start settings template, unless the card already has a file
+if [ ! -f "$BOOT/zigmon-gw.txt" ] && [ ! -f "$BOOT/zigmon-gw.applied.txt" ]; then
+  sed 's/$/\r/' "$here/zigmon-gw.txt" > "$BOOT/zigmon-gw.txt"   # Windows line ends: Notepad shows it right
+fi
+
+if [ "$live" = 1 ]; then
+  systemctl daemon-reload
+  udevadm control --reload || true
+  udevadm trigger --subsystem-match=leds || true
+  modprobe g_serial 2>/dev/null || true
+  systemctl enable zigmon-gw.service zigmon-gw-firstboot.service
+  [ -f "$BOOT/zigmon-gw.txt" ] && grep -qE '^\s*wifi_ssid\s*=\s*\S' "$BOOT/zigmon-gw.txt" && systemctl start zigmon-gw-firstboot.service || true
+  systemctl restart zigmon-gw.service
+  echo "ZIGMon Gateway installed and running: https://$(hostname).local  (the USB serial console needs a reboot the first time)"
+else
+  echo "ZIGMon Gateway installed into $ROOT"
+fi

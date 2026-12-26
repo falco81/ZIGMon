@@ -48,3 +48,17 @@ Not yet (each a later milestone): Bluetooth (BlueZ) for the audio module, the BL
 Not possible on the stock Pi: the Wi-Fi sniffer (brcmfmac has no monitor mode; nexmon's patched firmware might).
 
 Test: `test/review593_pizero.py` builds it and pairs ZIGMon's real code with it.
+
+## The SD card: installer, first start settings, image (`pi/`)
+
+| | |
+|---|---|
+| `pi/install.sh` | installs it on Raspberry Pi OS Lite (Bookworm, 64-bit): on the Pi itself (`sudo ./install.sh`) or into a mounted image (`--root`, `--boot`) |
+| `pi/zigmon-gw.txt` | the first start settings template on the card's boot partition: only `wifi_ssid` and `wifi_password` required, every setting with an example |
+| `pi/zigmon-gw-firstboot.py` | reads it as root before the gateway starts (CRLF, BOM, ANSI), applies Wi-Fi (a root-only NetworkManager keyfile), host name, time zone, SSH; hands the gateway its own values (`firstboot.json`, 0600); rewrites the file as `zigmon-gw.applied.txt` with every password blanked |
+| `pi/image.sh` | an SD image: Raspberry Pi OS Lite's `.img.xz` with `install.sh` run into it (the root partition on a loop device, the FAT boot partition through mtools) |
+| `.github/workflows/pi-image.yml` | builds the image in GitHub Actions from the official image, checked against Raspberry Pi's SHA-256 |
+
+ZIGMon: Settings → Devices → **Raspberry Pi SD card** makes `zigmon-gw.txt` in the browser (nothing typed is sent).
+Tests: `test/review593_pizero_firstboot.py` (the reader, the checks, applying into a fake root, install.sh, image.sh on
+a small image), `test/review593_pizero_sd_ui.py` (the dialog).
