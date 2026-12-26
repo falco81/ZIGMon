@@ -76,7 +76,7 @@
   "files": [
    "mod_deck.cpp"
   ],
-  "sha": "cc573bf33bfc1dba",
+  "sha": "73b4bc3aa863acd9",
   "version": "1.0.0"
  },
  "efr32radio": {
@@ -212,7 +212,7 @@
    "mod_screen.cpp",
    "screen_draw.h"
   ],
-  "sha": "2db73324b51fc518",
+  "sha": "fc97dbfd5694810c",
   "version": "1.0.0"
  },
  "tiradio": {

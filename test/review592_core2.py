@@ -81,6 +81,14 @@ check("['deck', 'Deck', 'deckgrid']" in w and "function espShDeck(" in w and 'qs
       'the gateway\'s sheet: the Deck section, its picker with the shared search')
 check("if (g.board === 'm5stack-core2') return 'Core2';" in w, 'the Audio tab\'s strip: Core2')
 
+# (1.14.0) a module's settings schema is read under "settings" (core_registry, api_config): one under "fields"
+# shows no settings on its page and takes none
+import re as _re
+for m in sorted((ROOT / 'esp32' / 'ZigmonGateway').glob('mod_*.cpp')):
+    body = m.read_text()
+    for sch in _re.findall(r'void settingsSchema\(JsonObject (\w+)\)[^{]*\{(.*?)\n  \}', body, _re.S):
+        check('%s["fields"]' % sch[0] not in sch[1], '%s: its settings schema under "fields", not "settings"' % m.name)
+
 print()
 if fails:
     print('%d failed' % len(fails))

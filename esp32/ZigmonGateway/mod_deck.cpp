@@ -131,7 +131,7 @@ class DeckMod : public Module {
   }
   void settingsSchema(JsonObject s) override {
     s["note"] = "The pages are laid out in ZIGMon: Settings -> Devices -> ESP32 gateways -> this gateway -> Deck pages.";
-    s["fields"].to<JsonArray>();
+    s["settings"].to<JsonArray>();
   }
   void settingsGet(JsonObject) override {}
   bool settingsSet(JsonObjectConst, String&) override { return true; }
