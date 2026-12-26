@@ -72,8 +72,7 @@ with zipfile.ZipFile(work / 'src.zip') as z:
     names = z.namelist()
     check(sorted(names) == d.expected_zip_names(), 'the source zip is not exactly the sketch folder')
     for f, board in ((v[0], v[2]) for v in d.VARIANTS):
-        # (1.12.0) the WROOM-32's folder holds its own table (the updater and one app slot) as partitions.csv
-        want_csv = (d.SKETCH / d.LAYOUTS[board]['table']).read_bytes() if board in d.LAYOUTS else csv.read_bytes()
+        want_csv = csv.read_bytes()   # (1.13.0) every folder the sketch's own table (the WROOM-32's went)
         check(f + '/ZigmonGateway/partitions.csv' in names and z.read(f + '/ZigmonGateway/partitions.csv') == want_csv,
               'the source zip does not hold %s/ZigmonGateway/partitions.csv as the sketch has it' % f)
         # next to the .ino, where Arduino IDE (core 3.x, {build.source.path}) looks for it
@@ -182,10 +181,11 @@ sh = (ROOT / 'tools' / 'build-firmware.sh').read_text()
 r = subprocess.run(['bash', '-c', 'eval "$(sed -n "/^BUILDS=(/,/^)/p" "$1")"; printf "%s\\n" "${BUILDS[@]}"', '-',
                     str(ROOT / 'tools' / 'build-firmware.sh')], capture_output=True, text=True)
 rows = [x.split('|', 3) for x in r.stdout.splitlines() if x]
-# (5.80) the ESP32-C5's two, (5.83) the SLZB-06U; (5.91) the ESP32-WROOM-32 gone
-check(r.returncode == 0 and len(rows) == 5 and all(len(x) == 4 for x in rows),
-      'build-firmware.sh: the five builds: %s %r' % (r.returncode, [x[:2] for x in rows]))
-check(not [x for x in rows if x[1] == 'esp32-wroom32' or x[0] == 'esp32'], 'build-firmware.sh: an ESP32-WROOM-32 build still')
+# (5.80) the ESP32-C5's two, (5.83) the SLZB-06U; (5.91) the ESP32-WROOM-32 gone; (5.92) the M5Stack Core2
+check(r.returncode == 0 and len(rows) == 6 and all(len(x) == 4 for x in rows),
+      'build-firmware.sh: the six builds: %s %r' % (r.returncode, [x[:2] for x in rows]))
+check(not [x for x in rows if x[1] == 'esp32-wroom32'], 'build-firmware.sh: an ESP32-WROOM-32 build still')
+check([x[:2] for x in rows if x[0] == 'esp32'] == [['esp32', 'm5stack-core2']], 'build-firmware.sh: the classic ESP32 is the Core2 only')
 for chip, prof, fqbn, ide in (x for x in rows if len(x) == 4):
     words = json.loads(ide)
     check(words.get('partition_scheme') == "Custom (the sketch's partitions.csv: 2 x 6 MB app slots)",
