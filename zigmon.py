@@ -12312,7 +12312,8 @@ def esp_clean_state(raw):
 # gateway, and never goes into the log, an event, a template or meta.
 ESP_FW_MAGIC = 0xE9
 ESP_FW_MOST = 4 * 1024 * 1024
-ESP_FW_CHIPS = ('esp32', 'esp32s3', 'esp32c3', 'esp32c5')   # (5.80) the ESP32-C5
+ESP_FW_MOST_LINUX = 32 * 1024 * 1024   # (Pi) the Raspberry Pi build: the zigmon-gw program (an arm64 ELF, ~4 MB stripped)
+ESP_FW_CHIPS = ('esp32', 'esp32s3', 'esp32c3', 'esp32c5', 'linux')   # (5.80) the ESP32-C5; (Pi) "linux": the Raspberry Pi build
 # esp_image_header_t.chip_id (bytes 12-13, little-endian) - only to catch a marker that lies
 ESP_FW_CHIP_IDS = {0x0000: 'esp32', 0x0002: 'esp32s2', 0x0005: 'esp32c3', 0x0009: 'esp32s3', 0x000C: 'esp32c2',
                    0x000D: 'esp32c6', 0x0010: 'esp32h2', 0x0017: 'esp32c5'}
@@ -12417,10 +12418,13 @@ def esp_fw_inspect(data):
     in words. PROTOCOL.md 10.1: the ESP app-image magic, one ZGWFW1 marker, a known chip."""
     if not isinstance(data, (bytes, bytearray)) or not data:
         raise ValueError('the file is empty')
-    if len(data) > ESP_FW_MOST:
-        raise ValueError('the file is %.1f MB - a gateway firmware is at most %d MB' % (len(data) / 1048576.0,
-                                                                                         ESP_FW_MOST // 1048576))
-    if data[0] != ESP_FW_MAGIC or len(data) < 24:
+    elf = bytes(data[:4]) == b'\x7fELF'   # (Pi) the Raspberry Pi build
+    most = ESP_FW_MOST_LINUX if elf else ESP_FW_MOST
+    if len(data) > most:
+        raise ValueError('the file is %.1f MB - a gateway firmware is at most %d MB' % (len(data) / 1048576.0, most // 1048576))
+    if elf and (len(data) < 64 or data[4] != 2 or (data[18] | data[19] << 8) != 183):
+        raise ValueError('a program, but not the Raspberry Pi build (a 64-bit arm64 one)')
+    if not elf and (data[0] != ESP_FW_MAGIC or len(data) < 24):
         raise ValueError('not an ESP32 firmware image (it does not start with the app-image magic 0xE9) - use '
                          'Sketch → Export Compiled Binary, the ZigmonGateway.ino.bin file')
     found = {m.groups() for m in ESP_FW_MARKER_RE.finditer(bytes(data))}
@@ -12432,10 +12436,12 @@ def esp_fw_inspect(data):
     if esp_version_key(version) is None:
         raise ValueError('its marker gives the version %r - a version is like 1.0.3' % esp_words(version, 24))
     if chip not in ESP_FW_CHIPS:
-        raise ValueError('its marker names the chip %r - a gateway is an esp32, esp32s3, esp32c3 or esp32c5' % esp_words(chip, 16))
+        raise ValueError('its marker names the chip %r - a gateway is an esp32, esp32s3, esp32c3, esp32c5 or linux (Raspberry Pi)' % esp_words(chip, 16))
+    if elf != (chip == 'linux'):
+        raise ValueError('its marker says %s, but the file is %s - refused' % (chip, 'a program (ELF)' if elf else 'an ESP image'))
     if not proto.isdigit() or not build.isdigit():
         raise ValueError('its marker is not well formed (the protocol and the build are numbers)')
-    head_chip = ESP_FW_CHIP_IDS.get(data[12] | (data[13] << 8))
+    head_chip = None if elf else ESP_FW_CHIP_IDS.get(data[12] | (data[13] << 8))
     if head_chip is not None and head_chip != chip:
         raise ValueError('its marker says %s, but the image is built for %s - refused' % (chip, head_chip))
     return {'version': version, 'chip': chip, 'protocol': int(proto), 'build': int(build), 'size': len(data),
@@ -12599,7 +12605,8 @@ def esp_gh_manifest(data):
         if not isinstance(b, dict) or b.get('chip') not in ESP_FW_CHIPS:
             continue                                     # a chip this ZIGMon does not know: left out
         board = esp_board(None if isinstance(b.get('board'), dict) else b.get('board'))
-        if not (isinstance(b.get('file'), str) and ESP_GH_FILE_RE.match(b['file']) and isnum(b.get('size'), ESP_FW_MOST)
+        most = ESP_FW_MOST_LINUX if b.get('chip') == 'linux' else ESP_FW_MOST
+        if not (isinstance(b.get('file'), str) and ESP_GH_FILE_RE.match(b['file']) and isnum(b.get('size'), most)
                 and sha(b.get('sha256')) and board):
             raise ValueError('firmware.json: the build for %s is not well formed' % b['chip'])
         if (b['chip'], board) in seen:
@@ -16799,9 +16806,9 @@ class EspGateways(object):
         part, of, piece = upload_piece(part, of, data_b64)
         with open(tmp, 'ab' if part > 1 else 'wb') as fh:
             fh.write(piece)
-        if tmp.stat().st_size > ESP_FW_MOST:
+        if tmp.stat().st_size > ESP_FW_MOST_LINUX:   # (Pi) the Raspberry Pi program; esp_fw_inspect holds an ESP image to 4 MB
             tmp.unlink()
-            raise ValueError('larger than %d MB - a gateway firmware is at most that' % (ESP_FW_MOST // 1048576))
+            raise ValueError('larger than %d MB - a gateway firmware is at most that' % (ESP_FW_MOST_LINUX // 1048576))
         if part < of:
             return {'ok': True, 'received': part, 'of': of}
         try:
@@ -17001,7 +17008,7 @@ class EspGateways(object):
             tmp = directory / ('.github-%s.part' % secrets.token_hex(4))
             try:
                 try:
-                    esp_gh_get(base + b['file'], ESP_FW_MOST, into=tmp)
+                    esp_gh_get(base + b['file'], ESP_FW_MOST_LINUX if b.get('chip') == 'linux' else ESP_FW_MOST, into=tmp)
                 except Exception as e:                   # noqa: BLE001
                     code = getattr(e, 'code', None)
                     raise ValueError('%s: %s' % (b['file'], ('HTTP %d' % code) if isinstance(code, int)

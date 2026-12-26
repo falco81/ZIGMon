@@ -77,7 +77,29 @@ wl_status_t WiFiClass::begin(const char* ssid, const char* pass, int32_t, const 
   return WL_DISCONNECTED;
 }
 bool WiFiClass::config(IPAddress, IPAddress, IPAddress, IPAddress, IPAddress) { return false; }   // NetworkManager's
-bool WiFiClass::disconnect(bool, bool, unsigned long) { return true; }
+// (Pi) Raspberry Pi OS keeps its Wi-Fi: only a factory reset with "also forget Wi-Fi" deletes the network's
+// NetworkManager profile (gwLinuxForgetWifi(true) first)
+static bool g_forgetWifi = false;
+void gwLinuxForgetWifi(bool on) { g_forgetWifi = on; }
+bool WiFiClass::disconnect(bool, bool eraseap, unsigned long) {
+  if (!eraseap || !g_forgetWifi) return true;
+  std::string o = run({"nmcli", "-t", "-f", "NAME,TYPE", "connection", "show"});
+  size_t s = 0;
+  while (s < o.size()) {
+    size_t e = o.find('\n', s);
+    std::string l = o.substr(s, e == std::string::npos ? std::string::npos : e - s);
+    s = e == std::string::npos ? o.size() : e + 1;
+    size_t c = l.rfind(':');
+    if (c == std::string::npos || l.substr(c + 1) != "802-11-wireless") continue;
+    std::string name;
+    for (size_t i = 0; i < c; i++) {   // nmcli -t escapes ':' as '\:'
+      if (l[i] == '\\' && i + 1 < c) i++;
+      name += l[i];
+    }
+    run({"nmcli", "connection", "delete", "id", name});
+  }
+  return true;
+}
 bool WiFiClass::reconnect() { return true; }
 wl_status_t WiFiClass::status() {
   uint32_t a = 0, m = 0;

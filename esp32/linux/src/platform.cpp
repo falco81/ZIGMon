@@ -185,6 +185,7 @@ int main(int argc, char** argv) {
   for (int i = 1; i < argc; i++)
     if (!strcmp(argv[i], "--data") && i + 1 < argc) g_data = argv[++i];
   mkdir(g_data.c_str(), 0700);
+  gwLinuxStartSlot(argv);   // (Pi) an update's slot, when $ZGW_DATA/fw/boot names another program than this one
   // why the last run ended: a restart we asked for, a crash (the running mark left behind), else a power-on
   FILE* f = fopen(dataFile("reset-reason").c_str(), "r");
   if (f) { g_reason = ESP_RST_SW; fclose(f); unlink(dataFile("reset-reason").c_str()); }

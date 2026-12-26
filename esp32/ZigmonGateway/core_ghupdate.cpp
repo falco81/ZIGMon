@@ -895,7 +895,11 @@ void task(void*) {
   }
   if (ok && !m.hasBuild) {
     ok = false;
+#if GW_IS_LINUX
+    err = String("GitHub has ") + m.version + ": this release has no Raspberry Pi package yet";
+#else
     err = String("GitHub has ") + m.version + ", but no build of it for " + GW_CHIP_NAME;
+#endif
   }
   if (ok) LOGI("github", "GitHub has %s (%s, running %s)", m.version, gh::offerName(gh::offerOf(m.version, GW_FW_VERSION)),
                GW_FW_VERSION);

@@ -69,7 +69,7 @@ SKETCH = ROOT / 'esp32' / 'ZigmonGateway'
 DIST = ROOT / 'esp32' / 'dist'
 PRODUCT = 'ZIGMon Gateway'
 NAME = 'ZigmonGateway'
-CHIPS = ('esp32', 'esp32s3', 'esp32c3', 'esp32c5')
+CHIPS = ('esp32', 'esp32s3', 'esp32c3', 'esp32c5', 'linux')   # (Pi) "linux": the Raspberry Pi build, an arm64 program
 MARKER_RE = re.compile(rb'ZGWFW1\|([^|\x00]{1,24})\|([^|\x00]{1,16})\|([^|\x00]{1,8})\|([^|\x00]{1,16})\|'
                        rb'(?:([a-z][a-z0-9-]{2,15})\|)?')
 GENERIC = 'generic'
@@ -732,12 +732,17 @@ def inspect_bin(data):
 def inspect_bin_board(data):
     """(version, chip, protocol, build, board) of a gateway app image (board "generic" when its marker
     has no sixth field), or ValueError."""
-    if len(data) < 64 or data[0] != 0xE9:
-        raise ValueError('not an ESP app image (no 0xE9 magic)')
+    elf = data[:4] == b'\x7fELF'
+    if len(data) < 64 or (data[0] != 0xE9 and not elf):
+        raise ValueError('not an ESP app image (no 0xE9 magic) nor a Raspberry Pi program (ELF)')
+    if elf and (data[4] != 2 or (data[18] | data[19] << 8) != 183):
+        raise ValueError('a program, but not a 64-bit arm64 one (the Raspberry Pi build)')
     found = {m.groups() for m in MARKER_RE.finditer(data)}
     if len(found) != 1:
         raise ValueError('%d ZGWFW1 markers in the image (one is wanted)' % len(found))
     v, chip, proto, build, board = [x.decode('ascii', 'replace') if x is not None else None for x in found.pop()]
+    if elf != (chip == 'linux'):
+        raise ValueError('the marker says %s, the file is %s' % (chip, 'a program (ELF)' if elf else 'an ESP image'))
     return v, chip, int(proto), int(build), board or GENERIC
 
 
@@ -859,7 +864,8 @@ def write_manifest(dist, sketch, version, built_with, builds, radios=()):
         v, mchip, proto, build, mboard = inspect_bin_board(data)
         if v != version or mchip != chip or mboard != board:
             raise ValueError('%s carries the marker %s/%s/%s, not %s/%s/%s' % (path, v, mchip, mboard, version, chip, board))
-        why = app_size_problem(len(data), str(path))
+        why = app_size_problem(len(data), str(path)) if chip != 'linux' else (
+            '%s is %d bytes: the Raspberry Pi program is at most 32 MB' % (path, len(data)) if len(data) > 32 * 1048576 else None)
         if why:
             raise ValueError(why)
         e = _file_entry(path)

@@ -47,7 +47,16 @@ Guard::Guard() {
 }
 Guard::~Guard() { xSemaphoreGiveRecursive(g_lock); }
 
+#if GW_IS_LINUX
+// (Pi) the Pi's own uptime (CLOCK_BOOTTIME), not the program's: a web login or a timeout survives the service's restart
+uint32_t monoS() {
+  struct timespec ts;
+  clock_gettime(CLOCK_BOOTTIME, &ts);
+  return (uint32_t)ts.tv_sec + 1;
+}
+#else
 uint32_t monoS() { return (uint32_t)(esp_timer_get_time() / 1000000LL) + 1; }
+#endif
 
 uint32_t nowUnix() {
   time_t t = time(nullptr);

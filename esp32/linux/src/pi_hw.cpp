@@ -3,6 +3,7 @@
 // sequence), and a fake for the tests (ZGW_PI_FAKE). See include/linux_pihw.h.
 #include <Arduino.h>
 
+#include <errno.h>
 #include <fcntl.h>
 #include <linux/gpio.h>
 #include <linux/spi/spidev.h>
@@ -14,7 +15,10 @@
 #include <string>
 #include <vector>
 
+#include "core_log.h"
 #include "linux_pihw.h"
+
+static const char* const MOD = "pirateaudio";
 
 namespace {
 
@@ -26,8 +30,21 @@ std::string g_fakeLine;
 int g_btnGpio[5] = {5, 6, 16, 24, 20};   // the fifth: Y on the older boards
 
 bool fake() { return !g_fake.empty(); }
+// the display: CE1 (GPIO 7) of SPI0
+const char* spiDev() { return "/dev/spidev0.1"; }
 
-int requestLines(const unsigned* offs, int n, bool out, bool pullUp, const char* label) {
+// who holds a GPIO line, as the kernel says (" - held by spi0" or ""): for the messages above
+const char* lineUser(unsigned off, char* out, size_t cap) {
+  out[0] = 0;
+  struct gpio_v2_line_info li;
+  memset(&li, 0, sizeof li);
+  li.offset = off;
+  if (g_chip >= 0 && ioctl(g_chip, GPIO_V2_GET_LINEINFO_IOCTL, &li) == 0 && (li.flags & GPIO_V2_LINE_FLAG_USED))
+    snprintf(out, cap, " - held by %s", li.consumer[0] ? li.consumer : "the kernel");
+  return out;
+}
+
+int requestLines(const unsigned* offs, int n, bool out, bool pullUp, const char* label, bool debounce = true) {
   struct gpio_v2_line_request r;
   memset(&r, 0, sizeof r);
   for (int i = 0; i < n; i++) r.offsets[i] = offs[i];
@@ -36,7 +53,7 @@ int requestLines(const unsigned* offs, int n, bool out, bool pullUp, const char*
   r.config.flags = out ? GPIO_V2_LINE_FLAG_OUTPUT
                        : (GPIO_V2_LINE_FLAG_INPUT | GPIO_V2_LINE_FLAG_EDGE_RISING | GPIO_V2_LINE_FLAG_EDGE_FALLING |
                           (pullUp ? GPIO_V2_LINE_FLAG_BIAS_PULL_UP : 0));
-  if (!out) {
+  if (!out && debounce) {
     r.config.num_attrs = 1;
     r.config.attrs[0].attr.id = GPIO_V2_LINE_ATTR_ID_DEBOUNCE;
     r.config.attrs[0].attr.debounce_period_us = 5000;
@@ -110,18 +127,50 @@ bool pihwOpen(int yGpio, char* why, size_t cap) {
     return true;
   }
   g_chip = open("/dev/gpiochip0", O_RDWR | O_CLOEXEC);
-  if (g_chip < 0) { snprintf(why, cap, "no /dev/gpiochip0 (is the zigmon-gw user in the gpio group?)"); return false; }
+  if (g_chip < 0) {
+    int e = errno;
+    if (e == EACCES) snprintf(why, cap, "permission denied on /dev/gpiochip0: the zigmon-gw user is not in the gpio group (sudo usermod -aG gpio zigmon-gw, then restart)");
+    else snprintf(why, cap, "no /dev/gpiochip0 (%s)", strerror(e));
+    return false;
+  }
+  // Y is GPIO 24 (GPIO 20 only on the boards from before 23 Jan 2020). Never both: GPIO 20 is also I2S's PCM_DIN, which
+  // the DAC's overlay (hifiberry-dac) holds, so asking for it fails the whole request (EBUSY).
   unsigned btns[5] = {5, 6, 16, 24, 20};
-  int nb = yGpio == 24 ? 4 : yGpio == 20 ? 4 : 5;
+  int nb = 4;
   if (yGpio == 20) btns[3] = 20;
+  {
+    struct gpiochip_info ci;
+    memset(&ci, 0, sizeof ci);
+    if (ioctl(g_chip, GPIO_GET_CHIPINFO_IOCTL, &ci) == 0) LOGI(MOD, "GPIO: /dev/gpiochip0 is %s (%s, %u lines)", ci.name, ci.label, ci.lines);
+  }
   g_in = requestLines(btns, nb, false, true, "zigmon-gw buttons");
+  int eIn = errno;
+  if (g_in < 0) {   // the kernel may refuse the debounce: again without it
+    g_in = requestLines(btns, nb, false, true, "zigmon-gw buttons", false);
+    eIn = errno;
+  }
   unsigned dc = 9, bl = 13;
   g_dc = requestLines(&dc, 1, true, false, "zigmon-gw lcd dc");
+  int eDc = errno;
   g_bl = requestLines(&bl, 1, true, false, "zigmon-gw lcd bl");
-  g_spi = open("/dev/spidev0.1", O_RDWR | O_CLOEXEC);
+  int eBl = errno;
+  const char* sd = spiDev();
+  g_spi = open(sd, O_RDWR | O_CLOEXEC);
+  int eSpi = errno;
+  char who[48];
+  LOGI(MOD, "GPIO: buttons %s, D/C (9) %s, backlight (13) %s; %s %s", g_in >= 0 ? "taken" : strerror(eIn), g_dc >= 0 ? "taken" : strerror(eDc),
+       g_bl >= 0 ? "taken" : strerror(eBl), sd, g_spi >= 0 ? "open" : strerror(eSpi));
   if (g_in < 0 || g_dc < 0 || g_bl < 0 || g_spi < 0) {
-    snprintf(why, cap, "%s", g_spi < 0 ? "no /dev/spidev0.1 (SPI off? the module's switch turns it on: reboot once)"
-                                       : "the HAT's GPIO lines could not be had (another program uses them?)");
+    if (g_dc < 0) snprintf(why, cap, "GPIO 9 (the display's D/C): %s%s", strerror(eDc), lineUser(9, who, sizeof who));
+    else if (g_bl < 0) snprintf(why, cap, "GPIO 13 (the backlight): %s%s", strerror(eBl), lineUser(13, who, sizeof who));
+    else if (g_in < 0) {
+      int busy = -1;
+      for (int i = 0; i < nb && busy < 0; i++) if (lineUser(btns[i], who, sizeof who)[0]) busy = (int)btns[i];
+      if (busy >= 0) snprintf(why, cap, "GPIO %d (a button): %s%s", busy, strerror(eIn), who);
+      else snprintf(why, cap, "the buttons' GPIO 5, 6, 16, 20/24: %s", strerror(eIn));
+    } else if (eSpi == ENOENT) snprintf(why, cap, "no %s: SPI is off (the module writes its lines to config.txt; reboot once)", sd);
+    else if (eSpi == EACCES) snprintf(why, cap, "permission denied on %s: the zigmon-gw user is not in the spi group", sd);
+    else snprintf(why, cap, "%s: %s", sd, strerror(eSpi));
     pihwClose();
     return false;
   }
@@ -132,6 +181,9 @@ bool pihwOpen(int yGpio, char* why, size_t cap) {
   ioctl(g_spi, SPI_IOC_WR_MAX_SPEED_HZ, &speed);
   for (int i = 0; i < 5; i++) g_btnGpio[i] = (int)btns[i < nb ? i : 0];
   if (nb == 4) g_btnGpio[4] = -1;
+  uint32_t got = 0;
+  ioctl(g_spi, SPI_IOC_RD_MAX_SPEED_HZ, &got);
+  LOGI(MOD, "SPI: %s mode 0, %lu Hz; the ST7789 started", sd, (unsigned long)got);
   panelInit();
   g_open = true;
   return true;
@@ -225,15 +277,27 @@ bool pihwDacCard() {
   b[n] = 0;
   return strstr(b, "hifiberry") || strstr(b, "HifiBerry") || strstr(b, "sndrpihifiberry");
 }
+// The display's SPI device: CE1 (GPIO 7), /dev/spidev0.1. GPIO 9, the ST7789's D/C pin, is SPI0's MISO: with the plain
+// dtparam=spi=on the SPI driver holds it and the kernel refuses it to us (EBUSY); zigmon-gw-helper writes
+// dtoverlay=spi0-2cs,no_miso instead, which leaves it free.
+bool pihwSpiPresent() {
+  const char* f = getenv("ZGW_PI_FAKE");
+  if (f && *f) return true;
+  return access("/dev/spidev0.1", F_OK) == 0;
+}
 bool pihwConfigured() {
   const char* f = getenv("ZGW_PI_FAKE");
-  std::string p = f && *f ? std::string(f) + "/config.txt" : "/boot/firmware/config.txt";
+  // Bookworm and Trixie: /boot/firmware; older images: /boot
+  std::string p = f && *f ? std::string(f) + "/config.txt"
+                          : access("/boot/firmware/config.txt", F_OK) == 0 ? "/boot/firmware/config.txt" : "/boot/config.txt";
   FILE* fp = fopen(p.c_str(), "r");
   if (!fp) return false;
   char line[256];
-  bool dac = false;
-  while (fgets(line, sizeof line, fp))
+  bool dac = false, spi = false;
+  while (fgets(line, sizeof line, fp)) {
     if (!strncmp(line, "dtoverlay=hifiberry-dac", 23)) dac = true;
+    if (!strncmp(line, "dtoverlay=spi0-2cs,no_miso", 26)) spi = true;
+  }
   fclose(fp);
-  return dac;
+  return dac && spi;
 }

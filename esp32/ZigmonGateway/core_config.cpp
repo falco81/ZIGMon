@@ -1,5 +1,6 @@
 // ZIGMon ESP32 Gateway - persistent settings in NVS.
 #include "core_config.h"
+#include "core_auth.h"
 
 #include <Preferences.h>
 #include <WiFi.h>
@@ -295,6 +296,9 @@ void factoryReset() {
       p.end();
     }
   }
+#if GW_IS_LINUX
+  auth::logoutAll();            // (Pi) the saved web logins go too
+#endif
   WiFi.disconnect(true, true);  // (wifioff, eraseap)
   WiFi.mode(WIFI_OFF);          // the driver lets go of its NVS handle
   delay(100);

@@ -17,4 +17,5 @@ void pihwBacklight(bool on);
 bool pihwFlush(const uint16_t* fb, int rotation);
 // the HAT's DAC as an ALSA card, and its lines in config.txt
 bool pihwDacCard();
-bool pihwConfigured();
+bool pihwConfigured();   // the lines zigmon-gw-helper writes (with SPI's MISO freed for the D/C pin)
+bool pihwSpiPresent();   // the display's SPI device, /dev/spidev0.1

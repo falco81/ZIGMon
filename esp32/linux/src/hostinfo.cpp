@@ -5,6 +5,8 @@
 #include <Arduino.h>
 #include <ArduinoJson.h>
 
+#include <ftw.h>
+#include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <sys/utsname.h>
 #include <unistd.h>
@@ -13,9 +15,15 @@
 #include <cstring>
 #include <string>
 
+#include "core_pins.h"
 #include "linux_platform.h"
 
 namespace {
+uint64_t g_dataBytes = 0;
+int addSize(const char*, const struct stat* st, int type, struct FTW*) {
+  if (type == FTW_F) g_dataBytes += (uint64_t)st->st_size;
+  return 0;
+}
 std::string readFile(const char* p, size_t max = 4096) {
   FILE* f = fopen(p, "r");
   if (!f) return "";
@@ -71,6 +79,28 @@ void gwLinuxHostJson(JsonObject o) {
     o["disk_free"] = (uint64_t)v.f_bavail * v.f_frsize;
   }
   if (statvfs(gwLinuxDataDir(), &v) == 0) o["data_free"] = (uint64_t)v.f_bavail * v.f_frsize;
+  // the SD card's boot partition (bootfs: config.txt, the kernel) and the gateway's own data folder
+  const char* bootDir = access("/boot/firmware/config.txt", F_OK) == 0 ? "/boot/firmware" : "/boot";
+  if (statvfs(bootDir, &v) == 0 && v.f_blocks) {
+    o["boot_dir"] = bootDir;
+    o["boot_total"] = (uint64_t)v.f_blocks * v.f_frsize;
+    o["boot_free"] = (uint64_t)v.f_bavail * v.f_frsize;
+  }
+  g_dataBytes = 0;
+  nftw(gwLinuxDataDir(), addSize, 16, FTW_PHYS);
+  o["data_size"] = g_dataBytes;
+  // the pins the modules hold (the 40-pin header's map on the System page)
+  JsonArray cl = o["pins"].to<JsonArray>();
+  for (size_t i = 0; i < gw::pins::count(); i++) {
+    int pin;
+    const char* owner;
+    const char* role;
+    if (!gw::pins::at(i, &pin, &owner, &role) || pin < 0 || pin > 27) continue;
+    JsonObject c = cl.add<JsonObject>();
+    c["gpio"] = pin;
+    c["owner"] = owner ? owner : "";
+    c["role"] = role ? role : "";
+  }
   double up = 0;
   if (sscanf(readFile("/proc/uptime").c_str(), "%lf", &up) == 1) o["uptime"] = (uint32_t)up;
   std::string tz = readFile("/etc/timezone");

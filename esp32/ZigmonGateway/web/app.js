@@ -235,6 +235,7 @@
     bt: 'M7 7l10 10-5 5V2l5 5L7 17',
     heart: 'M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1-1.1a5.5 5.5 0 0 0-7.8 7.8l1 1L12 21l7.8-7.6 1-1a5.5 5.5 0 0 0 0-7.8z',
     bulb: 'M9 18h6M10 22h4M12 2a7 7 0 0 0-4 12.7V17h8v-2.3A7 7 0 0 0 12 2z',
+    monitor: 'M3 4h18a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1zM8 21h8M12 17v4',
     tv: 'M3 6h18a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1zM8 2l4 4 4-4',
     bell: 'M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.7 21a2 2 0 0 1-3.4 0',
     // (1.2.0) light remotes
@@ -1835,7 +1836,8 @@ function qsTake(i) {
     const zoneSel = h('select');
     let matched = false;
     for (const [name, tz] of t.zones || []) {
-      const o = h('option', { value: name }, name.replace(/_/g, ' ') + '  (' + tz + ')');
+      // (Pi) the zone's IANA name, its POSIX rule as the tooltip
+      const o = t.system ? h('option', { value: name, title: tz }, name.replace(/_/g, ' ')) : h('option', { value: name }, name.replace(/_/g, ' ') + '  (' + tz + ')');
       if (!matched && (name === ts.tz_name || (!ts.tz_name && tz === ts.tz))) { o.selected = true; matched = true; }
       zoneSel.appendChild(o);
     }
@@ -1872,14 +1874,19 @@ function qsTake(i) {
     add(page, [section('Time'), h('div.card',
       h('div.clock-strip',
         h('div.clock-now', h('span.ic', icon('clock')), h('div', localNow, localDate)),
-        h('div.facts', stat('Last NTP sync', t.last_sync ? fmtDT(t.last_sync) : 'none since boot'), stat('UTC offset now', offset),
+        h('div.facts', t.system
+          ? stat('Raspberry Pi OS', h('span', { title: t.system.ntp_service + (t.system.server ? ': ' + t.system.server : '') }, t.system.synced ? 'synchronised' : t.system.ntp_on ? 'not synchronised yet' : 'NTP off'))
+          : stat('Last NTP sync', t.last_sync ? fmtDT(t.last_sync) : 'none since boot'), stat('UTC offset now', offset),
           stat('Status', badge(t.set ? 'Set' : 'Not set', t.set ? 'ok' : 'warn'))),
         h('div.acts2', syncBtn)),
       h('div.form-grid',
-        fld('Time zone', zoneSel), fld('Date format', dateSel), tzBox,
+        fld('Time zone', zoneSel, t.system ? 'Saved, it is Raspberry Pi OS\'s time zone too' + (t.system.timezone ? ' (now ' + t.system.timezone.replace(/_/g, ' ') + ')' : '') + '.' : null),
+        fld('Date format', dateSel), tzBox,
         h('div.field', h('span.lbl', 'Clock'), clock.el),
-        fld('Sync every (minutes)', ivl, '5 to 1440 minutes. Sync now asks at once.'),
-        h('div.field.wide', h('span.lbl', 'NTP servers (host names or IPv4 addresses, up to 3)'), h('div.ntp-list', ntp))),
+        t.system ? null : fld('Sync every (minutes)', ivl, '5 to 1440 minutes. Sync now asks at once.'),
+        t.system
+          ? h('div.field.wide', h('span.lbl', 'NTP'), h('div.help', 'Raspberry Pi OS keeps the clock (' + t.system.ntp_service + (t.system.server ? ', now from ' + t.system.server : '') + '). Its servers are set in /etc/systemd/timesyncd.conf.'))
+          : h('div.field.wide', h('span.lbl', 'NTP servers (host names or IPv4 addresses, up to 3)'), h('div.ntp-list', ntp))),
       h('div.card-foot', { style: 'padding-top:4px' }, saveTime))]);
 
     // -- tests
@@ -2368,9 +2375,9 @@ function qsTake(i) {
       h('div.card', h('h2', icon('shield'), 'Certificate'), h('div.fp', fpLines(s.fingerprint_pretty)),
         h('div.help', { style: 'margin-top:12px' }, 'SHA-256 of the HTTPS certificate this gateway made for itself. Browsers and ZIGMon show the same when they ask; the CLI command ', h('code', 'fingerprint'), ' too.'),
         h('div.gap'), kv([['Address', h('span.mono', 'https://' + s.hostname + '.local/')]]))),
-      s.storage ? storageCard(s.storage, s) : null,
-      coredumpCard(s.coredump),
-      s.board ? [section('Board'), boardCard(s.board)] : null,
+      s.host ? piStorageCard(s.host) : s.storage ? storageCard(s.storage, s) : null,
+      s.host ? null : coredumpCard(s.coredump),
+      s.board ? [section('Board'), s.host ? piBoardCard(s.host) : boardCard(s.board)] : null,
       section('Settings'), h('div.grid.g2', names, pwForm),
       h('div#recovery13'),
       section('Log', h('span.row', logInfo, logSave, logClear, lvl)), log,
@@ -2613,6 +2620,36 @@ function qsTake(i) {
         ['Load', x.load ? x.load.map((v) => v.toFixed(2)).join(' · ') : ''], ['CPU', x.temp_c !== undefined ? x.temp_c + ' °C' : ''],
         ['Pi up', x.uptime ? dur(x.uptime) : ''], ['Time zone', x.timezone || '']]));
   }
+  // (Pi) the SD card: its boot partition (bootfs) and the system (rootfs), the gateway's data folder, the settings backup
+  function piStorageCard(x) {
+    const part = (name, what, total, free) => total ? h('div.mem-row', h('div.mem-t', h('b', name), h('span', MB(total - free) + ' used of ' + MB(total) + ' · ' + what)),
+      h('div.mem-bar' + (free < total * 0.08 ? '.low' : ''), h('i', { style: 'width:' + Math.max(2, Math.round((total - free) / total * 100)) + '%' }))) : null;
+    return h('div.card', h('h2', icon('disk'), 'Storage', h('span.right', badge(x.disk_total ? MB(x.disk_total + (x.boot_total || 0)) + ' SD card' : 'SD card', 'plain'))),
+      part('bootfs', (x.boot_dir || '/boot/firmware') + ': config.txt, the kernel', x.boot_total, x.boot_free),
+      part('rootfs', '/: Raspberry Pi OS and the gateway', x.disk_total, x.disk_free),
+      kv([['Gateway data', MB(x.data_size || 0).replace(/^0 MB$/, 'under 1 MB') + ' in ' + (x.data_dir || '/var/lib/zigmon-gw') + ' (settings, certificate, update slots)']]),
+      h('div.help', { style: 'margin-top:10px' }, 'A copy of the gateway\'s settings: Settings backup under Recovery below (the TLS key is never in it). The whole SD card: Raspberry Pi Imager or the ZIGMon SD card writer, with the card in a PC.'));
+  }
+  // (Pi) the 40-pin header: which GPIO is where, and which a module (or the Pirate Audio HAT) holds
+  const PI_HEADER = ['3V3', '5V', 2, '5V', 3, 'GND', 4, 14, 'GND', 15, 17, 18, 27, 'GND', 22, 23, '3V3', 24, 10, 'GND', 9, 25, 11, 8, 'GND', 7, 0, 1, 5, 'GND', 6, 12, 13, 'GND', 19, 16, 26, 20, 'GND', 21];
+  function piBoardCard(x) {
+    const held = {};
+    for (const c of x.pins || []) held[c.gpio] = c;
+    const cell = (i) => {
+      const v = PI_HEADER[i], gp = typeof v === 'number';
+      const c = gp ? held[v] : null;
+      return h('div.ph-pin' + (gp ? '' : '.pw') + (c ? '.held' : ''), { title: c ? (c.owner + ': ' + c.role) : gp ? 'free' : v },
+        h('span.ph-no', String(i + 1)), h('b', gp ? 'GPIO ' + v : v), c ? h('span.ph-use', c.role || c.owner) : null);
+    };
+    const rows = [];
+    for (let i = 0; i < 40; i += 2) rows.push(h('div.ph-row', cell(i), cell(i + 1)));
+    return h('div.card.board-card', h('h2', icon('chip'), x.model || 'Raspberry Pi', h('span.right', badge('rpi-zero2w', 'info'))),
+      h('div.board-split',
+        h('div', kv([['RAM', MB(x.ram_total)], ['Console', 'USB serial ttyGS0 (the Pi\'s USB data port) or SSH'],
+          ['Wi-Fi', 'Raspberry Pi OS (NetworkManager)'], ['OS', x.os || ''], ['Kernel', x.kernel || '']]),
+          h('div.help', { style: 'margin-top:8px' }, 'Pins held by a module are marked; the Pirate Audio HAT holds its display, buttons and DAC pins while it is on.')),
+        h('div', h('div.sub.first', '40-pin header'), h('div.ph-grid', rows))));
+  }
   function memCard(m) {
     const KB = (n) => Math.round((n || 0) / 1024) + ' KB';
     const meter = (free, total, warnAt) => {
@@ -2813,16 +2850,18 @@ function qsTake(i) {
       const pw = h('input', { type: 'password', autocomplete: 'current-password' });
       const go = h('button.danger', { disabled: true }, 'Erase everything');
       typed.addEventListener('input', () => { go.disabled = typed.value !== 'FACTORY RESET'; });
+      const pi = S.session && S.session.board === 'rpi-zero2w';
+      const forget = pi ? h('input', { type: 'checkbox' }) : null;
       go.addEventListener('click', () => withBusy(go, async () => {
-        await api('/system/factory-reset', { confirm: typed.value, password: pw.value });
+        await api('/system/factory-reset', Object.assign({ confirm: typed.value, password: pw.value }, forget ? { forget_wifi: forget.checked } : {}));
         close();
         toast('Erasing and rebooting...', 'ok');
       }));
-      const pi = S.session && S.session.board === 'rpi-zero2w';
       add(p, [h('h2', 'Factory reset'), h('p.lead', pi
         ? 'The gateway\'s settings, its pairing with ZIGMon, its certificate and every module\'s settings (locks and their keys too) are erased, and it starts as new. Raspberry Pi OS, its SSH users and keys and the Wi-Fi network it is on stay. This cannot be undone.'
         : 'Everything on this gateway is erased and it restarts as new. This cannot be undone.'),
         h('label.field', h('span', 'Type FACTORY RESET'), typed), h('label.field', h('span', 'Admin password'), pw),
+        forget ? switchFld(forget, 'Also forget the Wi-Fi network', 'Raspberry Pi OS forgets its Wi-Fi too: afterwards the Pi is reachable only by cable, its USB console, or a new zigmon-gw.txt on the SD card.') : null,
         h('div.actions', h('button', { onclick: close }, 'Cancel'), go)]);
     });
   }
@@ -2833,7 +2872,7 @@ function qsTake(i) {
   const FW_MARK = /ZGWFW1\|([0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5})\|([a-z0-9]{3,11})\|([0-9]{1,3})\|([0-9]{1,10})\|(?:([a-z][a-z0-9-]{2,15})\|)?/;
   function sameBoard(a, b) { return (a || 'generic') === (b || 'generic'); }
   const CHIP_ID = { esp32: 0, esp32s2: 2, esp32c3: 5, esp32s3: 9, esp32c2: 12, esp32c6: 13, esp32c5: 23 };
-  const CHIP_NAME = { esp32: 'ESP32', esp32s2: 'ESP32-S2', esp32c3: 'ESP32-C3', esp32s3: 'ESP32-S3', esp32c2: 'ESP32-C2', esp32c6: 'ESP32-C6', esp32c5: 'ESP32-C5' };
+  const CHIP_NAME = { esp32: 'ESP32', esp32s2: 'ESP32-S2', esp32c3: 'ESP32-C3', esp32s3: 'ESP32-S3', esp32c2: 'ESP32-C2', esp32c6: 'ESP32-C6', esp32c5: 'ESP32-C5', linux: 'Raspberry Pi' };
   function vcmp(a, b) {
     const x = String(a).split('.').map(Number), y = String(b).split('.').map(Number);
     for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) < (y[i] || 0) ? -1 : 1;
@@ -2846,7 +2885,10 @@ function qsTake(i) {
   // What a .bin is: its marker and whether the gateway would take it (the same checks as the gateway's).
   function inspectImage(buf, chip, board) {
     const out = { problems: [] };
-    if (buf.length < 36 || buf[0] !== 0xE9) out.problems.push('Not an ESP32 app image (it does not start with 0xE9). Use ZigmonGateway.ino.bin from Sketch › Export Compiled Binary.');
+    if (chip === 'linux') {   // (Pi) the Raspberry Pi build: the zigmon-gw program, a 64-bit arm64 ELF
+      if (buf.length < 64 || buf[0] !== 0x7F || buf[1] !== 0x45 || buf[2] !== 0x4C || buf[3] !== 0x46) out.problems.push('Not a Raspberry Pi package: use ZigmonGateway-<version>-linux-rpi-zero2w.bin of a release.');
+      else if (buf[4] !== 2) out.problems.push('Not a 64-bit program: the Raspberry Pi build is 64-bit (arm64).');
+    } else if (buf.length < 36 || buf[0] !== 0xE9) out.problems.push('Not an ESP32 app image (it does not start with 0xE9). Use ZigmonGateway.ino.bin from Sketch › Export Compiled Binary.');
     else {
       const id = buf[12] | (buf[13] << 8);
       const isChip = Object.keys(CHIP_ID).find((k) => CHIP_ID[k] === id);
@@ -2974,10 +3016,16 @@ function qsTake(i) {
     // ---- the two partitions ----
     // (1.3.0) one footer for both cards: Download at the left (full size, as the actions to its right)
     const fwDl = (label) => h('div.left', dlButton('Download', { what: 'image', label }, false, '.fw-dl'));
+    // (Pi) the Raspberry Pi: two slots of a program (app0: the installed one in /opt/zigmon-gw, or a file; app1: a file)
+    const piFw = run.chip === 'linux';
+    const slotWhere = (p) => p === 'app1' ? '/var/lib/zigmon-gw/fw/app1' : 'the installed program (/opt/zigmon-gw) or /var/lib/zigmon-gw/fw/app0';
     const runCard = h('div.card', h('h2', icon('chip'), 'Running', h('span.right', badge(f.state === 'pending_verify' ? 'On trial' : 'Confirmed', f.state === 'pending_verify' ? 'warn' : 'ok'))),
-      h('div.fw-ver', run.version), h('div.dim.small', chipName(run.chip) + (run.board && run.board !== 'generic' ? ' · ' + run.board : '') + ' · protocol ' + (run.protocol || 1)),
+      h('div.fw-ver', run.version), h('div.dim.small', piFw ? 'Raspberry Pi Zero 2 W · protocol ' + (run.protocol || 1)
+        : chipName(run.chip) + (run.board && run.board !== 'generic' ? ' · ' + run.board : '') + ' · protocol ' + (run.protocol || 1)),
       h('div.gap'),
-      kv([['Built', built(run.build)], ['Partition', h('span.mono', run.partition || '?')],
+      kv(piFw ? [['Built', built(run.build)], ['Slot', h('span', h('span.mono', run.partition || '?'), h('span.dim.small', ' · ' + slotWhere(run.partition)))],
+        ['Rollback', 'an update starts on trial: confirmed once it runs, else the previous version starts again (also after 3 failed starts)']]
+        : [['Built', built(run.build)], ['Partition', h('span.mono', run.partition || '?')],
         ['Rollback', f.rollback === 'bootloader' ? 'by the bootloader' : 'by an NVS flag (fallback)'], ['Largest image', f.max_size ? bytes(f.max_size) : 'no OTA partition']]),
       run.partition ? foot(fwDl(run.partition)) : null);
     let othCard;
@@ -3004,10 +3052,10 @@ function qsTake(i) {
         if (!await confirmSheet('Roll back to ' + oth.version + '?', 'The gateway restarts into the firmware in ' + oth.partition + (older ? ' (older than the running ' + run.version + ')' : '') + '. It goes through the same trial: confirmed once it runs, else back to ' + run.version + '. Settings stay.', 'Roll back', 'primary')) return;
         withBusy(rb, async () => { await api('/fw/rollback', {}); awaitReboot('Rolling back to ' + oth.version + '.'); });
       } }, icon('refresh'), 'Roll back to ' + oth.version) : null;
-      othCard = h('div.card', h('h2', icon('box'), 'Other partition', h('span.right', badge(valid ? 'Valid' : oth.version ? 'Not bootable' : 'Empty', valid ? 'ok' : oth.version ? 'crit' : 'plain'))),
-        h('div.fw-ver' + (valid ? '' : '.dim'), oth.version || '—'), h('div.dim.small', valid ? 'the previous firmware, kept for a rollback' : oth.version ? 'it failed its trial, or does not verify' : 'nothing installed there yet'),
+      othCard = h('div.card', h('h2', icon('box'), piFw ? 'Previous version' : 'Other partition', h('span.right', badge(valid ? 'Valid' : oth.version ? 'Not bootable' : 'Empty', valid ? 'ok' : oth.version ? 'crit' : 'plain'))),
+        h('div.fw-ver' + (valid ? '' : '.dim'), oth.version || '—'), h('div.dim.small', valid ? (piFw ? 'kept for a rollback' : 'the previous firmware, kept for a rollback') : oth.version ? 'it failed its trial, or does not verify' : piFw ? 'none yet: the first update goes here' : 'nothing installed there yet'),
         h('div.gap'),
-        kv([['Built', oth.build ? built(oth.build) : ''], ['Partition', h('span.mono', oth.partition || '?')]]),
+        kv([['Built', oth.build ? built(oth.build) : ''], [piFw ? 'Slot' : 'Partition', h('span.mono', oth.partition || '?')]]),
         valid || rb ? foot(valid ? fwDl(oth.partition) : null, rb) : null);
     }
     add(page, h('div.grid.g2', runCard, othCard));
@@ -3096,11 +3144,13 @@ function qsTake(i) {
           h('div.s', 'on GitHub' + (l.checked_ago !== undefined ? ', checked ' + (l.checked_at ? ago(l.checked_at) : dur(l.checked_ago) + ' ago') : '')),
           h('div.s.mono', 'SHA-256 ' + String(l.sha256 || '').slice(0, 16) + '…')), btn)));
       } else if (l) {
-        add(card, banner('warn', 'alert', 'GitHub has ' + l.version + ', but no build of it for ' + chipName(run.chip) + '.'));
+        add(card, banner('warn', 'alert', run.chip === 'linux' ? 'GitHub has ' + l.version + ': this release has no Raspberry Pi package yet.'
+          : 'GitHub has ' + l.version + ', but no build of it for ' + chipName(run.chip) + '.'));
       } else if (!working && !g.error) {
         add(card, h('div.empty', icon('cloud'), h('div', 'Not checked yet.'), h('div.help', { style: 'margin-top:6px' }, 'Check GitHub shows the newest version there and whether it is newer than ' + run.version + '.')));
       }
-      if (g.error && !working) add(card, banner('crit', 'alert', h('b', 'GitHub: '), g.error, g.error_at ? h('span.dim', ' · ' + ago(g.error_at)) : null));
+      // the same words once: "no build for this chip" is the yellow line above already
+      if (g.error && !working && !(l && !l.for_this_chip)) add(card, banner('crit', 'alert', h('b', 'GitHub: '), g.error, g.error_at ? h('span.dim', ' · ' + ago(g.error_at)) : null));
       // the source: the ZIGMon repository unless changed
       const url = textIn(g.url, { type: 'url', maxlength: 160, placeholder: g.default_url });
       const save = h('button.small', { onclick: () => withBusy(save, async () => { await api('/fw/github/settings', { github_url: url.value.trim() || 'default' }); toast('Source saved', 'ok'); render(); }) }, 'Save');
@@ -3131,15 +3181,14 @@ function qsTake(i) {
   }
 
   function uploadCard(f, run, busy) {
-    if (run && run.board === 'rpi-zero2w') {   // (Pi) no ESP image here: a package, later
-      return h('div.card', h('h2', icon('upload'), 'Install from a file'),
-        h('p.help', 'Updates for the Raspberry Pi come as a package with the install bundle (sudo ./install.sh on the Pi). Installing them from this page and from ZIGMon comes next.'));
-    }
+    const pi = run && run.chip === 'linux';
     const inp = h('input', { type: 'file', accept: '.bin,application/octet-stream', hidden: true });
-    const zone = h('label.fw-drop', icon('upload'), h('div.t', 'Drop ZigmonGateway.ino.bin here'), h('div.s', 'or click to choose the file'), inp);
+    const zone = h('label.fw-drop', icon('upload'), h('div.t', pi ? 'Drop the Raspberry Pi package here' : 'Drop ZigmonGateway.ino.bin here'), h('div.s', 'or click to choose the file'), inp);
     const detail = h('div.fw-detail');
     const card = h('div.card', h('h2', icon('upload'), 'Install from a file'), zone, detail,
-      h('div.help', { style: 'margin-top:14px' }, 'In Arduino IDE: Sketch › Export Compiled Binary, then take ', h('code', 'build/esp32.esp32.esp32s3/ZigmonGateway.ino.bin'),
+      pi ? h('div.help', { style: 'margin-top:14px' }, 'The file ', h('code', 'ZigmonGateway-<version>-linux-rpi-zero2w.bin'), ' of a release (on GitHub, or ', h('code', 'linux/pi/zigmon-gw'),
+        ' from an install bundle). It goes into the other slot and starts on trial; if it does not come up, the previous version starts again.')
+        : h('div.help', { style: 'margin-top:14px' }, 'In Arduino IDE: Sketch › Export Compiled Binary, then take ', h('code', 'build/esp32.esp32.esp32s3/ZigmonGateway.ino.bin'),
         ' - not the .merged, .bootloader or .partitions file. Keep the same partition scheme as the one the gateway was flashed with.'));
     if (busy) { zone.classList.add('off'); inp.disabled = true; }
     const pick = async (file) => {
@@ -3248,6 +3297,8 @@ function qsTake(i) {
     wifisniff: { all: true, enabled: true, page: wsPage, draw: () => {}, refresh: () => {}, poll: 60000 },
     // (1.11.0) the Bluetooth sniffer: the same kind of page (bzPage), drawn off too (its Settings tab)
     blesniff: { all: true, enabled: true, page: bzPage, draw: () => {}, refresh: () => {}, poll: 60000 },
+    // (Pi) the Pirate Audio HAT: a reboot banner while config.txt waits for one, what works, the live buttons; settings below
+    pirateaudio: { keys: [], page: piratePage, draw: () => {}, refresh: (ctx) => pirateRefresh(ctx), poll: 1500 },
     // (PROTOCOL.md 19) the Bluetooth remote: its state, pairing, the hosts, a pad to try it; the settings form below
     // (1.5.0) the EFR32 radio's submodules
     zbmon: { keys: [], page: zbmonPage, draw: () => {}, refresh: zbmonRefresh, poll: 3000 },
@@ -6701,6 +6752,53 @@ function qsTake(i) {
     thread_rcp: { name: 'Thread RCP', icon: 'link', lead: 'An OpenThread radio co-processor (SMLIGHT\'s), bridged to TCP for an OpenThread border router on another host.' },
     zigmon: { name: 'ZIGMon radio', icon: 'wave', lead: 'ZIGMon\'s own radio firmware: BLE receive and send, the 2.4 GHz remotes, the spectrum, Zigbee monitor and the other radio submodules (the ZIGMon radio page).' },
   };
+  // (Pi) the Pirate Audio HAT's page
+  function piratePage(page, ctx) {
+    ctx.pa = h('div');
+    add(page, [section('Pirate Audio HAT'), ctx.pa]);
+    pirateRefresh(ctx);
+  }
+  async function pirateRefresh(ctx) {
+    const st = await api('/m/pirateaudio/x/status').catch(() => null);
+    if (!st || !ctx.pa) return;
+    const sig = JSON.stringify([st.reboot_needed, st.display, st.problem, st.detected, st.configured, st.font, st.lit]);
+    if (ctx.paSig === sig && ctx.paPress) {   // only the live parts
+      ctx.paPress.textContent = st.press ? st.press.toUpperCase().replace('_', ' ') : 'none yet';
+      ctx.paCount.textContent = String(st.presses || 0);
+      ctx.paPage.textContent = st.page || '';
+      ctx.paFrames.textContent = String(st.frames || 0);
+      return;
+    }
+    ctx.paSig = sig;
+    clear(ctx.pa);
+    const ok = (b, yes, no) => h('span', badge(b ? yes : no, b ? 'ok' : 'warn'));
+    if (st.reboot_needed) {
+      const rb = st.can_reboot ? h('button.primary', { onclick: async () => {
+        if (!await confirmSheet('Reboot the Raspberry Pi?', 'The HAT\'s settings in config.txt take effect: back in about 40-60 seconds.', 'Reboot now')) return;
+        withBusy(rb, async () => { await api('/system/reboot', {}); toast('Rebooting...', 'ok'); setTimeout(boot, 50000); });
+      } }, icon('power'), 'Reboot now') : null;
+      add(ctx.pa, banner('warn', 'alert', h('b', 'Reboot needed to switch the HAT on. '), 'Its settings are in config.txt (SPI for the display, the DAC, the amplifier); the kernel takes them at the next start. ', rb));
+    } else if (st.problem) {
+      add(ctx.pa, banner('crit', 'alert', h('b', 'The display does not start: '), st.problem));
+    }
+    if (st.font === false) add(ctx.pa, banner('warn', 'alert', st.font_problem || 'No font: the display shows no text (sudo apt install fonts-dejavu-core).'));
+    ctx.paPress = h('b', st.press ? st.press.toUpperCase().replace('_', ' ') : 'none yet');
+    ctx.paCount = h('span', String(st.presses || 0));
+    ctx.paPage = h('span', st.page || '');
+    ctx.paFrames = h('span', String(st.frames || 0));
+    const bl = h('button', { disabled: !st.display, onclick: () => withBusy(bl, async () => { await api('/m/pirateaudio/x/backlight', {}); toast('The screen is lit and drawn again', 'ok'); }) }, icon('sun'), 'Wake the screen');
+    add(ctx.pa, h('div.grid.g2',
+      h('div.card', h('h2', icon('monitor'), 'The HAT', h('span.right', badge(st.display ? 'Running' : st.reboot_needed ? 'Reboot needed' : 'Not running', st.display ? 'ok' : 'warn'))),
+        kv([['DAC (sound card)', ok(st.detected, 'found', 'not found')], ['config.txt', ok(st.configured, 'set', 'not set yet')],
+          ['SPI (display)', ok(st.spi, '/dev/spidev0.1', 'not there')], ['Display', ok(st.display, 'open', 'not open')], ['Frames drawn', ctx.paFrames],
+          ['Backlight', st.lit ? 'on' : 'off (dark after a while, or silent mode)']]),
+        h('div.card-foot', bl)),
+      h('div.card', h('h2', icon('keyboard'), 'Button test'),
+        h('div.help', 'Press A, B, X or Y on the HAT: the last press shows here (A/B pages, X/Y volume or the deck, Y held stops sounds, A+Y held identifies).'),
+        h('div.gap'), kv([['Last press', ctx.paPress], ['Presses', ctx.paCount], ['Page on the display', ctx.paPage]]),
+        h('details', { style: 'margin-top:10px' }, h('summary', 'Pins the HAT uses'),
+          kv((st.pins || []).map((p) => ['GPIO ' + p.gpio, p.role]))))));
+  }
   function tiPage(page, ctx) {
     ctx.ti = ctx.ti || {};
     ctx.tiUi = null;

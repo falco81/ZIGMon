@@ -206,6 +206,16 @@ for b in "${BUILDS[@]}"; do
     python3 -I "$HERE/tools/esp32_fw_dist.py" factory "$merged" "$NEW/ZigmonGateway-$V-$tag.bin" "$factory"
     specs+=("$chip|$prof|$NEW/ZigmonGateway-$V-$tag.bin|$factory|$fqbn|$ide")
 done
+# (Pi) the Raspberry Pi Zero 2 W build: the same sketch for Linux (esp32/linux/build.sh), cross-compiled for arm64 and
+# stripped - the update package the Pi's Firmware page, ZIGMon and GitHub install (no factory image: an SD card holds it)
+if command -v aarch64-linux-gnu-g++ >/dev/null 2>&1; then
+    echo "== building $V for the Raspberry Pi Zero 2 W (linux, arm64)"
+    pi="$(CROSS=aarch64-linux-gnu- OUT="$WORK/linux" bash "$HERE/esp32/linux/build.sh" | tail -n 1)" || { echo "the Raspberry Pi build failed"; exit 1; }
+    aarch64-linux-gnu-strip -o "$NEW/ZigmonGateway-$V-linux-rpi-zero2w.bin" "$pi" || exit 1
+    specs+=("linux|rpi-zero2w|$NEW/ZigmonGateway-$V-linux-rpi-zero2w.bin||linux-arm64|{}")
+else
+    echo "== no aarch64-linux-gnu-g++: the Raspberry Pi build is left out (apt install g++-aarch64-linux-gnu)"
+fi
 python3 -I "$HERE/tools/esp32_fw_dist.py" src-zip "$SKETCH" "$NEW/ZigmonGateway-$V.zip"
 # (1.3.0) the radio image beside them (radio_builds)
 for g in "$HERE"/efr32/dist/zigmon-radio-*.gbl; do

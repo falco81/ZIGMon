@@ -25,6 +25,7 @@
 #include <atomic>
 #include <deque>
 #include <mutex>
+#include <string>
 #include <thread>
 
 #include "core2_logic.h"
@@ -36,6 +37,7 @@
 #include "core_module.h"
 #include "core_net.h"
 #include "core_ota.h"
+#include "core_pins.h"
 #include "core_registry.h"
 #include "core_signal.h"
 #include "core_silent.h"
@@ -81,7 +83,7 @@ class Pirate : public Module {
  public:
   const char* id() const override { return MOD; }
   const char* name() const override { return "Pirate Audio"; }
-  const char* version() const override { return "1.0.0"; }
+  const char* version() const override { return "1.0.1"; }
   const char* icon() const override { return "monitor"; }
   const char* description() const override {
     return "The Pimoroni Pirate Audio HAT: its 240x240 display shows the clock, what plays, the deck's tiles and the "
@@ -104,6 +106,12 @@ class Pirate : public Module {
   bool start() override {
     problem_[0] = 0;
     reboot_ = false;
+    {   // the HAT's pins, so the GPIO module (and the others) do not take them
+      pins::Claim cl[sizeof kPins / sizeof kPins[0]];
+      size_t n = 0;
+      for (const auto& c : kPins) cl[n++] = pins::Claim{(int8_t)c.pin, false, c.role, false};
+      pins::set(MOD, cl, n);
+    }
     if (!getenv("ZGW_PI_FAKE") && !pihwConfigured()) {   // the HAT's lines in config.txt, once
       JsonDocument a(jsonAlloc());
       a["on"] = true;
@@ -112,10 +120,12 @@ class Pirate : public Module {
       if (gwLinuxHelper("pirate-audio", a.as<JsonObjectConst>(), &rb, why, sizeof why)) reboot_ = rb;
       else copyStr(problem_, sizeof problem_, why);
     }
-    char why[160] = "";
-    int y = set_.yPin == Y_24 ? 24 : set_.yPin == Y_20 ? 20 : 0;
+    char why[200] = "";
+    int y = set_.yPin == Y_20 ? 20 : 24;
+    retryAt_ = millis();
+    frames_ = 0;
     if (!pihwOpen(y, why, sizeof why)) {
-      if (!problem_[0]) copyStr(problem_, sizeof problem_, reboot_ ? "reboot the Pi once: the HAT's settings are written to config.txt" : why);
+      if (!problem_[0]) copyStr(problem_, sizeof problem_, rebootNeeded() ? "reboot the Pi once to switch the HAT on: its lines are in config.txt, the kernel does not have them yet" : why);
       LOGW(MOD, "%s", problem_);
     } else {
       if (!gfx::fontsLoaded()) LOGW(MOD, "%s", gfx::fontProblem());
@@ -132,6 +142,7 @@ class Pirate : public Module {
     return true;
   }
   bool stop() override {
+    pins::clear(MOD);
     stopThread_ = true;
     if (th_.joinable()) th_.join();
     if (pihwOpened()) {
@@ -165,6 +176,20 @@ class Pirate : public Module {
       handle(e, now);
     }
     handle(btns_.tick(now), now);
+    if (!pihwOpened() && now - retryAt_ > 30000) {   // the display not open: tried again every 30 s, logged when the reason changes
+      retryAt_ = now;
+      char why[200] = "";
+      int y = set_.yPin == Y_20 ? 20 : 24;
+      if (pihwOpen(y, why, sizeof why)) {
+        problem_[0] = 0;
+        LOGI(MOD, "the display and the buttons are ready");
+        blSet_ = false;
+        dirty_ = true;
+      } else if (strcmp(why, problem_) != 0 && !rebootNeeded()) {
+        copyStr(problem_, sizeof problem_, why);
+        LOGW(MOD, "%s", why);
+      }
+    }
     if (now - lastTick_ < 66) return;   // at most 15 frames a second
     lastTick_ = now;
     if (now - lastSnap_ >= 1000) {
@@ -180,7 +205,10 @@ class Pirate : public Module {
     if (dirty_ && lit_ && pihwOpened()) {
       dirty_ = false;
       draw();
-      pihwFlush(cv_.px, set_.rotation);
+      if (pihwFlush(cv_.px, set_.rotation)) {
+        if (!frames_++) LOGI(MOD, "the first frame is on the display (backlight %s)", lit_ ? "on" : "off");
+      }
+      else if (!flushWarned_) { flushWarned_ = true; LOGW(MOD, "the display did not take a frame (SPI write failed)"); }
     }
   }
 
@@ -212,28 +240,70 @@ class Pirate : public Module {
     return CommandResult::fail(400, "the Pirate Audio buttons are pressed on the HAT itself");
   }
   void overview(JsonObject out) override {
-    char t[160];
+    char t[220];
     bool dac = pihwDacCard();
-    if (problem_[0]) snprintf(t, sizeof t, "%s", problem_);
+    if (rebootNeeded()) snprintf(t, sizeof t, "%s", "reboot needed to switch the HAT on (its settings are in config.txt)");
+    else if (problem_[0]) snprintf(t, sizeof t, "%s", problem_);
     else snprintf(t, sizeof t, "display and buttons ready%s, %lu presses", dac ? ", its DAC plays the sounds" : "", (unsigned long)presses_);
     out["text"] = t;
     out["level"] = problem_[0] ? "warn" : "ok";
     out["detected"] = dac;
-    out["reboot_needed"] = reboot_;
+    out["reboot_needed"] = rebootNeeded();
+  }
+
+  // the module page's status (GET /api/m/pirateaudio/x/status) and its backlight test (POST .../x/backlight)
+  int webCall(const char* nm, bool post, JsonObjectConst, JsonObject out, String& err) override {
+    if (!strcmp(nm, "status")) {
+      out["detected"] = pihwDacCard();
+      out["configured"] = pihwConfigured();
+      out["spi"] = pihwSpiPresent();
+      out["reboot_needed"] = rebootNeeded();
+      out["display"] = pihwOpened();
+      out["font"] = gfx::fontsLoaded();
+      if (!gfx::fontsLoaded()) out["font_problem"] = gfx::fontProblem();
+      out["problem"] = problem_;
+      out["frames"] = frames_;
+      out["lit"] = lit_;
+      out["page"] = pageName();
+      out["press"] = lastPress_;
+      out["presses"] = presses_;
+      out["can_reboot"] = gwLinuxCanReboot();
+      JsonArray pins = out["pins"].to<JsonArray>();
+      for (const auto& c : kPins) {
+        JsonObject o = pins.add<JsonObject>();
+        o["gpio"] = c.pin;
+        o["role"] = c.role;
+      }
+      return 200;
+    }
+    if (!strcmp(nm, "backlight") && post) {
+      if (!pihwOpened()) { err = problem_[0] ? problem_ : "the display is not open"; return 409; }
+      touchedAt_ = millis();
+      blSet_ = false;   // applied again on the next frame: lit, and drawn
+      dirty_ = true;
+      return 200;
+    }
+    err = "not found";
+    return 404;
   }
 
   void settingsSchema(JsonObject s) override {
-    JsonArray f = s["fields"].to<JsonArray>();
+    JsonArray f = s["settings"].to<JsonArray>();
     JsonObject r = f.add<JsonObject>();
     r["key"] = "rotation"; r["label"] = "Rotation"; r["type"] = "select";
     JsonArray ro = r["options"].to<JsonArray>();
-    for (const char* o : {"0", "90", "180", "270"}) ro.add(o);
+    for (const char* o : {"0", "90", "180", "270"}) { JsonObject x = ro.add<JsonObject>(); x["value"] = o; x["label"] = o; }
     r["help"] = "How the picture is turned on the panel (90: the buttons' labels A, B, X, Y read upright)";
     JsonObject y = f.add<JsonObject>();
     y["key"] = "y_pin"; y["label"] = "Y button"; y["type"] = "select";
     JsonArray yo = y["options"].to<JsonArray>();
-    for (const char* o : {"auto", "24", "20"}) yo.add(o);
-    y["help"] = "GPIO 24 on today's HATs, GPIO 20 on those from before 23 Jan 2020; auto listens to both";
+    for (const char* o : {"auto", "24", "20"}) {
+      JsonObject x = yo.add<JsonObject>();
+      x["value"] = o;
+      x["label"] = !strcmp(o, "auto") ? "auto (GPIO 24)" : !strcmp(o, "24") ? "GPIO 24" : "GPIO 20 (before 2020)";
+    }
+    y["help"] = "GPIO 24 on today's HATs, GPIO 20 on those from before 23 Jan 2020 (GPIO 20 is also the DAC's I2S line: "
+                "on such a board Y works only while the DAC is off)";
     JsonObject d = f.add<JsonObject>();
     d["key"] = "dark_after_s"; d["label"] = "Dark after"; d["type"] = "number"; d["min"] = 0; d["max"] = 3600; d["unit"] = "s";
     d["help"] = "Untouched this long, the backlight goes off (0 = never); the first press wakes it";
@@ -284,13 +354,35 @@ class Pirate : public Module {
     dirty_ = true;
     if (reopen && enabled() && pihwOpened()) {
       char why[160];
-      pihwOpen(s.yPin == Y_24 ? 24 : s.yPin == Y_20 ? 20 : 0, why, sizeof why);
+      pihwOpen(s.yPin == Y_20 ? 20 : 24, why, sizeof why);
     }
     return true;
   }
 
  private:
   struct Edge { int b; bool d; uint32_t at; };
+  struct PinUse { int pin; const char* role; };
+  // Pimoroni's pinout: the display on SPI0 (7 CS, 9 D/C, 10 MOSI, 11 SCLK, 13 backlight), the buttons, the DAC's
+  // I2S (18, 19, 21) and the amplifier's enable (25)
+  static constexpr PinUse kPins[] = {{5, "button A"}, {6, "button B"}, {16, "button X"}, {24, "button Y"},
+                                     {7, "display CS"}, {9, "display D/C"}, {10, "display MOSI"}, {11, "display SCLK"},
+                                     {13, "display backlight"}, {18, "DAC I2S BCLK"}, {19, "DAC I2S LRCLK"}, {20, "I2S DIN (held by the DAC)"},
+                                     {21, "DAC I2S DATA"},
+                                     {25, "amplifier enable"}};
+  // config.txt changed since this boot (the helper writes down the boot's id) or its lines are not in effect
+  bool rebootNeeded() const {
+    if (getenv("ZGW_PI_FAKE")) return false;
+    if (!pihwConfigured()) return false;
+    auto rd = [](const std::string& p) {
+      FILE* f = fopen(p.c_str(), "r");
+      char b[64] = "";
+      if (f) { if (!fgets(b, sizeof b, f)) b[0] = 0; fclose(f); }
+      return std::string(b);
+    };
+    std::string mark = rd(std::string(gwLinuxDataDir()) + "/helper/reboot-pending");
+    if (!mark.empty() && mark == rd("/proc/sys/kernel/random/boot_id")) return true;
+    return !pihwSpiPresent() || !pihwDacCard();
+  }
 
   static void attr(JsonArray at, const char* k, const char* l, const char* t) {
     JsonObject a = at.add<JsonObject>();
@@ -643,10 +735,12 @@ class Pirate : public Module {
   uint32_t lastTick_ = 0, lastSnap_ = 0, touchedAt_ = 0, deckSeen_ = 0, flashAt_ = 0, toastAt_ = 0, presses_ = 0;
   bool dirty_ = true, lit_ = false, blSet_ = false, reboot_ = false;
   bool swallow_[NBTN] = {};
+  bool flushWarned_ = false;
+  uint32_t frames_ = 0, retryAt_ = 0;
   int page_ = 0, cursor_ = 0;
   char lastPress_[12] = "";
   char toast_[24] = "";
-  char problem_[160] = "";
+  char problem_[200] = "";
 };
 
 Pirate* g_mod = nullptr;

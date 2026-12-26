@@ -81,6 +81,14 @@ const char* fsName(uint8_t sub) {
 uint32_t imageSize(ReadFn read, void* ctx, uint32_t partSize) {
   uint8_t h[24];
   if (!read || partSize < sizeof h || !read(ctx, 0, h, sizeof h)) return 0;
+  if (h[0] == 0x7F && h[1] == 'E' && h[2] == 'L' && h[3] == 'F') {   // (Pi) a program: its section headers end it
+    uint8_t e[64];
+    if (partSize < sizeof e || !read(ctx, 0, e, sizeof e) || e[4] != 2) return 0;
+    uint64_t shoff = 0;
+    for (int i = 7; i >= 0; i--) shoff = shoff << 8 | e[0x28 + i];
+    uint64_t total = shoff + (uint64_t)(e[0x3A] | e[0x3B] << 8) * (uint64_t)(e[0x3C] | e[0x3D] << 8);
+    return total > partSize ? 0 : (uint32_t)total;
+  }
   if (h[0] != 0xE9) return 0;
   const unsigned segs = h[1];
   if (segs == 0 || segs > 16) return 0;            // ESP_IMAGE_MAX_SEGMENTS

@@ -613,7 +613,13 @@ void systemFactoryReset(Ctx& c) {
     https::error(*c.r, 403, "the password is wrong");
     return;
   }
+#if GW_IS_LINUX
+  bool forget = c.in["forget_wifi"] | false;   // (Pi) Raspberry Pi OS's Wi-Fi stays unless asked
+  gwLinuxForgetWifi(forget);
+  LOGW("sys", "factory reset requested from the web UI%s", forget ? " (the Wi-Fi profiles too)" : "");
+#else
   LOGW("sys", "factory reset requested from the web UI");
+#endif
   defer(Deferred::FactoryReset, 1000);
   okEmpty(*c.r);
 }

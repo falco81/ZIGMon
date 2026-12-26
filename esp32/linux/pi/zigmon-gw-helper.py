@@ -5,6 +5,7 @@ NoNewPrivileges); the few things it may ask root for go through here, each one c
     pirate-audio {"on": true|false}   the Pimoroni Pirate Audio HAT's lines in config.txt (its DAC, SPI for the
                                       display, the amplifier's enable pin); a reboot makes them work
     timezone     {"zone": "Europe/Prague"}   the system's time zone (timedatectl), a tz database name that exists
+    hostname     {"name": "zigmon-pi"}       the system's host name (hostnamectl) and its /etc/hosts line
 
 The gateway writes /var/lib/zigmon-gw/helper/request.json ({"id", "verb", "args"}); zigmon-gw-helper.path starts this
 as root, which answers in result.json ({"id", "ok", "error", "reboot"}) and deletes the request. Nothing else is
@@ -21,7 +22,11 @@ import sys
 DATA = '/var/lib/zigmon-gw'
 BEGIN = '# --- ZIGMon Gateway: Pirate Audio (zigmon-gw-helper keeps this block) ---'
 END = '# --- end of ZIGMon Gateway: Pirate Audio ---'
-PIRATE = ['dtparam=spi=on', 'dtoverlay=hifiberry-dac', 'gpio=25=op,dh']
+# SPI0 through the spi0-2cs overlay (CE0 GPIO 8, CE1 GPIO 7: the display stays /dev/spidev0.1) with MISO (GPIO 9) not
+# claimed: it is the ST7789's D/C pin, which the gateway drives; with plain dtparam=spi=on the SPI driver holds it and
+# the kernel refuses it (EBUSY). No dtparam lines: after an overlay line (Raspberry Pi OS's config.txt has
+# dtoverlay=vc4-kms-v3d above) a dtparam would be that overlay's parameter. No gpio-poweroff on 13: the backlight.
+PIRATE = ['dtoverlay=spi0-2cs,no_miso', 'dtoverlay=hifiberry-dac', 'gpio=25=op,dh']
 
 
 def config_pirate(text, on):
@@ -41,10 +46,27 @@ def config_pirate(text, on):
     while out and out[-1] == '':
         out.pop()
     if on:
-        have = {ln.strip() for ln in out if not ln.strip().startswith('#')}
-        need = [ln for ln in PIRATE if ln not in have]
-        out += ['', BEGIN, '[all]'] + need + [END]
+        out += ['', BEGIN, '[all]'] + PIRATE + [END]
     return '\n'.join(out) + '\n'
+
+
+def mark_reboot(data=DATA):
+    """config.txt changed: written down with this boot's id, so the gateway asks for a reboot until there was one."""
+    try:
+        with open('/proc/sys/kernel/random/boot_id', encoding='ascii') as f:
+            bid = f.read().strip()
+        d = os.path.join(data, 'helper')
+        os.makedirs(d, exist_ok=True)
+        p = os.path.join(d, 'reboot-pending')
+        with open(p, 'w', encoding='ascii') as f:
+            f.write(bid + '\n')
+        try:
+            pw = pwd.getpwnam('zigmon-gw')
+            os.chown(p, pw.pw_uid, pw.pw_gid)
+        except KeyError:
+            pass
+    except OSError:
+        pass
 
 
 def zone_ok(zone, root='/'):
@@ -52,9 +74,15 @@ def zone_ok(zone, root='/'):
         os.path.isfile(os.path.join(root, 'usr/share/zoneinfo', zone))
 
 
-def handle(req, root='/', boot='/boot/firmware', run=None):
+def boot_dir():
+    """Bookworm and Trixie keep config.txt in /boot/firmware, older images in /boot."""
+    return '/boot/firmware' if os.path.isfile('/boot/firmware/config.txt') else '/boot'
+
+
+def handle(req, root='/', boot=None, run=None):
     """One request -> the answer. run(argv) runs a command (the tests record it)."""
     run = run or (lambda argv: subprocess.run(argv, capture_output=True, timeout=30).returncode)
+    boot = boot or boot_dir()
     verb = req.get('verb')
     args = req.get('args') if isinstance(req.get('args'), dict) else {}
     ans = {'id': str(req.get('id') or '')[:40], 'ok': False, 'error': '', 'reboot': False}
@@ -75,6 +103,7 @@ def handle(req, root='/', boot='/boot/firmware', run=None):
                 f.write(new)
             os.replace(cfg + '.zgw-tmp', cfg)
             ans['reboot'] = True
+            mark_reboot()
         ans['ok'] = True
         return ans
     if verb == 'timezone':
@@ -87,8 +116,44 @@ def handle(req, root='/', boot='/boot/firmware', run=None):
             return ans
         ans['ok'] = True
         return ans
+    if verb == 'hostname':
+        name = args.get('name')
+        if not isinstance(name, str) or not re.fullmatch(r'[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?', name):
+            ans['error'] = 'name: a host name (a-z, 0-9 and -, up to 63)'
+            return ans
+        if run(['hostnamectl', 'set-hostname', name]) != 0:
+            ans['error'] = 'hostnamectl refused it'
+            return ans
+        hosts = os.path.join(root, 'etc/hosts')
+        try:
+            with open(hosts, encoding='utf-8') as f:
+                text = f.read()
+        except OSError:
+            text = ''
+        new = hosts_with(text, name)
+        if new != text:
+            with open(hosts + '.zgw-tmp', 'w', encoding='utf-8') as f:
+                f.write(new)
+            os.replace(hosts + '.zgw-tmp', hosts)
+        ans['ok'] = True
+        return ans
     ans['error'] = 'not something the helper does'
     return ans
+
+
+def hosts_with(text, name):
+    """/etc/hosts with Debian's 127.0.1.1 line naming the host; the other lines as they were."""
+    lines = text.split('\n') if text else []
+    done = False
+    for i, ln in enumerate(lines):
+        if ln.split()[:1] == ['127.0.1.1']:
+            lines[i] = '127.0.1.1\t' + name
+            done = True
+    if not done:
+        while lines and lines[-1] == '':
+            lines.pop()
+        lines.append('127.0.1.1\t' + name)
+    return '\n'.join(lines).rstrip('\n') + '\n'
 
 
 def main():

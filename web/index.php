@@ -50565,7 +50565,7 @@ function espGwWebLink(g, cls, words) {
 function espGwModel(g) {
   if (g.board && g.board !== 'generic') return g.board_name || espBoardName(g.board);
   var chip = String((g.fw && g.fw.chip) || '').toLowerCase();
-  var names = {esp32: 'ESP32', esp32s3: 'ESP32-S3', esp32c3: 'ESP32-C3', esp32c5: 'ESP32-C5'};
+  var names = {esp32: 'ESP32', esp32s3: 'ESP32-S3', esp32c3: 'ESP32-C3', esp32c5: 'ESP32-C5', linux: 'Raspberry Pi'};   // (Pi) the Raspberry Pi build
   return names[chip] ? names[chip] + ' (generic board)' : 'ESP32 gateway';
 }
 function espGwSub(g) {

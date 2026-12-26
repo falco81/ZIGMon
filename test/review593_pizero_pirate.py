@@ -59,10 +59,18 @@ print('the root helper')
 spec = importlib.util.spec_from_file_location('zgwhelper', HERE / 'esp32' / 'linux' / 'pi' / 'zigmon-gw-helper.py')
 H = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(H)
-base = '# my settings\ndtparam=audio=on\ndtparam=spi=on\n[pi4]\narm_boost=1\n'
+base = '# my settings\ndtparam=audio=on\ndtparam=spi=on\ndtoverlay=vc4-kms-v3d\n[pi4]\narm_boost=1\n[all]\n'
 on = H.config_pirate(base, True)
-check(on.count(H.BEGIN) == 1 and 'dtoverlay=hifiberry-dac' in on and 'gpio=25=op,dh' in on and on.count('dtparam=spi=on') == 1
-      and on.startswith(base.rstrip('\n')) and '[all]' in on.split(H.BEGIN)[1], 'switched on: %r' % on)
+blk = on.split(H.BEGIN)[1]
+# SPI0 with MISO (GPIO 9, the display's D/C) left free, no dtparam after an overlay line, no gpio-poweroff on the backlight
+check(on.count(H.BEGIN) == 1 and 'dtoverlay=hifiberry-dac' in blk and 'gpio=25=op,dh' in blk and 'dtoverlay=spi0-2cs,no_miso' in blk
+      and 'dtparam' not in blk and 'gpio-poweroff' not in on and on.startswith(base.rstrip('\n')) and blk.lstrip().startswith('[all]'),
+      'switched on: %r' % on)
+# (pre3) the block pre2 wrote (dtparam=spi=on: GPIO 9 held by the SPI driver) is replaced, the user's lines untouched
+old_block = base + '\n' + H.BEGIN + '\n[all]\ndtparam=spi=on\ndtoverlay=hifiberry-dac\ngpio=25=op,dh\n' + H.END + '\n'
+mig = H.config_pirate(old_block, True)
+check(mig == on and mig.count('dtparam=spi=on') == 1 and mig.split(H.BEGIN)[0].rstrip('\n') == base.rstrip('\n'),
+      'the old block migrated: %r' % mig)
 check(H.config_pirate(on, True) == on, 'switched on twice: the same file')
 off = H.config_pirate(on, False)
 check(off == base and H.BEGIN not in off, 'switched off: the file as it was: %r' % off)
@@ -85,6 +93,19 @@ for z in ('../../etc/passwd', 'Europe/Prague; reboot', 'Mars/Olympus', ''):
     a = H.handle({'verb': 'timezone', 'args': {'zone': z}}, root=str(root), run=lambda v: ran.append(v) or 0)
     check(not a['ok'] and not ran, 'a bad time zone taken: %r' % z)
 check(not H.handle({'verb': 'rm', 'args': {}})['ok'], 'an unknown verb')
+(root / 'etc').mkdir()
+(root / 'etc/hosts').write_text('127.0.0.1\tlocalhost\n::1\t\tlocalhost\n127.0.1.1\traspberrypi\n')
+ran.clear()
+a = H.handle({'verb': 'hostname', 'args': {'name': 'zigmon-pi'}}, root=str(root), run=lambda v: ran.append(v) or 0)
+check(a['ok'] and ran == [['hostnamectl', 'set-hostname', 'zigmon-pi']] and '127.0.1.1\tzigmon-pi' in (root / 'etc/hosts').read_text()
+      and 'raspberrypi' not in (root / 'etc/hosts').read_text() and '::1' in (root / 'etc/hosts').read_text(), 'a host name: %r' % a)
+for nm in ('Zigmon', '-x', 'a b', 'a;reboot', ''):
+    ran.clear()
+    check(not H.handle({'verb': 'hostname', 'args': {'name': nm}}, root=str(root), run=lambda v: ran.append(v) or 0)['ok'] and not ran,
+          'a bad host name taken: %r' % nm)
+# the HAT's pins: never GPIO 20 with the DAC (I2S PCM_DIN, held by the kernel), whatever the Y setting
+pihw = (HERE / 'esp32' / 'linux' / 'src' / 'pi_hw.cpp').read_text()
+check('int nb = 4;' in pihw and 'if (yGpio == 20) btns[3] = 20;' in pihw and 'GPIO_V2_GET_LINEINFO_IOCTL' in pihw, 'the button lines')
 inst = (HERE / 'esp32' / 'linux' / 'pi' / 'install.sh').read_text()
 check('zigmon-gw-helper.py' in inst and 'zigmon-gw-helper.path' in inst and 'enable --now zigmon-gw-helper.path' in inst,
       'install.sh: the helper')
@@ -154,6 +175,12 @@ try:
     mods = {m.get('id'): m for m in (ms.get('modules') or [])}
     pm = mods.get('pirateaudio') or {}
     check(pm and pm.get('enabled') is True, 'listed and on by itself with the DAC there: %r' % pm)
+    code, md = web('/m/pirateaudio')
+    keys = [f.get('key') for f in ((md.get('schema') or {}).get('settings') or [])]
+    check(code == 200 and {'rotation', 'y_pin', 'dark_after_s', 'off_in_silent'} <= set(keys), 'the settings on its page: %r' % keys)
+    code, st = web('/m/pirateaudio/x/status')
+    check(code == 200 and st.get('display') is True and st.get('detected') is True and st.get('reboot_needed') is False
+          and any(p.get('gpio') == 20 and 'DAC' in p.get('role', '') for p in st.get('pins') or []), 'its status: %r' % st)
     f = until(lambda: (lambda b: b if len(b) == 240 * 240 * 2 else None)(frame()), 10)
     check(f and len(set(f[i:i + 2] for i in range(0, len(f), 2))) > 8, 'a frame drawn: %d bytes' % len(f or b''))
     check(until(lambda: (fake / 'backlight').read_text().strip() == '1', 5), 'the backlight lit')

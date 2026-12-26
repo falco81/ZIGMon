@@ -3,6 +3,7 @@
 // Time is injected (monotonic seconds since boot), so the rules are testable off-device and
 // don't depend on the wall clock, which may not be set.
 #pragma once
+#include <string.h>
 
 #include <stdint.h>
 #include <stddef.h>
@@ -25,6 +26,15 @@ class SessionTable {
   const char* csrf(int slot) const { return s_[slot].csrf; }
   void remove(int slot);
   int count(uint32_t now);
+  // (Pi) the table as bytes, kept in a file so web logins survive the service's restart
+  const void* raw() const { return s_; }
+  size_t rawSize() const { return sizeof s_; }
+  bool setRaw(const void* p, size_t n) {
+    if (n != sizeof s_) return false;
+    memcpy(s_, p, n);
+    for (auto& x : s_) { x.token[TOKEN_HEX] = 0; x.csrf[TOKEN_HEX] = 0; }
+    return true;
+  }
 
  private:
   struct Slot {

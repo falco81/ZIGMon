@@ -72,6 +72,8 @@ const char* chipOfId(int id);            // "chip id N" style names are not made
 // nullptr when the first n bytes start an app image for `chip`, else why (user-facing): the
 // magic 0xE9, the header's chip id, and the app description's magic at byte 32.
 const char* imageProblem(const uint8_t* head, size_t n, const char* chip);
+// (Pi) the same for the Raspberry Pi build ("linux"): a 64-bit ELF program for `machine` (183 arm64; 0 = any)
+const char* linuxImageProblem(const uint8_t* head, size_t n, int machine);
 
 // ---- the upload ------------------------------------------------------------------------------------
 // Chunks come in order (POST /firmware/chunk?offset=N): this keeps the count.

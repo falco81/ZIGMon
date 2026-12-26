@@ -195,7 +195,29 @@ void HardwareSerial::flush() { fflush(stdout); }
 size_t HardwareSerial::write(uint8_t c) { return write(&c, 1); }
 size_t HardwareSerial::write(const uint8_t* b, size_t n) {
   std::lock_guard<std::mutex> g(g_outMx);
-  size_t k = fwrite(b, 1, n, stdout);
+  // (Pi) stdout is the journal, not a terminal: plain text lines - no '\r', no colour codes (ESC [ ... letter), no
+  // other control bytes, or journald stores each line as "[NN B blob data]". The USB console gets them as they are.
+  static int tty = -1;
+  if (tty < 0) tty = isatty(STDOUT_FILENO) ? 1 : 0;
+  size_t k = n;
+  if (tty) {
+    k = fwrite(b, 1, n, stdout);
+  } else {
+    static int esc = 0;   // 0 text, 1 after ESC, 2 inside ESC [ ...
+    char out[512];
+    size_t m = 0;
+    for (size_t i = 0; i < n; i++) {
+      unsigned char c = b[i];
+      if (esc == 1) { esc = c == '[' ? 2 : 0; continue; }
+      if (esc == 2) { if (c >= 0x40 && c <= 0x7E) esc = 0; continue; }
+      if (c == 0x1B) { esc = 1; continue; }
+      if (c < 0x20 && c != '\n' && c != '\t') continue;
+      if (c == 0x7F) continue;
+      out[m++] = (char)c;
+      if (m == sizeof out) { fwrite(out, 1, m, stdout); m = 0; }
+    }
+    if (m) fwrite(out, 1, m, stdout);
+  }
   fflush(stdout);
   if (g_con >= 0 && ::write(g_con, b, n) < 0 && errno != EAGAIN) { close(g_con); g_con = -1; }
   return k;

@@ -62,6 +62,8 @@ uid="$(awk -F: '$1=="zigmon-gw"{print $3}' "$R/etc/passwd")"
 gid="$(awk -F: '$1=="zigmon-gw"{print $4}' "$R/etc/passwd")"
 chown "$uid:$gid" "$R/var/lib/zigmon-gw"
 install -d -m 0700 -o "$uid" -g "$gid" "$R/var/lib/zigmon-gw/helper"
+# a new install's program is the one that runs: the boot slot an update set is reset (its files stay until overwritten)
+rm -f "$R/var/lib/zigmon-gw/fw/boot" "$R/var/lib/zigmon-gw/fw/valid" "$R/var/lib/zigmon-gw/fw/tries"
 
 # the ACT LED for the zigmon-gw group (identify, the status, silent mode)
 install -d -m 0755 "$R/etc/udev/rules.d"

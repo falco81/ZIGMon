@@ -15,7 +15,9 @@
 #  include "esp_idf_version.h"   // ESP_IDF_VERSION_MAJOR/MINOR
 #endif
 
+#ifndef GW_FW_VERSION
 #define GW_FW_VERSION            "1.14.0"
+#endif
 #define GW_PROTOCOL_VERSION  1
 
 // ---- The board (core_board.h) -----------------------------------------------------------

@@ -176,6 +176,15 @@ try:
     code, _ = web('/system/restart-service', {})
     check(code == 200 and until(lambda: out().count('ZIGMon Gateway CLI') == 2, 15) and proc.poll() is None,
           'Restart the gateway service: %s' % code)
+    code, se = until(lambda: (lambda c, d: (c, d) if c == 200 else None)(*web('/session')), 15) or (0, {})
+    check(se.get('logged_in') is True, 'the web login survives the service restart (sessions.bin): %r' % se)
+    check(oct((W / 'gw' / 'sessions.bin').stat().st_mode & 0o777) == '0o600', 'sessions.bin is 0600')
+
+    print('the time page, the journal')
+    code, t = web('/time')
+    check(code == 200 and isinstance(t.get('system'), dict) and t['system'].get('ntp_service') == 'systemd-timesyncd',
+          'Raspberry Pi OS\'s clock on the time page: %r' % t.get('system'))
+    check('\r' not in out() and '\x1b' not in out(), 'the output for the journal is plain text (no CR, no colour codes)')
 finally:
     proc.terminate()
     try:
