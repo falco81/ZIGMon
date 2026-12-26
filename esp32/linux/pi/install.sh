@@ -47,6 +47,12 @@ if ! grep -q '^zigmon-gw:' "$R/etc/passwd"; then
     useradd --root "$R" --system --home-dir /var/lib/zigmon-gw --no-create-home --shell /usr/sbin/nologin --user-group zigmon-gw
   fi
 fi
+# its groups, those the image has: the USB console (dialout), Bluetooth (BlueZ's D-Bus policy), sound (ALSA), the header
+for g in dialout bluetooth audio gpio i2c spi; do
+  if grep -q "^$g:" "$R/etc/group" && ! grep -qE "^$g:[^:]*:[^:]*:(.*,)?zigmon-gw(,|$)" "$R/etc/group"; then
+    if [ "$live" = 1 ]; then usermod -aG "$g" zigmon-gw; else usermod --root "$R" -aG "$g" zigmon-gw; fi
+  fi
+done
 install -d -m 0700 "$R/var/lib/zigmon-gw"
 uid="$(awk -F: '$1=="zigmon-gw"{print $3}' "$R/etc/passwd")"
 gid="$(awk -F: '$1=="zigmon-gw"{print $4}' "$R/etc/passwd")"
@@ -68,7 +74,29 @@ polkit.addRule(function(action, subject) {
     return polkit.Result.YES;
   }
 });
+// ... and reboot or power off the Pi (the gateway's Reboot and Shut down)
+polkit.addRule(function(action, subject) {
+  if (subject.user == "zigmon-gw" && (action.id == "org.freedesktop.login1.reboot" ||
+      action.id == "org.freedesktop.login1.reboot-multiple-sessions" || action.id == "org.freedesktop.login1.power-off" ||
+      action.id == "org.freedesktop.login1.power-off-multiple-sessions")) {
+    return polkit.Result.YES;
+  }
+});
 RULES
+
+# Bluetooth audio: bluez-alsa as an A2DP source (to a speaker) and the audio gateway end of HFP/HSP (a headset's
+# microphone); its packages are put in by apt on a running Pi, by image.sh --packages into an image
+install -d -m 0755 "$R/etc/systemd/system/bluealsa.service.d"
+cat > "$R/etc/systemd/system/bluealsa.service.d/zigmon-gw.conf" <<'CONF'
+# ZIGMon Gateway: play to a Bluetooth speaker, record from a headset
+[Service]
+ExecStart=
+ExecStart=/usr/bin/bluealsa -p a2dp-source -p hfp-ag -p hsp-ag
+CONF
+
+# ping from the gateway's Network page (an unprivileged ICMP socket)
+install -d -m 0755 "$R/etc/sysctl.d"
+echo "net.ipv4.ping_group_range = 0 2147483647" > "$R/etc/sysctl.d/90-zigmon-gw-ping.conf"
 
 # the USB gadget serial console: the Pi's USB data port plugged into a PC shows a serial port with the gateway's CLI
 install -d -m 0755 "$R/etc/modules-load.d"
@@ -87,7 +115,14 @@ if [ ! -f "$BOOT/zigmon-gw.txt" ] && [ ! -f "$BOOT/zigmon-gw.applied.txt" ]; the
 fi
 
 if [ "$live" = 1 ]; then
+  # the packages Bluetooth audio needs, when they are not there yet (and the network is)
+  if ! command -v bluealsa >/dev/null 2>&1; then
+    apt-get update -qq && apt-get install -y -qq bluez bluez-alsa-utils libasound2-plugin-bluez \
+      || echo "bluez-alsa could not be installed now: Bluetooth audio needs it (sudo apt install bluez-alsa-utils libasound2-plugin-bluez)"
+  fi
+  sysctl -q -p /etc/sysctl.d/90-zigmon-gw-ping.conf || true
   systemctl daemon-reload
+  systemctl restart bluealsa.service 2>/dev/null || true
   udevadm control --reload || true
   udevadm trigger --subsystem-match=leds || true
   modprobe g_serial 2>/dev/null || true

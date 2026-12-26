@@ -6,6 +6,7 @@
 #include <freertos/task.h>
 
 #include <pthread.h>
+#include <setjmp.h>
 #include <unistd.h>
 
 #include <chrono>
@@ -32,6 +33,10 @@ struct tskTaskControlBlock {
 static std::mutex g_tasksMx;
 static std::list<tskTaskControlBlock*> g_tasks;
 static thread_local tskTaskControlBlock* t_self = nullptr;
+// vTaskDelete(nullptr) never returns, as in FreeRTOS: back to runTask() without unwinding (no destructors run there
+// either). pthread_exit() would force an unwind, which ends the whole process when it meets a noexcept frame.
+static thread_local jmp_buf t_exit;
+static thread_local bool t_exitSet = false;
 
 static tskTaskControlBlock* mainTask() {
   static tskTaskControlBlock* m = [] {
@@ -54,8 +59,9 @@ static void* runTask(void* p) {
   auto* t = (tskTaskControlBlock*)p;
   t_self = t;
   pthread_setname_np(pthread_self(), t->name.substr(0, 15).c_str());
-  t->fn(t->arg);
-  t->done = true;   // a task that returns: FreeRTOS would abort; here it just ends
+  t_exitSet = true;
+  if (setjmp(t_exit) == 0) t->fn(t->arg);
+  t->done = true;   // ended by vTaskDelete(nullptr), or (FreeRTOS would abort) by returning: here it just ends
   return nullptr;
 }
 
@@ -120,7 +126,8 @@ UBaseType_t uxTaskGetStackHighWaterMark(TaskHandle_t t) {
 void vTaskDelete(TaskHandle_t t) {
   if (!t || t == self()) {
     self()->done = true;
-    pthread_exit(nullptr);
+    if (t_exitSet) longjmp(t_exit, 1);
+    for (;;) pause();   // the main task: it never deletes itself
   }
   t->done = true;   // another task: the firmware only deletes tasks that are about to return anyway
 }

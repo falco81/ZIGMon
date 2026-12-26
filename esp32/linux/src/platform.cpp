@@ -8,6 +8,7 @@
 #include <signal.h>
 #include <sys/stat.h>
 #include <sys/utsname.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include <atomic>
@@ -105,12 +106,23 @@ static std::string dataFile(const char* name) { return g_data + "/" + name; }
 
 esp_reset_reason_t esp_reset_reason(void) { return g_reason; }
 
+static std::atomic<int> g_next{(int)LinuxRestart::Service};
+void gwLinuxNextRestart(LinuxRestart how) { g_next = (int)how; }
+bool gwLinuxCanReboot() { const char* e = getenv("ZGW_REBOOT_SYSTEM"); return e && !strcmp(e, "1"); }
+
 [[noreturn]] void gwLinuxRestart() {
   gwLinuxNvsFlush();
+  LinuxRestart how = (LinuxRestart)g_next.load();
   FILE* f = fopen(dataFile("reset-reason").c_str(), "w");
-  if (f) { fputs("sw\n", f); fclose(f); }
+  if (f) { fputs(how == LinuxRestart::Service ? "sw\n" : "reboot\n", f); fclose(f); }
   unlink(dataFile("running").c_str());
   fflush(stdout);
+  if (how != LinuxRestart::Service && gwLinuxCanReboot()) {
+    int rc = -1;
+    gwLinuxRun({"systemctl", how == LinuxRestart::PowerOff ? "poweroff" : "reboot"}, &rc, 20);
+    if (rc == 0) for (;;) pause();   // systemd stops us on the way down
+    // refused (no polkit rule): the service at least
+  }
   // close everything but the console, then become a fresh copy of ourselves
   DIR* d = opendir("/proc/self/fd");
   if (d) {
@@ -124,6 +136,45 @@ esp_reset_reason_t esp_reset_reason(void) { return g_reason; }
   _exit(3);   // systemd (Restart=always) starts it again
 }
 void esp_restart(void) { gwLinuxRestart(); }
+
+std::string gwLinuxRun(const std::vector<std::string>& argv, int* rc, int timeoutS) {
+  if (rc) *rc = -1;
+  int pfd[2];
+  if (argv.empty() || pipe2(pfd, O_CLOEXEC) != 0) return "";
+  pid_t pid = fork();
+  if (pid < 0) { close(pfd[0]); close(pfd[1]); return ""; }
+  if (pid == 0) {
+    dup2(pfd[1], 1);
+    dup2(pfd[1], 2);
+    int nul = open("/dev/null", O_RDONLY);
+    if (nul >= 0) dup2(nul, 0);
+    std::vector<char*> a;
+    for (auto& s : argv) a.push_back(const_cast<char*>(s.c_str()));
+    a.push_back(nullptr);
+    execvp(a[0], a.data());
+    _exit(127);
+  }
+  close(pfd[1]);
+  fcntl(pfd[0], F_SETFL, O_NONBLOCK);
+  std::string out;
+  char b[2048];
+  int st = 0;
+  bool done = false;
+  unsigned long t0 = millis();
+  while (!done) {
+    ssize_t n;
+    while ((n = read(pfd[0], b, sizeof b)) > 0) if (out.size() < 1 << 20) out.append(b, (size_t)n);
+    pid_t w = waitpid(pid, &st, WNOHANG);
+    if (w == pid) { done = true; break; }
+    if (millis() - t0 > (unsigned long)timeoutS * 1000UL) { kill(pid, SIGKILL); waitpid(pid, &st, 0); break; }
+    usleep(20000);
+  }
+  ssize_t n;
+  while ((n = read(pfd[0], b, sizeof b)) > 0) out.append(b, (size_t)n);
+  close(pfd[0]);
+  if (rc && done) *rc = WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+  return out;
+}
 
 static void onSignal(int) { g_stop = true; }
 

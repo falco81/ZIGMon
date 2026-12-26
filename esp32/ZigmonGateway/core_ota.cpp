@@ -390,8 +390,12 @@ void begin() {
 #endif
   BootInput in = {run ? run->label : "", tryL, boots, GW_OTA_BOOTLOADER_ROLLBACK != 0, blPending};
   BootDecision d = decideBoot(in);
+#if GW_IS_LINUX
+  LOGI("ota", "running %s (Raspberry Pi: updates come as a package)", markerText());
+#else
   LOGI("ota", "running %s from %s (%s rollback)%s", markerText(), run ? run->label : "?",
        GW_OTA_BOOTLOADER_ROLLBACK ? "bootloader" : "NVS", d.verdict == BootVerdict::Pending ? ", pending verify" : "");
+#endif
 
   if (d.updateFailed) {
     const esp_partition_t* tried = byLabel(tryL);

@@ -10,7 +10,21 @@ const char* gwLinuxKernel();         // "Linux 6.6.51+rpt-rpi-v8"
 void gwLinuxMac(uint8_t mac[6]);     // the Wi-Fi interface's address (else one derived from /etc/machine-id)
 const char* gwLinuxDataDir();        // ZGW_DATA, default /var/lib/zigmon-gw
 const char* gwLinuxIface();          // ZGW_IFACE, default wlan0 (else the default route's interface)
-[[noreturn]] void gwLinuxRestart();  // a clean restart: settings flushed, the process replaced by itself
+[[noreturn]] void gwLinuxRestart();  // a clean restart: settings flushed, the process replaced by itself - or, when
+                                     // asked for below and the service allows it (ZGW_REBOOT_SYSTEM=1), the whole Pi
+// What the next restart does (the gateway's Reboot, ZIGMon's Restart, Shut down): the whole Raspberry Pi through
+// logind (`systemctl reboot` / `poweroff`, a polkit rule allows the zigmon-gw user), or only this service.
+enum class LinuxRestart : uint8_t { Service = 0, Reboot = 1, PowerOff = 2 };
+void gwLinuxNextRestart(LinuxRestart how);
+bool gwLinuxCanReboot();             // the service may reboot the Pi (ZGW_REBOOT_SYSTEM=1)
+#include <ArduinoJson.h>
+class Print;
+void gwLinuxHostJson(JsonObject o);  // the Pi: model, RAM, temperature, SD card, uptime (src/hostinfo.cpp)
+void gwLinuxMemText(Print& p);       // the CLI's `mem` on the Pi
 void gwLinuxNvsFlush();
 int gwLinuxPortSecure(int dflt);     // ZGW_HTTPS_PORT (tests, an unprivileged run), default 443
 int gwLinuxPortPlain(int dflt);      // ZGW_HTTP_PORT, default 80 (0 = no redirect server)
+#include <string>
+#include <vector>
+// a program run with these arguments (no shell), its output (stdout and stderr) back; killed after timeoutS
+std::string gwLinuxRun(const std::vector<std::string>& argv, int* rc = nullptr, int timeoutS = 30);

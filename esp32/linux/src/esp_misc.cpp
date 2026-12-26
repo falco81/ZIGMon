@@ -24,6 +24,7 @@
 #include <sys/random.h>
 #include <unistd.h>
 
+#include <atomic>
 #include <cstring>
 #include <thread>
 
@@ -148,13 +149,106 @@ esp_err_t esp_ota_get_state_partition(const esp_partition_t* p, esp_ota_img_stat
 }
 bool esp_ota_check_rollback_is_possible(void) { return false; }
 
-// ---- ping: not yet (an unprivileged process needs ping sockets: net.ipv4.ping_group_range) ------------------------
-esp_ping_config_t esp_ping_default_config_stub(void) { esp_ping_config_t c; memset(&c, 0, sizeof c); c.count = 5; c.interval_ms = 1000; c.timeout_ms = 1000; c.data_size = 64; return c; }
-esp_err_t esp_ping_new_session(const esp_ping_config_t*, const esp_ping_callbacks_t*, esp_ping_handle_t*) { return ESP_ERR_NOT_SUPPORTED; }
-esp_err_t esp_ping_delete_session(esp_ping_handle_t) { return ESP_OK; }
-esp_err_t esp_ping_start(esp_ping_handle_t) { return ESP_ERR_NOT_SUPPORTED; }
-esp_err_t esp_ping_stop(esp_ping_handle_t) { return ESP_OK; }
-esp_err_t esp_ping_get_profile(esp_ping_handle_t, esp_ping_profile_t, void*, uint32_t) { return ESP_ERR_NOT_SUPPORTED; }
+// ---- ping: ICMP echo over an unprivileged ping socket (SOCK_DGRAM, IPPROTO_ICMP: net.ipv4.ping_group_range) ------
+#include <netinet/ip_icmp.h>
+#include <poll.h>
+#include <sys/socket.h>
+struct PingSess {
+  esp_ping_config_t cfg;
+  esp_ping_callbacks_t cb;
+  int fd = -1;
+  std::atomic<bool> stop{false}, ended{false}, deleteAsked{false};
+  uint32_t seq = 0, req = 0, rep = 0, gap = 0, ttl = 64, total = 0;
+};
+esp_ping_config_t esp_ping_default_config_stub(void) {
+  esp_ping_config_t c;
+  memset(&c, 0, sizeof c);
+  c.count = 5; c.interval_ms = 1000; c.timeout_ms = 1000; c.data_size = 56; c.ttl = 64;
+  return c;
+}
+esp_err_t esp_ping_new_session(const esp_ping_config_t* c, const esp_ping_callbacks_t* cb, esp_ping_handle_t* out) {
+  int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, IPPROTO_ICMP);
+  if (fd < 0) return ESP_ERR_NOT_SUPPORTED;   // not allowed for this user (net.ipv4.ping_group_range)
+  auto* s = new PingSess();
+  s->cfg = *c;
+  s->cb = *cb;
+  s->fd = fd;
+  *out = s;
+  return ESP_OK;
+}
+esp_err_t esp_ping_start(esp_ping_handle_t h) {
+  auto* s = (PingSess*)h;
+  if (!s) return ESP_ERR_INVALID_ARG;
+  std::thread([s] {
+    struct sockaddr_in to;
+    memset(&to, 0, sizeof to);
+    to.sin_family = AF_INET;
+    to.sin_addr.s_addr = s->cfg.target_addr.u_addr.ip4.addr;
+    uint32_t n = s->cfg.count ? s->cfg.count : 0xFFFFFFFFu;
+    int64_t t0 = gwLinuxUptimeUs();
+    for (uint32_t i = 0; i < n && !s->stop; i++) {
+      uint8_t pkt[8 + 64];
+      memset(pkt, 0, sizeof pkt);
+      size_t len = 8 + (s->cfg.data_size < 64 ? s->cfg.data_size : 64);
+      struct icmphdr* ic = (struct icmphdr*)pkt;
+      ic->type = ICMP_ECHO;
+      ic->un.echo.sequence = htons((uint16_t)++s->seq);
+      int64_t sent = gwLinuxUptimeUs();
+      s->req++;
+      bool got = false;
+      if (sendto(s->fd, pkt, len, 0, (struct sockaddr*)&to, sizeof to) >= 0) {
+        int64_t until = sent + (int64_t)s->cfg.timeout_ms * 1000;
+        while (!got && gwLinuxUptimeUs() < until) {
+          struct pollfd p = {s->fd, POLLIN, 0};
+          int left = (int)((until - gwLinuxUptimeUs()) / 1000);
+          if (poll(&p, 1, left > 0 ? left : 0) <= 0) break;
+          uint8_t in[256];
+          ssize_t r = recv(s->fd, in, sizeof in, 0);
+          if (r >= 8 && ((struct icmphdr*)in)->type == ICMP_ECHOREPLY && ntohs(((struct icmphdr*)in)->un.echo.sequence) == s->seq) got = true;
+        }
+      }
+      if (got) {
+        s->rep++;
+        s->gap = (uint32_t)((gwLinuxUptimeUs() - sent) / 1000);
+        if (s->cb.on_ping_success) s->cb.on_ping_success(s, s->cb.cb_args);
+      } else if (s->cb.on_ping_timeout) {
+        s->cb.on_ping_timeout(s, s->cb.cb_args);
+      }
+      if (i + 1 < n && !s->stop) usleep((useconds_t)s->cfg.interval_ms * 1000u);
+    }
+    s->total = (uint32_t)((gwLinuxUptimeUs() - t0) / 1000);
+    if (s->cb.on_ping_end) s->cb.on_ping_end(s, s->cb.cb_args);
+    s->ended = true;
+    if (s->deleteAsked) { close(s->fd); delete s; }
+  }).detach();
+  return ESP_OK;
+}
+esp_err_t esp_ping_delete_session(esp_ping_handle_t h) {
+  auto* s = (PingSess*)h;
+  if (!s) return ESP_ERR_INVALID_ARG;
+  s->stop = true;
+  if (s->ended || !s->req) { close(s->fd); delete s; }   // not running (or not started): now
+  else s->deleteAsked = true;                           // from its end callback: freed once it returns
+  return ESP_OK;
+}
+esp_err_t esp_ping_stop(esp_ping_handle_t h) { auto* s = (PingSess*)h; if (s) s->stop = true; return ESP_OK; }
+esp_err_t esp_ping_get_profile(esp_ping_handle_t h, esp_ping_profile_t prof, void* data, uint32_t size) {
+  auto* s = (PingSess*)h;
+  if (!s || size < 4) return ESP_ERR_INVALID_ARG;
+  uint32_t v = 0;
+  switch (prof) {
+    case ESP_PING_PROF_SEQNO: v = s->seq; break;
+    case ESP_PING_PROF_TTL: v = s->ttl; break;
+    case ESP_PING_PROF_REQUEST: v = s->req; break;
+    case ESP_PING_PROF_REPLY: v = s->rep; break;
+    case ESP_PING_PROF_TIMEGAP: v = s->gap; break;
+    case ESP_PING_PROF_DURATION: v = s->total; break;
+    case ESP_PING_PROF_SIZE: v = s->cfg.data_size; break;
+    default: return ESP_ERR_INVALID_ARG;
+  }
+  memcpy(data, &v, 4);
+  return ESP_OK;
+}
 
 int ipaddr_aton(const char* cp, ip_addr_t* addr) {
   struct in_addr a;

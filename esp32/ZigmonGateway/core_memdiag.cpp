@@ -162,7 +162,7 @@ void afterBoot() {
   // Small allocations stay internal (the core's drivers' control blocks); a String body, a vector,
   // a NimBLE-Arduino object list, a frame of the W5500 go to PSRAM: internal RAM stays in one piece.
   size_t t = mallocToPsramAbove(GW_MALLOC_PSRAM_ABOVE);
-  if (havePsram()) LOGI("mem", "malloc() above %u bytes: PSRAM first", (unsigned)t);
+  if (havePsram() && !GW_IS_LINUX) LOGI("mem", "malloc() above %u bytes: PSRAM first", (unsigned)t);
 }
 
 bool tlsInPsram() { return g_tlsPsram; }
@@ -196,6 +196,12 @@ Stats stats() {
 
 void log(const char* tag, const char* where) {
   Stats s = stats();
+#if GW_IS_LINUX
+  // (Pi) one pool: Linux's (MemAvailable of MemTotal)
+  LOGI(tag, "mem %s: RAM %lu MB available of %lu MB", where, (unsigned long)(s.intFree / 1048576),
+       (unsigned long)(heap_caps_get_total_size(MALLOC_CAP_8BIT) / 1048576));
+  return;
+#endif
   if (s.psramTotal)
     LOGI(tag, "mem %s: internal %lu KB free, largest %lu KB, min %lu KB; PSRAM %lu KB free",
          where, (unsigned long)(s.intFree / 1024), (unsigned long)(s.intLargest / 1024),

@@ -209,6 +209,10 @@ else:
         lk = froot / 'etc/systemd/system/multi-user.target.wants' / (u + '.service')
         check(lk.is_symlink() and os.readlink(lk) == '/etc/systemd/system/%s.service' % u, 'not enabled: %s' % u)
     check(os.readlink(froot / 'etc/systemd/system/serial-getty@ttyGS0.service') == '/dev/null', 'a login prompt on ttyGS0')
+    check('-p a2dp-source -p hfp-ag -p hsp-ag' in (froot / 'etc/systemd/system/bluealsa.service.d/zigmon-gw.conf').read_text(),
+          'bluez-alsa\'s profiles')
+    check(any(l.startswith('dialout:') and l.rstrip().endswith('zigmon-gw') for l in (froot / 'etc/group').read_text().splitlines()),
+          'the user not in dialout: %r' % (froot / 'etc/group').read_text())
     check(sum(1 for l in (froot / 'etc/passwd').read_text().splitlines() if l.startswith('zigmon-gw:')) == 1,
           'the user: %r' % (froot / 'etc/passwd').read_text())
     cfg = (froot / 'boot/firmware/config.txt').read_text()
@@ -269,14 +273,17 @@ else:
                 subprocess.run(['losetup', '-d', dv])
         subprocess.run(['xz', '-T0', '-1', str(img)], check=True)
         out = W / 'zigmon-gw-pi.img.xz'
-        r = subprocess.run(['bash', str(PI / 'image.sh'), '--base', str(img) + '.xz', '--bin', str(fakebin), '--out', str(out)],
-                           capture_output=True, text=True)
+        r = subprocess.run(['bash', str(PI / 'image.sh'), '--base', str(img) + '.xz', '--bin', str(fakebin), '--out', str(out),
+                            '--grow', '32'], capture_output=True, text=True)
         check(r.returncode == 0 and out.exists() and (W / 'zigmon-gw-pi.img.xz.sha256').exists(),
               'image.sh: %s %s' % (r.stdout[-600:], r.stderr[-600:]))
         if out.exists():
             got = W / 'got.img'
             with open(got, 'wb') as f:
                 subprocess.run(['xz', '-dc', str(out)], stdout=f, check=True)
+            dump = subprocess.run(['sfdisk', '--dump', str(got)], capture_output=True, text=True).stdout
+            sizes = [int(x) for x in _re.findall(r'size=\s*(\d+)', dump)]
+            check(len(sizes) == 2 and sizes[1] * 512 >= (96 - 17 + 32 - 1) * 1024 * 1024, 'the root partition not grown: %r' % sizes)
             devs = loops(got)
             try:
                 subprocess.run(['mount', devs[1], str(mnt)], check=True)

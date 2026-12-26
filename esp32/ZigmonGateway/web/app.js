@@ -1467,7 +1467,9 @@ function qsTake(i) {
       kv([['Router', es.gw && h('span.mono', es.gw)], ['Address', e.dhcp ? 'DHCP' : 'static'], ['Carries', o.net && o.net.active === 'eth' ? 'this gateway' : ''], ['MAC', es.mac && h('span.mono', es.mac)]]),
       footLink('Network priority and address')) : null;
     add(cards, [
-      h('div.card.link', { onclick: () => { location.hash = '#/system'; } }, h('h2', icon('chip'), g.name), kv([['Model', g.model.toUpperCase()],
+      h('div.card.link', { onclick: () => { location.hash = '#/system'; } }, h('h2', icon('chip'), g.name), kv(g.host
+        ? piRows(g.host).concat([['Firmware', g.fw], ['Up', dur(g.uptime)], ['ID', h('span.mono', g.id)]])
+        : [['Model', g.model.toUpperCase()],
         ['Board', g.board && g.board !== 'generic' ? g.board_name : ''], ['Firmware', g.fw], ['Up', dur(g.uptime)],
         ['Free heap', bytes(g.heap)], ['PSRAM', g.psram ? 'yes' : 'no'], ['ID', h('span.mono', g.id)]]), footLink('System, memory, log')),
       ethCard,
@@ -2269,7 +2271,7 @@ function qsTake(i) {
       h('div.con-screen', out, empty), chips, form,
       h('div.help.con-help', h('kbd', '↑'), h('kbd', '↓'), ' history · ', h('kbd', 'Tab'), ' completes · ', h('kbd', 'Ctrl'), '+', h('kbd', 'L'), ' clears. ',
         'One line at a time, as on the serial port; a command answers within 10 s (a longer one: its output so far). ',
-        'Restarts and erasures ask for a typed confirmation; webinit and password stay on the serial console. Commands are not logged.')));
+        'Restarts and erasures ask for a typed confirmation; webinit and password stay on the serial console' + (S.session && S.session.board === 'rpi-zero2w' ? ' (on the Pi: its USB serial port ttyGS0, or SSH: journalctl -u zigmon-gw)' : '') + '. Commands are not logged.')));
     conDraw();
     if (window.innerWidth > 820) setTimeout(() => { if (input.isConnected) input.focus(); }, 60);
   }
@@ -2338,20 +2340,30 @@ function qsTake(i) {
     patch(logInfo, lh.lines.length + ' lines kept in this browser');
     pullLog();
     startPoll(() => { if (token === S.pageToken) pullLog(); }, 3000);
+    const pi = !!s.host;
     const reboot = h('button', { onclick: async () => {
-      if (!await confirmSheet('Reboot the gateway?', 'It is back in about 10 seconds. Running BLE jobs are dropped.', 'Reboot')) return;
-      withBusy(reboot, async () => { await api('/system/reboot', {}); toast('Rebooting...', 'ok'); setTimeout(boot, 12000); });
+      if (!await confirmSheet(pi ? 'Reboot the Raspberry Pi?' : 'Reboot the gateway?', pi ? 'The whole Pi restarts: back in about 40-60 seconds.' : 'It is back in about 10 seconds. Running BLE jobs are dropped.', 'Reboot')) return;
+      withBusy(reboot, async () => { await api('/system/reboot', {}); toast('Rebooting...', 'ok'); setTimeout(boot, pi ? 50000 : 12000); });
     } }, icon('power'), 'Reboot');
+    // (Pi) only the gateway's service, or a safe power-off (pulling the power can harm the SD card)
+    const svc = pi ? h('button', { onclick: () => withBusy(svc, async () => { await api('/system/restart-service', {}); toast('Restarting the service...', 'ok'); setTimeout(boot, 4000); }) }, icon('refresh'), 'Restart the gateway service') : null;
+    const off = pi && s.host.can_reboot ? h('button.danger', { onclick: async () => {
+      if (!await confirmSheet('Shut the Raspberry Pi down?', 'It powers off safely; unplug it once the green LED stays dark. It starts again only when the power comes back.', 'Shut down')) return;
+      withBusy(off, async () => { await api('/system/shutdown', {}); toast('Shutting down: unplug it once the green LED stays dark', 'ok'); });
+    } }, icon('power'), 'Shut down') : null;
     const reset = h('button.danger', { onclick: () => factoryReset() }, icon('trash'), 'Factory reset');
     const ident = s.identify ? identToggle(s.identify_left || 0) : null;   // (1.7.3) on until pressed again
 
     add(page, [h('div.grid.g3',
-      h('div.card', h('h2', icon('chip'), 'Gateway', h('span.right', badge('v' + s.fw, 'plain'))), kv([['Model', s.model.toUpperCase() + ' rev ' + s.revision + ', ' + s.cores + ' core' + (s.cores > 1 ? 's' : '')],
+      h('div.card', h('h2', icon('chip'), 'Gateway', h('span.right', badge('v' + s.fw, 'plain'))), kv(s.host
+        ? piRows(s.host).concat([['Kernel', s.host.kernel], ['Up', dur(s.uptime) + (s.host.uptime ? ' (the Pi ' + dur(s.host.uptime) + ')' : '')],
+          ['Last reset', s.last_reset || ''], ['Clock', s.time_set ? fmtDT(s.now) : 'not set'], ['ID', h('span.mono', s.id)], ['Console', conStatus(s.console)]])
+        : [['Model', s.model.toUpperCase() + ' rev ' + s.revision + ', ' + s.cores + ' core' + (s.cores > 1 ? 's' : '')],
         ['Flash', bytes(s.flash)], ['PSRAM', s.psram ? bytes(s.psram) : 'none'], ['Free heap', bytes(s.heap) + ' (min ' + bytes(s.heap_min) + ')'],
         ['Up', dur(s.uptime)], ['Last reset', s.last_reset || ''], ['Clock', s.time_set ? fmtDT(s.now) : 'not set'], ['ESP-IDF', s.sdk], ['ID', h('span.mono', s.id)],
         ['Console', conStatus(s.console)]]),
         h('div.card-foot', h('a', { href: '#/firmware' }, 'Firmware and updates \u203a'))),
-      memCard(s.mem || {}),
+      s.host ? piMemCard(s.host) : memCard(s.mem || {}),
       radioMemSlot(),   // (1.10.4) the second radio, next to the gateway's own memory
       h('div.card', h('h2', icon('shield'), 'Certificate'), h('div.fp', fpLines(s.fingerprint_pretty)),
         h('div.help', { style: 'margin-top:12px' }, 'SHA-256 of the HTTPS certificate this gateway made for itself. Browsers and ZIGMon show the same when they ask; the CLI command ', h('code', 'fingerprint'), ' too.'),
@@ -2363,8 +2375,10 @@ function qsTake(i) {
       h('div#recovery13'),
       section('Log', h('span.row', logInfo, logSave, logClear, lvl)), log,
       section('Power and reset'), h('div.card.danger-zone',
-        h('div.zone', h('div', h('div.t', 'Restart'), h('div.help', 'Reboot: back in about 10 seconds; running BLE jobs are dropped.' + (ident ? ' Identify blinks the status LED for 10 s, to find this board.' : ''))),
-          h('div.row', ident, reboot)),
+        h('div.zone', h('div', h('div.t', pi ? 'Power' : 'Restart'), h('div.help', pi
+          ? 'Reboot restarts the whole Raspberry Pi (back in 40-60 s); Restart the gateway service only this program (back in a few seconds); Shut down powers it off safely, then it can be unplugged.' + (ident ? ' Identify blinks the green ACT LED.' : '')
+          : 'Reboot: back in about 10 seconds; running BLE jobs are dropped.' + (ident ? ' Identify blinks the status LED for 10 s, to find this board.' : ''))),
+          h('div.row', ident, svc, reboot, off)),
         h('div.zone', h('div', h('div.t', { style: 'color:#ff8a83' }, 'Factory reset'), h('div.help', 'Erases Wi-Fi, the password, the ZIGMon pairing, every module\'s settings (locks and keys) and the certificate. Cannot be undone.')),
           h('div.row', reset)))]);
     setTimeout(() => { if (!log.scrollTop) log.scrollTop = log.scrollHeight; }, 0);   // (a redraw keeps where the user scrolled to: clear)
@@ -2580,6 +2594,25 @@ function qsTake(i) {
     return c;
   }
   // (1.0.2) Where the RAM goes: TLS sessions need internal RAM unless mbedTLS uses PSRAM.
+  // (Pi) the Raspberry Pi build: what the Pi is and has (s.host), instead of the ESP's chip, flash, heap and PSRAM
+  const MB = (n) => Math.round((n || 0) / 1048576) + ' MB';
+  function piRows(x) {
+    return [['Model', x.model + (x.arch ? ' (' + x.arch + ')' : '')], ['OS', x.os || ''],
+      ['RAM', MB(x.ram_avail) + ' free of ' + MB(x.ram_total)], ['CPU', x.temp_c !== undefined ? x.temp_c + ' °C' : ''],
+      ['SD card', x.disk_total ? MB(x.disk_total - x.disk_free) + ' used of ' + MB(x.disk_total) : '']];
+  }
+  function piMemCard(x) {
+    const pct = (a, b) => (b ? Math.max(2, Math.min(100, Math.round(a / b * 100))) : 0);
+    const bar = (a, b, lowAt) => h('div.mem-bar' + (lowAt && a < lowAt ? '.low' : ''), h('i', { style: 'width:' + pct(a, b) + '%' }));
+    const low = x.ram_total && x.ram_avail < 48 * 1048576;
+    return h('div.card', h('h2', icon('gauge'), 'Memory', h('span.right', badge(low ? 'Low' : 'OK', low ? 'warn' : 'ok'))),
+      h('div.mem-row', h('div.mem-t', h('b', 'RAM'), h('span', MB(x.ram_avail) + ' free of ' + MB(x.ram_total))), bar(x.ram_avail, x.ram_total, 48 * 1048576)),
+      x.disk_total ? h('div.mem-row', h('div.mem-t', h('b', 'SD card'), h('span', MB(x.disk_free) + ' free of ' + MB(x.disk_total))), bar(x.disk_free, x.disk_total, 256 * 1048576)) : null,
+      kv([['Gateway', MB(x.rss) + ' (at most ' + MB(x.rss_peak) + '), ' + (x.threads || 0) + ' threads'],
+        ['Swap', x.swap_total ? MB(x.swap_total - x.swap_free) + ' used of ' + MB(x.swap_total) : 'none'],
+        ['Load', x.load ? x.load.map((v) => v.toFixed(2)).join(' · ') : ''], ['CPU', x.temp_c !== undefined ? x.temp_c + ' °C' : ''],
+        ['Pi up', x.uptime ? dur(x.uptime) : ''], ['Time zone', x.timezone || '']]));
+  }
   function memCard(m) {
     const KB = (n) => Math.round((n || 0) / 1024) + ' KB';
     const meter = (free, total, warnAt) => {
@@ -2785,7 +2818,10 @@ function qsTake(i) {
         close();
         toast('Erasing and rebooting...', 'ok');
       }));
-      add(p, [h('h2', 'Factory reset'), h('p.lead', 'Everything on this gateway is erased and it restarts as new. This cannot be undone.'),
+      const pi = S.session && S.session.board === 'rpi-zero2w';
+      add(p, [h('h2', 'Factory reset'), h('p.lead', pi
+        ? 'The gateway\'s settings, its pairing with ZIGMon, its certificate and every module\'s settings (locks and their keys too) are erased, and it starts as new. Raspberry Pi OS, its SSH users and keys and the Wi-Fi network it is on stay. This cannot be undone.'
+        : 'Everything on this gateway is erased and it restarts as new. This cannot be undone.'),
         h('label.field', h('span', 'Type FACTORY RESET'), typed), h('label.field', h('span', 'Admin password'), pw),
         h('div.actions', h('button', { onclick: close }, 'Cancel'), go)]);
     });
@@ -3095,6 +3131,10 @@ function qsTake(i) {
   }
 
   function uploadCard(f, run, busy) {
+    if (run && run.board === 'rpi-zero2w') {   // (Pi) no ESP image here: a package, later
+      return h('div.card', h('h2', icon('upload'), 'Install from a file'),
+        h('p.help', 'Updates for the Raspberry Pi come as a package with the install bundle (sudo ./install.sh on the Pi). Installing them from this page and from ZIGMon comes next.'));
+    }
     const inp = h('input', { type: 'file', accept: '.bin,application/octet-stream', hidden: true });
     const zone = h('label.fw-drop', icon('upload'), h('div.t', 'Drop ZigmonGateway.ino.bin here'), h('div.s', 'or click to choose the file'), inp);
     const detail = h('div.fw-detail');
@@ -6167,7 +6207,7 @@ function qsTake(i) {
     ctx.au.st = st;
     auDraw(ctx, force);
     // the paired devices: every 5 s on a Bluetooth board (a TV that paired by itself shows up)
-    if (st.caps.bt_classic && (force || !ctx.au.pairedAt || Date.now() - ctx.au.pairedAt > 5000)) {
+    if ((st.caps.bt_classic || st.caps.bluez) && (force || !ctx.au.pairedAt || Date.now() - ctx.au.pairedAt > 5000)) {
       ctx.au.pairedAt = Date.now();
       api('/m/audio/x/bt_paired').then((d) => { ctx.au.paired = d.paired || []; auDrawPaired(ctx); }).catch(() => {});
     }
@@ -6364,13 +6404,15 @@ function qsTake(i) {
     const st = ctx.au.st;
     if (!st || !ctx.auTop) return;
     const bt = !!st.caps.bt_classic;
+    // (Pi) the Linux build: the roles of an I2S board, a Bluetooth speaker paired through BlueZ, the DAC, or both
+    const lx = !!st.caps.bluez, toBt = lx && st.output !== 'dac';
     if (!ctx.au.ui) {
       const ui = ctx.au.ui = {};
       clear(ctx.auTop);
       add(ctx.auTop, [h('div.grid.g2.au-top', auHeroCard(ctx, ui), auVolumeCard(ctx, ui)),
         h('div.grid.g2.au-mid', auNowCard(ctx, ui), auInputCard(ctx, ui, bt)),
-        bt ? auBtCard(ctx, ui) : auWiringCard(ctx, ui)]);
-      if (bt) auScanLoad(ctx);
+        bt || lx ? auBtCard(ctx, ui) : auWiringCard(ctx, ui)]);
+      if (bt || lx) auScanLoad(ctx);
     }
     const ui = ctx.au.ui;
     const [kind, word] = AU_STATE[st.state] || ['plain', st.state];
@@ -6391,7 +6433,12 @@ function qsTake(i) {
       title = peer && peer.connected ? (peer.name || peer.mac) + ' sends its sound' : 'Waiting for a TV';
       sub = peer && peer.connected ? 'Its sound can be recorded and listened to live from ZIGMon.' : 'On the TV or the phone, open the Bluetooth settings and pick "' + (st.bt_name || ctx.d.settings.bt_name || 'the gateway\'s name + Audio') + '".';
     } else if (st.role === 'off') { title = 'Audio is idle'; sub = 'Pick a role above.'; }
-    else {
+    else if (lx) {
+      const to = st.output === 'dac' ? 'The headphone DAC' : st.output === 'both' ? 'The DAC and ' : '';
+      title = toBt ? to + (peer && peer.connected ? (peer.name || peer.mac) : st.bt_target ? (st.bt_target_name || st.bt_target) : 'no speaker paired') : to;
+      sub = st.pairing ? 'Pairing... confirm on the speaker if it asks.' : st.playing ? 'Playing' : st.capturing ? 'Recording' :
+        toBt && !st.bt_target ? 'Scan below, then Pair.' : toBt && !(peer && peer.connected) ? 'Not connected now: it connects when a sound plays.' : 'Ready';
+    } else {
       title = st.caps.i2s_out && st.caps.i2s_in ? 'Amplifier and microphone' : st.caps.i2s_out ? 'Amplifier' : st.caps.i2s_in ? 'Microphone' : 'Nothing wired yet';
       sub = st.caps.i2s_out || st.caps.i2s_in ? (st.playing ? 'Playing' : st.capturing ? 'Recording' : 'Ready') : 'Set the I2S pins in the settings below (the wiring card shows them).';
     }
@@ -6400,7 +6447,7 @@ function qsTake(i) {
     clear(ui.err);
     if (st.last_error && st.state !== 'error') add(ui.err, banner('warn', 'alert', h('b', 'Last problem: '), st.last_error, st.last_error_at ? ' (' + ago(st.last_error_at) + ')' : ''));
     showEl(ui.err, !!st.last_error && st.state !== 'error');
-    ui.kv.set('peer', bt ? (peer && peer.connected ? (peer.name ? peer.name + ' · ' : '') + peer.mac : '') : st.caps.i2s_out ? 'I2S amplifier' : '');
+    ui.kv.set('peer', bt || lx ? (peer && peer.connected ? (peer.name ? peer.name + ' · ' : '') + peer.mac : '') : st.caps.i2s_out ? 'I2S amplifier' : '');
     ui.kv.set('target', bt && st.role === 'speaker' && st.bt_target ? (st.bt_target_name ? st.bt_target_name + ' · ' : '') + st.bt_target : '');
     ui.kv.set('visible', bt && st.role === 'headphones' ? (st.bt_name || ctx.d.settings.bt_name || '') : '');
     ui.kv.set('input', !bt ? (st.caps.i2s_in ? 'I2S microphone, 16 kHz' : '') : st.role === 'headphones' ? 'A2DP, 16 kHz mono to ZIGMon' : '');
@@ -6412,8 +6459,8 @@ function qsTake(i) {
       (bt ? (st.abs_volume ? 'The speaker takes the volume itself (AVRCP): its buttons move this slider too.' : 'The gateway scales the sound: set the speaker itself loud enough.') : 'The gateway scales the sound before the amplifier.') +
       (st.ducking ? ' Music pauses while an alert plays.' : ''));
     const canPlay = st.role === 'speaker' || st.role === 'both';
-    ui.test.disabled = !canPlay || (bt ? !st.bt_target : !st.caps.i2s_out);
-    ui.test.title = ui.test.disabled ? (bt ? 'Pair a speaker first (role Speaker)' : 'Set the amplifier\'s pins first') : 'Three short beeps';
+    ui.test.disabled = !canPlay || (bt ? !st.bt_target : lx ? (st.output === 'bluetooth' && !st.bt_target) : !st.caps.i2s_out);
+    ui.test.title = ui.test.disabled ? (bt || lx ? 'Pair a speaker first (role Speaker)' : 'Set the amplifier\'s pins first') : 'Three short beeps';
     ui.stop.disabled = !st.playing && !(st.queue || []).length && !st.capturing;
     // what plays
     const p = st.playing;
@@ -6462,8 +6509,8 @@ function qsTake(i) {
     ui.capKv.set('left', c ? auMs(Math.max(0, c.seconds * 1000 - c.elapsed_ms)) : '');
     ui.capKv.set('sent', c && c.upload ? Math.round(c.sent / 1024) + ' KB in ' + c.chunks + ' pieces' : '');
     ui.capKv.set('lost', c && c.dropped ? Math.round(c.dropped / 16) + ' ms' : '');
-    if (bt) {
-      ui.scan.disabled = !!st.scanning || st.role === 'headphones';
+    if (bt || lx) {
+      ui.scan.disabled = !!st.scanning || (bt && st.role === 'headphones');
       ui.scan.title = st.role === 'headphones' ? 'In the Headphones role the TV pairs with the gateway: no scan needed' : '';
       clear(ui.scan);
       add(ui.scan, st.scanning ? [icon('refresh'), 'Scanning...'] : [icon('search'), 'Scan for speakers']);

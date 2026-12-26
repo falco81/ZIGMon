@@ -73,6 +73,12 @@
 #  include "core_core2.h"
 #  include "driver/i2s_pdm.h"
 #endif
+// (Pi) the Linux build: the I2S calls go to ALSA devices (the headphone DAC, a Bluetooth speaker through bluez-alsa),
+// the speaker is paired and connected through BlueZ (esp32/linux/include/linux_audio.h)
+#if GW_IS_LINUX
+#  include <thread>
+#  include "linux_audio.h"
+#endif
 
 namespace gw {
 namespace {
@@ -338,10 +344,13 @@ class Audio : public Module {
  public:
   const char* id() const override { return MOD; }
   const char* name() const override { return "Audio"; }
-  const char* version() const override { return "1.1.0"; }
+  const char* version() const override { return "1.1.1"; }
   const char* icon() const override { return "speaker"; }
   const char* description() const override {
-#if GW_WITH_BT_CLASSIC
+#if GW_IS_LINUX
+    return "Audio on the Raspberry Pi: ZIGMon's sounds, sirens and music on a paired Bluetooth speaker or the headphone "
+           "DAC (a HAT), recordings from a Bluetooth headset or a USB microphone";
+#elif GW_WITH_BT_CLASSIC
     return "Bluetooth audio: plays ZIGMon's sounds, sirens and music on a paired speaker, or takes a TV's sound for "
            "recordings and live listening";
 #else
@@ -372,8 +381,25 @@ class Audio : public Module {
       }
     }
 #endif
+#if GW_IS_LINUX
+    // ALSA devices stand for the pins: "set" so the I2S paths run; the settings name the devices instead
+    caps_.i2sOut = caps_.i2sIn = true;
+    // (distinct numbers, as the I2S settings' checks want; no GPIO is touched: pins are not claimed on Linux)
+    set_.i2sBclk = 40; set_.i2sLrclk = 41; set_.i2sDout = 42; set_.micSck = 43; set_.micWs = 44; set_.micSd = 45;
+    set_.ampSd = -1;
+    {
+      Preferences p;
+      if (p.begin("m_audio", true)) {
+        lxOut_ = p.getUChar("lxout", LX_BT);
+        lxIn_ = p.getUChar("lxin", LX_IN_BT);
+        p.end();
+      }
+      if (lxOut_ > LX_BOTH) lxOut_ = LX_BT;
+      if (lxIn_ > LX_IN_DEVICE) lxIn_ = LX_IN_BT;
+    }
+#endif
     pl_.clear();
-    LOGI(MOD, "%s; role %s, volume %u%%", caps_.btClassic ? "Bluetooth Classic" : "I2S", roleName(set_.role),
+    LOGI(MOD, "%s; role %s, volume %u%%", GW_IS_LINUX ? "ALSA + BlueZ" : caps_.btClassic ? "Bluetooth Classic" : "I2S", roleName(set_.role),
          (unsigned)set_.volume);
   }
 
@@ -398,7 +424,9 @@ class Audio : public Module {
       return true;   // on, in "error": the page says why
     }
 #endif
+#if !GW_IS_LINUX
     claimPins();
+#endif
     started_ = true;
     emitAll_ = true;
     return true;
@@ -480,12 +508,23 @@ class Audio : public Module {
                linkUp_ ? who : macSet(set_.btTarget) || set_.role == R_HEADPHONES ? (set_.role == R_SPEAKER ? "not connected" : "waiting for a TV") : "no speaker paired",
                kStates[st]);
       out["level"] = linkUp_ || set_.role == R_HEADPHONES ? "ok" : "warn";
-    } else {
+    }
+#if GW_IS_LINUX
+    else {
+      const char* to = lxOut_ == LX_DAC ? "the DAC" : lxOut_ == LX_BOTH ? "the DAC + Bluetooth" : "Bluetooth";
+      snprintf(t, sizeof t, "%s, %s%s, %s", set_.role == R_OFF ? "Off" : "Sounds to", to,
+               lxOut_ != LX_DAC ? (lxPeerUp_ ? " (connected)" : macSet(set_.btTarget) ? " (not connected)" : " (no speaker paired)") : "",
+               kStates[st]);
+      out["level"] = lxOut_ == LX_DAC || lxPeerUp_ ? "ok" : "warn";
+    }
+#else
+    else {
       bool o = i2sOutSet(set_), i = i2sInSet(set_);
       snprintf(t, sizeof t, "%s%s%s, %s", o ? "amplifier" : "", o && i ? " + " : "", i ? "microphone" : (o ? "" : "no pins set"),
                kStates[st]);
       out["level"] = (o || i) ? "ok" : "warn";
     }
+#endif
     out["text"] = t;
   }
 
@@ -529,6 +568,26 @@ class Audio : public Module {
       optionOut(ro2, "bluetooth", "The Bluetooth link (headphones role)");
     }
 #endif
+#if GW_IS_LINUX
+    {
+      JsonObject o = fieldOut(f, "output", "Sounds to", "select",
+                              "The Bluetooth speaker paired on this page, the headphone / line-out DAC (a HAT, as the "
+                              "Pimoroni Pirate Audio), or both at once.");
+      JsonArray oo = o["options"].to<JsonArray>();
+      optionOut(oo, "bluetooth", "The Bluetooth speaker");
+      optionOut(oo, "dac", "The headphone / line-out DAC");
+      optionOut(oo, "both", "Both");
+      JsonObject r2 = fieldOut(f, "record_from", "Record from", "select",
+                               "A paired Bluetooth headset's microphone (the speaker's sound pauses while it records), or "
+                               "the Pi's own sound card (a USB microphone).");
+      JsonArray ro2 = r2["options"].to<JsonArray>();
+      optionOut(ro2, "bluetooth", "The Bluetooth headset");
+      optionOut(ro2, "device", "The sound card (a USB microphone)");
+      JsonObject t = fieldOut(f, "bt_target", "Speaker", "text", "The paired speaker's address: Scan and Pair on this page.");
+      t["max_len"] = 17;
+      t["web"] = false;
+    }
+#endif
     JsonObject v = fieldOut(f, "volume", "Volume", "number", "0-100. ZIGMon and the page's slider change it.");
     v["min"] = 0; v["max"] = 100; v["unit"] = "%"; v["web"] = false;
     JsonObject mv = fieldOut(f, "max_volume", "Highest volume", "number",
@@ -536,7 +595,7 @@ class Audio : public Module {
     mv["min"] = 0; mv["max"] = 100; mv["unit"] = "%";
     fieldOut(f, "ducking", "Pause music for alerts", "bool",
              "Music (priority 0-1) pauses while a doorbell or a siren (priority 2-3) plays, then goes on where it was.");
-    if (!caps_.btClassic) {
+    if (!caps_.btClassic && !GW_IS_LINUX) {
       pinField(f, "i2s_bclk", "Amplifier BCLK", "MAX98357A BCLK. -1 = none");
       pinField(f, "i2s_lrclk", "Amplifier LRCLK", "MAX98357A LRC (word select)");
       pinField(f, "i2s_dout", "Amplifier DIN", "MAX98357A DIN (the gateway's data out)");
@@ -558,6 +617,12 @@ class Audio : public Module {
     v["output"] = builtin_ ? "builtin" : "bluetooth";
     v["record_from"] = core2::recordFromName(micBuiltin_ ? core2::REC_BUILTIN : core2::REC_BLUETOOTH);
 #endif
+#if GW_IS_LINUX
+    v["output"] = lxOut_ == LX_DAC ? "dac" : lxOut_ == LX_BOTH ? "both" : "bluetooth";
+    v["record_from"] = lxIn_ == LX_IN_DEVICE ? "device" : "bluetooth";
+    macText(set_.btTarget, m);
+    v["bt_target"] = macSet(set_.btTarget) ? m : "";
+#endif
     if (caps_.btClassic) {
       macText(set_.btTarget, m);
       v["bt_target"] = macSet(set_.btTarget) ? m : "";
@@ -567,7 +632,7 @@ class Audio : public Module {
     v["volume"] = set_.volume;
     v["max_volume"] = set_.maxVolume;
     v["ducking"] = set_.ducking != 0;
-    if (!caps_.btClassic) {
+    if (!caps_.btClassic && !GW_IS_LINUX) {
       v["i2s_bclk"] = set_.i2sBclk; v["i2s_lrclk"] = set_.i2sLrclk; v["i2s_dout"] = set_.i2sDout; v["amp_sd"] = set_.ampSd;
       v["mic_sck"] = set_.micSck; v["mic_ws"] = set_.micWs; v["mic_sd"] = set_.micSd;
     }
@@ -599,6 +664,33 @@ class Audio : public Module {
       }
       Lk l;
       micBuiltin_ = rf == core2::REC_BUILTIN;
+    }
+#endif
+#if GW_IS_LINUX
+    if (!in["output"].isNull()) {
+      const char* o = in["output"] | "";
+      int v = !strcmp(o, "dac") ? LX_DAC : !strcmp(o, "bluetooth") ? LX_BT : !strcmp(o, "both") ? LX_BOTH : -1;
+      if (v < 0) { err = "output: bluetooth, dac or both"; return false; }
+      Preferences p;
+      if (p.begin("m_audio", false)) {
+        p.putUChar("lxout", (uint8_t)v);
+        p.end();
+      }
+      Lk l;
+      lxOut_ = (uint8_t)v;
+    }
+    if (!in["record_from"].isNull()) {
+      const char* o = in["record_from"] | "";
+      int v = !strcmp(o, "bluetooth") ? LX_IN_BT : !strcmp(o, "device") ? LX_IN_DEVICE : -1;
+      if (v < 0) { err = "record_from: bluetooth or device"; return false; }
+      Preferences p;
+      if (p.begin("m_audio", false)) {
+        p.putUChar("lxin", (uint8_t)v);
+        p.end();
+      }
+      Lk l;
+      lxIn_ = (uint8_t)v;
+      pinsChange_ = true;   // the microphone's task opens the new device
     }
 #endif
     Settings s = set_;
@@ -649,7 +741,7 @@ class Audio : public Module {
     char buf[96];
     const char* why = check(s, caps_, buf, sizeof buf);
     if (why) { err = why; return false; }
-    if (!pinsFree(s, err)) return false;
+    if (!GW_IS_LINUX && !pinsFree(s, err)) return false;
     bool roleChanged = s.role != set_.role;
     bool pinsChanged = s.i2sBclk != set_.i2sBclk || s.i2sLrclk != set_.i2sLrclk || s.i2sDout != set_.i2sDout ||
                        s.ampSd != set_.ampSd || s.micSck != set_.micSck || s.micWs != set_.micWs || s.micSd != set_.micSd;
@@ -870,6 +962,18 @@ class Audio : public Module {
   TaskHandle_t micTask_ = nullptr;
   volatile bool micStop_ = false, micPause_ = false, micClosed_ = true;
 #endif
+#if GW_IS_LINUX
+  enum { LX_DAC = 0, LX_BT = 1, LX_BOTH = 2 };
+  enum { LX_IN_BT = 0, LX_IN_DEVICE = 1 };
+  uint8_t lxOut_ = LX_BT, lxIn_ = LX_IN_BT;
+  volatile bool lxPeerUp_ = false, lxRefreshing_ = false, lxPairing_ = false;
+  char lxPeerName_[64] = "";
+  uint32_t lxScanAt_ = 0, lxRefreshMs_ = 0;
+ public:
+  // the output's ALSA devices for the next sound; false (and why) when the Bluetooth speaker cannot be had
+  bool lxRouteOut(char* why, size_t cap);
+  void lxRouteIn();
+#endif
 };
 
 // ---- the state ------------------------------------------------------------------------------------------------------
@@ -963,6 +1067,19 @@ void Audio::statusOut(JsonObject o) {
   c["a2dp_sink"] = caps_.a2dpSink;
   c["i2s_out"] = caps_.i2sOut && i2sOutSet(set_);
   c["i2s_in"] = caps_.i2sIn && i2sInSet(set_);
+#if GW_IS_LINUX
+  c["bluez"] = true;
+  o["output"] = lxOut_ == LX_DAC ? "dac" : lxOut_ == LX_BOTH ? "both" : "bluetooth";
+  o["record_from"] = lxIn_ == LX_IN_DEVICE ? "device" : "bluetooth";
+  {
+    char m[18];
+    macText(set_.btTarget, m);
+    o["bt_target"] = macSet(set_.btTarget) ? m : "";
+    o["bt_target_name"] = macSet(set_.btTarget) ? lxPeerName_ : "";
+    o["scanning"] = lbtScanning();
+    o["pairing"] = (bool)lxPairing_;
+  }
+#endif
 #if GW_IS_CORE2
   o["output"] = builtin_ ? "builtin" : "bluetooth";   // (1.14.0) where a sound goes
   o["record_from"] = core2::recordFromName(micBuiltin_ ? core2::REC_BUILTIN : core2::REC_BLUETOOTH);
@@ -984,6 +1101,17 @@ void Audio::statusOut(JsonObject o) {
   } else {
     o["peer"] = nullptr;
   }
+#if GW_IS_LINUX
+  if (macSet(set_.btTarget)) {
+    JsonObject p = o["peer"].to<JsonObject>();
+    char m[18];
+    macText(set_.btTarget, m);
+    p["mac"] = m;
+    p["name"] = lxPeerName_;
+    p["rssi"] = nullptr;
+    p["connected"] = (bool)lxPeerUp_;
+  }
+#endif
   o["volume"] = set_.volume;
   o["max_volume"] = set_.maxVolume;
   o["abs_volume"] = absVol_;
@@ -1034,7 +1162,7 @@ void Audio::statusOut(JsonObject o) {
   o["last_error_at"] = errAt_;
   o["record_max_s"] = set_.recordMaxS;
   o["live_max_s"] = set_.liveMaxS;
-  if (!caps_.btClassic) {
+  if (!caps_.btClassic && !GW_IS_LINUX) {
     JsonObject p = o["pins"].to<JsonObject>();
     p["i2s_bclk"] = set_.i2sBclk; p["i2s_lrclk"] = set_.i2sLrclk; p["i2s_dout"] = set_.i2sDout; p["amp_sd"] = set_.ampSd;
     p["mic_sck"] = set_.micSck; p["mic_ws"] = set_.micWs; p["mic_sd"] = set_.micSd;
@@ -1179,6 +1307,95 @@ int Audio::call(const char* nm, bool post, JsonObjectConst in, JsonObject out, S
   }
   if (!strcmp(n, "bt_paired")) {
     pairedOut(out["paired"].to<JsonArray>());
+    return 200;
+  }
+#elif GW_IS_LINUX
+  if (!strcmp(n, "bt_scan")) {
+    if (post) {
+      if (!lbtUp()) { err = "Bluetooth is not running (bluetoothctl: no controller)"; return 409; }
+      lbtScanStart(10);
+      Lk l;
+      lxScanAt_ = nowUnix();
+    }
+    static LbtDev f[24];
+    int nf = lbtFound(f, 24);
+    out["running"] = lbtScanning();
+    out["at"] = lxScanAt_;
+    JsonArray a = out["found"].to<JsonArray>();
+    for (int i = 0; i < nf; i++) {
+      JsonObject x = a.add<JsonObject>();
+      x["mac"] = f[i].mac;
+      x["name"] = f[i].name;
+      x["rssi"] = f[i].rssi ? f[i].rssi : -127;
+      x["cod"] = f[i].cod;
+      x["audio"] = ((f[i].cod >> 8) & 0x1F) == 4 || (f[i].cod & (0x40000u | 0x200000u)) != 0;
+      x["paired"] = f[i].paired;
+    }
+    return 200;
+  }
+  if (!strcmp(n, "bt_pair")) {
+    uint8_t mac[6];
+    if (!parseMac(in["mac"] | "", mac) || !macSet(mac)) { err = "mac: aa:bb:cc:dd:ee:ff"; return 400; }
+    char m[18];
+    macText(mac, m);
+    {
+      Lk l;
+      if (lxPairing_) { err = "a pairing runs: wait for it"; return 409; }
+      memcpy(set_.btTarget, mac, 6);
+      if (set_.role == R_HEADPHONES || set_.role == R_OFF) set_.role = R_SPEAKER;
+      lxPairing_ = true;
+      lxPeerUp_ = false;
+      dirty_ = true;
+    }
+    save();
+    std::string sm = m;
+    std::thread([this, sm] {
+      char why[96] = "";
+      bool okp = lbtPair(sm.c_str(), why, sizeof why);
+      LbtDev d;
+      bool got = lbtInfo(sm.c_str(), &d);
+      Lk l;
+      lxPairing_ = false;
+      lxPeerUp_ = okp && got && d.connected;
+      if (got) copyStr(lxPeerName_, sizeof lxPeerName_, d.name);
+      if (!okp) { copyStr(err_, sizeof err_, why); errAt_ = nowUnix(); }
+      dirty_ = true;
+    }).detach();
+    out["ok"] = true;
+    return 202;
+  }
+  if (!strcmp(n, "bt_forget")) {
+    uint8_t mac[6];
+    if (!parseMac(in["mac"] | "", mac) || !macSet(mac)) { err = "mac: aa:bb:cc:dd:ee:ff"; return 400; }
+    char m[18];
+    macText(mac, m);
+    lbtForget(m);
+    {
+      Lk l;
+      if (!memcmp(set_.btTarget, mac, 6)) {
+        memset(set_.btTarget, 0, 6);
+        lxPeerUp_ = false;
+        lxPeerName_[0] = 0;
+      }
+      dirty_ = true;
+    }
+    save();
+    out["ok"] = true;
+    return 200;
+  }
+  if (!strcmp(n, "bt_paired")) {
+    static LbtDev pd[16];
+    int np = lbtPaired(pd, 16);
+    JsonArray a = out["paired"].to<JsonArray>();
+    char tm[18];
+    macText(set_.btTarget, tm);
+    for (int i = 0; i < np; i++) {
+      JsonObject x = a.add<JsonObject>();
+      x["mac"] = pd[i].mac;
+      x["name"] = pd[i].name;
+      x["target"] = macSet(set_.btTarget) && !strcasecmp(pd[i].mac, tm);
+      x["connected"] = pd[i].connected;
+    }
     return 200;
   }
 #else
@@ -1494,11 +1711,18 @@ void Audio::playTask() {
 #else
     const bool builtin = true;
 #endif
+#if GW_IS_LINUX
+    if (ok && !lxRouteOut(why, sizeof why)) ok = false;
+#endif
 #if GW_AUDIO_I2S_OUT
     static int16_t st[2 * 512];
     if (builtin && ok && !i2sOutOpen()) {
       ok = false;
+#if GW_IS_LINUX
+      snprintf(why, sizeof why, "the sound device did not open: %s", gwLinuxAudioLastError());
+#else
       snprintf(why, sizeof why, "the amplifier's I2S did not start");
+#endif
     }
 #endif
 #if GW_WITH_BT_CLASSIC
@@ -1917,6 +2141,26 @@ void Audio::loop() {
     }
   }
 #else
+#if GW_IS_LINUX
+  // the speaker's state from BlueZ every 15 s, off the loop (bluetoothctl takes a moment)
+  if (macSet(set_.btTarget) && !lxRefreshing_ && !lxPairing_ && (!lxRefreshMs_ || now - lxRefreshMs_ > 15000)) {
+    lxRefreshMs_ = now;
+    lxRefreshing_ = true;
+    char m[18];
+    macText(set_.btTarget, m);
+    std::string sm = m;
+    std::thread([this, sm] {
+      LbtDev d;
+      bool got = lbtInfo(sm.c_str(), &d);
+      Lk l;
+      bool was = lxPeerUp_;
+      lxPeerUp_ = got && d.connected;
+      if (got && d.name[0]) copyStr(lxPeerName_, sizeof lxPeerName_, d.name);
+      if (was != lxPeerUp_) dirty_ = true;
+      lxRefreshing_ = false;
+    }).detach();
+  }
+#endif
   if (pinsChange_ || roleChange_) {
     pinsChange_ = roleChange_ = false;
     // the microphone's task follows the pins and the role
@@ -2466,6 +2710,9 @@ void Audio::micTask() {
       continue;
     }
     if (!rx) {
+#if GW_IS_LINUX
+      lxRouteIn();
+#endif
       i2s_chan_config_t cc = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_AUTO, I2S_ROLE_MASTER);
       if (i2s_new_channel(&cc, nullptr, &rx) != ESP_OK) {
         rx = nullptr;
@@ -2519,6 +2766,58 @@ void Audio::micTask() {
   micTask_ = nullptr;
 }
 #endif  // GW_WITH_BT_CLASSIC
+
+#if GW_IS_LINUX
+// ---- (Pi) where the sound goes: ALSA devices -----------------------------------------------------------------------
+bool Audio::lxRouteOut(char* why, size_t cap) {
+  uint8_t to;
+  uint8_t mac[6];
+  {
+    Lk l;
+    to = lxOut_;
+    memcpy(mac, set_.btTarget, 6);
+  }
+  std::string out;
+  if (to == LX_DAC || to == LX_BOTH) out = "default";
+  if (to == LX_BT || to == LX_BOTH) {
+    if (!macSet(mac)) {
+      if (to == LX_BT) { snprintf(why, cap, "no Bluetooth speaker paired (Scan and Pair on the gateway's Audio page)"); return false; }
+    } else {
+      char m[18];
+      macText(mac, m);
+      for (char* p = m; *p; p++) *p = (char)toupper((unsigned char)*p);
+      if (!lbtConnect(m, 12)) {
+        if (to == LX_BT) { snprintf(why, cap, "the speaker did not connect (is it on, in range, not connected elsewhere?)"); return false; }
+      } else {
+        if (!out.empty()) out += "|";
+        out += std::string("bluealsa:DEV=") + m + ",PROFILE=a2dp";
+        Lk l;
+        lxPeerUp_ = true;
+      }
+    }
+  }
+  if (out.empty()) out = "default";
+  gwLinuxAudioRoute(out.c_str(), nullptr);
+  return true;
+}
+void Audio::lxRouteIn() {
+  uint8_t from;
+  uint8_t mac[6];
+  {
+    Lk l;
+    from = lxIn_;
+    memcpy(mac, set_.btTarget, 6);
+  }
+  std::string in = "default";
+  if (from == LX_IN_BT && macSet(mac)) {
+    char m[18];
+    macText(mac, m);
+    for (char* p = m; *p; p++) *p = (char)toupper((unsigned char)*p);
+    in = std::string("bluealsa:DEV=") + m + ",PROFILE=sco";
+  }
+  gwLinuxAudioRoute(nullptr, in.c_str());
+}
+#endif
 
 #if GW_AUDIO_I2S_OUT
 // ---- I2S out: the amplifier (ESP32-S3, ESP32-C5) or (1.14.0) the M5Stack Core2's built-in speaker ---------------

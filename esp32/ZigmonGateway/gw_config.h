@@ -58,9 +58,6 @@
 #  ifndef GW_WITH_NIMBLE
 #    define GW_WITH_NIMBLE 0
 #  endif
-#  ifndef GW_WITH_AUDIO
-#    define GW_WITH_AUDIO 0
-#  endif
 #  ifndef GW_WITH_DATAFS
 #    define GW_WITH_DATAFS 0
 #  endif

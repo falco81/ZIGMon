@@ -230,7 +230,7 @@ try:
     print('detect')
     code, dt = call('/api/esp', {'action': 'detect', 'id': GWID}, S)
     mods = [mm['id'] for mm in dt.get('modules') or []]
-    check(code == 200 and 'led' in mods and 'wifisniff' in mods and dt.get('entities', 0) >= 1, 'detect: %s %r' % (code, mods))
+    check(code == 200 and 'led' in mods and 'audio' in mods and 'wifisniff' not in mods and 'ir' not in mods and dt.get('entities', 0) >= 1, 'detect: %s %r' % (code, mods))
     check(not any(mm in mods for mm in ('yeelock', 'tuyalock', 'blesense', 'efr32radio', 'tiradio', 'screen')),
           'a module the Linux build does not have yet: %r' % mods)
 

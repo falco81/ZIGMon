@@ -31,35 +31,7 @@ struct Net { std::string ssid; int rssi; int ch; bool secure; };
 std::vector<Net> g_scan;
 int g_scanState = -2;   // WIFI_SCAN_FAILED: none yet
 
-// run a program (no shell) and return its output; empty when it is not there or fails
-std::string run(const std::vector<std::string>& argv, int* rc = nullptr) {
-  int pfd[2];
-  if (pipe(pfd) != 0) return "";
-  pid_t pid = fork();
-  if (pid < 0) { close(pfd[0]); close(pfd[1]); return ""; }
-  if (pid == 0) {
-    dup2(pfd[1], 1);
-    int nul = open("/dev/null", O_RDWR);
-    if (nul >= 0) { dup2(nul, 0); dup2(nul, 2); }
-    close(pfd[0]);
-    close(pfd[1]);
-    std::vector<char*> a;
-    for (auto& s : argv) a.push_back(const_cast<char*>(s.c_str()));
-    a.push_back(nullptr);
-    execvp(a[0], a.data());
-    _exit(127);
-  }
-  close(pfd[1]);
-  std::string out;
-  char b[1024];
-  ssize_t n;
-  while ((n = read(pfd[0], b, sizeof b)) > 0) out.append(b, (size_t)n);
-  close(pfd[0]);
-  int st = 0;
-  waitpid(pid, &st, 0);
-  if (rc) *rc = WIFEXITED(st) ? WEXITSTATUS(st) : -1;
-  return out;
-}
+std::string run(const std::vector<std::string>& argv, int* rc = nullptr) { return gwLinuxRun(argv, rc, 40); }
 
 bool ifaceAddr(uint32_t* addr, uint32_t* mask) {
   struct ifaddrs* ifa = nullptr;

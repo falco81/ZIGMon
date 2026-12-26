@@ -48,7 +48,7 @@ jobs:
       - name: Tools
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq g++-aarch64-linux-gnu mtools xz-utils fdisk curl > /dev/null
+          sudo apt-get install -y -qq g++-aarch64-linux-gnu mtools xz-utils fdisk curl qemu-user-static binfmt-support e2fsprogs > /dev/null
 
       - name: ArduinoJson (the version the firmware build pins)
         run: |
@@ -82,8 +82,9 @@ jobs:
         run: |
           ver="${{ steps.build.outputs.version }}"
           mkdir -p dist
+          # Bluetooth audio's packages (bluez-alsa) installed inside the image by apt (arm64 through qemu-user-static)
           sudo bash esp32/linux/pi/image.sh --base "$RUNNER_TEMP/base.img.xz" --bin "$RUNNER_TEMP/zigmon-gw" \
-            --out "dist/zigmon-gw-pi-$ver.img.xz"
+            --packages "bluez-alsa-utils libasound2-plugin-bluez" --out "dist/zigmon-gw-pi-$ver.img.xz"
           sudo chown -R "$(id -u):$(id -g)" dist
           # the same program and installer for a Pi that already runs Raspberry Pi OS Lite
           stage="$RUNNER_TEMP/zigmon-gw-pi-install-$ver"
