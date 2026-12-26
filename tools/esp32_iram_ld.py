@@ -36,20 +36,21 @@ def members():
 
 
 def patch(text):
-    """The text with the optional members out of .iram0.text and out of .flash.text's exclusions; (text, moved)."""
-    i = text.index('  .iram0.text :')
-    j = text.index('\n  }', i)
-    iram = text[i:j]
+    """The text with the optional members' own lines gone (their code out of .iram0.text, their constants out of
+    .dram0.data: both back to flash) and their names out of every EXCLUDE_FILE list; (text, moved)."""
     moved = []
     for lib, m in members():
         line = re.compile(r'\n \*' + re.escape(lib) + ':' + re.escape(m) + r'\.\*\([^\n]*\)')
-        new = line.sub('', iram)
-        if new != iram:
+        new, n = line.subn('', text)
+        if n:
             moved.append(m)
-            iram = new
-    text = text[:i] + iram + text[j:]
-    for lib, m in members():
-        text = text.replace(' *' + lib + ':' + m + '.*', '')
+            text = new
+    names = {'*%s:%s.*' % (lib, m) for lib, m in members()}
+
+    def strip(mt):
+        kept = [t for t in mt.group(1).split() if t not in names]
+        return 'EXCLUDE_FILE(%s)' % ' '.join(kept)
+    text = re.sub(r'EXCLUDE_FILE\(([^)]*)\)', strip, text)
     return text, moved
 
 

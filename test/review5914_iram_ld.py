@@ -25,6 +25,11 @@ SAMPLE = """SECTIONS
  *libm.a:libm_a-sf_nan.*(.literal .literal.* .text .text.*)
  *libfoo.a:bar.*(.literal .text)
   }
+  .dram0.data :
+  {
+ *libc.a:libc_a-mktime.*(.rodata .rodata.*)
+ *libc.a:libc_a-memcpy.*(.rodata .rodata.*)
+  }
   .flash.text :
   {
  *(EXCLUDE_FILE(*libxtensa.a *libc.a:libc_a-memcpy.* *libc.a:libc_a-mktime.* *libc.a:libc_a-strncpy.* *libm.a:libm_a-sf_nan.*) .literal)
@@ -32,10 +37,13 @@ SAMPLE = """SECTIONS
 }
 """
 new, moved = mod.patch(SAMPLE)
-iram = new[new.index('.iram0.text'):new.index('.flash.text')]
+iram = new[new.index('.iram0.text'):new.index('.dram0.data')]
 flash = new[new.index('.flash.text'):]
 check(sorted(moved) == ['libc_a-mktime', 'libc_a-strncpy', 'libm_a-sf_nan'], 'what moved: %r' % moved)
 check('libc_a-memcpy.*(' in iram and 'libc_a-memcpy.*' in flash, 'memcpy stays in IRAM (and excluded from flash)')
+dram = new[new.index('.dram0.data'):new.index('.flash.text')]
+check('libc_a-mktime' not in dram and '\n(' not in new and 'libc_a-memcpy.*(.rodata' in dram,
+      'its constants: the whole line out of .dram0.data, no bare "(..." left behind')
 check('libc_a-mktime' not in iram and 'libc_a-mktime' not in flash, 'mktime: out of IRAM and no longer excluded from flash')
 check('*libfoo.a:bar.*' in iram and '*libxtensa.a' in flash, 'other placements untouched')
 check(set(mod.ALWAYS).isdisjoint(mod.OPTIONAL), 'no always-IRAM member is in the optional groups')
