@@ -535,7 +535,7 @@ size_t freeBytes() {
 }  // namespace datafs
 }  // namespace gw
 
-#else  // GW_WITH_DATAFS: (1.12.0) no data partition in this image (the WROOM-32's 4 MB): always off, nothing stored
+#else  // GW_WITH_DATAFS: (1.12.0) no data partition in this image (GW_WITH_DATAFS 0): always off, nothing stored
 
 #include "core_config.h"
 #include "core_events.h"

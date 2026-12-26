@@ -11,8 +11,6 @@
 // partition (a persistent log, store-and-forward of events, room for learned codes), off until switched on.
 //
 //   Primary target: ESP32-S3-N16R8 (16 MB flash, 8 MB octal PSRAM), board "ESP32S3 Dev Module".
-//   (1.12.0) Also a classic ESP32-WROOM-32 DevKit (4 MB, no PSRAM; GW_BOARD_WROOM32): Bluetooth Classic audio there,
-//   no BLE modules (board "ESP32 Dev Module", esp32/README.md).
 //   Also: classic ESP32 and ESP32-C3 (anything with BLE); the SMLIGHT SLZB-06Mg26U (Ethernet/PoE,
 //   no Zigbee: GW_BOARD in gw_config.h, esp32/README.md section 16).
 //   Arduino core for ESP32 3.x (ESP-IDF 5); libraries: NimBLE-Arduino 1.4.x or 2.x, ArduinoJson 7.x,
@@ -91,10 +89,8 @@ static void registerModules() {
   gw::registry::add(gw::blesenseModule());     // (1.1.0) off by default
   gw::registry::add(gw::blepresenceModule());  // (1.1.0) off by default
 #endif
-#if !GW_IS_WROOM32   // (1.12.0) no room on the WROOM-32: neither their interrupt code (IRAM) nor their code (its 2.9 MB slot)
   gw::registry::add(gw::irModule());      // (1.1.0) off by default
   gw::registry::add(gw::rf433Module());   // (1.1.0) off by default
-#endif
 #if GW_WITH_LIGHTREMOTE
   gw::registry::add(gw::lightremoteModule());   // (1.2.0) off by default
 #endif
@@ -149,10 +145,6 @@ void setup() {
   gw::mem::begin();
 
   Serial.begin(115200);
-#if GW_IS_WROOM32
-  // (1.12.1) UART0 on its own pins again (RX 3, TX 1), whatever touched GPIO 1 (the DevKit's LED) before
-  Serial.setPins(3, 1);
-#endif
   // USB CDC (native USB on the S3/C3) needs a moment for the host to open the port.
   uint32_t t0 = millis();
   while (!Serial && millis() - t0 < 1500) delay(10);

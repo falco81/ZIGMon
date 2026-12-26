@@ -163,7 +163,7 @@ bool busy() { return g_running; }
 }  // namespace ble
 }  // namespace gw
 
-#else  // GW_WITH_NIMBLE: (1.12.0) no BLE in this image (the WROOM-32: Bluetooth Classic). A job is dropped, nothing runs.
+#else  // GW_WITH_NIMBLE: (1.12.0) no BLE in this image (a Bluetooth Classic build). A job is dropped, nothing runs.
 
 namespace gw {
 namespace ble {

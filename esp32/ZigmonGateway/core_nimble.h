@@ -8,7 +8,7 @@
 #pragma once
 #include "gw_config.h"
 #if !GW_WITH_NIMBLE
-#  error "core_nimble.h: this image has no NimBLE (GW_WITH_NIMBLE 0, the WROOM-32)"
+#  error "core_nimble.h: this image has no NimBLE (GW_WITH_NIMBLE 0: a Bluetooth Classic build)"
 #endif
 #include <NimBLEDevice.h>
 #include <stddef.h>

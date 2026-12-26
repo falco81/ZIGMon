@@ -11,7 +11,6 @@
 #include <vector>
 
 #include "../ZigmonGateway/audio_logic.h"
-#include "../ZigmonGateway/updater_ticket.h"
 
 using namespace gw::audio;
 
@@ -421,50 +420,6 @@ static void testChunks() {
   CHECK(!parseHead("SSH-2.0\r\n\r\n", 11, &st, &cl, &ch, &at));
 }
 
-// (PROTOCOL.md 24.7) the app's hand-over to the updater
-static void testTicket() {
-  using namespace gw::upd;
-  Ticket t;
-  memset(&t, 0, sizeof t);
-  t.ver = 1;
-  t.by = BY_ZIGMON;
-  t.size = 2900000;
-  snprintf(t.sha256, sizeof t.sha256, "%s", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef");
-  snprintf(t.version, sizeof t.version, "1.12.1");
-  snprintf(t.from, sizeof t.from, "1.12.0");
-  const uint32_t SLOT = 0x2E0000;
-  CHECK(problem(t, SLOT) == nullptr);
-  Ticket b = t;
-  b.size = SLOT + 1;
-  CHECK(problem(b, SLOT) != nullptr);                    // over the one app slot
-  b = t; b.size = 100;
-  CHECK(problem(b, SLOT) != nullptr);
-  b = t; b.sha256[3] = 'G';
-  CHECK(problem(b, SLOT) != nullptr);
-  b = t; b.sha256[3] = 'A';
-  CHECK(problem(b, SLOT) != nullptr);                    // lowercase only (the app lowers it)
-  b = t; b.ver = 2;
-  CHECK(problem(b, SLOT) != nullptr);
-  b = t; b.by = BY_WEB;
-  CHECK(problem(b, SLOT) != nullptr);                    // a web upload needs its token
-  snprintf(b.token, sizeof b.token, "%s", "00112233445566778899aabbccddeeff");
-  CHECK(problem(b, SLOT) == nullptr);
-  CHECK(tokenOk(b, "00112233445566778899aabbccddeeff") && !tokenOk(b, "00112233445566778899aabbccddeefe") && !tokenOk(b, "") &&
-        !tokenOk(b, nullptr) && !tokenOk(t, ""));
-  b = t; b.by = BY_GITHUB;
-  CHECK(problem(b, SLOT) != nullptr);                    // GitHub: where it is
-  snprintf(b.url, sizeof b.url, "%s", "https://raw.githubusercontent.com/x/y/main/esp32/dist/ZigmonGateway-1.12.1-esp32-esp32-wroom32.bin");
-  CHECK(problem(b, SLOT) == nullptr);
-  snprintf(b.url, sizeof b.url, "%s", "ftp://x/y");
-  CHECK(problem(b, SLOT) != nullptr);
-  b = t; b.version[0] = 0;
-  CHECK(problem(b, SLOT) != nullptr);
-  t.at = 1767225600;
-  CHECK(!expired(t, 1767225600 + 3599) && expired(t, 1767225600 + 3601) && !expired(t, 5));   // an unset clock: not by time
-  t.at = 0;
-  CHECK(!expired(t, 1767225600 + 99999));
-}
-
 int main() {
   testGain();
   testUp2();
@@ -475,7 +430,6 @@ int main() {
   testSettings();
   testUrl();
   testChunks();
-  testTicket();
   printf("audio: %d passed, %d failed\n", g_pass, g_fail);
   return g_fail ? 1 : 0;
 }

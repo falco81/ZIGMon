@@ -11,7 +11,7 @@
 #include <Arduino.h>
 #include <ArduinoJson.h>
 
-#include "gw_config.h"   // (1.12.0) GW_WITH_ETH may be set there (the WROOM-32: 0)
+#include "gw_config.h"   // (1.12.0) GW_WITH_ETH may be set there
 
 #if defined(ESP_PLATFORM)
 #  include "sdkconfig.h"

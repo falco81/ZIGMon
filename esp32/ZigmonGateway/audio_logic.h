@@ -163,7 +163,7 @@ int parseRole(const char* s);              // -1 if unknown ("microphone" is tak
 struct Caps {
   bool btClassic, a2dpSource, a2dpSink, i2sOut, i2sIn;
 };
-Caps capsFor(bool btClassicBoard);         // the WROOM-32: Bluetooth Classic; the others: I2S
+Caps capsFor(bool btClassicBoard);         // GW_WITH_BT_CLASSIC: Bluetooth Classic; otherwise I2S
 
 struct Settings {
   uint8_t ver;                // 1

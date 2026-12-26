@@ -15,7 +15,7 @@
 #  include "esp_idf_version.h"   // ESP_IDF_VERSION_MAJOR/MINOR
 #endif
 
-#define GW_FW_VERSION            "1.12.2"
+#define GW_FW_VERSION            "1.13.0"
 #define GW_PROTOCOL_VERSION  1
 
 // ---- The board (core_board.h) -----------------------------------------------------------
@@ -26,47 +26,33 @@
 // #define GW_BOARD GW_BOARD_SLZB06MG26U
 // #define GW_BOARD GW_BOARD_SLZB06U
 // #define GW_BOARD GW_BOARD_WS_C5KIT
-// #define GW_BOARD GW_BOARD_WROOM32
 
 // The board ids (core_board.h has the profiles). Here so that the switches below can follow the board.
 #define GW_BOARD_GENERIC_S3 1
 #define GW_BOARD_SLZB06MG26U 2
 #define GW_BOARD_WS_C5KIT 3
 #define GW_BOARD_SLZB06U 4
-#define GW_BOARD_WROOM32 5     // (1.12.0) a classic ESP32-WROOM-32 DevKit: 4 MB flash, no PSRAM, Bluetooth Classic audio
+// 5 was the classic ESP32-WROOM-32 DevKit (1.12.0), removed in 1.13.0: no PSRAM, too little RAM for HTTPS
 
-// (1.12.0) The classic ESP32-WROOM-32 profile uses Bluetooth Classic (A2DP, AVRCP) through ESP-IDF's Bluedroid, which
-// cannot share the controller with NimBLE: there every BLE module (yeelock, tuyalock, blesense, blepresence, bleproxy,
-// blehid, blesniff, lightremote and the Wi-Fi sniffer's BLE parts) is built out (GW_WITH_NIMBLE 0).
-#if defined(GW_BOARD) && (GW_BOARD == GW_BOARD_WROOM32)
-#  define GW_IS_WROOM32 1
-#else
-#  define GW_IS_WROOM32 0
-#endif
-#ifndef GW_WITH_NIMBLE
-#  define GW_WITH_NIMBLE (!GW_IS_WROOM32)
-#endif
-#if GW_WITH_NIMBLE && GW_IS_WROOM32
-#  error "GW_BOARD_WROOM32 uses Bluedroid (Bluetooth Classic audio): build it with GW_WITH_NIMBLE 0"
-#endif
-// (1.12.0) Bluetooth Classic audio (the audio module's A2DP source and sink): the WROOM-32 profile only
+// (1.12.0) Bluetooth Classic audio (the audio module's A2DP source and sink, ESP-IDF's Bluedroid). (1.13.0) No board
+// sets it any more (the ESP32-WROOM-32 profile is gone); kept for a classic ESP32 with PSRAM (an ESP32-WROVER). Bluedroid
+// cannot share the controller with NimBLE: with it every BLE module is built out.
 #ifndef GW_WITH_BT_CLASSIC
-#  define GW_WITH_BT_CLASSIC GW_IS_WROOM32
+#  define GW_WITH_BT_CLASSIC 0
+#endif
+// GW_WITH_NIMBLE 0 builds every BLE module out (yeelock, tuyalock, blesense, blepresence, bleproxy, blehid, blesniff,
+// lightremote and the Wi-Fi sniffer's BLE parts).
+#ifndef GW_WITH_NIMBLE
+#  define GW_WITH_NIMBLE (!GW_WITH_BT_CLASSIC)
 #endif
 #if GW_WITH_BT_CLASSIC && GW_WITH_NIMBLE
 #  error "GW_WITH_BT_CLASSIC needs GW_WITH_NIMBLE 0 (Bluedroid and NimBLE cannot share the controller)"
 #endif
-// (1.12.0) The WROOM-32's 4 MB flash: its app slot (2.9 MB, esp32/README.md) leaves out what it cannot use or has no
-// room for - Ethernet (a W5500 and the core's Ethernet library, ~80 KB) and the data partition's file systems (no data
-// partition fits, ~75 KB). Either can be forced back with -D.
-#if GW_IS_WROOM32 && !defined(GW_WITH_ETH)
-#  define GW_WITH_ETH 0
-#endif
 #ifndef GW_WITH_DATAFS
-#  define GW_WITH_DATAFS (!GW_IS_WROOM32)
+#  define GW_WITH_DATAFS 1
 #endif
-// (1.12.0) The audio module (PROTOCOL.md 24): Bluetooth Classic on the WROOM-32, I2S (an amplifier and a MEMS
-// microphone) on the other boards. 0 leaves it out.
+// (1.12.0) The audio module (PROTOCOL.md 24): I2S (an amplifier and a MEMS microphone), or Bluetooth Classic with
+// GW_WITH_BT_CLASSIC. 0 leaves it out.
 #ifndef GW_WITH_AUDIO
 #  define GW_WITH_AUDIO 1
 #endif
@@ -122,9 +108,6 @@
 // (1.7.4) the C5 has ~206 KB of internal RAM and its Wi-Fi buffers cannot go to PSRAM: 8 KB there
 // (a C5 never used 5.7 KB of the 10 KB with TLS in PSRAM). Every other chip keeps 10 KB.
 #  define GW_HTTPD_STACK         8192
-#elif GW_IS_WROOM32
-// (1.12.1) the WROOM-32 (no PSRAM: every byte of internal RAM counts) never used 3.2 KB of the 10 KB: 9 KB
-#  define GW_HTTPD_STACK         9216
 #else
 #  define GW_HTTPD_STACK         10240
 #endif
@@ -156,20 +139,18 @@
 // The ir module needs IRremoteESP8266, the rf433 module rc-switch and SmartRC-CC1101-Driver-Lib
 // (README.md, section 2). Set one to 0 to build without its libraries: the module is still listed,
 // but cannot be switched on. Both modules are off by default either way.
-// (1.12.0) Not on the WROOM-32: their interrupt code (IRremoteESP8266's timer, rc-switch's edge interrupt) needs IRAM,
-// and a classic ESP32 with Wi-Fi and Bluetooth Classic has none left (the modules are listed, they cannot be switched on).
 #ifndef GW_WITH_IR
-#  define GW_WITH_IR             (!GW_IS_WROOM32)
+#  define GW_WITH_IR             1
 #endif
 #ifndef GW_WITH_RF433
-#  define GW_WITH_RF433          (!GW_IS_WROOM32)
+#  define GW_WITH_RF433          1
 #endif
 
 // ---- Light remotes (1.2.0, PROTOCOL.md 11.9) --------------------------------------------
 // GW_WITH_LIGHTREMOTE 0 leaves the module out; GW_WITH_RF24 0 builds it without the RF24 library
 // (its BLE backend only: BLE lamps paired and driven by the ESP32's own radio). Off by default.
 #ifndef GW_WITH_LIGHTREMOTE
-#  define GW_WITH_LIGHTREMOTE    GW_WITH_NIMBLE   // (1.12.0) it needs NimBLE (its BLE lamps): out on the WROOM-32
+#  define GW_WITH_LIGHTREMOTE    GW_WITH_NIMBLE   // (1.12.0) it needs NimBLE (its BLE lamps)
 #endif
 #ifndef GW_WITH_RF24
 #  define GW_WITH_RF24           1
@@ -179,19 +160,15 @@
 // GW_WITH_BLEHID 0 leaves the module out - and NimBLE's GATT server with it (about 140 KB of flash: the
 // SLZB-06Mg26U's image is then back well inside its 3 MB app slot). Off by default when built in.
 #ifndef GW_WITH_BLEHID
-#  define GW_WITH_BLEHID         GW_WITH_NIMBLE   // (1.12.0) out where there is no NimBLE (the WROOM-32)
+#  define GW_WITH_BLEHID         GW_WITH_NIMBLE   // (1.12.0) out where there is no NimBLE
 #endif
 
 // ---- Memory (1.0.2) ---------------------------------------------------------------------
 #define GW_WORKER_STACK          12288    // the network worker (cloud import, network tests): TLS
 // (1.3.0, RAM) the warning thresholds and the reserve a start must leave are in core_memwatch.h
 #define GW_MALLOC_PSRAM_ABOVE    256      // (1.3.0, RAM) malloc() above this many bytes: PSRAM first (from the end of setup())
-#if GW_IS_WROOM32
-#define GW_LOOP_STACK            7168     // (1.12.1) the WROOM-32 never used 6.8 KB of the 10 KB below: 3 KB back for TLS
-#else
 #define GW_LOOP_STACK            10240    // (1.3.0) the Arduino loop task's stack (the core's 8 KB had 1 KB left)
-#endif
-// (1.12.1) With no PSRAM (the WROOM-32) a TLS session (~36 KB: two 16.7 KB record buffers) leaves room for no other:
+// (1.12.1) With no PSRAM a TLS session (~36 KB: two 16.7 KB record buffers) leaves room for no other:
 // below these, a connection is closed after its answer instead of kept alive, so the next client's handshake fits
 #define GW_LEAN_KEEP_FREE        45000    // bytes of internal RAM free
 #define GW_LEAN_KEEP_BLOCK       17000    // ... and the largest free block (one record buffer is 16 717 bytes)

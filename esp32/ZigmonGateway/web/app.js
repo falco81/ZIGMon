@@ -2850,7 +2850,6 @@ function qsTake(i) {
   // The update as the browser sends it: begin, 16 KB chunks in order, finish (the gateway reboots).
   async function sendImage(file, buf, info, sha, onProgress) {
     const b = await api('/fw/begin', { size: buf.length, sha256: sha, version: info.version, chip: info.chip, downgrade: info.downgrade });
-    if (b.updater) return sendViaUpdater(buf, info, b, onProgress);   // (1.12.0) one app slot: the updater takes it
     const chunk = b.chunk || 16384;
     let off = 0, tries = 0;
     S.fwSending = { size: buf.length, received: 0, version: info.version, cancel: false };
@@ -2868,50 +2867,6 @@ function qsTake(i) {
       }
       onProgress(buf.length, buf.length, true);
       await api('/fw/finish', {});
-    } finally {
-      S.fwSending = null;
-    }
-  }
-
-  // (1.12.0, PROTOCOL.md 24.7) A board with one app slot (the ESP32-WROOM-32) restarts into its updater: the same address
-  // and certificate, its own small API under /upd/ - the chunks go there with the token the app handed over.
-  async function sendViaUpdater(buf, info, b, onProgress) {
-    S.fwSending = { size: buf.length, received: 0, version: info.version, cancel: false };
-    const post = async (path, bytes) => {
-      let r;
-      try {
-        r = await fetch(path, { method: 'POST', cache: 'no-store', body: bytes || new Uint8Array(0),
-          headers: { 'Content-Type': 'application/octet-stream', 'X-Upd-Token': b.token || '' } });
-      } catch (e) { return { status: 0, body: {} }; }
-      let j = null;
-      try { j = await r.json(); } catch (e) { j = null; }
-      return { status: r.status, body: j || {} };
-    };
-    try {
-      // the updater answers once it is up (the restart takes 5-15 s)
-      const t0 = Date.now();
-      for (;;) {
-        await sleep(2000);
-        let st = null;
-        try { const r = await fetch('/upd/status', { cache: 'no-store' }); if (r.ok) st = await r.json(); } catch (e) { st = null; }
-        if (st && st.updater) break;
-        if (Date.now() - t0 > 90000) throw new Error('the updater did not answer in 90 s: open this page again (it shows the updater\'s own page)');
-      }
-      const chunk = 16384;
-      let off = 0, tries = 0;
-      while (off < buf.length) {
-        if (S.fwSending.cancel) { await post('/upd/abort'); throw new Error('upload cancelled'); }
-        const r = await post('/upd/chunk?offset=' + off, buf.subarray(off, off + chunk));
-        if (r.status === 200) { off = r.body.received; tries = 0; }
-        else if (r.status === 409 && typeof r.body.expect === 'number') off = r.body.expect;
-        else if (r.status === 0 || r.status >= 500) { if (++tries > 6) throw new Error(r.body.error || 'the updater stopped answering'); await sleep(1500); }
-        else throw new ApiError(r.status, r.body);
-        S.fwSending.received = off;
-        onProgress(off, buf.length);
-      }
-      onProgress(buf.length, buf.length, true);
-      const f = await post('/upd/finish');
-      if (f.status !== 200) throw new ApiError(f.status, f.body);
     } finally {
       S.fwSending = null;
     }

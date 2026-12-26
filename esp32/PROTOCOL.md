@@ -2703,7 +2703,7 @@ is off by default (11.1) and has the same id and API on every board; `caps` says
 
 | Board profile | Audio |
 |---|---|
-| `esp32-wroom32` (`GW_BOARD_WROOM32`, a classic ESP32-WROOM-32 DevKit: 4 MB flash, no PSRAM) | **Bluetooth Classic** (ESP-IDF's Bluedroid): role `speaker` = an A2DP source that plays to a paired Bluetooth speaker (AVRCP absolute volume when the speaker offers it, else a software gain); role `headphones` = an A2DP sink a TV or a phone pairs with (it is visible as `bt_name`), its sound captured. One role at a time. **No BLE** in this image (NimBLE and Bluedroid cannot share the controller): yeelock, tuyalock, blesense, blepresence, bleproxy, blehid, blesniff and lightremote are not built (not listed in `hello.modules`); neither are `ir`, `rf433` (their interrupt code needs IRAM the classic ESP32 does not have beside Wi-Fi and Bluetooth), Ethernet and the data partition (no room in 4 MB). Everything else is as on the other boards. Its LED: GPIO 1 by default (UART0 TX: lit only while it signals, the console's otherwise), a setting. |
+| (1.12 only) the classic ESP32-WROOM-32 DevKit, `esp32-wroom32` | **Removed in 1.13.0** (no PSRAM: too little RAM for HTTPS). Its **Bluetooth Classic** audio (Bluedroid: role `speaker` an A2DP source, role `headphones` an A2DP sink, `caps.bt_classic: true`) stays in the sources behind `GW_WITH_BT_CLASSIC` (0, set by no board) for a classic ESP32 with PSRAM. |
 | every ESP32-S3 / ESP32-C5 profile | **I2S**: an amplifier (MAX98357A: `i2s_bclk`, `i2s_lrclk`, `i2s_dout`, optional `amp_sd`) and a MEMS microphone (INMP441: `mic_sck`, `mic_ws`, `mic_sd`), the pins settings, none by default (nothing runs until they are set). Role `speaker` = the amplifier, `headphones` (shown as "Microphone") = the microphone, `both`. On the ESP32-C5 (one I2S controller) the microphone pauses while a sound plays. |
 
 ### 24.2 Settings (`/zigmon/v1/config` section `module.audio` and the gateway's page, as every module)
@@ -2754,7 +2754,7 @@ is off by default (11.1) and has the same id and API on every board; `caps` says
     the request is signed (24.5) and the URL's one-use token is ZIGMon's.
   - The gateway GETs `url` with the headers of 24.5 (`seq` empty, `end` 0) and `Accept: audio/L16;rate=22050;channels=1`,
     HTTP/1.0, the body read to its end. 409 when the role does not play, no speaker is paired, or no amplifier is wired.
-  - **RAM on a board without PSRAM** (the WROOM-32, `caps.psram: false`): a TLS session costs ~37 KB of internal RAM
+  - **RAM on a board without PSRAM** (`caps.psram: false`; 1.12's WROOM-32): a TLS session costs ~37 KB of internal RAM
     (mbedTLS's 16 KB buffers each way), and with Bluetooth Classic up and ZIGMon's own HTTPS session open little is left.
     An `https://` play or capture is refused (409, the free RAM in the error) while `caps.tls_stream` is false; an
     `http://` URL always works (the request is signed, the token is one-use; a capture's sound then crosses the LAN
@@ -2804,36 +2804,8 @@ spend the URL's token once.
 | `audio.level` | `sensor` (`dBFS`) | the input's level, or null | emitted at most every 5 s (every 1 s while capturing) and when it moved by 1 dB; the I2S microphone measures all the time its role allows (a noise sensor) |
 | `audio.stop` | `button` (`press`) | null | stops everything |
 
-### 24.7 One app slot: the updater (the WROOM-32's 4 MB)
+### 24.7 One app slot: the updater (removed in 1.13.0)
 
-The WROOM-32's app (Wi-Fi, Bluetooth Classic, the web UI) is about 2.9 MB: two app slots do not fit 4 MB. Its table
-(`partitions_esp32-wroom32.csv`): NVS 0x9000 and otadata 0xE000 as on every board, the **updater** (a factory app,
-`esp32/ZigmonUpdater`, ~1.05 MB of its 1.06 MB partition) at 0x10000 and **one** app slot `app0` (0x2E0000 bytes) at
-0x120000. The updater never erases itself, so no update can leave the gateway without it.
-
-- **ZIGMon's OTA (10.2)**: `POST /firmware/begin` is checked by the app as before (size ≤ the slot, the SHA-256's form,
-  the version, `downgrade`, the chip), which then answers `{"ok":true,"chunk":16384,"updater":true,"restart_s":2}`,
-  writes a ticket (`updater_ticket.h`: size, SHA-256, version, the running version for the downgrade rule) and restarts
-  into the updater (`GET /firmware`'s `updater: true` says beforehand that it will). The updater comes up in 5-15 s on the
-  same address with the same certificate and device key and serves the same signed `/zigmon/v1/hello` (`"updater":true`,
-  `"modules":[]`, `state`) and `/zigmon/v1/firmware` (`running.partition: "updater"`, `state`:
-  `updater|receiving|verifying|rebooting`, `updater:{state,error,target}`), `firmware/begin` (the same body; it may be
-  sent again - the same SHA-256 and size keep what was received), `firmware/chunk?offset=` and `finish`/`abort`. **ZIGMon:
-  after an answer with `updater: true`, wait (retry `GET /firmware` or the first chunk for up to 90 s) and send `begin`
-  again, then the chunks from offset 0**; everything else answers 503 meanwhile.
-- **The gateway's own upload (System → Firmware)**: the same, the answer carries `token`; the page waits for the updater
-  and sends the chunks to `/upd/chunk?offset=` with `X-Upd-Token`, then `/upd/finish`.
-- **GitHub (12)**: the app checks firmware.json's release signature and picks the build, the ticket names the image's
-  URL, size and SHA-256; the updater downloads it (redirects followed; a failed download is tried again every minute,
-  five times; the page has "Try again").
-- The updater checks the image as the app's OTA does: the SHA-256 of the whole image, the ZGWFW1 marker (chip `esp32`,
-  board `esp32-wroom32`, the version announced, the downgrade rule), ESP-IDF's own image check; then `app0` becomes the
-  boot partition, on trial (10.2's rollback: an app that is not confirmed goes back to the updater, which then waits for
-  a new image). Nothing received within 10 minutes (and so nothing erased): it boots the app again. A transfer that
-  broke off: it stays in the updater (`https://<gateway>/` shows its state; ZIGMon can send again).
-- Its page `https://<gateway>/` (and `GET /upd/status`, open: state, progress, error, the app's version) also takes a
-  first install when there is no app and no admin password yet (a gateway just flashed with the updater alone).
-- firmware.json: the board's build (in `board_builds`) carries `"layout":"updater"`, `"app_offset":1179648`,
-  `"app_max":3014656`, `"updater":{file,size,sha256,offset:65536}`; its `factory` (offset 0) holds the bootloader at
-  0x1000, the table, boot_app0, the updater at 0x10000 and the app at 0x120000 (ZIGMon's Flash over USB writes it whole).
-  Only the app is updated over the air; the updater changes with a USB flash.
+1.12's ESP32-WROOM-32 (4 MB flash) had a factory **updater** beside one app slot: an update restarted into it
+(`firmware/begin` answered `"updater":true`). 1.13.0 removed the board and the updater with it: no released build has
+that layout, `GET /firmware` never says `updater`, firmware.json has no `layout`/`updater` entries. The number is kept.

@@ -340,7 +340,7 @@ void tick() {
 }  // namespace blescan
 }  // namespace gw
 
-#else  // GW_WITH_NIMBLE: (1.12.0) no BLE radio in this image (the WROOM-32): no listener ever hears an advertisement
+#else  // GW_WITH_NIMBLE: (1.12.0) no BLE radio in this image (GW_WITH_NIMBLE 0): no listener ever hears an advertisement
 
 namespace gw {
 namespace blescan {
