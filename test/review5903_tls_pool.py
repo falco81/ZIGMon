@@ -65,6 +65,27 @@ check(lc.find('if (havePsram()) return false;') < lc.find('if (mem::tlsSessionsK
 cfg = open(os.path.join(GW, 'gw_config.h')).read()
 check(re.search(r'#define GW_FW_VERSION\s+"1\.12\.2"', cfg) is not None, 'gateway firmware 1.12.2')
 
+# (1.12.2) the crash on the hardware: ZIGMon's description of your network (own push) reaches every gateway; the
+# Wi-Fi sniffer, off, handed it to its table - made on first use, and when that first use found no memory the
+# static stayed null and setOwn() stored through it (StoreProhibited at 0x97c, wifisniffOwnPush -> ownChanged)
+ws = open(os.path.join(GW, 'mod_wifisniff.cpp')).read()
+check('static Db* p = bigNew<Db>();' not in ws, 'the table is no longer a static that stays null when its first try fails')
+m = re.search(r'Db\* sniffDbTry\(\) \{(.*?)\n\}', ws, re.S)
+check(m is not None and 'if (!g_dbPtr) g_dbPtr = bigNew<Db>();' in m.group(1), 'sniffDbTry(): made when it can be, tried again later')
+m = re.search(r'void ownChanged\(\) \{(.*?)\n  \}', ws, re.S)
+check(m is not None and 'if (g_dbPtr)' in m.group(1), 'a new description goes only into a table already made (an off sniffer takes no RAM)')
+m = re.search(r'void applyConfig\(\) \{(.*?)\n  \}', ws, re.S)
+check(m is not None and m.group(1).strip().startswith('if (!sniffDbTry()) return;'), 'applyConfig() without a table does nothing')
+m = re.search(r'bool ensureAlloc\(\) \{(.*?)\n  \}', ws, re.S)
+check(m is not None and 'if (!sniffDbTry()) return false;' in m.group(1), 'the sniffer does not start without its table')
+for name, pat in [('webCall', r'int webCall\(const char\* call, bool post, JsonObjectConst in, JsonObject out, String& err\) override \{\s*if \(!sniffDbTry\(\)\)'),
+                  ('cliCommand', r'bool cliCommand\(Print& out, int argc, char\*\* argv\) override \{[^}]*?if \(!sniffDbTry\(\)\)'),
+                  ('state', r'void state\(JsonObject out\) override \{\s*if \(!enabled\(\) \|\| !sniffDbTry\(\)\) return;'),
+                  ('stateOf', r'if \(!enabled\(\) \|\| !known\(eid\) \|\| !sniffDbTry\(\)\) return false;\s*fill'),
+                  ('overview', r'if \(!g_active \|\| !g_dbPtr\) \{')]:
+    check(re.search(pat, ws, re.S) is not None, '%s() checks the table first' % name)
+check('return "1.1.2"; }' in ws, 'the Wi-Fi sniffer module is 1.1.2')
+
 print()
 if fails:
     print('%d failed' % len(fails))

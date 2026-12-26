@@ -229,8 +229,8 @@
   "files": [
    "mod_wifisniff.cpp"
   ],
-  "sha": "3be598f40416f49b",
-  "version": "1.1.1"
+  "sha": "38e16d7c2b21e677",
+  "version": "1.1.2"
  },
  "yeelock": {
   "files": [

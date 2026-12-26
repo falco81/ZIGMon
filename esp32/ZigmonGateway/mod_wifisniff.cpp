@@ -172,10 +172,16 @@ Set defaults() {
 // ---- shared with the driver's callback and the parse task ------------------------------------------------
 FrameQueue g_q;
 PcapRing g_ring;
-Db& sniffDb() {   // (1.3.0, RAM) in PSRAM, made on first use (was a static in internal RAM)
-  static Db* p = bigNew<Db>();
-  return *p;
+// (1.3.0, RAM) in PSRAM, made on first use (was a static in internal RAM). (1.12.2) Tried again while it
+// could not be made (a board without PSRAM, its heap short for a moment): the static before stayed null and
+// the next call crashed - ZIGMon's description of your network reaches every gateway, the sniffer off or on.
+Db* g_dbPtr = nullptr;
+Db* sniffDbTry() {
+  if (!g_dbPtr) g_dbPtr = bigNew<Db>();
+  return g_dbPtr;
 }
+// only where sniffDbTry() said yes: the running sniffer (ensureAlloc), the guarded entry points below
+Db& sniffDb() { return *g_dbPtr; }
 Hopper g_hop;
 SemaphoreHandle_t g_dbMux = nullptr;      // the Db and the hopper
 SemaphoreHandle_t g_ringMux = nullptr;    // the pcap ring
@@ -338,7 +344,7 @@ class Sniff : public Module {
  public:
   const char* id() const override { return MOD; }
   const char* name() const override { return "Wi-Fi sniffer"; }
-  const char* version() const override { return "1.1.1"; }
+  const char* version() const override { return "1.1.2"; }
   const char* icon() const override { return "wifi"; }
   const char* description() const override {
     return "The Wi-Fi radio as a monitor while Ethernet carries the network: access points, stations, channel load, "
@@ -452,7 +458,7 @@ class Sniff : public Module {
   }
 
   void state(JsonObject out) override {
-    if (!enabled()) return;
+    if (!enabled() || !sniffDbTry()) return;
     const char* ids[] = {E_APS, E_STAS, E_BUSY, E_QUIET, E_OWN, E_ALERTS};
     for (const char* id : ids) fill(id, out[id].to<JsonObject>());
     if (set_.presence)
@@ -463,7 +469,7 @@ class Sniff : public Module {
       }
   }
   bool stateOf(const char* eid, JsonObject out) override {
-    if (!enabled() || !known(eid)) return false;
+    if (!enabled() || !known(eid) || !sniffDbTry()) return false;
     fill(eid, out);
     return true;
   }
@@ -476,7 +482,7 @@ class Sniff : public Module {
     char chip[80];
     chipText(chip, sizeof chip);
     char t[140];
-    if (!g_active) {
+    if (!g_active || !g_dbPtr) {
       snprintf(t, sizeof t, "%s", chip);
       out["level"] = "info";
     } else {
@@ -747,6 +753,10 @@ class Sniff : public Module {
 
   // ---- web calls -------------------------------------------------------------------------------------------------
   int webCall(const char* call, bool post, JsonObjectConst in, JsonObject out, String& err) override {
+    if (!sniffDbTry()) {   // (1.12.2) the page asks while its table cannot be made
+      err = "not enough memory for the sniffer's table (internal RAM)";
+      return 503;
+    }
     if (strcmp(call, "status") == 0) { status(out); return 200; }
     // (1.3.5) your network from ZIGMon (UniFi) whole, for Settings' "Fill in from UniFi": its SSIDs, its access points,
     // the BSSIDs of yours heard here (the strongest first) and the 2.4 GHz channels in use - this page only
@@ -860,6 +870,10 @@ class Sniff : public Module {
   }
   bool cliCommand(Print& out, int argc, char** argv) override {
     const char* sub = argc >= 2 ? argv[1] : "";
+    if (!sniffDbTry()) {   // (1.12.2)
+      out.println("not enough memory for the sniffer's table (internal RAM)");
+      return true;
+    }
     Guard g;
     if (!*sub) {
       JsonDocument d(jsonAlloc());
@@ -936,6 +950,7 @@ class Sniff : public Module {
   // ---- start and stop ----
   bool ensureAlloc() {
     if (allocated_) return true;
+    if (!sniffDbTry()) return false;   // (1.12.2) its table first: nothing runs without it
     const board::Profile& p = board::current();
     if (p.smallPsram) { g_maxAps = 64; g_maxStas = 128; g_qcap = 32 * 1024; g_rcap = 256 * 1024; }
     else if (havePsram()) { g_maxAps = 192; g_maxStas = 384; g_qcap = 64 * 1024; g_rcap = 1024 * 1024; }
@@ -1140,6 +1155,7 @@ class Sniff : public Module {
   }
   // with g_dbMux
   void applyConfig() {
+    if (!sniffDbTry()) return;   // (1.12.2) no table (no memory): set when the sniffer starts
     sniffDb().setConfig(dbConfig());
     sniffDb().setJam(jamConfig());           // (18.6)
     g_ownCleared += (uint32_t)sniffDb().setOwn(ownPtr());   // (18.5)
@@ -1148,7 +1164,10 @@ class Sniff : public Module {
 
  public:
   // (18.5) with g_dbMux: a new description came (or went) - the Db re-marks what it heard
-  void ownChanged() { g_ownCleared += (uint32_t)sniffDb().setOwn(ownPtr()); }
+  // (1.12.2) only into a table already made: a sniffer that is off takes no RAM for it (applyConfig() sets it on start)
+  void ownChanged() {
+    if (g_dbPtr) g_ownCleared += (uint32_t)sniffDb().setOwn(ownPtr());
+  }
   void ownOutPublic(JsonObject w) { w["v"] = 1; ownOut(w); }
   bool manualWatch() const {
     for (size_t i = 0; i < MAX_WATCH; i++)
