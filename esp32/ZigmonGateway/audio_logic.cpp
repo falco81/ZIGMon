@@ -187,6 +187,36 @@ size_t testSound(int16_t* out, size_t n, uint32_t pos) {
   return k;
 }
 
+namespace {
+const double kSirenLo = 650.0, kSirenHi = 1500.0;
+const uint32_t kSirenHalf = PLAY_RATE * 600 / 1000;   // 0.6 s up, 0.6 s down
+// the phase (in cycles) at sample u of the sweep: the integral of its frequency
+double sirenCycles(uint32_t pos) {
+  const double H = kSirenHalf, rate = PLAY_RATE;
+  uint32_t per = pos / (2 * kSirenHalf);
+  double u = (double)(pos % (2 * kSirenHalf));
+  double whole = (kSirenLo + kSirenHi) * H * per;   // a full period: (lo + hi) * H
+  double part;
+  if (u <= H) part = kSirenLo * u + (kSirenHi - kSirenLo) * u * u / (2 * H);
+  else {
+    double w = u - H;
+    part = (kSirenLo + kSirenHi) * H / 2 + kSirenHi * w - (kSirenHi - kSirenLo) * w * w / (2 * H);
+  }
+  return (whole + part) / rate;
+}
+}  // namespace
+
+uint32_t sirenPeriodSamples() { return 2 * kSirenHalf; }
+
+size_t sirenSound(int16_t* out, size_t n, uint32_t pos) {
+  for (size_t k = 0; k < n; k++, pos++) {
+    double c = sirenCycles(pos);
+    c -= floor(c);
+    out[k] = (int16_t)lround(sin(2.0 * 3.14159265358979323846 * c) * 14000.0);
+  }
+  return n;
+}
+
 // ---- the player ---------------------------------------------------------------------------------------------------
 void Player::clear() {
   n_ = 0;

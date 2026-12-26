@@ -2649,7 +2649,7 @@ ZIGMon, from GitHub, over USB). v1.0 (an AXP192 power chip) and v1.1 (an AXP2101
 | FT6336U touch | internal I2C (SDA 21, SCL 22) at 0x38, INT 39; y 240-279 = the three buttons under the display | M5GFX, M5Unified (touch buttons) |
 | AXP192 / AXP2101 | internal I2C at 0x34; chip id register 0x03 (0x03 / 0x4A) | M5Unified utility/power |
 | NS4168 speaker | I2S: BCLK 12, LRCK 0, DATA 2; amplifier on AXP192 GPIO2 / AXP2101 ALDO3 | M5Unified (`_speaker_enabled_cb_core2`) |
-| SPM1423 microphone | PDM: CLK 0, DATA 34 | M5Unified (not used yet, see below) |
+| SPM1423 microphone | PDM: CLK 0 (the speaker's LRCK), DATA 34; I2S port 0 only (PDM reception) | M5Unified (`mic_cfg` for the Core2: magnification 16) |
 | Vibration motor | AXP192 LDO3 / AXP2101 DLDO1 | M5Unified Power_Class |
 | Green LED | AXP192 GPIO1 PWM (0x92, 0x9A) / AXP2101 CHGLED (0x69) | M5Unified Power_Class |
 | Battery | AXP192 0x78 (12 bit, 1.1 mV) / AXP2101 0x34 (14 bit, 1 mV); charging: AXP192 0x00 bit 2, AXP2101 0x01 bits 6:5 | M5Unified |
@@ -2661,7 +2661,13 @@ code would not fit the classic ESP32's IRAM). New: the **screen** module (on by 
 address, Wi-Fi, ZIGMon, warnings -, the deck's pages, Audio, Gateway; previous / home / next under the display or a swipe;
 the backlight dims after a set time, wakes on a touch, can be off in silent mode; Identify flashes it, buzzes and lights the
 green LED), the **deck** module (PROTOCOL.md 25) and, in the audio module (1.1.0), **Sounds to**: the built-in speaker or a
-Bluetooth speaker.
+Bluetooth speaker, and **Record from**: the built-in microphone (in any role but off) or the Bluetooth link (headphones
+role). The microphone's clock is the speaker's LRCK pin, so while it records the built-in speaker gives up the I2S port
+(a sound playing there stops, new ones are refused with the reason) and plays again when the recording ends; its samples
+lose their DC and get M5Unified's gain of 16 (core2_logic.h `MicFilter`). The screen's Audio page has a **Hold for the
+siren** button: held 0.7 s (as a deck hold tile) the audio module's generated siren sounds (a 650-1500 Hz wail,
+priority 3, at the highest volume allowed, 10 min at most), let go it stops; quiet in silent mode, as the touch buzz.
+The siren is also the module's call `POST m/audio/x/siren` `{"on": true|false}`.
 
 **IRAM.** The core's precompiled ESP-IDF links most of libc into IRAM on a classic ESP32 (the PSRAM cache workaround's
 `CONFIG_SPIRAM_CACHE_LIB*_IN_IRAM`); with Wi-Fi, Bluetooth Classic and the display that overflows the 128 KB.
@@ -2669,6 +2675,6 @@ Bluetooth speaker.
 with those options off; memcpy, memset, memcmp, strcat, strcmp, strlen and itoa stay in IRAM) and `tools/build-firmware.sh`
 puts it first on the linker's path; the build fails with less than 2 KB of IRAM to spare. 1.14.0: about 3.6 KB to spare.
 
-Not done yet / not verified: the built-in PDM microphone (recordings on the Core2 come from Bluetooth headphones only);
-everything above is untested on a real Core2 (the pins and registers are M5Stack's own libraries').
+Not verified: everything above is untested on a real Core2 (the pins and registers are M5Stack's own libraries'); the
+microphone's PDM slot (left) and gain are the likeliest to need a change on the board.
 

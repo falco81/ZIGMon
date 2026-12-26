@@ -52,6 +52,25 @@ import esp32_fw_dist as dist  # noqa: E402
 check(any(v[0] == 'M5Stack-Core2' and v[2] == 'm5stack-core2' for v in dist.VARIANTS), 'the source package: a Core2 folder')
 names = [n for n, _d in dist.src_zip_entries(str(GW))]
 check('M5Stack-Core2/esp32_iram_ld.py' in names, '... with the linker script tool its ARDUINO-IDE.txt explains')
+# (1.14.0) the built-in PDM microphone and the screen's siren
+check('#  include "driver/i2s_pdm.h"' in au and 'i2s_channel_init_pdm_rx_mode(rx, &pc)' in au
+      and 'I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER)' in au and 'core2::MIC_PDM_CLK' in au,
+      'audio: the built-in microphone over PDM on I2S port 0 (CLK GPIO 0, DATA 34)')
+check('"record_from", "Record from", "select"' in au and 'p.getBool("c2in", true)' in au and 'core2::recordProblem(' in au,
+      'audio: the "Record from" setting (built-in microphone / Bluetooth link), kept, with its rules')
+check('if (c2micWant_) {   // a recording took the I2S port' in au and 'builtin_ && c2micWant_' in au
+      and 'if (g_capWanted && !g_capFromMic) {' in au,
+      'audio: the built-in speaker gives the port up while the microphone records; the Bluetooth sink stays out of it')
+check('if (!strcmp(n, "siren")) return sirenReq(in, out, err);' in au and '!strcmp(it.url, "siren:")' in au
+      and 'sirenSound(buf, 1024, pos)' in au and 'it.priority = PRIO_MAX;' in au,
+      'audio: the generated siren, priority 3, started and stopped by a call')
+sc = (GW / 'mod_screen.cpp').read_text()
+check('core2::HoldButton siren_;' in sc and 'a->webCall("siren", true,' in sc and '"Hold for the siren"' in sc
+      and 'core2::screenSoundAllowed(snap_.silent)' in sc and 'core2::HOLD_MS' in sc,
+      'screen: the Audio page\'s hold-for-siren button (0.7 s), quiet in silent mode')
+lg = (GW / 'core2_logic.h').read_text()
+check('struct HoldButton' in lg and 'struct MicFilter' in lg and 'constexpr uint32_t HOLD_MS = 700;' in lg,
+      'core2_logic.h: the hold button and the microphone\'s filter (host-tested)')
 z = (ROOT / 'zigmon.py').read_text()
 check("'m5stack-core2': 'M5Stack Core2'" in z and 'def esp_deck_set(' in z and "one.get('what') == 'deck_press'" in z,
       'the daemon: its name, the deck kept and a press handled')

@@ -420,12 +420,42 @@ static void testChunks() {
   CHECK(!parseHead("SSH-2.0\r\n\r\n", 11, &st, &cl, &ch, &at));
 }
 
+// (1.14.0) the screen's siren: a continuous wail, the same samples however it is cut into pieces
+static void testSiren() {
+  const uint32_t per = sirenPeriodSamples();
+  CHECK(per == 2 * 13230);
+  std::vector<int16_t> a(3 * per), b(3 * per);
+  sirenSound(a.data(), a.size(), 0);
+  for (size_t got = 0; got < b.size();) {
+    size_t k = b.size() - got < 333 ? b.size() - got : 333;
+    CHECK(sirenSound(b.data() + got, k, (uint32_t)got) == k);
+    got += k;
+  }
+  CHECK(a == b);
+  int peak = 0, jump = 0;
+  for (size_t i = 0; i < a.size(); i++) {
+    peak = abs(a[i]) > peak ? abs(a[i]) : peak;
+    if (i) jump = abs(a[i] - a[i - 1]) > jump ? abs(a[i] - a[i - 1]) : jump;
+  }
+  CHECK(peak > 13000 && peak <= 14000);
+  CHECK(jump < 6500);   // 1500 Hz at 22 050 Hz moves ~0.43 rad a sample: no clicks at the turns
+  // zero crossings: slow at the bottom of the sweep (~650 Hz), fast at the top (~1500 Hz)
+  auto zc = [&](size_t from, size_t len) {
+    int z = 0;
+    for (size_t i = from + 1; i < from + len; i++) z += (a[i - 1] < 0) != (a[i] < 0);
+    return z;
+  };
+  int lo = zc(0, 1102), hi = zc(per / 2 - 551, 1102);   // 50 ms each
+  CHECK(lo > 55 && lo < 85 && hi > 135 && hi < 165);
+}
+
 int main() {
   testGain();
   testUp2();
   testDown();
   testLevel();
   testTone();
+  testSiren();
   testPlayer();
   testSettings();
   testUrl();

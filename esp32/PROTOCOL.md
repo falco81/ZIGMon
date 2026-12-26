@@ -2718,6 +2718,7 @@ is off by default (11.1) and has the same id and API on every board; `caps` says
 | `ducking` | bool | true | music (priority 0-1) pauses while priority ≥ 2 plays, then resumes where it was |
 | `i2s_bclk` … `mic_sd` | -1 or a GPIO | -1 | I2S boards only; all three of a device or none |
 | `record_max_s`, `live_max_s` | 1-3600, 1-7200 | 120, 600 | a capture's `seconds` is capped by these |
+| `output`, `record_from` | `builtin` \| `bluetooth` | `builtin`, `builtin` | (1.14.0) the M5Stack Core2 only: sounds to its built-in speaker or the Bluetooth one; recordings from its built-in PDM microphone (any role but `off`; the built-in speaker is quiet meanwhile: a play to it answers 409) or the Bluetooth link (`headphones`) |
 
 ### 24.3 The formats
 
@@ -2740,6 +2741,8 @@ is off by default (11.1) and has the same id and API on every board; `caps` says
   queue:[{id,title,priority}], ducked?:{id,title,priority}, capturing:{id,since,live,upload,seconds,elapsed_ms,sent,chunks,dropped}|null,
   level_db (dBFS)|null, last_error, last_error_at, record_max_s, live_max_s, heap_internal}`; Bluetooth also `bt_name,
   bt_target, bt_target_name, scanning`; I2S `pins:{i2s_bclk,…}`. `state`: `idle|connecting|connected|playing|capturing|error`.
+- (1.14.0) `POST siren {on:true|false}` → `{ok, state}` / `{ok, stopped}`: the gateway's own generated siren (id `siren`,
+  priority 3, the highest volume allowed, until `on:false` and 10 min at most); the M5Stack Core2's screen holds it.
 - `POST play {id, url, title?, priority?:0-3, volume?:0-100, loop?, len_ms?, until_ms?, tls_sha256?}` → `{ok, queued_at, state:"playing"|"queued"}`.
   - `id` 1-31 characters (the same id again replaces the waiting or playing one); `url` `http(s)://host[:port]/path?query`
     (≤ 319); `priority` default 0 (3 = a siren). Higher priority preempts what plays; equal or lower waits in the queue

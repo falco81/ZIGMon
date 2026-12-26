@@ -259,15 +259,24 @@ class Screen : public Module {
         x0_ = x; y0_ = y; downAt_ = now;
         pressTile_ = -1;
         int dp = -1;
-        if (!swallow_ && kindOf(page_, &dp) == P_DECK) {
+        PageKind pk = swallow_ ? P_HOME : kindOf(page_, &dp);
+        if (pk == P_DECK) {
           pressTile_ = deck::tileAt(dp, x, y);
           pressDeckPage_ = dp;
           if (pressTile_ >= 0) { feedback(); dirty_ = true; }
+        } else if (pk == P_AUDIO && core2::inside(kSirenRect, x, y)) {
+          siren_.begin(now);   // (1.14.0) the siren: held 0.7 s it sounds, let go it stops
+          feedback();
+          dirty_ = true;
         }
       }
       x1_ = x; y1_ = y;
+      if (siren_.down) {
+        sirenEvent(siren_.update(now, core2::inside(kSirenRect, x, y), core2::screenSoundAllowed(snap_.silent)));
+        dirty_ = true;
+      }
       if (pressTile_ >= 0 && deck::tileHold(pressDeckPage_, pressTile_)) {
-        int pct = (int)((now - downAt_) * 100 / 700);
+        int pct = (int)((now - downAt_) * 100 / core2::HOLD_MS);
         holdPct_ = pct > 100 ? 100 : pct;
         dirty_ = true;
         if (pct >= 100 && !fired_) {
@@ -288,7 +297,9 @@ class Screen : public Module {
     bool fired = fired_;
     fired_ = false;
     dirty_ = true;
-    if (sw) return;
+    bool wasSiren = siren_.down;
+    sirenEvent(siren_.end());
+    if (sw || wasSiren) return;
     int step = core2::swipe(x0_, y0_, x1_, y1_);
     if (step) { page_ = core2::nextPage(page_, step, nPages()); return; }
     int b = core2::touchButton(x0_, y0_);
@@ -306,7 +317,28 @@ class Screen : public Module {
     }
   }
   void feedback() {
-    if (set_.buzz) core2hw::vibrate(18, 60);
+    if (set_.buzz && core2::screenSoundAllowed(snap_.silent)) core2hw::vibrate(18, 60);
+  }
+  // (1.14.0) the siren button's start and stop: the audio module's siren (priority 3, the highest volume allowed)
+  void sirenEvent(core2::HoldEvent e) {
+    if (e == core2::H_NONE) return;
+    Module* a = registry::find("audio");
+    if (!a || !a->enabled()) return;
+    JsonDocument in(jsonAlloc()), out(jsonAlloc());
+    in["on"] = e == core2::H_START;
+    String err;
+    int st;
+    {
+      Guard g;
+      st = a->webCall("siren", true, in.as<JsonObjectConst>(), out.to<JsonObject>(), err);
+    }
+    if (st != 200) {
+      copyStr(sirenErr_, sizeof sirenErr_, err.c_str());
+      sirenErrAt_ = millis();
+    } else if (e == core2::H_START) {
+      sirenErr_[0] = 0;
+      core2hw::vibrate(60);
+    }
   }
 
   // the Audio page: the volume bar (y 120..150) and Stop (the button at the right of the title)
@@ -539,6 +571,21 @@ class Screen : public Module {
     c.drawString(t, 20, 162);
     int pct = snap_.levelDb <= -60 ? 0 : snap_.levelDb >= 0 ? 100 : (snap_.levelDb + 60) * 100 / 60;
     bar(c, 20, 180, 280, 10, pct, pct > 85 ? C_CRIT : pct > 60 ? C_WARN : C_OK);
+    // (1.14.0) the siren: hold it
+    const core2::Rect& r = kSirenRect;
+    bool quiet = !core2::screenSoundAllowed(snap_.silent);
+    bool on = siren_.started;
+    uint16_t bg = on ? C_CRIT : quiet ? C_LINE2 : C_PANEL;
+    c.fillRoundRect(r.x, r.y, r.w, r.h, r.h / 2, bg);
+    int hp = siren_.pct(millis());
+    if (!on && hp > 0) c.fillRoundRect(r.x, r.y, r.w * hp / 100 < r.h ? r.h : r.w * hp / 100, r.h, r.h / 2, C_WARN);
+    c.drawRoundRect(r.x, r.y, r.w, r.h, r.h / 2, on ? C_CRIT : C_LINE2);
+    c.setTextDatum(lgfx::middle_center);
+    c.setFont(fontTextB());
+    c.setTextColor(C_TEXT);
+    bool err = sirenErr_[0] && millis() - sirenErrAt_ < 4000;
+    c.drawString(on ? "Siren - let go to stop" : quiet ? "Siren off: silent mode" : err ? sirenErr_ : "Hold for the siren",
+                 r.x + r.w / 2, r.y + r.h / 2);
   }
 
   void gateway(M5Canvas& c) {
@@ -583,6 +630,10 @@ class Screen : public Module {
   bool dirty_ = true, lit_ = true, dimmed_ = false, wasDown_ = false, swallow_ = false, fired_ = false;
   uint8_t lastLevel_ = 255;
   int page_ = 0, x0_ = 0, y0_ = 0, x1_ = 0, y1_ = 0, pressTile_ = -1, pressDeckPage_ = -1, holdPct_ = 0;
+  core2::HoldButton siren_;          // (1.14.0) the Audio page's siren
+  char sirenErr_[64] = "";
+  uint32_t sirenErrAt_ = 0;
+  static constexpr core2::Rect kSirenRect = {20, 198, 280, 34};
 };
 
 Screen* g_screen = nullptr;

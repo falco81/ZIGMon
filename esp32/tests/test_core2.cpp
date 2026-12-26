@@ -97,12 +97,46 @@ static void testDeck() {
         !strcmp(tileStateName(T_BUSY), "busy"));
 }
 
+static void testHoldAndMic() {
+  printf("the siren's hold button, the built-in microphone\n");
+  HoldButton h;
+  CHECK(h.update(100, true, true) == H_NONE && h.pct(100) == 0);   // not pressed: nothing
+  h.begin(1000);
+  CHECK(h.update(1000 + HOLD_MS - 1, true, true) == H_NONE && h.pct(1000 + HOLD_MS / 2) == 50);
+  CHECK(h.update(1000 + HOLD_MS, true, true) == H_START && h.pct(1000 + HOLD_MS) == 100);
+  CHECK(h.update(1000 + HOLD_MS + 50, true, true) == H_NONE);       // starts once
+  CHECK(h.end() == H_STOP && h.end() == H_NONE);                    // the lift stops it, once
+  h.begin(0);
+  CHECK(h.update(HOLD_MS - 100, true, true) == H_NONE && h.end() == H_NONE);   // a short tap: nothing
+  h.begin(0);
+  CHECK(h.update(HOLD_MS + 10, true, false) == H_NONE && h.end() == H_NONE);   // not allowed (silent): no siren
+  h.begin(0);
+  CHECK(h.update(HOLD_MS, true, true) == H_START && h.update(HOLD_MS + 5, false, true) == H_STOP);   // slid off
+  CHECK(HOLD_MS == 700 && screenSoundAllowed(false) && !screenSoundAllowed(true));
+  CHECK(recordFromOf("builtin") == REC_BUILTIN && recordFromOf("bluetooth") == REC_BLUETOOTH &&
+        recordFromOf("mic") == -1 && recordFromOf(nullptr) == -1 && !strcmp(recordFromName(REC_BLUETOOTH), "bluetooth"));
+  CHECK(recordProblem(REC_BUILTIN, false, false, false) == nullptr);   // speaker role, Bluetooth down: the mic records
+  CHECK(recordProblem(REC_BUILTIN, true, false, true) != nullptr);
+  CHECK(recordProblem(REC_BLUETOOTH, false, false, true) != nullptr && recordProblem(REC_BLUETOOTH, false, true, false) != nullptr &&
+        recordProblem(REC_BLUETOOTH, false, true, true) == nullptr);
+  CHECK(MIC_PDM_CLK == 0 && MIC_PDM_DATA == 34);
+  MicFilter f;
+  int16_t y = 0;
+  for (int i = 0; i < 20000; i++) y = f.step(1000);   // a constant (DC) dies away
+  CHECK(y > -200 && y < 200);
+  MicFilter g;
+  CHECK(g.step(100) == 100 * MIC_GAIN);   // the gain on a fresh step (the mean still 0)
+  MicFilter c;
+  CHECK(c.step(30000) == 32767 && c.step(-30000) == -32768);       // clipped, not wrapped
+}
+
 int main() {
   printf("== the M5Stack Core2 (core2_logic.h)\n");
   testPmic();
   testBattery();
   testScreen();
   testDeck();
+  testHoldAndMic();
   printf("%d passed, %d failed\n", g_pass, g_fail);
   return g_fail ? 1 : 0;
 }

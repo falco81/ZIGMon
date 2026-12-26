@@ -69,7 +69,9 @@
 #  include "soc/soc_caps.h"
 #endif
 #if GW_IS_CORE2
+#  include "core2_logic.h"
 #  include "core_core2.h"
+#  include "driver/i2s_pdm.h"
 #endif
 
 namespace gw {
@@ -196,6 +198,7 @@ Ring g_play;                  // 22 050 Hz mono: the play task -> the A2DP sourc
 Ring g_cap;                   // 16 kHz mono: the A2DP sink callback / the microphone -> the capture task
 volatile uint16_t g_gain = 32767;   // the software gain of the A2DP source (Q15)
 volatile bool g_capWanted = false;  // the source feeds g_cap
+volatile bool g_capFromMic = false; // (1.14.0) the Core2's built-in microphone feeds it: the Bluetooth sink does not
 Up2 g_up;                     // only the A2DP source callback uses it
 Down g_down;                  // only the A2DP sink callback / the mic task uses it
 Meter g_meter;                // the level (g_mx)
@@ -364,6 +367,7 @@ class Audio : public Module {
       Preferences p;
       if (p.begin("m_audio", true)) {
         builtin_ = p.getBool("c2out", true);
+        micBuiltin_ = p.getBool("c2in", true);
         p.end();
       }
     }
@@ -517,6 +521,12 @@ class Audio : public Module {
       JsonArray oo = o["options"].to<JsonArray>();
       optionOut(oo, "builtin", "The built-in speaker");
       optionOut(oo, "bluetooth", "The Bluetooth speaker");
+      JsonObject r2 = fieldOut(f, "record_from", "Record from", "select",
+                               "The Core2's built-in microphone (any role but off; the built-in speaker is quiet while it "
+                               "records), or the Bluetooth link (headphones role: a TV or a phone sends its sound).");
+      JsonArray ro2 = r2["options"].to<JsonArray>();
+      optionOut(ro2, "builtin", "The built-in microphone");
+      optionOut(ro2, "bluetooth", "The Bluetooth link (headphones role)");
     }
 #endif
     JsonObject v = fieldOut(f, "volume", "Volume", "number", "0-100. ZIGMon and the page's slider change it.");
@@ -546,6 +556,7 @@ class Audio : public Module {
     v["role"] = roleName(set_.role);
 #if GW_IS_CORE2
     v["output"] = builtin_ ? "builtin" : "bluetooth";
+    v["record_from"] = core2::recordFromName(micBuiltin_ ? core2::REC_BUILTIN : core2::REC_BLUETOOTH);
 #endif
     if (caps_.btClassic) {
       macText(set_.btTarget, m);
@@ -577,6 +588,17 @@ class Audio : public Module {
       }
       Lk l;
       builtin_ = bi;
+    }
+    if (!in["record_from"].isNull()) {
+      int rf = core2::recordFromOf(in["record_from"] | "");
+      if (rf < 0) { err = "record_from: builtin or bluetooth"; return false; }
+      Preferences p;
+      if (p.begin("m_audio", false)) {
+        p.putBool("c2in", rf == core2::REC_BUILTIN);
+        p.end();
+      }
+      Lk l;
+      micBuiltin_ = rf == core2::REC_BUILTIN;
     }
 #endif
     Settings s = set_;
@@ -794,6 +816,18 @@ class Audio : public Module {
 #endif
   // (1.14.0) the M5Stack Core2: sounds to its built-in speaker (true) or to the paired Bluetooth speaker
   bool builtin_ = false;
+  // (1.14.0) the M5Stack Core2: recordings from its built-in microphone (true) or from the Bluetooth link
+  bool micBuiltin_ = false;
+  int sirenReq(JsonObjectConst in, JsonObject out, String& err);
+  const char* playProblem() const;   // nullptr when a sound may play now (g_mx held), else why
+#if GW_IS_CORE2
+  TaskHandle_t c2mic_ = nullptr;
+  volatile bool c2micWant_ = false;   // a recording wants the built-in microphone: the built-in speaker gives way
+  bool c2micStart();
+ public:
+  void c2micTask();
+ private:
+#endif
 
  public:
   // the shared state (g_mx)
@@ -931,6 +965,7 @@ void Audio::statusOut(JsonObject o) {
   c["i2s_in"] = caps_.i2sIn && i2sInSet(set_);
 #if GW_IS_CORE2
   o["output"] = builtin_ ? "builtin" : "bluetooth";   // (1.14.0) where a sound goes
+  o["record_from"] = core2::recordFromName(micBuiltin_ ? core2::REC_BUILTIN : core2::REC_BLUETOOTH);
 #endif
   c["psram"] = havePsram();
   c["tls_stream"] = havePsram() || freeInternal() >= TLS_STREAM_MIN;   // an https:// play or capture fits now
@@ -1031,6 +1066,7 @@ int Audio::call(const char* nm, bool post, JsonObjectConst in, JsonObject out, S
   if (!post && strcmp(n, "bt_scan") && strcmp(n, "bt_paired")) { err = "POST"; return 405; }
   if (!strcmp(n, "play")) return playReq(in, out, err, false);
   if (!strcmp(n, "test")) return playReq(in, out, err, true);    // the web page's test sound (also ZIGMon's)
+  if (!strcmp(n, "siren")) return sirenReq(in, out, err);        // (1.14.0) {"on": true|false}: the screen holds it
   if (!strcmp(n, "stop")) {
     const char* id = in["id"] | "";
     bool any;
@@ -1198,13 +1234,7 @@ int Audio::playReq(JsonObjectConst in, JsonObject out, String& err, bool test) {
   if (it.loop == -1 && !it.untilMs) it.untilMs = 600000;   // a sound looping "until stopped" stops after 10 min at most
   {
     Lk l;
-    if (!roleWantsOut(set_.role)) { err = "the role does not play (speaker or both)"; return 409; }
-#if GW_WITH_BT_CLASSIC
-    if (!btOk_) { err = "Bluetooth is not running"; return 409; }
-    if (!macSet(set_.btTarget)) { err = "no speaker paired: Scan and Pair on the gateway's Audio page"; return 409; }
-#else
-    if (!i2sOutSet(set_)) { err = "no amplifier: set its I2S pins (BCLK, LRCLK, DIN) first"; return 409; }
-#endif
+    if (const char* pp = playProblem()) { err = pp; return 409; }
     uint8_t at = 0;
     PlayResult r = pl_.play(it, set_.ducking != 0, millis(), &at);
     if (r == P_FULL) { err = "the queue is full (8 waiting)"; return 409; }
@@ -1216,6 +1246,68 @@ int Audio::playReq(JsonObjectConst in, JsonObject out, String& err, bool test) {
       g_play.flush();
       applyVolume();
     }
+    dirty_ = true;
+  }
+  if (!ensurePlayTask()) {
+    Lk l;
+    pl_.stop(it.id, millis());
+    err = "no memory for the play task";
+    return 503;
+  }
+  return 200;
+}
+
+const char* Audio::playProblem() const {
+  if (!roleWantsOut(set_.role)) return "the role does not play (speaker or both)";
+#if GW_IS_CORE2
+  if (builtin_ && c2micWant_) return "the built-in microphone records now: the built-in speaker waits until it ends";
+  if (!builtin_ && !btOk_) return "Bluetooth is not running";
+  if (!builtin_ && !macSet(set_.btTarget)) return "no speaker paired: Scan and Pair on the gateway's Audio page";
+#elif GW_WITH_BT_CLASSIC
+  if (!btOk_) return "Bluetooth is not running";
+  if (!macSet(set_.btTarget)) return "no speaker paired: Scan and Pair on the gateway's Audio page";
+#else
+  if (!i2sOutSet(set_)) return "no amplifier: set its I2S pins (BCLK, LRCLK, DIN) first";
+#endif
+  return nullptr;
+}
+
+// (1.14.0) The siren the M5Stack Core2's screen holds: {"on": true} starts it (priority 3, the highest volume
+// allowed, until let go and 10 min at most), {"on": false} stops it.
+int Audio::sirenReq(JsonObjectConst in, JsonObject out, String& err) {
+  if (!in["on"].isNull() && !in["on"].is<bool>()) { err = "on: true or false"; return 400; }
+  bool on = in["on"] | true;
+  if (!on) {
+    Lk l;
+    bool any = pl_.stop("siren", millis());
+    dirty_ = true;
+    applyVolume();
+    if (!pl_.playing()) g_play.flush();
+    out["ok"] = true;
+    out["stopped"] = any;
+    return 200;
+  }
+  Item it;
+  memset(&it, 0, sizeof it);
+  copyStr(it.id, sizeof it.id, "siren");
+  copyStr(it.title, sizeof it.title, "Siren");
+  copyStr(it.url, sizeof it.url, "siren:");   // never from a request: playReq takes only http(s):// URLs
+  it.priority = PRIO_MAX;
+  it.volume = -1;
+  it.loop = -1;
+  it.untilMs = 600000;
+  {
+    Lk l;
+    if (const char* pp = playProblem()) { err = pp; return 409; }
+    uint8_t at = 0;
+    PlayResult r = pl_.play(it, set_.ducking != 0, millis(), &at);
+    if (r != P_STARTED && r != P_QUEUED) { err = "the siren could not start"; return 409; }
+    if (r == P_STARTED) {
+      g_play.flush();
+      applyVolume();
+    }
+    out["ok"] = true;
+    out["state"] = r == P_STARTED ? "playing" : "queued";
     dirty_ = true;
   }
   if (!ensurePlayTask()) {
@@ -1252,13 +1344,23 @@ int Audio::captureReq(JsonObjectConst in, JsonObject out, String& err, bool moni
     c.seconds = (uint32_t)x;
   }
   if (c.seconds > mx) c.seconds = mx;
+  bool fromMic = false;
+  (void)fromMic;
   {
     Lk l;
+#if GW_IS_CORE2
+    fromMic = micBuiltin_;
+    const char* rp = core2::recordProblem(fromMic ? core2::REC_BUILTIN : core2::REC_BLUETOOTH, set_.role == R_OFF,
+                                          roleWantsIn(set_.role), btOk_);
+    if (rp) { err = rp; return 409; }
+#else
     if (!roleWantsIn(set_.role)) {
       err = caps_.btClassic ? "the role does not listen: set it to headphones (a TV sends its sound here)" : "the role does not record (microphone or both)";
       return 409;
     }
-#if GW_WITH_BT_CLASSIC
+#endif
+#if GW_IS_CORE2
+#elif GW_WITH_BT_CLASSIC
     if (!btOk_) { err = "Bluetooth is not running"; return 409; }
 #else
     if (!i2sInSet(set_)) { err = "no microphone: set its I2S pins (SCK, WS, SD) first"; return 409; }
@@ -1276,6 +1378,10 @@ int Audio::captureReq(JsonObjectConst in, JsonObject out, String& err, bool moni
     for (int i = 0; i < 100 && capTask_; i++) delay(10);
     if (capTask_) { err = "busy: try again"; return 409; }
   }
+#if GW_IS_CORE2
+  for (int i = 0; i < 100 && c2mic_; i++) delay(10);   // the last recording's microphone lets go of the port
+  if (c2mic_) { err = "busy: try again"; return 409; }
+#endif
   {
     Lk l;
     c.since = clockSet() ? nowUnix() : 0;
@@ -1293,6 +1399,14 @@ int Audio::captureReq(JsonObjectConst in, JsonObject out, String& err, bool moni
     err = "no memory for the capture task";
     return 503;
   }
+#if GW_IS_CORE2
+  if (fromMic && !c2micStart()) {
+    captureStop(c.id);
+    err = "no memory for the microphone's task";
+    return 503;
+  }
+  out["source"] = fromMic ? "builtin" : "bluetooth";
+#endif
   out["ok"] = true;
   out["seconds"] = c.seconds;
   out["rate"] = CAPTURE_RATE;
@@ -1416,6 +1530,12 @@ void Audio::playTask() {
     auto deliver = [&](const int16_t* s, size_t n) -> bool {
 #if GW_AUDIO_I2S_OUT
       if (builtin) {
+#if GW_IS_CORE2
+        if (c2micWant_) {   // a recording took the I2S port (the microphone's clock is the speaker's WS pin)
+          snprintf(why, sizeof why, "a recording took the built-in speaker (it plays again when the recording ends)");
+          return false;
+        }
+#endif
         uint16_t g = g_gain;
         while (n) {
           size_t k = n > 512 ? 512 : n;
@@ -1443,7 +1563,15 @@ void Audio::playTask() {
       return true;
     };
     if (ok && o.alive()) {
-      if (!it.url[0]) {
+      if (!strcmp(it.url, "siren:")) {
+        // (1.14.0) the screen's siren, generated: until it is let go (stopped), 10 min at most
+        uint32_t pos = 0, t0 = millis();
+        while (o.alive() && millis() - t0 < (it.untilMs ? it.untilMs : 600000u)) {
+          size_t k = sirenSound(buf, 1024, pos);
+          if (!deliver(buf, k)) break;
+          pos += (uint32_t)k;
+        }
+      } else if (!it.url[0]) {
         // the test sound, generated
         uint32_t pos = 0, total = testSoundSamples();
         while (pos < total && o.alive()) {
@@ -1899,7 +2027,7 @@ void Audio::onSink(const uint8_t* buf, uint32_t len) {
     st += 2 * k;
     frames -= k;
     m.feed(tmp, n);
-    if (g_capWanted) {
+    if (g_capWanted && !g_capFromMic) {
       size_t w = g_cap.push(tmp, n);
       if (w < n) g_cap.dropped = g_cap.dropped + (uint32_t)(n - w);
     }
@@ -2454,6 +2582,78 @@ void Audio::i2sOutClose() {
 }
 
 #endif  // GW_AUDIO_I2S_OUT
+
+#if GW_IS_CORE2
+// ---- (1.14.0) the M5Stack Core2's built-in microphone (SPM1423, PDM) -------------------------------------------------
+// Its clock is the speaker's WS pin (GPIO 0) and PDM reception is I2S port 0's alone: while it records, the built-in
+// speaker gives the port up (the play task closes it at its next piece) and new sounds to it are refused.
+void c2micThunk(void*) {
+  g_self->c2micTask();
+  vTaskDelete(nullptr);
+}
+
+bool Audio::c2micStart() {
+  {
+    Lk l;
+    if (c2mic_) return true;
+    c2micWant_ = true;
+    g_capFromMic = true;
+  }
+  if (xTaskCreate(c2micThunk, "gw_amic", 4096, nullptr, 4, &c2mic_) != pdPASS) {
+    Lk l;
+    c2mic_ = nullptr;
+    c2micWant_ = false;
+    g_capFromMic = false;
+    return false;
+  }
+  return true;
+}
+
+void Audio::c2micTask() {
+  static int16_t pcm[256];
+  // the speaker lets go of the port first (the play task sees c2micWant_ and closes it)
+  for (int i = 0; i < 300 && tx_; i++) delay(10);
+  i2s_chan_handle_t rx = nullptr;
+  bool ok = !tx_;
+  if (ok) {
+    i2s_chan_config_t cc = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
+    ok = i2s_new_channel(&cc, nullptr, &rx) == ESP_OK;
+  }
+  if (ok) {
+    i2s_pdm_rx_config_t pc = {};
+    pc.clk_cfg = I2S_PDM_RX_CLK_DEFAULT_CONFIG(CAPTURE_RATE);
+    pc.slot_cfg = I2S_PDM_RX_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_MONO);
+    pc.gpio_cfg.clk = (gpio_num_t)core2::MIC_PDM_CLK;
+    pc.gpio_cfg.din = (gpio_num_t)core2::MIC_PDM_DATA;
+    if (i2s_channel_init_pdm_rx_mode(rx, &pc) != ESP_OK || i2s_channel_enable(rx) != ESP_OK) {
+      i2s_del_channel(rx);
+      rx = nullptr;
+      ok = false;
+    }
+  }
+  if (!ok) {
+    LOGW(MOD, "the built-in microphone did not start%s", tx_ ? " (the speaker kept the I2S port)" : "");
+    captureStop(nullptr);
+  } else {
+    LOGI(MOD, "the built-in microphone records");
+    core2::MicFilter f;
+    while (g_capWanted) {
+      size_t got = 0;
+      if (i2s_channel_read(rx, pcm, sizeof pcm, &got, 200) != ESP_OK || !got) continue;
+      size_t n = got / 2;
+      for (size_t i = 0; i < n; i++) pcm[i] = f.step(pcm[i]);
+      size_t w = g_cap.push(pcm, n);
+      if (w < n) g_cap.dropped = g_cap.dropped + (uint32_t)(n - w);
+    }
+    i2s_channel_disable(rx);
+    i2s_del_channel(rx);
+  }
+  Lk l;
+  g_capFromMic = false;
+  c2micWant_ = false;   // the built-in speaker may play again
+  c2mic_ = nullptr;
+}
+#endif  // GW_IS_CORE2
 
 }  // namespace
 

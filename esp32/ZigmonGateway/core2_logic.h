@@ -239,5 +239,66 @@ inline void copyText(char* dst, size_t cap, const char* src) {
 }
 inline bool validGrid(int cols, int rows) { return cols >= 1 && cols <= 4 && rows >= 1 && rows <= 3; }
 
+// ---- (1.14.0) hold-to-act buttons: deck hold tiles and the Audio page's siren ------------------------------------
+constexpr uint32_t HOLD_MS = 700;        // a hold tile or the siren acts after this long under the finger
+enum HoldEvent : uint8_t { H_NONE = 0, H_START, H_STOP };
+// One press at a time: begin() on the touch-down inside the button, update() while it stays down (inside: still on
+// it), end() on the lift. START once the hold reaches HOLD_MS (and only when allowed); STOP on the lift or when the
+// finger slides off, only after a START. pct() is the ring around the button (0..100).
+struct HoldButton {
+  bool down = false, started = false;
+  uint32_t at = 0;
+  void begin(uint32_t now) { down = true; started = false; at = now; }
+  int pct(uint32_t now) const {
+    if (!down) return 0;
+    uint32_t d = now - at;
+    return d >= HOLD_MS ? 100 : (int)(d * 100 / HOLD_MS);
+  }
+  HoldEvent update(uint32_t now, bool inside, bool allowed) {
+    if (!down) return H_NONE;
+    if (!inside) return end();
+    if (!started && allowed && now - at >= HOLD_MS) { started = true; return H_START; }
+    return H_NONE;
+  }
+  HoldEvent end() {
+    bool was = down && started;
+    down = false;
+    started = false;
+    return was ? H_STOP : H_NONE;
+  }
+};
+// The screen's own sounds (the touch buzz, the siren button) stay quiet while silent mode is on.
+inline bool screenSoundAllowed(bool silent) { return !silent; }
+
+// ---- (1.14.0) the built-in microphone (an SPM1423 PDM microphone: CLK GPIO 0 shared with the speaker's WS, DATA 34) --
+constexpr int MIC_PDM_CLK = 0;
+constexpr int MIC_PDM_DATA = 34;
+constexpr int MIC_GAIN = 16;             // M5Unified's magnification for this microphone
+// Record from the built-in microphone or from the Bluetooth link (a TV or a phone sends its sound).
+enum RecordFrom : uint8_t { REC_BUILTIN = 0, REC_BLUETOOTH = 1 };
+inline const char* recordFromName(RecordFrom r) { return r == REC_BLUETOOTH ? "bluetooth" : "builtin"; }
+inline int recordFromOf(const char* s) {
+  if (!s) return -1;
+  return !strcmp(s, "builtin") ? REC_BUILTIN : !strcmp(s, "bluetooth") ? REC_BLUETOOTH : -1;
+}
+// nullptr when a recording may start, else why. The built-in microphone records in any role but off; the Bluetooth
+// link needs the headphones role and Bluetooth running.
+inline const char* recordProblem(RecordFrom from, bool roleOff, bool roleListens, bool btOk) {
+  if (from == REC_BUILTIN) return roleOff ? "the role is off: set it to speaker or headphones" : nullptr;
+  if (!roleListens) return "the role does not listen: set it to headphones (a TV sends its sound here)";
+  if (!btOk) return "Bluetooth is not running";
+  return nullptr;
+}
+// The PDM samples to 16-bit PCM for ZIGMon: the DC taken off (a one-pole high-pass at ~2.5 Hz at 16 kHz), then
+// MIC_GAIN, clipped.
+struct MicFilter {
+  int32_t dc = 0;   // the running mean, Q16
+  int16_t step(int16_t x) {
+    dc += (((int32_t)x << 16) - dc) >> 10;
+    int32_t v = ((int32_t)x - (dc >> 16)) * MIC_GAIN;
+    return (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
+  }
+};
+
 }  // namespace core2
 }  // namespace gw

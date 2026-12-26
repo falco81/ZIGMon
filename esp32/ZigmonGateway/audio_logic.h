@@ -93,6 +93,10 @@ size_t tone(int16_t* out, size_t n, uint32_t freq, uint32_t rate, uint32_t pos, 
 // The test sound: three short rising beeps (880, 1175, 1568 Hz, 150 ms each, 60 ms apart) at PLAY_RATE: its sample i.
 size_t testSound(int16_t* out, size_t n, uint32_t pos);
 uint32_t testSoundSamples();
+// (1.14.0) A siren (the M5Stack Core2's screen holds it): a wail rising 650 -> 1500 Hz over 0.6 s and falling back,
+// over and over, its phase continuous across calls. Fills n samples of its sample pos at PLAY_RATE.
+size_t sirenSound(int16_t* out, size_t n, uint32_t pos);
+uint32_t sirenPeriodSamples();
 
 // ---- the player: what plays, what waits, what was ducked ------------------------------------------------------------
 struct Item {
