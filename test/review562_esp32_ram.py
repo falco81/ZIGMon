@@ -95,8 +95,10 @@ def source_checks():
     cfg = src('gw_config.h')
     m = re.search(r'#define GW_MALLOC_PSRAM_ABOVE\s+(\d+)', cfg)
     check(m and 64 <= int(m.group(1)) <= 1024, 'GW_MALLOC_PSRAM_ABOVE: 64..1024')
-    m = re.search(r'#define GW_LOOP_STACK\s+(\d+)', cfg)
-    check(m and int(m.group(1)) >= 10240, 'GW_LOOP_STACK below 10 KB')
+    # (1.12.1) the WROOM-32 (no PSRAM) has its own, smaller one: 7 KB (it never used 6.8 KB of 10 KB); every other 10 KB
+    m = re.search(r'#if GW_IS_WROOM32\s*\n#define GW_LOOP_STACK\s+(\d+)\s*[^\n]*\n#else\s*\n#define GW_LOOP_STACK\s+(\d+)', cfg) \
+        or re.search(r'()#define GW_LOOP_STACK\s+(\d+)', cfg)
+    check(m and int(m.group(2)) >= 10240 and (not m.group(1) or int(m.group(1)) >= 7168), 'GW_LOOP_STACK below 10 KB (7 KB on the WROOM-32)')
     m = re.search(r'#define GW_POLL_STACK\s+(\d+)', cfg)
     check(m and 4096 <= int(m.group(1)) < 6144, 'GW_POLL_STACK')
     check('GW_POLL_STACK' in src('core_events.cpp'), 'core_events.cpp: the waiter task does not use GW_POLL_STACK')
