@@ -1,0 +1,209 @@
+#!/usr/bin/env python3
+"""(Pi) The Pimoroni Pirate Audio HAT module (pirateaudio), the real program with the HAT faked (ZGW_PI_FAKE):
+
+  * the root helper (esp32/linux/pi/zigmon-gw-helper.py): config.txt gets one tidy block (no line twice, a line set
+    already outside it not repeated), switching off takes it out again, the rest of the file stays; a time zone must
+    be a real tz name (no "..", no shell); an unknown verb or a wrong argument is refused;
+  * the module is listed on the Pi and switches itself on when the HAT's DAC is there (a sndrpihifiberry card);
+  * the display gets frames (240x240 RGB565, not one colour), the backlight is lit;
+  * the buttons: B moves to the next page (the entity pirateaudio.button says the press and the page), on Now
+    playing X sets the volume 5 % up, Y held 1.5 s stops the sounds, A + Y held identifies; the first press after the
+    screen went dark only wakes it;
+  * the settings: rotation and the Y pin check their values; install.sh installs the helper and its path unit.
+
+    python3 test/review593_pizero_pirate.py < /dev/null
+
+Port 20531 (the gateway). Every name and password is made up.
+"""
+import http.cookiejar
+import importlib.util
+import json
+import os
+import re
+import ssl
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.request
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent.parent
+W = Path(tempfile.mkdtemp(prefix='zigmon-pirate-'))
+GW = 20531
+bad = []
+
+
+def check(ok, what):
+    if not ok:
+        bad.append(what)
+        print('  FAILED: ' + what)
+    return ok
+
+
+def until(fn, secs=10.0, step=0.1):
+    end = time.time() + secs
+    while time.time() < end:
+        try:
+            got = fn()
+        except Exception:                                   # noqa: BLE001
+            got = None
+        if got:
+            return got
+        time.sleep(step)
+    return None
+
+
+print('the root helper')
+spec = importlib.util.spec_from_file_location('zgwhelper', HERE / 'esp32' / 'linux' / 'pi' / 'zigmon-gw-helper.py')
+H = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(H)
+base = '# my settings\ndtparam=audio=on\ndtparam=spi=on\n[pi4]\narm_boost=1\n'
+on = H.config_pirate(base, True)
+check(on.count(H.BEGIN) == 1 and 'dtoverlay=hifiberry-dac' in on and 'gpio=25=op,dh' in on and on.count('dtparam=spi=on') == 1
+      and on.startswith(base.rstrip('\n')) and '[all]' in on.split(H.BEGIN)[1], 'switched on: %r' % on)
+check(H.config_pirate(on, True) == on, 'switched on twice: the same file')
+off = H.config_pirate(on, False)
+check(off == base and H.BEGIN not in off, 'switched off: the file as it was: %r' % off)
+boot = W / 'boot'
+boot.mkdir()
+(boot / 'config.txt').write_text(base)
+a = H.handle({'id': 'r1', 'verb': 'pirate-audio', 'args': {'on': True}}, boot=str(boot))
+check(a['ok'] and a['reboot'] and 'hifiberry-dac' in (boot / 'config.txt').read_text(), 'pirate-audio on: %r' % a)
+a = H.handle({'id': 'r2', 'verb': 'pirate-audio', 'args': {'on': True}}, boot=str(boot))
+check(a['ok'] and not a['reboot'], 'pirate-audio on again: no reboot asked: %r' % a)
+check(not H.handle({'verb': 'pirate-audio', 'args': {'on': 'yes'}}, boot=str(boot))['ok'], 'pirate-audio with a wrong argument')
+root = W / 'root'
+(root / 'usr/share/zoneinfo/Europe').mkdir(parents=True)
+(root / 'usr/share/zoneinfo/Europe/Prague').write_text('x')
+ran = []
+a = H.handle({'verb': 'timezone', 'args': {'zone': 'Europe/Prague'}}, root=str(root), run=lambda v: ran.append(v) or 0)
+check(a['ok'] and ran == [['timedatectl', 'set-timezone', 'Europe/Prague']], 'a time zone: %r %r' % (a, ran))
+for z in ('../../etc/passwd', 'Europe/Prague; reboot', 'Mars/Olympus', ''):
+    ran.clear()
+    a = H.handle({'verb': 'timezone', 'args': {'zone': z}}, root=str(root), run=lambda v: ran.append(v) or 0)
+    check(not a['ok'] and not ran, 'a bad time zone taken: %r' % z)
+check(not H.handle({'verb': 'rm', 'args': {}})['ok'], 'an unknown verb')
+inst = (HERE / 'esp32' / 'linux' / 'pi' / 'install.sh').read_text()
+check('zigmon-gw-helper.py' in inst and 'zigmon-gw-helper.path' in inst and 'enable --now zigmon-gw-helper.path' in inst,
+      'install.sh: the helper')
+
+r = subprocess.run(['bash', str(HERE / 'esp32' / 'linux' / 'build.sh')], capture_output=True, text=True,
+                   env=dict(os.environ, OUT=str(Path(os.environ.get('TMPDIR', '/tmp')) / 'zigmon-gw-linux-test')))
+if not check(r.returncode == 0, 'build: ' + (r.stdout + r.stderr)[-1500:]):
+    sys.exit(1)
+BIN = r.stdout.strip().splitlines()[-1]
+fake = W / 'hat'
+fake.mkdir()
+(fake / 'asound-cards').write_text(' 0 [sndrpihifiberry]: RPi-simple - snd_rpi_hifiberry_dac\n')
+(fake / 'buttons').write_text('')
+env = dict(os.environ, ZGW_DATA=str(W / 'gw'), ZGW_HTTPS_PORT=str(GW), ZGW_HTTP_PORT='0', ZGW_ACT_LED=str(W / 'noled'),
+           ZGW_PI_FAKE=str(fake), ZGW_AUDIO_SINK=str(W / 'sink'))
+(W / 'sink').mkdir()
+proc = subprocess.Popen([BIN], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
+OUT = []
+threading.Thread(target=lambda: [OUT.append(l.decode(errors='replace')) for l in proc.stdout], daemon=True).start()
+
+
+def out():
+    return ''.join(OUT)
+
+
+ctx = ssl.create_default_context()
+ctx.check_hostname = False
+ctx.verify_mode = ssl.CERT_NONE
+op = urllib.request.build_opener(urllib.request.HTTPSHandler(context=ctx), urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+CSRF = ['x']
+
+
+def web(path, body=None):
+    q = urllib.request.Request('https://127.0.0.1:%d/api%s' % (GW, path), data=None if body is None else json.dumps(body).encode(),
+                               headers={'Content-Type': 'application/json', 'X-Gw-Csrf': CSRF[0]}, method='GET' if body is None else 'POST')
+    try:
+        with op.open(q, timeout=20) as x:
+            return x.status, json.loads(x.read() or b'{}')
+    except urllib.error.HTTPError as e:
+        return e.code, json.loads(e.read() or b'{}')
+
+
+def press(*lines, gap=0.08):
+    for ln in lines:
+        with open(fake / 'buttons', 'a') as f:
+            f.write(ln + '\n')
+        time.sleep(gap)
+
+
+def btn_state():
+    return (web('/state')[1].get('entities') or {}).get('pirateaudio.button') or {}
+
+
+def frame():
+    try:
+        return (fake / 'frame.rgb565').read_bytes()
+    except OSError:
+        return b''
+
+
+try:
+    check(until(lambda: 'ZIGMon Gateway CLI' in out(), 15), 'no start: ' + out()[-500:])
+    code, s = web('/setup', {'password': 'admin pass 12'})
+    CSRF[0] = s.get('csrf') or 'x'
+    print('the module')
+    code, ms = web('/modules')
+    mods = {m.get('id'): m for m in (ms.get('modules') or [])}
+    pm = mods.get('pirateaudio') or {}
+    check(pm and pm.get('enabled') is True, 'listed and on by itself with the DAC there: %r' % pm)
+    f = until(lambda: (lambda b: b if len(b) == 240 * 240 * 2 else None)(frame()), 10)
+    check(f and len(set(f[i:i + 2] for i in range(0, len(f), 2))) > 8, 'a frame drawn: %d bytes' % len(f or b''))
+    check(until(lambda: (fake / 'backlight').read_text().strip() == '1', 5), 'the backlight lit')
+
+    print('the buttons')
+    code, _ = web('/m/audio/enabled', {'enabled': True})
+    check(code == 200, 'audio on: %s' % code)
+    time.sleep(1.5)                                          # the pages are gathered once a second
+    press('b 1', 'b 0')
+    st = until(lambda: (lambda x: x if (x.get('attrs') or {}).get('presses') == 1 else None)(btn_state()), 5) or {}
+    check(st.get('value') == 'b' and (st.get('attrs') or {}).get('page') == 'now playing', 'B: the next page: %r' % st)
+    v0 = (web('/state')[1].get('entities') or {}).get('audio.volume', {}).get('value')
+    press('x 1', 'x 0')
+    v1 = until(lambda: (lambda v: v if v != v0 else None)((web('/state')[1].get('entities') or {}).get('audio.volume', {}).get('value')), 5)
+    check(v1 is not None and v0 is not None and v1 == min(100, (v0 + 5) // 5 * 5), 'X on Now playing: louder %r -> %r' % (v0, v1))
+    press('y 1', gap=1.8)
+    press('y 0')
+    st = until(lambda: (lambda x: x if x.get('value') == 'y_long' else None)(btn_state()), 5) or {}
+    check(st.get('value') == 'y_long', 'Y held: stop: %r' % st)
+    press('a 1', gap=0.05)
+    press('y 1', gap=1.8)
+    press('a 0', 'y 0')
+    st = until(lambda: (lambda x: x if x.get('value') == 'a_y' else None)(btn_state()), 5) or {}
+    check(st.get('value') == 'a_y' and re.search(r'identify.*Pirate Audio', out()), 'A + Y: identify: %r' % st)
+
+    print('dark, then the first press wakes it')
+    code, _ = web('/m/pirateaudio/settings', {'dark_after_s': 1})
+    check(code == 200, 'dark after 1 s: %s' % code)
+    check(until(lambda: (fake / 'backlight').read_text().strip() == '0', 16), 'the backlight went off (after the identify)')
+    n = (btn_state().get('attrs') or {}).get('presses')
+    press('b 1', 'b 0')
+    check(until(lambda: (fake / 'backlight').read_text().strip() == '1', 3), 'a press woke it')
+    time.sleep(0.5)
+    check((btn_state().get('attrs') or {}).get('presses') == n, 'the waking press did something')
+
+    print('the settings')
+    for bad_set in ({'rotation': '45'}, {'y_pin': '21'}, {'dark_after_s': 99999}):
+        code, _ = web('/m/pirateaudio/settings', bad_set)
+        check(code == 400, 'a bad setting taken: %r %s' % (bad_set, code))
+    code, _ = web('/m/pirateaudio/settings', {'rotation': '180', 'y_pin': '20'})
+    check(code == 200, 'rotation 180, Y on GPIO 20: %s' % code)
+finally:
+    proc.terminate()
+    try:
+        proc.wait(5)
+    except Exception:                                       # noqa: BLE001
+        proc.kill()
+
+if bad:
+    print(out()[-1500:])
+    print('%d check(s) FAILED' % len(bad))
+    sys.exit(1)
+print('review593_pizero_pirate: all good')

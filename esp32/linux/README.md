@@ -25,6 +25,11 @@ the firmware build uses (`ARDUINOJSON=<dir>` to point elsewhere).
 | `src/client.cpp` | WiFiClient, WiFiClientSecure (Mbed TLS, the system's CA store), esp_http_client (redirects, chunked) |
 | `src/wifi.cpp` | WiFi: the interface NetworkManager runs (addresses, routes, `iw`, `/proc/net/wireless`), scans and joins by `nmcli` |
 | `src/esp_misc.cpp` | timers, randomness, memory (Linux's), errors, partitions/OTA (not this way), ping, SNTP (the system's), promiscuous mode (none) |
+| `src/audio_alsa.cpp` | the audio module's I2S calls on ALSA (libasound loaded at run time): the HAT's DAC, bluez-alsa's A2DP and SCO |
+| `src/bt_bluez.cpp` | Bluetooth Classic through `bluetoothctl`: scan, pair (pair, trust, connect), forget, the paired list |
+| `src/hostinfo.cpp` | the Pi itself for the pages and `mem`: model, RAM, swap, CPU temperature, the SD card, uptimes, the time zone |
+| `src/helper.cpp` | requests to the root helper (`pi/zigmon-gw-helper.py`, started by `zigmon-gw-helper.path`) |
+| `src/pi_hw.cpp`, `src/pi_gfx.cpp` | the Pirate Audio HAT: its buttons (GPIO character device), the ST7789 on spidev, drawing (stb_truetype) |
 | `zigmon-gw.service` | the systemd unit: unprivileged, CAP_NET_BIND_SERVICE, the CLI on the USB gadget's serial port |
 
 ## Environment
@@ -35,19 +40,30 @@ the firmware build uses (`ARDUINOJSON=<dir>` to point elsewhere).
 | `ZGW_HTTPS_PORT`, `ZGW_HTTP_PORT` | the ports (default 443 and 80; 0 = no redirect server) |
 | `ZGW_IFACE` | the network interface (default: `wlan0`, else the default route's) |
 | `ZGW_ACT_LED` | the ACT LED's sysfs folder (default `/sys/class/leds/ACT`; tests point it elsewhere) |
+| `ZGW_AUDIO_SINK` | tests: sound goes to files in this folder instead of ALSA (`<device>.raw`, the microphone from `in.raw`) |
+| `ZGW_PI_FAKE` | tests: the Pirate Audio HAT faked in this folder (`frame.rgb565`, `backlight`, button lines in `buttons`) |
+| `ZGW_REBOOT_SYSTEM` | 1 (the service): Reboot reboots the Pi, Shut down powers it off (logind; the polkit rule allows it) |
+| `ZGW_FONT_DIR` | where DejaVuSans.ttf is (default `/usr/share/fonts/truetype/dejavu`) |
 
 ## What works, what is not there yet
 
 Works: boot, settings, the certificate, HTTPS with the web UI, pairing, hello, describe, the long poll, commands and
-their result events, config from ZIGMon, the log, the CLI, identify and the status on the ACT LED, silent mode, a
-restart, the modules that need no ESP hardware (led, gpio, i2c, onewire, localrules, button, health; ir, rf433 and the
-Wi-Fi sniffer are listed and cannot be switched on).
+their result events, config from ZIGMon, the log, the CLI (`mem` shows Linux's memory), identify and the status on the
+ACT LED, silent mode, Reboot (the whole Pi), Restart the gateway service, Shut down, ping, the modules localrules,
+health, led, deck, **audio** (Bluetooth speaker / headset through bluez-alsa, the HAT's DAC) and **pirateaudio**.
 
-Not yet (each a later milestone): Bluetooth (BlueZ) for the audio module, the BLE modules and the locks; GPIO, I2C and
-1-Wire on the 40-pin header; updates (a signed package, from ZIGMon and GitHub); the installer and the SD image.
+**Pirate Audio HAT** (module pirateaudio, on by itself when its DAC is found): switched on it puts
+`dtparam=spi=on`, `dtoverlay=hifiberry-dac` and `gpio=25=op,dh` in config.txt through the root helper (reboot once).
+Its 240x240 display shows Home (clock, name, Wi-Fi, ZIGMon), Now playing (volume ring), the deck's pages and Gateway
+(firmware, RAM, SD card, temperature); A / B the page, X / Y volume or the deck's highlight and run, Y held 1.5 s stops
+the sounds, A + Y held identifies. The buttons are the entity `pirateaudio.button` in ZIGMon.
+
+Not yet (later milestones): the BLE modules and the locks; GPIO, I2C and 1-Wire on the 40-pin header (hidden on the
+Pi for now, as are ir, rf433 and the board button); updates (a signed package, from ZIGMon and GitHub).
 Not possible on the stock Pi: the Wi-Fi sniffer (brcmfmac has no monitor mode; nexmon's patched firmware might).
 
-Test: `test/review593_pizero.py` builds it and pairs ZIGMon's real code with it.
+Tests: `test/review593_pizero.py` (paired with ZIGMon's real code), `review593_pizero_audio.py`,
+`review593_pizero_sys.py`, `review593_pizero_pirate.py`, `review593_pizero_firstboot.py`; host test `tests/test_pirate.cpp`.
 
 ## The SD card: installer, first start settings, image (`pi/`)
 

@@ -208,7 +208,10 @@ else:
     for u in ('zigmon-gw', 'zigmon-gw-firstboot'):
         lk = froot / 'etc/systemd/system/multi-user.target.wants' / (u + '.service')
         check(lk.is_symlink() and os.readlink(lk) == '/etc/systemd/system/%s.service' % u, 'not enabled: %s' % u)
-    check(os.readlink(froot / 'etc/systemd/system/serial-getty@ttyGS0.service') == '/dev/null', 'a login prompt on ttyGS0')
+    check((froot / 'etc/systemd/system/serial-getty@ttyGS0.service').is_symlink()
+          and os.readlink(froot / 'etc/systemd/system/serial-getty@ttyGS0.service') == '/dev/null', 'a login prompt on ttyGS0')
+    check((froot / 'etc/systemd/system/zigmon-gw-helper.path').is_file() and (froot / 'opt/zigmon-gw/zigmon-gw-helper.py').is_file()
+          and os.path.islink(froot / 'etc/systemd/system/multi-user.target.wants/zigmon-gw-helper.path'), 'the root helper installed and enabled')
     check('-p a2dp-source -p hfp-ag -p hsp-ag' in (froot / 'etc/systemd/system/bluealsa.service.d/zigmon-gw.conf').read_text(),
           'bluez-alsa\'s profiles')
     check(any(l.startswith('dialout:') and l.rstrip().endswith('zigmon-gw') for l in (froot / 'etc/group').read_text().splitlines()),

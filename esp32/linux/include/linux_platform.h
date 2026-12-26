@@ -21,6 +21,8 @@ bool gwLinuxCanReboot();             // the service may reboot the Pi (ZGW_REBOO
 class Print;
 void gwLinuxHostJson(JsonObject o);  // the Pi: model, RAM, temperature, SD card, uptime (src/hostinfo.cpp)
 void gwLinuxMemText(Print& p);       // the CLI's `mem` on the Pi
+// one of the root helper's fixed few things (pirate-audio, timezone: esp32/linux/pi/zigmon-gw-helper.py)
+bool gwLinuxHelper(const char* verb, JsonObjectConst args, bool* reboot, char* why, size_t cap, int timeoutS = 15);
 void gwLinuxNvsFlush();
 int gwLinuxPortSecure(int dflt);     // ZGW_HTTPS_PORT (tests, an unprivileged run), default 443
 int gwLinuxPortPlain(int dflt);      // ZGW_HTTP_PORT, default 80 (0 = no redirect server)

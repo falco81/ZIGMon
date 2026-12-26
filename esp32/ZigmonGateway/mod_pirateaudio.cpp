@@ -1,0 +1,663 @@
+// ZIGMon Gateway - (Pi) the pirateaudio module: the Pimoroni Pirate Audio HAT (headphone amplifier / speaker on a
+// pHAT with a 1.3" 240x240 display and four buttons) on the Raspberry Pi.
+//
+// Pages, chosen with A (previous) and B (next): Home (the clock, the gateway's name, Wi-Fi, ZIGMon, warnings), Now
+// playing (when the audio module runs: a volume ring, what plays and where, the sound level; X louder, Y quieter),
+// the deck's pages (when the deck module runs: X moves the highlight, Y runs the tile, a hold tile held 0.7 s) and
+// Gateway (firmware, RAM, the SD card, the CPU's temperature, uptime). Y held 1.5 s stops every sound; A + Y held
+// 1.5 s identifies. The screen goes dark after a while untouched (and in silent mode), the first press wakes it.
+// Identify flashes it. Each press is also the entity pirateaudio.button's event in ZIGMon.
+//
+// Switching it on puts the HAT's lines in config.txt through the root helper (dtoverlay=hifiberry-dac, SPI,
+// gpio=25 for the amplifier); a reboot makes them work. The HAT's DAC is then the audio module's "Headphones / DAC".
+// pirate_logic.h has the buttons and pages (host tests); esp32/linux/src/pi_hw.cpp the GPIO, SPI and ST7789 and
+// pi_gfx.cpp the drawing.
+#include "gw_config.h"
+#if GW_IS_LINUX
+
+#include <Arduino.h>
+#include <ArduinoJson.h>
+#include <Preferences.h>
+#include <time.h>
+
+#include <math.h>
+
+#include <atomic>
+#include <deque>
+#include <mutex>
+#include <thread>
+
+#include "core2_logic.h"
+#include "core_config.h"
+#include "core_events.h"
+#include "core_json.h"
+#include "core_log.h"
+#include "core_mem.h"
+#include "core_module.h"
+#include "core_net.h"
+#include "core_ota.h"
+#include "core_registry.h"
+#include "core_signal.h"
+#include "core_silent.h"
+#include "core_util.h"
+#include "irrf_common.h"
+#include "linux_gfx.h"
+#include "linux_pihw.h"
+#include "linux_platform.h"
+#include "mod_deck.h"
+#include "pirate_logic.h"
+
+namespace gw {
+Module* pirateaudioModule();
+
+namespace {
+
+using namespace pirate;
+using irrf::jsonLong;
+const char* const MOD = "pirateaudio";
+const char* const NVS = "m_pirate";
+const char* const EID = "pirateaudio.button";
+
+struct Set {
+  int16_t rotation = 90;      // Pimoroni's examples' orientation: the buttons' labels read right
+  uint8_t yPin = Y_AUTO;
+  uint16_t darkS = 120;       // the screen dark after this long untouched (0 = never)
+  bool offSilent = true;
+};
+
+struct Snap {
+  char name[41], ip[20], clock[8], date[24], fw[16], otaState[16];
+  int rssi, otaPct, warn, crit;
+  bool wifi, paired, zigmonSeen, audio, playing, silent;
+  char zigmonName[33], audioState[16], audioPeer[33], audioTitle[40], output[16];
+  int volume, levelDb;
+  uint32_t idLeft;
+  uint64_t ramTotal, ramAvail, diskTotal, diskFree;
+  float tempC;
+  uint32_t piUp, gwUp;
+};
+
+class Pirate : public Module {
+ public:
+  const char* id() const override { return MOD; }
+  const char* name() const override { return "Pirate Audio"; }
+  const char* version() const override { return "1.0.0"; }
+  const char* icon() const override { return "monitor"; }
+  const char* description() const override {
+    return "The Pimoroni Pirate Audio HAT: its 240x240 display shows the clock, what plays, the deck's tiles and the "
+           "gateway; its four buttons choose the page (A, B), move and run (X, Y) or set the volume. Its DAC plays "
+           "the audio module's sounds.";
+  }
+  // on by itself when the HAT's DAC is there (or its lines already are in config.txt)
+  bool enabledByDefault() const override { return pihwDacCard() || pihwConfigured(); }
+
+  void begin() override {
+    Preferences p;
+    if (p.begin(NVS, true)) {
+      set_.rotation = (int16_t)p.getUShort("rot", 90);
+      set_.yPin = p.getUChar("ypin", Y_AUTO);
+      set_.darkS = p.getUShort("dark", 120);
+      set_.offSilent = p.getBool("offs", true);
+      p.end();
+    }
+  }
+  bool start() override {
+    problem_[0] = 0;
+    reboot_ = false;
+    if (!getenv("ZGW_PI_FAKE") && !pihwConfigured()) {   // the HAT's lines in config.txt, once
+      JsonDocument a(jsonAlloc());
+      a["on"] = true;
+      bool rb = false;
+      char why[160];
+      if (gwLinuxHelper("pirate-audio", a.as<JsonObjectConst>(), &rb, why, sizeof why)) reboot_ = rb;
+      else copyStr(problem_, sizeof problem_, why);
+    }
+    char why[160] = "";
+    int y = set_.yPin == Y_24 ? 24 : set_.yPin == Y_20 ? 20 : 0;
+    if (!pihwOpen(y, why, sizeof why)) {
+      if (!problem_[0]) copyStr(problem_, sizeof problem_, reboot_ ? "reboot the Pi once: the HAT's settings are written to config.txt" : why);
+      LOGW(MOD, "%s", problem_);
+    } else {
+      if (!gfx::fontsLoaded()) LOGW(MOD, "%s", gfx::fontProblem());
+      LOGI(MOD, "the display and the buttons are ready");
+    }
+    btns_.reset();
+    touchedAt_ = millis();
+    dirty_ = true;
+    lit_ = true;
+    blSet_ = false;
+    memset(swallow_, 0, sizeof swallow_);
+    stopThread_ = false;
+    th_ = std::thread([this] { readButtons(); });
+    return true;
+  }
+  bool stop() override {
+    stopThread_ = true;
+    if (th_.joinable()) th_.join();
+    if (pihwOpened()) {
+      pihwBacklight(false);
+      pihwClose();
+    }
+    return true;
+  }
+
+  void loop() override {
+    if (!enabled()) return;
+    uint32_t now = millis();
+    // the button edges the reader thread queued
+    for (;;) {
+      int b;
+      bool d;
+      uint32_t at;
+      {
+        std::lock_guard<std::mutex> g(qmx_);
+        if (q_.empty()) break;
+        b = q_.front().b; d = q_.front().d; at = q_.front().at;
+        q_.pop_front();
+      }
+      if (d && b >= 0 && b < NBTN) {
+        if (!lit_) swallow_[b] = true;   // the screen was dark: this press only wakes it, its release does nothing
+        touchedAt_ = now;
+        dirty_ = true;
+      }
+      Ev e = btns_.edge((uint8_t)b, d, at);
+      if (!d && b >= 0 && b < NBTN && swallow_[b]) { swallow_[b] = false; continue; }
+      handle(e, now);
+    }
+    handle(btns_.tick(now), now);
+    if (now - lastTick_ < 66) return;   // at most 15 frames a second
+    lastTick_ = now;
+    if (now - lastSnap_ >= 1000) {
+      lastSnap_ = now;
+      gather();
+    }
+    uint32_t dc = deck::changes();
+    if (dc != deckSeen_) { deckSeen_ = dc; dirty_ = true; }
+    if (snap_.idLeft) dirty_ = true;
+    // a hold tile's ring fills while Y is held
+    if (btns_.down(BY) && curKind() == P_DECK) dirty_ = true;
+    applyBacklight(now);
+    if (dirty_ && lit_ && pihwOpened()) {
+      dirty_ = false;
+      draw();
+      pihwFlush(cv_.px, set_.rotation);
+    }
+  }
+
+  // ---- the entity: the buttons as presses in ZIGMon -----------------------------------------------------------
+  void describe(JsonArray out) override {
+    JsonObject e = out.add<JsonObject>();
+    e["id"] = EID;
+    e["module"] = MOD;
+    e["type"] = "button";
+    e["input"] = true;
+    e["name"] = "Pirate Audio buttons";
+    e["actions"].to<JsonArray>();
+    JsonArray pr = e["presses"].to<JsonArray>();
+    for (const char* p : {"a", "b", "x", "y", "a_hold", "b_hold", "x_hold", "y_hold", "y_long", "a_y"}) pr.add(p);
+    JsonArray at = e["attrs"].to<JsonArray>();
+    attr(at, "press", "Last press", "string");
+    attr(at, "page", "Page", "string");
+    attr(at, "presses", "Presses", "number");
+    e["confirm"].to<JsonArray>();
+  }
+  void state(JsonObject out) override { fill(out[EID].to<JsonObject>()); }
+  bool stateOf(const char* eid, JsonObject out) override {
+    if (strcmp(eid, EID) != 0) return false;
+    fill(out);
+    return true;
+  }
+  CommandResult command(const char* eid, const char*, JsonObjectConst) override {
+    if (strcmp(eid, EID) != 0) return CommandResult::fail(404, "unknown entity");
+    return CommandResult::fail(400, "the Pirate Audio buttons are pressed on the HAT itself");
+  }
+  void overview(JsonObject out) override {
+    char t[160];
+    bool dac = pihwDacCard();
+    if (problem_[0]) snprintf(t, sizeof t, "%s", problem_);
+    else snprintf(t, sizeof t, "display and buttons ready%s, %lu presses", dac ? ", its DAC plays the sounds" : "", (unsigned long)presses_);
+    out["text"] = t;
+    out["level"] = problem_[0] ? "warn" : "ok";
+    out["detected"] = dac;
+    out["reboot_needed"] = reboot_;
+  }
+
+  void settingsSchema(JsonObject s) override {
+    JsonArray f = s["fields"].to<JsonArray>();
+    JsonObject r = f.add<JsonObject>();
+    r["key"] = "rotation"; r["label"] = "Rotation"; r["type"] = "select";
+    JsonArray ro = r["options"].to<JsonArray>();
+    for (const char* o : {"0", "90", "180", "270"}) ro.add(o);
+    r["help"] = "How the picture is turned on the panel (90: the buttons' labels A, B, X, Y read upright)";
+    JsonObject y = f.add<JsonObject>();
+    y["key"] = "y_pin"; y["label"] = "Y button"; y["type"] = "select";
+    JsonArray yo = y["options"].to<JsonArray>();
+    for (const char* o : {"auto", "24", "20"}) yo.add(o);
+    y["help"] = "GPIO 24 on today's HATs, GPIO 20 on those from before 23 Jan 2020; auto listens to both";
+    JsonObject d = f.add<JsonObject>();
+    d["key"] = "dark_after_s"; d["label"] = "Dark after"; d["type"] = "number"; d["min"] = 0; d["max"] = 3600; d["unit"] = "s";
+    d["help"] = "Untouched this long, the backlight goes off (0 = never); the first press wakes it";
+    JsonObject o = f.add<JsonObject>();
+    o["key"] = "off_in_silent"; o["label"] = "Off in silent mode"; o["type"] = "bool";
+    o["help"] = "The backlight off while silent mode is on (a press shows it for 15 s)";
+  }
+  void settingsGet(JsonObject v) override {
+    char r[8];
+    snprintf(r, sizeof r, "%d", set_.rotation);
+    v["rotation"] = r;
+    v["y_pin"] = yPinName(set_.yPin);
+    v["dark_after_s"] = set_.darkS;
+    v["off_in_silent"] = set_.offSilent;
+  }
+  bool settingsSet(JsonObjectConst in, String& err) override {
+    Set s = set_;
+    long n;
+    if (!in["rotation"].isNull()) {
+      const char* rv = in["rotation"].is<const char*>() ? in["rotation"].as<const char*>() : nullptr;
+      long v = rv ? atol(rv) : (jsonLong(in["rotation"], &n) ? n : -1);
+      if (v != 0 && v != 90 && v != 180 && v != 270) { err = "rotation: 0, 90, 180 or 270"; return false; }
+      s.rotation = (int16_t)v;
+    }
+    if (!in["y_pin"].isNull()) {
+      int y = yPinOf(in["y_pin"].as<const char*>());
+      if (y < 0) { err = "y_pin: auto, 24 or 20"; return false; }
+      s.yPin = (uint8_t)y;
+    }
+    if (!in["dark_after_s"].isNull()) {
+      if (!jsonLong(in["dark_after_s"], &n) || n < 0 || n > 3600) { err = "dark_after_s: 0 to 3600"; return false; }
+      s.darkS = (uint16_t)n;
+    }
+    if (!in["off_in_silent"].isNull()) {
+      if (!in["off_in_silent"].is<bool>()) { err = "off_in_silent: true or false"; return false; }
+      s.offSilent = in["off_in_silent"].as<bool>();
+    }
+    Preferences p;
+    if (!p.begin(NVS, false)) { err = "NVS refused"; return false; }
+    p.putUShort("rot", (uint16_t)s.rotation);
+    p.putUChar("ypin", s.yPin);
+    p.putUShort("dark", s.darkS);
+    p.putBool("offs", s.offSilent);
+    p.end();
+    bool reopen = s.yPin != set_.yPin;
+    set_ = s;
+    touchedAt_ = millis();
+    dirty_ = true;
+    if (reopen && enabled() && pihwOpened()) {
+      char why[160];
+      pihwOpen(s.yPin == Y_24 ? 24 : s.yPin == Y_20 ? 20 : 0, why, sizeof why);
+    }
+    return true;
+  }
+
+ private:
+  struct Edge { int b; bool d; uint32_t at; };
+
+  static void attr(JsonArray at, const char* k, const char* l, const char* t) {
+    JsonObject a = at.add<JsonObject>();
+    a["key"] = k; a["label"] = l; a["type"] = t;
+  }
+  void fill(JsonObject o) {
+    o["value"] = lastPress_[0] ? lastPress_ : "";
+    JsonObject a = o["attrs"].to<JsonObject>();
+    a["press"] = lastPress_;
+    a["page"] = pageName();
+    a["presses"] = presses_;
+  }
+
+  void readButtons() {
+    while (!stopThread_) {
+      int b;
+      bool d;
+      if (!pihwButton(&b, &d, 50)) continue;
+      std::lock_guard<std::mutex> g(qmx_);
+      if (q_.size() < 64) q_.push_back(Edge{b, d, (uint32_t)millis()});
+    }
+  }
+
+  // ---- what a press does ----------------------------------------------------------------------------------
+  int nPages() const { return pageCount(snap_.audio, deck::pages()); }
+  PageKind curKind() const { return pageAt(page_, snap_.audio, deck::pages()).kind; }
+  const char* pageName() const {
+    PageRef r = pageAt(page_, snap_.audio, deck::pages());
+    return r.kind == P_HOME ? "home" : r.kind == P_NOW ? "now playing" : r.kind == P_DECK ? "deck" : "gateway";
+  }
+  bool tileHoldNow() {
+    PageRef r = pageAt(page_, snap_.audio, deck::pages());
+    if (r.kind != P_DECK) return false;
+    core2::Page p;
+    if (!deck::pageCopy(r.deck, &p)) return false;
+    cursor_ = cursorClamp(cursor_, p.n);
+    return cursor_ >= 0 && p.tiles[cursor_].hold;
+  }
+  void handle(const Ev& e, uint32_t now) {
+    if (e.kind == EV_NONE) return;
+    if (e.kind != EV_COMBO && e.btn < NBTN && swallow_[e.btn]) return;   // held after waking the screen
+    bool dark = !lit_;
+    Action a = actionFor(e, curKind(), dark, tileHoldNow());
+    if (a == A_NONE) return;
+    touchedAt_ = now;
+    dirty_ = true;
+    PageRef r = pageAt(page_, snap_.audio, deck::pages());
+    switch (a) {
+      case A_WAKE: break;
+      case A_PAGE_PREV: page_ = (page_ - 1 + nPages()) % nPages(); cursor_ = 0; break;
+      case A_PAGE_NEXT: page_ = (page_ + 1) % nPages(); cursor_ = 0; break;
+      case A_TILE_NEXT: {
+        core2::Page p;
+        if (deck::pageCopy(r.deck, &p)) cursor_ = cursorNext(cursor_, p.n);
+        break;
+      }
+      case A_TILE_RUN:
+      case A_TILE_HOLD:
+        if (cursor_ >= 0) deck::press(r.deck, cursor_);
+        flashAt_ = now;
+        break;
+      case A_VOL_UP:
+      case A_VOL_DOWN: audioCmd("audio.volume", "set", volumeStep(snap_.volume, a == A_VOL_UP ? 1 : -1, 100)); break;
+      case A_STOP_ALL: audioCmd("audio.stop", "press", -1); toast("Stopped", now); break;
+      case A_IDENTIFY: {
+        String err;
+        Guard g;
+        signal::identify(10, "the Pirate Audio buttons", err);
+        break;
+      }
+      default: break;
+    }
+    if (a != A_WAKE) {
+      // the entity's press
+      const char* p = e.kind == EV_COMBO ? "a_y" : nullptr;
+      char buf[12];
+      if (!p) {
+        snprintf(buf, sizeof buf, "%s%s", btnName(e.btn), e.kind == EV_HOLD ? "_hold" : e.kind == EV_LONG ? "_long" : "");
+        p = buf;
+      }
+      copyStr(lastPress_, sizeof lastPress_, p);
+      presses_++;
+      char js[80];
+      snprintf(js, sizeof js, "{\"press\":\"%s\",\"action\":\"%s\"}", lastPress_, actionName(a));
+      Guard g;
+      events::emitEntityWith(EID, "press", js);
+    }
+  }
+  void audioCmd(const char* eid, const char* act, int value) {
+    Module* m = registry::find("audio");
+    if (!m || !m->enabled()) return;
+    JsonDocument d(jsonAlloc());
+    if (value >= 0) d["value"] = value;
+    Guard g;
+    m->command(eid, act, d.as<JsonObjectConst>());
+    if (value >= 0) snap_.volume = value;
+  }
+  void toast(const char* t, uint32_t now) { copyStr(toast_, sizeof toast_, t); toastAt_ = now; }
+
+  void applyBacklight(uint32_t now) {
+    bool want = true;
+    if (set_.darkS && now - touchedAt_ > (uint32_t)set_.darkS * 1000u) want = false;
+    if (set_.offSilent && snap_.silent && now - touchedAt_ > 15000) want = false;
+    if (snap_.idLeft) want = true;
+    if (want != lit_ || !blSet_) {
+      lit_ = want;
+      blSet_ = true;
+      if (pihwOpened()) pihwBacklight(want);
+      if (want) dirty_ = true;
+    }
+  }
+
+  void gather() {
+    Snap s;
+    memset(&s, 0, sizeof s);
+    s.volume = -1;
+    s.levelDb = -100;
+    {
+      Guard g;
+      const NetConfig& n = config::net();
+      copyStr(s.name, sizeof s.name, n.name[0] ? n.name : net::hostname());
+      copyStr(s.ip, sizeof s.ip, net::connected() ? net::ip().c_str() : "");
+      s.wifi = net::wifiConnected();
+      s.rssi = s.wifi ? net::rssi() : 0;
+      s.paired = config::paired();
+      copyStr(s.zigmonName, sizeof s.zigmonName, s.paired ? config::zigmonName() : "");
+      uint32_t ago = signal::zigmonAgoS();
+      s.zigmonSeen = s.paired && ago != 0xFFFFFFFFu && ago < 120;
+      for (size_t i = 0; i < registry::count(); i++) {
+        Module* m = registry::at(i);
+        if (!m || m == this || !m->enabled()) continue;
+        JsonDocument d(jsonAlloc());
+        m->overview(d.to<JsonObject>());
+        const char* lv = d["level"] | "";
+        if (!strcmp(lv, "crit")) s.crit++;
+        else if (!strcmp(lv, "warn")) s.warn++;
+      }
+      {
+        JsonDocument d(jsonAlloc());
+        ota::status(d.to<JsonObject>());
+        copyStr(s.otaState, sizeof s.otaState, d["state"] | "idle");
+        s.otaPct = d["progress"] | 0;
+      }
+      Module* a = registry::find("audio");
+      s.audio = a && a->enabled();
+      if (s.audio) {
+        JsonDocument d(jsonAlloc());
+        a->state(d.to<JsonObject>());
+        copyStr(s.audioState, sizeof s.audioState, d["audio.state"]["value"] | "");
+        copyStr(s.audioPeer, sizeof s.audioPeer, d["audio.state"]["attrs"]["peer"] | "");
+        s.playing = d["audio.playing"]["value"] | false;
+        copyStr(s.audioTitle, sizeof s.audioTitle, d["audio.playing"]["attrs"]["title"] | "");
+        s.volume = d["audio.volume"]["value"] | -1;
+        s.levelDb = d["audio.level"]["value"] | -100;
+        JsonDocument v(jsonAlloc());
+        a->settingsGet(v.to<JsonObject>());
+        copyStr(s.output, sizeof s.output, v["output"] | "");
+      }
+      s.silent = silent::on();
+    }
+    s.idLeft = signal::identifyLeftS();
+    copyStr(s.fw, sizeof s.fw, GW_FW_VERSION);
+    JsonDocument h(jsonAlloc());
+    gwLinuxHostJson(h.to<JsonObject>());
+    s.ramTotal = h["ram_total"] | 0ULL;
+    s.ramAvail = h["ram_avail"] | 0ULL;
+    s.diskTotal = h["disk_total"] | 0ULL;
+    s.diskFree = h["disk_free"] | 0ULL;
+    s.tempC = h["temp_c"].isNull() ? -100.0f : h["temp_c"].as<float>();
+    s.piUp = h["uptime"] | 0u;
+    s.gwUp = (uint32_t)(millis() / 1000);
+    if (clockSet()) {
+      time_t t = (time_t)nowUnix();
+      struct tm lt;
+      localtime_r(&t, &lt);
+      strftime(s.clock, sizeof s.clock, "%H:%M", &lt);
+      strftime(s.date, sizeof s.date, "%a %d.%m.%Y", &lt);
+    } else {
+      copyStr(s.clock, sizeof s.clock, "--:--");
+      copyStr(s.date, sizeof s.date, "clock not set");
+    }
+    s.gwUp = s.gwUp / 60;   // compared by the minute: a redraw a minute, not a second
+    s.piUp = s.piUp / 60;
+    s.ramAvail /= 1048576 * 4;   // by 4 MB
+    s.ramAvail *= 1048576ULL * 4;
+    s.diskFree /= 1048576 * 16;
+    s.diskFree *= 1048576ULL * 16;
+    s.tempC = roundf(s.tempC);
+    if (memcmp(&s, &snap_, sizeof s) != 0) {
+      snap_ = s;
+      dirty_ = true;
+    }
+    if (page_ >= nPages()) page_ = 0;
+  }
+
+  // ---- drawing ------------------------------------------------------------------------------------------------
+  void hint(int corner, const char* t) {   // the button's corner: 0 A top-left, 1 B bottom-left, 2 X top-right, 3 Y bottom-right
+    if (!t || !*t) return;
+    int w = cv_.measure(t, 11) + 12, x = corner >= 2 ? 240 - w - 4 : 4, y = (corner & 1) ? 214 : 4;
+    cv_.round(x, y, w, 20, 10, gfx::PANEL2);
+    cv_.text(x + w / 2, y + 14, t, 11, gfx::DIM, gfx::CENTER);
+  }
+  void dots() {
+    int n = nPages();
+    int w = n * 10;
+    for (int i = 0; i < n; i++) cv_.disc(120 - w / 2 + 5 + i * 10, 229, i == page_ ? 3.2f : 2.2f, i == page_ ? gfx::TEXT : gfx::LINE2);
+  }
+  static void mb(char* out, size_t cap, uint64_t b) { snprintf(out, cap, "%llu MB", (unsigned long long)(b / 1048576)); }
+  void bar(int x, int y, int w, int h, int pct, uint16_t c) {
+    cv_.round(x, y, w, h, h / 2, gfx::LINE);
+    if (pct > 0) cv_.round(x, y, w * (pct > 100 ? 100 : pct) / 100 < h ? h : w * (pct > 100 ? 100 : pct) / 100, h, h / 2, c);
+  }
+
+  void draw() {
+    if (snap_.idLeft && ((millis() / 250) & 1)) { cv_.fill(gfx::WHITE); return; }
+    cv_.fill(gfx::BG);
+    PageRef r = pageAt(page_, snap_.audio, deck::pages());
+    if (r.kind == P_HOME) home();
+    else if (r.kind == P_NOW) now();
+    else if (r.kind == P_DECK) deckPage(r.deck);
+    else gatewayPage();
+    dots();
+    if (toast_[0] && millis() - toastAt_ < 1500) {
+      int w = cv_.measure(toast_, 15, true) + 28;
+      cv_.round(120 - w / 2, 104, w, 32, 16, gfx::INFO);
+      cv_.text(120, 126, toast_, 15, gfx::BG, gfx::CENTER, true);
+      dirty_ = true;
+    }
+  }
+  void home() {
+    char t[64];
+    hint(0, "‹");
+    hint(1, "›");
+    cv_.text(120, 96, snap_.clock, 58, gfx::TEXT, gfx::CENTER, true);
+    cv_.text(120, 120, snap_.date, 14, gfx::DIM, gfx::CENTER);
+    cv_.round(16, 136, 208, 70, 14, gfx::PANEL);
+    cv_.text(28, 158, snap_.name, 15, gfx::TEXT, gfx::LEFT, true, 184);
+    // Wi-Fi bars
+    int bars = !snap_.wifi ? 0 : snap_.rssi > -55 ? 4 : snap_.rssi > -67 ? 3 : snap_.rssi > -78 ? 2 : 1;
+    for (int i = 0; i < 4; i++) cv_.round(196 + i * 6, 156 - 4 - i * 3, 4, 4 + i * 3, 1, i < bars ? gfx::OK : gfx::LINE2);
+    cv_.text(28, 178, snap_.ip[0] ? snap_.ip : "no network", 12, gfx::DIM);
+    uint16_t zc = !snap_.paired ? gfx::DIM : snap_.zigmonSeen ? gfx::OK : gfx::WARN;
+    cv_.disc(32, 194, 4, zc);
+    snprintf(t, sizeof t, "%s", !snap_.paired ? "not paired with ZIGMon" : snap_.zigmonSeen ? snap_.zigmonName : "ZIGMon not seen lately");
+    cv_.text(42, 198, t, 12, gfx::DIM, gfx::LEFT, false, 120);
+    if (snap_.crit || snap_.warn) {
+      snprintf(t, sizeof t, "%d %s", snap_.crit + snap_.warn, snap_.crit ? "critical" : "warn");
+      int w = cv_.measure(t, 11, true) + 14;
+      cv_.round(214 - w, 186, w, 18, 9, snap_.crit ? gfx::CRIT : gfx::WARN);
+      cv_.text(214 - w / 2, 199, t, 11, gfx::BG, gfx::CENTER, true);
+    }
+  }
+  void now() {
+    char t[64];
+    hint(2, "+");
+    hint(3, "−  hold: stop");
+    int v = snap_.volume < 0 ? 0 : snap_.volume;
+    // the ring: 270° from bottom-left round to bottom-right
+    cv_.arc(120, 104, 74, 10, 225, 360, gfx::LINE);
+    cv_.arc(120, 104, 74, 10, 0, 135, gfx::LINE);
+    float end = 225 + 270.0f * v / 100;
+    uint16_t rc = snap_.playing ? gfx::OK : gfx::INFO;
+    if (end <= 360) cv_.arc(120, 104, 74, 10, 225, end, rc);
+    else { cv_.arc(120, 104, 74, 10, 225, 360, rc); cv_.arc(120, 104, 74, 10, 0, end - 360, rc); }
+    snprintf(t, sizeof t, "%d", v);
+    cv_.text(120, 118, t, 44, gfx::TEXT, gfx::CENTER, true);
+    cv_.text(120, 138, "volume %", 11, gfx::DIM, gfx::CENTER);
+    // what plays
+    cv_.text(120, 186, snap_.playing ? (snap_.audioTitle[0] ? snap_.audioTitle : "Playing") : "Nothing plays", 15,
+             snap_.playing ? gfx::TEXT : gfx::DIM, gfx::CENTER, true, 200);
+    const char* where = !strcmp(snap_.output, "bluetooth") ? (snap_.audioPeer[0] ? snap_.audioPeer : "Bluetooth speaker")
+                        : !strcmp(snap_.output, "both") ? "the HAT + Bluetooth" : "the HAT's headphones";
+    snprintf(t, sizeof t, "to %s", where);
+    cv_.text(120, 204, t, 11, gfx::DIM, gfx::CENTER, false, 200);
+    int pct = snap_.levelDb <= -60 ? 0 : snap_.levelDb >= 0 ? 100 : (snap_.levelDb + 60) * 100 / 60;
+    if (snap_.playing) bar(70, 150, 100, 5, pct, pct > 85 ? gfx::CRIT : pct > 60 ? gfx::WARN : gfx::OK);
+  }
+  void deckPage(int dp) {
+    core2::Page p;
+    if (!deck::pageCopy(dp, &p)) return;
+    cursor_ = cursorClamp(cursor_, p.n);
+    cv_.text(120, 22, p.name, 14, gfx::TEXT, gfx::CENTER, true, 150);
+    hint(2, "next");
+    hint(3, cursor_ >= 0 && p.tiles[cursor_].hold ? "hold: run" : "run");
+    int cols = p.cols ? p.cols : 2, rows = p.rows ? p.rows : 2;
+    if (cols > 3) cols = 3;
+    if (rows > 3) rows = 3;
+    int top = 32, bottom = 208, gap = 6, x0 = 8;
+    int cw = (224 - gap * (cols - 1)) / cols, ch = (bottom - top - gap * (rows - 1)) / rows;
+    for (int i = 0; i < p.n && i < cols * rows; i++) {
+      const core2::Tile& tl = p.tiles[i];
+      int x = x0 + (i % cols) * (cw + gap), y = top + (i / cols) * (ch + gap);
+      uint16_t bg = tl.state == core2::T_ON ? gfx::rgb(0x1F, 0x4D, 0x2B) : tl.state == core2::T_ALERT ? gfx::rgb(0x5C, 0x1E, 0x1E)
+                    : tl.state == core2::T_BUSY ? gfx::rgb(0x1E, 0x33, 0x52) : gfx::PANEL;
+      bool sel = i == cursor_;
+      bool flash = sel && millis() - flashAt_ < 250;
+      cv_.round(x, y, cw, ch, 12, flash ? gfx::INFO : bg);
+      if (sel) cv_.roundLine(x, y, cw, ch, 12, gfx::INFO);
+      uint16_t dot = tl.state == core2::T_ON ? gfx::OK : tl.state == core2::T_ALERT ? gfx::CRIT : tl.state == core2::T_BUSY ? gfx::INFO : gfx::LINE2;
+      cv_.disc(x + 13, y + 13, 4, dot);
+      float ls = ch > 60 ? 14 : 12;
+      cv_.text(x + cw / 2, y + ch / 2 + (tl.value[0] ? 0 : 5), tl.label, ls, gfx::TEXT, gfx::CENTER, true, cw - 12);
+      if (tl.value[0]) cv_.text(x + cw / 2, y + ch / 2 + 18, tl.value, 12, gfx::DIM, gfx::CENTER, false, cw - 12);
+      if (sel && tl.hold && btns_.down(BY)) {
+        int pct = (int)(btns_.heldFor(BY, millis()) * 100 / HOLD_MS);
+        cv_.arc(x + cw - 15, y + 15, 9, 3, 0, 360.0f * (pct > 100 ? 100 : pct) / 100, gfx::WARN);
+      }
+    }
+    if (!p.n) cv_.text(120, 120, "No tiles on this page", 13, gfx::DIM, gfx::CENTER);
+  }
+  void gatewayPage() {
+    char t[64], a[24], b[24];
+    cv_.text(120, 26, "Gateway", 15, gfx::TEXT, gfx::CENTER, true);
+    cv_.round(14, 38, 212, 44, 12, gfx::PANEL);
+    snprintf(t, sizeof t, "Firmware %s", snap_.fw);
+    cv_.text(24, 56, t, 13, gfx::TEXT, gfx::LEFT, true);
+    bool upd = strcmp(snap_.otaState, "idle") != 0;
+    cv_.text(24, 74, upd ? snap_.otaState : "Raspberry Pi Zero 2 W", 11, gfx::DIM);
+    if (upd) bar(120, 68, 96, 6, snap_.otaPct, gfx::INFO);
+    int y = 102;
+    mb(a, sizeof a, snap_.ramAvail);
+    mb(b, sizeof b, snap_.ramTotal);
+    snprintf(t, sizeof t, "RAM %s free of %s", a, b);
+    cv_.text(16, y, t, 12, gfx::DIM);
+    bar(16, y + 6, 208, 6, snap_.ramTotal ? (int)(snap_.ramAvail * 100 / snap_.ramTotal) : 0, snap_.ramAvail < 48ULL * 1048576 ? gfx::WARN : gfx::OK);
+    y += 30;
+    if (snap_.diskTotal) {
+      mb(a, sizeof a, snap_.diskFree);
+      snprintf(t, sizeof t, "SD card %s free", a);
+      cv_.text(16, y, t, 12, gfx::DIM);
+      bar(16, y + 6, 208, 6, (int)(snap_.diskFree * 100 / snap_.diskTotal), snap_.diskFree < 256ULL * 1048576 ? gfx::WARN : gfx::OK);
+      y += 30;
+    }
+    if (snap_.tempC > -50) {
+      snprintf(t, sizeof t, "CPU %.0f °C", snap_.tempC);
+      cv_.text(16, y, t, 12, snap_.tempC >= 75 ? gfx::CRIT : snap_.tempC >= 65 ? gfx::WARN : gfx::DIM);
+    }
+    snprintf(t, sizeof t, "up %ud %02uh", snap_.piUp / 1440, snap_.piUp / 60 % 24);
+    cv_.text(224, y, t, 12, gfx::DIM, gfx::RIGHT);
+  }
+
+  Set set_;
+  Snap snap_ = {};
+  gfx::Canvas cv_;
+  Buttons btns_;
+  std::thread th_;
+  std::atomic<bool> stopThread_{false};
+  std::mutex qmx_;
+  std::deque<Edge> q_;
+  uint32_t lastTick_ = 0, lastSnap_ = 0, touchedAt_ = 0, deckSeen_ = 0, flashAt_ = 0, toastAt_ = 0, presses_ = 0;
+  bool dirty_ = true, lit_ = false, blSet_ = false, reboot_ = false;
+  bool swallow_[NBTN] = {};
+  int page_ = 0, cursor_ = 0;
+  char lastPress_[12] = "";
+  char toast_[24] = "";
+  char problem_[160] = "";
+};
+
+Pirate* g_mod = nullptr;
+
+}  // namespace
+
+Module* pirateaudioModule() {
+  if (!g_mod) g_mod = new Pirate();
+  return g_mod;
+}
+
+}  // namespace gw
+
+#endif

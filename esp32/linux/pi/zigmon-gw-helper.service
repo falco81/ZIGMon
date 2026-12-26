@@ -1,0 +1,7 @@
+# (Pi) The root helper: answers one request of the gateway (zigmon-gw-helper.py has the list), then ends.
+[Unit]
+Description=ZIGMon Gateway: the root helper
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I /opt/zigmon-gw/zigmon-gw-helper.py

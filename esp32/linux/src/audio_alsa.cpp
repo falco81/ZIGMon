@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "linux_audio.h"
+#include "linux_pihw.h"
 
 namespace {
 
@@ -124,7 +125,10 @@ esp_err_t i2s_channel_enable(i2s_chan_handle_t h) {
     } else {
       if (!alsa()) { g_err = "no ALSA (libasound.so.2)"; continue; }
       // the stream as the module makes it: 16-bit at its rate; ALSA's plug converts for the card (or bluez-alsa)
-      int rc = A.open(&k.pcm, d.c_str(), h->tx ? SND_PCM_STREAM_PLAYBACK : SND_PCM_STREAM_CAPTURE, 0);
+      // (Pi) "default" with the Pirate Audio HAT's DAC (dtoverlay=hifiberry-dac): that card, not HDMI
+      std::string dev = d;
+      if (dev == "default" && h->tx && pihwDacCard()) dev = "plughw:CARD=sndrpihifiberry,DEV=0";
+      int rc = A.open(&k.pcm, dev.c_str(), h->tx ? SND_PCM_STREAM_PLAYBACK : SND_PCM_STREAM_CAPTURE, 0);
       if (rc >= 0) rc = A.set_params(k.pcm, SND_PCM_FORMAT_S16_LE, SND_PCM_ACCESS_RW_INTERLEAVED, h->tx ? h->channels : 1,
                                      h->rate, 1, 200000);
       if (rc < 0) {

@@ -1,0 +1,10 @@
+# (Pi) The gateway asks root for one of a fixed few things (zigmon-gw-helper.py): a request file appears, the helper runs.
+[Unit]
+Description=ZIGMon Gateway: requests to the root helper
+
+[Path]
+PathExists=/var/lib/zigmon-gw/helper/request.json
+Unit=zigmon-gw-helper.service
+
+[Install]
+WantedBy=multi-user.target

@@ -84,14 +84,15 @@ jobs:
           mkdir -p dist
           # Bluetooth audio's packages (bluez-alsa) installed inside the image by apt (arm64 through qemu-user-static)
           sudo bash esp32/linux/pi/image.sh --base "$RUNNER_TEMP/base.img.xz" --bin "$RUNNER_TEMP/zigmon-gw" \
-            --packages "bluez-alsa-utils libasound2-plugin-bluez" --out "dist/zigmon-gw-pi-$ver.img.xz"
+            --packages "bluez-alsa-utils libasound2-plugin-bluez fonts-dejavu-core" --out "dist/zigmon-gw-pi-$ver.img.xz"
           sudo chown -R "$(id -u):$(id -g)" dist
           # the same program and installer for a Pi that already runs Raspberry Pi OS Lite
           stage="$RUNNER_TEMP/zigmon-gw-pi-install-$ver"
           mkdir -p "$stage/linux/pi"
           cp esp32/linux/zigmon-gw.service "$stage/linux/"
           cp esp32/linux/pi/install.sh esp32/linux/pi/zigmon-gw-firstboot.py esp32/linux/pi/zigmon-gw-firstboot.service \
-            esp32/linux/pi/zigmon-gw.txt "$stage/linux/pi/"
+            esp32/linux/pi/zigmon-gw.txt esp32/linux/pi/zigmon-gw-helper.py esp32/linux/pi/zigmon-gw-helper.path \
+            esp32/linux/pi/zigmon-gw-helper.service "$stage/linux/pi/"
           cp "$RUNNER_TEMP/zigmon-gw" "$stage/linux/pi/zigmon-gw"
           tar -C "$RUNNER_TEMP" -czf "dist/zigmon-gw-pi-install-$ver.tar.gz" "zigmon-gw-pi-install-$ver"
           (cd dist && sha256sum *.tar.gz > "zigmon-gw-pi-install-$ver.tar.gz.sha256")

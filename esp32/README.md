@@ -2687,6 +2687,10 @@ The same sketch, compiled unchanged for Linux with a thin platform layer for the
 OS Bookworm: glibc 2.36 at most, the C++ runtime linked in). It runs as a systemd service (`esp32/linux/zigmon-gw.service`):
 unprivileged, ports 443/80 by CAP_NET_BIND_SERVICE, settings in `/var/lib/zigmon-gw/nvs.bin`, the CLI on the USB
 gadget's serial port, the green ACT LED as the status LED (identify, silent mode). Wi-Fi is Raspberry Pi OS's
-(NetworkManager). Not yet: Bluetooth (BlueZ: audio, the BLE modules, the locks), the 40-pin header's GPIO/I2C/1-Wire,
-updates (a signed package), the installer and the SD image. The Wi-Fi sniffer cannot run on the Pi's stock Wi-Fi driver.
-Test: `test/review593_pizero.py` (the real program paired with ZIGMon's real code).
+(NetworkManager). Audio: a Bluetooth speaker or headset through bluez-alsa, or the HAT's DAC. The **Pirate Audio
+HAT** has its own module (pirateaudio): its display (Home, Now playing, the deck, Gateway) and its four buttons.
+Root actions (config.txt for the HAT, the time zone) go only through an allow-listed helper (`pi/zigmon-gw-helper.py`).
+Reboot restarts the whole Pi; Restart the gateway service and Shut down are on the System page. Installer, first-start
+file `zigmon-gw.txt` and SD image: `esp32/linux/pi/`. Not yet: the BLE modules and the locks, the 40-pin header's
+GPIO/I2C/1-Wire, updates (a signed package). The Wi-Fi sniffer cannot run on the Pi's stock Wi-Fi driver.
+Tests: `test/review593_pizero*.py` (the real program paired with ZIGMon's real code), `tests/test_pirate.cpp`.

@@ -32,12 +32,16 @@ R="${ROOT%/}"
 install -d -m 0755 "$R/opt/zigmon-gw"
 install -m 0755 "$BIN" "$R/opt/zigmon-gw/zigmon-gw"
 install -m 0755 "$here/zigmon-gw-firstboot.py" "$R/opt/zigmon-gw/zigmon-gw-firstboot.py"
+install -m 0755 "$here/zigmon-gw-helper.py" "$R/opt/zigmon-gw/zigmon-gw-helper.py"
 install -d -m 0755 "$R/etc/systemd/system/multi-user.target.wants"
 install -m 0644 "$here/../zigmon-gw.service" "$R/etc/systemd/system/zigmon-gw.service"
 install -m 0644 "$here/zigmon-gw-firstboot.service" "$R/etc/systemd/system/zigmon-gw-firstboot.service"
+install -m 0644 "$here/zigmon-gw-helper.path" "$R/etc/systemd/system/zigmon-gw-helper.path"
+install -m 0644 "$here/zigmon-gw-helper.service" "$R/etc/systemd/system/zigmon-gw-helper.service"
 for u in zigmon-gw zigmon-gw-firstboot; do
   ln -sfn "/etc/systemd/system/$u.service" "$R/etc/systemd/system/multi-user.target.wants/$u.service"
 done
+ln -sfn /etc/systemd/system/zigmon-gw-helper.path "$R/etc/systemd/system/multi-user.target.wants/zigmon-gw-helper.path"
 
 # the system user (useradd --root works on an image without running anything inside it)
 if ! grep -q '^zigmon-gw:' "$R/etc/passwd"; then
@@ -57,6 +61,7 @@ install -d -m 0700 "$R/var/lib/zigmon-gw"
 uid="$(awk -F: '$1=="zigmon-gw"{print $3}' "$R/etc/passwd")"
 gid="$(awk -F: '$1=="zigmon-gw"{print $4}' "$R/etc/passwd")"
 chown "$uid:$gid" "$R/var/lib/zigmon-gw"
+install -d -m 0700 -o "$uid" -g "$gid" "$R/var/lib/zigmon-gw/helper"
 
 # the ACT LED for the zigmon-gw group (identify, the status, silent mode)
 install -d -m 0755 "$R/etc/udev/rules.d"
@@ -116,9 +121,10 @@ fi
 
 if [ "$live" = 1 ]; then
   # the packages Bluetooth audio needs, when they are not there yet (and the network is)
-  if ! command -v bluealsa >/dev/null 2>&1; then
-    apt-get update -qq && apt-get install -y -qq bluez bluez-alsa-utils libasound2-plugin-bluez \
-      || echo "bluez-alsa could not be installed now: Bluetooth audio needs it (sudo apt install bluez-alsa-utils libasound2-plugin-bluez)"
+  # and the font the Pirate Audio HAT's display draws with
+  if ! command -v bluealsa >/dev/null 2>&1 || [ ! -f /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf ]; then
+    apt-get update -qq && apt-get install -y -qq bluez bluez-alsa-utils libasound2-plugin-bluez fonts-dejavu-core \
+      || echo "packages could not be installed now: sudo apt install bluez-alsa-utils libasound2-plugin-bluez fonts-dejavu-core"
   fi
   sysctl -q -p /etc/sysctl.d/90-zigmon-gw-ping.conf || true
   systemctl daemon-reload
@@ -127,6 +133,7 @@ if [ "$live" = 1 ]; then
   udevadm trigger --subsystem-match=leds || true
   modprobe g_serial 2>/dev/null || true
   systemctl enable zigmon-gw.service zigmon-gw-firstboot.service
+  systemctl enable --now zigmon-gw-helper.path
   [ -f "$BOOT/zigmon-gw.txt" ] && grep -qE '^\s*wifi_ssid\s*=\s*\S' "$BOOT/zigmon-gw.txt" && systemctl start zigmon-gw-firstboot.service || true
   systemctl restart zigmon-gw.service
   echo "ZIGMon Gateway installed and running: https://$(hostname).local  (the USB serial console needs a reboot the first time)"

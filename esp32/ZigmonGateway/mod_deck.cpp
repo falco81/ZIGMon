@@ -255,6 +255,15 @@ bool press(int page, int tile) {
   return true;
 }
 
+// (Pi) a copy of a page, for a screen that draws its own way (the Pirate Audio HAT's)
+bool pageCopy(int page, core2::Page* out) {
+  if (page < 0 || page >= pages()) return false;
+  portENTER_CRITICAL(&g_mux);
+  memcpy(out, &g_deck->pages[page], sizeof *out);
+  portEXIT_CRITICAL(&g_mux);
+  return true;
+}
+
 #if GW_WITH_SCREEN
 void draw(m5gfx::M5Canvas& c, int page, int pressed, int holdPct) {
   if (page < 0 || page >= pages()) return;

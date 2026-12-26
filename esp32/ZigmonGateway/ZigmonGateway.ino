@@ -79,6 +79,7 @@
 #include "mod_audio.h"
 #include "mod_deck.h"
 #include "mod_screen.h"
+#include "mod_pirateaudio.h"
 #include "core_core2.h"
 
 static void registerModules() {
@@ -134,7 +135,12 @@ static void registerModules() {
 #endif
 #if GW_WITH_SCREEN
   gw::registry::add(gw::screenModule());      // (1.14.0) the M5Stack Core2's display and touch panel, on by default
+#endif
+#if GW_WITH_SCREEN || GW_IS_LINUX
   gw::registry::add(gw::deckModule());        // (1.14.0, PROTOCOL.md 25) touch tiles laid out in ZIGMon, off by default
+#endif
+#if GW_IS_LINUX
+  gw::registry::add(gw::pirateaudioModule()); // (Pi) the Pimoroni Pirate Audio HAT: its display and buttons, off by default
 #endif
 #if GW_WITH_BLEHID
   gw::registry::add(gw::blehidModule());      // (PROTOCOL.md 19) the gateway as a Bluetooth LE remote (HID); off by default
