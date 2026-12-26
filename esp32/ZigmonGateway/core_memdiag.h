@@ -35,6 +35,10 @@ void begin();
 // (1.3.0) The end of setup(): from now on malloc() above GW_MALLOC_PSRAM_ABOVE bytes goes to PSRAM.
 void afterBoot();
 bool tlsInPsram();
+// (1.12.2) Boards without PSRAM: how many HTTPS sessions have their record buffers kept from the start
+// (0 elsewhere), and how many of them are in use now.
+int tlsSessionsKept();
+int tlsSessionsInUse();
 const char* tlsAllocator();   // "PSRAM first", "internal (the core's default)", ...
 
 Stats stats();

@@ -2,6 +2,7 @@
 #include "core_memdiag.h"
 
 #include "esp_heap_caps.h"
+#include "nvs.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #if __has_include("mbedtls/platform.h")
@@ -68,6 +69,87 @@ static void* tlsCalloc(size_t n, size_t size) {
 }
 // Frees memory from either allocator: also what the default allocator handed out before begin().
 static void tlsFree(void* p) { heap_caps_free(p); }
+
+// ---- (1.12.2) boards without PSRAM: the HTTPS sessions' record buffers kept from the start ----------
+// A TLS session takes two record buffers of about 16.7 KB each (MBEDTLS_SSL_MAX_CONTENT_LEN is 16384 in
+// the core's precompiled mbedTLS). Taken from the heap while the gateway runs, they rarely find a free
+// block that big once Wi-Fi and the modules have cut the heap up: the session then fails and the browser
+// or ZIGMon sees "connection reset". So they are taken here, first thing, while the heap is in one piece,
+// and handed to mbedTLS for each new session: two sessions (one while the audio module holds Bluetooth
+// Classic's memory). Everything else mbedTLS asks for stays on the heap.
+static constexpr size_t TLS_SLOT = 16800;       // one record buffer (16 717 B on this core), rounded up
+static constexpr size_t TLS_SLOT_MIN = 16000;   // smaller requests are not record buffers
+static constexpr int TLS_SLOTS_MAX = 4;
+static void* g_slot[TLS_SLOTS_MAX];
+static bool g_slotUsed[TLS_SLOTS_MAX];
+static int g_slots = 0;
+static portMUX_TYPE g_slotMux = portMUX_INITIALIZER_UNLOCKED;
+
+static void* poolCalloc(size_t n, size_t size) {
+  if (size && n > SIZE_MAX / size) return nullptr;
+  size_t t = n * size;
+  if (t >= TLS_SLOT_MIN && t <= TLS_SLOT) {
+    void* got = nullptr;
+    portENTER_CRITICAL(&g_slotMux);
+    for (int i = 0; i < g_slots; i++)
+      if (!g_slotUsed[i]) {
+        g_slotUsed[i] = true;
+        got = g_slot[i];
+        break;
+      }
+    portEXIT_CRITICAL(&g_slotMux);
+    if (got) {
+      memset(got, 0, t);
+      return got;
+    }
+  }
+  return heap_caps_calloc(n, size, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+}
+
+static void poolFree(void* p) {
+  if (!p) return;
+  portENTER_CRITICAL(&g_slotMux);
+  for (int i = 0; i < g_slots; i++)
+    if (g_slot[i] == p) {
+      g_slotUsed[i] = false;
+      portEXIT_CRITICAL(&g_slotMux);
+      return;
+    }
+  portEXIT_CRITICAL(&g_slotMux);
+  heap_caps_free(p);
+}
+
+// The audio module's switch, read straight from NVS (as btClassicInUse() does): Bluetooth Classic's memory
+// is then kept and there is room for one session only.
+static bool audioOn() {
+  nvs_handle_t h;
+  uint8_t on = 0;
+  if (nvs_open("m_audio", NVS_READONLY, &h) == ESP_OK) {
+    if (nvs_get_u8(h, "enabled", &on) != ESP_OK) on = 0;
+    nvs_close(h);
+  }
+  return on != 0;
+}
+
+static void poolBegin() {
+  int want = audioOn() ? 2 : TLS_SLOTS_MAX;
+  for (int i = 0; i < want; i++) {
+    void* p = heap_caps_malloc(TLS_SLOT, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (!p) break;
+    g_slot[g_slots++] = p;
+  }
+  g_slots &= ~1;   // whole sessions only
+  if (g_slots && mbedtls_platform_set_calloc_free(poolCalloc, poolFree) == 0) {
+    static char what[96];
+    snprintf(what, sizeof what, "internal, record buffers for %d HTTPS session%s kept from the start (no PSRAM)",
+             g_slots / 2, g_slots == 2 ? "" : "s");
+    g_tlsAlloc = what;
+    return;
+  }
+  for (int i = 0; i < g_slots; i++) heap_caps_free(g_slot[i]);
+  g_slots = 0;
+  g_tlsAlloc = "internal (no PSRAM on this board)";
+}
 #else
 #  define GW_TLS_ALLOC_HOOK 0
 #endif
@@ -83,7 +165,7 @@ void begin() {
       g_tlsAlloc = "internal (mbedtls_platform_set_calloc_free refused)";
     }
   } else {
-    g_tlsAlloc = "internal (no PSRAM on this board)";
+    poolBegin();
   }
 #else
   g_tlsAlloc = "internal (this core's mbedTLS has no MBEDTLS_PLATFORM_MEMORY)";
@@ -98,6 +180,19 @@ void afterBoot() {
 }
 
 bool tlsInPsram() { return g_tlsPsram; }
+#if GW_TLS_ALLOC_HOOK
+int tlsSessionsKept() { return g_slots / 2; }
+int tlsSessionsInUse() {
+  int n = 0;
+  portENTER_CRITICAL(&g_slotMux);
+  for (int i = 0; i < g_slots; i++) n += g_slotUsed[i] ? 1 : 0;
+  portEXIT_CRITICAL(&g_slotMux);
+  return (n + 1) / 2;
+}
+#else
+int tlsSessionsKept() { return 0; }
+int tlsSessionsInUse() { return 0; }
+#endif
 const char* tlsAllocator() { return g_tlsAlloc; }
 
 Stats stats() {
@@ -138,7 +233,7 @@ static void renewBanner(const Stats& s) {
 }
 
 static bool check(const char* where, const Stats& s, bool logIt) {
-  bool low = memwatch::low(s.intFree, s.intLargest, g_tlsPsram);
+  bool low = memwatch::low(s.intFree, s.intLargest, g_tlsPsram || tlsSessionsKept() > 0);
   if (low) {
     // the lowest point is what the banner keeps naming
     if (!g_lowAt || s.intFree < g_lowFree) {
@@ -149,7 +244,8 @@ static bool check(const char* where, const Stats& s, bool logIt) {
     }
     if (logIt || !g_lowNow)
       LOGW("mem", "low internal RAM %s: %lu KB free, largest block %lu KB (TLS: %s)", where,
-           (unsigned long)(s.intFree / 1024), (unsigned long)(s.intLargest / 1024), g_tlsPsram ? "PSRAM" : "internal RAM");
+           (unsigned long)(s.intFree / 1024), (unsigned long)(s.intLargest / 1024),
+           g_tlsPsram ? "PSRAM" : tlsSessionsKept() ? "buffers kept" : "internal RAM");
   } else if (g_lowNow) {
     LOGI("mem", "internal RAM back: %lu KB free, largest block %lu KB", (unsigned long)(s.intFree / 1024),
          (unsigned long)(s.intLargest / 1024));
@@ -271,6 +367,8 @@ void toJson(JsonObject o) {
   o["heap_min"] = s.heapMin;
   o["tls_psram"] = g_tlsPsram;
   o["tls_alloc"] = g_tlsAlloc;
+  o["tls_kept"] = tlsSessionsKept();          // (1.12.2) sessions whose record buffers are kept (no PSRAM)
+  o["tls_in_use"] = tlsSessionsInUse();
   o["malloc_psram_above"] = havePsram() ? (uint32_t)mallocThreshold() : 0;
   o["warning"] = g_warn;
   o["low_now"] = g_lowNow;
@@ -324,6 +422,8 @@ void print(Print& p) {
     p.println("  PSRAM     none (in the Arduino IDE: Tools > PSRAM > OPI PSRAM for an N16R8)");
   p.printf("  all heaps lowest since boot %lu KB\n", (unsigned long)(s.heapMin / 1024));
   p.printf("  mbedTLS   %s\n", g_tlsAlloc);
+  if (tlsSessionsKept())
+    p.printf("  TLS       %d of %d kept sessions in use\n", tlsSessionsInUse(), tlsSessionsKept());
   if (havePsram()) p.printf("  malloc    above %u bytes: PSRAM first\n", (unsigned)mallocThreshold());
   if (g_watch.any())
     p.printf("  sampled   lowest %lu KB free (at %lu s), smallest largest block %lu KB (at %lu s)\n",

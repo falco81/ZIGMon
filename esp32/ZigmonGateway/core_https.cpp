@@ -160,6 +160,7 @@ esp_err_t send(httpd_req_t* req, Response& r) {
 // below GW_LEAN_KEEP_BLOCK. ZIGMon (5.90.2) keeps no connection to such a gateway; a browser reconnects per request.
 bool leanClose() {
   if (havePsram()) return false;
+  if (mem::tlsSessionsKept() > 0) return false;   // (1.12.2) the sessions' memory is kept: keep-alive is safe
   return heap_caps_get_free_size(MALLOC_CAP_INTERNAL) < GW_LEAN_KEEP_FREE ||
          heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) < GW_LEAN_KEEP_BLOCK;
 }
@@ -213,7 +214,12 @@ bool begin() {
   conf.transport_mode = HTTPD_SSL_TRANSPORT_SECURE;
   conf.httpd.uri_match_fn = httpd_uri_match_wildcard;
   conf.httpd.stack_size = GW_HTTPD_STACK;
-  conf.httpd.max_open_sockets = GW_HTTPD_MAX_SOCKETS;
+  // (1.12.2) No PSRAM: as many sessions as have their record buffers kept (core_memdiag.cpp); one more
+  // connection closes the least recently used idle one (lru_purge) and takes its buffers.
+  const int kept = mem::tlsSessionsKept();
+  const int sessions = kept > 0 ? kept : GW_HTTPD_MAX_SOCKETS;
+  conf.httpd.max_open_sockets = sessions;
+  conf.httpd.backlog_conn = 8;
   conf.httpd.max_uri_handlers = 4;
   conf.httpd.max_resp_headers = 16;
   conf.httpd.lru_purge_enable = true;      // a browser's idle keep-alives make room
@@ -227,7 +233,7 @@ bool begin() {
     return false;
   }
   registerAll(g_https, onRequest, true);
-  LOGI("https", "listening on :%d (at most %d sessions)", GW_HTTPS_PORT, GW_HTTPD_MAX_SOCKETS);
+  LOGI("https", "listening on :%d (at most %d sessions)", GW_HTTPS_PORT, sessions);
   applyRedirect();
   return true;
 }
