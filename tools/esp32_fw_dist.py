@@ -530,6 +530,10 @@ VARIANTS = (
      {"board": "ESP32C5 Dev Module", "flash_mode": "QIO", "flash_freq": "80MHz", "flash_size": "16MB (128Mb)",
       "partition_scheme": _CUSTOM, "psram": "Enabled", "usb_cdc_on_boot": "Disabled", "cpu_frequency": "240MHz (WiFi)",
       "core_debug_level": "None", "defines": "GW_BOARD=GW_BOARD_WS_C5KIT (or in gw_config.h)"}),
+    ('M5Stack-Core2', 'esp32', 'm5stack-core2', 'GW_BOARD_M5CORE2',
+     {"board": "ESP32 Dev Module", "flash_mode": "QIO", "flash_freq": "80MHz", "flash_size": "16MB (128Mb)",
+      "partition_scheme": _CUSTOM, "psram": "Enabled", "cpu_frequency": "240MHz (WiFi/BT)", "core_debug_level": "None",
+      "defines": "GW_BOARD=GW_BOARD_M5CORE2 (or in gw_config.h)"}),
     ('ESP32-C5-N16R8', 'esp32c5', GENERIC, None,
      {"board": "ESP32C5 Dev Module", "flash_mode": "QIO", "flash_freq": "80MHz", "flash_size": "16MB (128Mb)",
       "partition_scheme": _CUSTOM, "psram": "Enabled", "usb_cdc_on_boot": "Disabled", "cpu_frequency": "240MHz (WiFi)",
@@ -542,7 +546,8 @@ _TITLES = {'ESP32-S3-N16R8': 'an ESP32-S3 board (ESP32-S3-N16R8, DevKitC-1 and c
            'SMLIGHT-SLZB-06Mg26U': 'the SMLIGHT SLZB-06Mg26U',
            'SMLIGHT-SLZB-06U': 'the SMLIGHT SLZB-06U (the same board with a TI CC2652P radio)',
            'Waveshare-ESP32-C5-WIFI6-KIT': 'the Waveshare ESP32-C5-WIFI6-KIT (N16R8, N16R4, ...)',
-           'ESP32-C5-N16R8': 'another ESP32-C5 board (ESP32-C5-DevKitC-1 and clones)'}
+           'ESP32-C5-N16R8': 'another ESP32-C5 board (ESP32-C5-DevKitC-1 and clones)',
+           'M5Stack-Core2': 'the M5Stack Core2 (v1.0 AXP192 and v1.1 AXP2101)'}
 
 
 def variant_sources(sketch, define):
@@ -564,7 +569,8 @@ _LIB_WHY = {'NimBLE-Arduino': 'Bluetooth LE (locks, sensors, tags, the BLE proxy
             'IRremoteESP8266': 'infrared (air conditioners, remotes)',
             'rc-switch': '433 MHz remotes and sockets',
             'SmartRC-CC1101-Driver-Lib': 'the CC1101 433 MHz radio',
-            'RF24': 'the nRF24L01+ of the Light remotes module'}
+            'RF24': 'the nRF24L01+ of the Light remotes module',
+            'M5GFX': 'the M5Stack Core2\'s display and touch panel (only its build uses it)'}
 
 
 def build_pins(path=None):
@@ -621,6 +627,15 @@ def ide_text(folder, chip, board, define, ide, version=None):
         lines.append('gw_config.h already sets #define GW_BOARD %s (board id "%s").' % (define, board))
     else:
         lines.append('gw_config.h sets no board: the generic profile of the %s.' % chip.upper().replace('ESP32', 'ESP32-'))
+    if board == 'm5stack-core2':
+        # (1.14.0) its IRAM does not hold Wi-Fi, Bluetooth Classic and the display with the core's own sections.ld
+        lines += ['The Core2 needs one more step before it links (else: "region iram0_0_seg overflowed"): the core\'s',
+                  'sections.ld with libc\'s optional groups in flash. With Python 3, in this folder:',
+                  '  python3 esp32_iram_ld.py <the core>/tools/esp32-libs/<version>/ld/sections.ld patched-ld',
+                  'then copy patched-ld/sections.ld over the core\'s (keep a copy of the original). Only classic-ESP32',
+                  'builds read that file (the S3 and C5 have their own); they work with it too, a little slower. The core:',
+                  '  Linux ~/.arduino15/packages/esp32, Windows %LOCALAPPDATA%\\Arduino15\\packages\\esp32,',
+                  '  macOS ~/Library/Arduino15/packages/esp32. tools/build-firmware.sh does it by itself.', '']
     p = build_pins()
     lines += ['Board package: esp32 by Espressif Systems %s; libraries: %s' % (p['core_version'], ', '.join('%s %s' % x for x in p['libs'])),
               '(README.txt beside this folder: how to install them.)',
@@ -653,6 +668,8 @@ def src_zip_entries(sketch):
         dirs = sorted({'/'.join(f.split('/')[:i]) for f in files for i in range(1, f.count('/') + 1)})
         out.append((folder + '/', None))
         out.append((folder + '/ARDUINO-IDE.txt', ide_text(folder, chip, board, define, ide)))
+        if board == 'm5stack-core2':   # (1.14.0) the linker script step its ARDUINO-IDE.txt explains
+            out.append((folder + '/esp32_iram_ld.py', (Path(__file__).resolve().parent / 'esp32_iram_ld.py').read_bytes()))
         for d in [''] + dirs:
             out.append(('%s/%s/%s' % (folder, NAME, d + '/' if d else ''), None))
         for f in sorted(files, key=lambda s: s.encode('utf-8')):

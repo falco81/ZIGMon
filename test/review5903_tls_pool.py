@@ -63,7 +63,7 @@ check(lc.find('if (havePsram()) return false;') < lc.find('if (mem::tlsSessionsK
       'with kept buffers sessions stay alive (no handshake per answer)')
 
 cfg = open(os.path.join(GW, 'gw_config.h')).read()
-check(re.search(r'#define GW_FW_VERSION\s+"1\.1[23]\.[02]"', cfg) is not None, 'gateway firmware 1.12.2 or later')
+check(re.search(r'#define GW_FW_VERSION\s+"1\.1[2-9]\.\d+"', cfg) is not None, 'gateway firmware 1.12.2 or later')
 
 # (1.12.2) the crash on the hardware: ZIGMon's description of your network (own push) reaches every gateway; the
 # Wi-Fi sniffer, off, handed it to its table - made on first use, and when that first use found no memory the

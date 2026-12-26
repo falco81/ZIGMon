@@ -12325,7 +12325,8 @@ ESP_FW_BOARD = 'generic'
 ESP_FW_BOARD_RE = re.compile(r'^[a-z][a-z0-9-]{2,15}$')
 ESP_FW_BOARD_NAMES = {'generic': 'ESP32 board (generic)', 'slzb-06mg26u': 'SMLIGHT SLZB-06Mg26U',
                       'ws-c5-wifi6-kit': 'Waveshare ESP32-C5-WIFI6-KIT',   # (5.80)
-                      'slzb-06u': 'SMLIGHT SLZB-06U'}                      # (5.83) the same board with a TI CC2652P
+                      'slzb-06u': 'SMLIGHT SLZB-06U',                      # (5.83) the same board with a TI CC2652P
+                      'm5stack-core2': 'M5Stack Core2'}                    # (5.92) display, touch, speaker, deck
 
 
 def esp_board(v):
@@ -15357,6 +15358,7 @@ class EspGateways(object):
                     self._esp_wifiown_push_safe(row, rt)   # (PROTOCOL.md 18.5) your network, opt-in
                     self._esp_zbnames_push_safe(row, rt)   # (PROTOCOL.md 21) the Zigbee names, for its router's map
                     self._esp_fallback_safe(row, rt)       # (PROTOCOL.md 20) fallback rules, opt-in per gateway
+                    self._esp_deck_push_safe(row, rt)      # (PROTOCOL.md 25) an M5Stack Core2's deck
                 if not self._esp_current(gwid, gen):
                     return
                 wait_s = self.ESP_WAIT_S
@@ -15414,6 +15416,9 @@ class EspGateways(object):
                         # (5.87, gateway 1.11.0) its Bluetooth sniffer heard a tracker following, popup spam, a device
                         # using the name of one of yours: a security event of the house, as the Wi-Fi sniffer's
                         self._esp_ble_alert(row, one)
+                    elif isinstance(one, dict) and one.get('what') == 'deck_press':
+                        # (5.92, PROTOCOL.md 25) a tile pressed on an M5Stack Core2's screen
+                        self._esp_deck_press(row, one)
                     elif isinstance(one, dict) and one.get('what') == 'localrule_fired':
                         # (5.62, PROTOCOL.md 16.5) a rule that ran on the gateway itself: said in the events
                         self._esp_localrule_event(row, one)
@@ -16063,6 +16068,191 @@ class EspGateways(object):
             except Exception as e:                       # noqa: BLE001 - the long poll goes on
                 log('ESP32 gateway %s: its fallback rules: %s%s' % (row.get('name'), type(e).__name__, fault_where(e)), 'debug')
 
+    # -- (5.92, esp32 PROTOCOL.md 25) the deck of an M5Stack Core2: touch tiles laid out here, pushed to the gateway --
+    ESP_DECK_PAGES = 8
+    ESP_DECK_ICONS = {'plug': 'plug', 'socket': 'plug', 'light': 'light', 'bulb': 'light', 'heating': 'thermo',
+                      'thermo': 'thermo', 'radiator': 'thermo', 'lock': 'lock', 'alarm': 'bell', 'bell': 'bell',
+                      'siren': 'siren', 'speaker': 'speaker', 'audio': 'speaker', 'scene': 'scene', 'star': 'scene',
+                      'shield': 'shield', 'security': 'shield', 'door': 'door', 'window': 'door', 'fan': 'fan',
+                      'switch': 'power', 'power': 'power', 'button': 'power'}
+    ESP_DECK_ON_WORDS = ('on', 'open', 'unlocked', 'playing', 'armed', 'heating', 'true')
+
+    @staticmethod
+    def esp_deck_board(row, rt=None):
+        """Whether a gateway can show the deck: an M5Stack Core2 (its hello's board, else the row's)."""
+        hello = (rt or {}).get('hello') or {}
+        return (hello.get('board') or row.get('board')) == 'm5stack-core2'
+
+    def _esp_deck_inst(self, row):
+        """The gateway's deck as the Stream Deck's commands take it: one deck, approved, its own grants."""
+        return {'id': 'gw:%s' % row['id'], 'name': row.get('name') or row['id'],
+                'caps': row.get('deck_caps') if isinstance(row.get('deck_caps'), dict) else self.deck_default_caps(),
+                'decks': [{'id': 'core2-%s' % row['id'], 'approved': True, 'type': None, 'name': row.get('name') or ''}]}
+
+    def _esp_deck_tile(self, caps, item):
+        """One tile as the gateway draws it (PROTOCOL.md 25.1)."""
+        st = item.get('state') or {}
+        on, val = st.get('on'), st.get('value')
+        if st.get('online') is False:
+            state = 'unknown'
+        elif on is True or (isinstance(val, str) and val.strip().lower() in self.ESP_DECK_ON_WORDS):
+            state = 'on'
+        elif on is False or val is False:
+            state = 'off'
+        else:
+            state = 'unknown'
+        if item.get('kind') in ('alarm', 'alert') and on is True:
+            state = 'alert'
+        text = st.get('value_text')
+        if not text and isinstance(val, (int, float)) and not isinstance(val, bool):
+            text = ('%g' % val)[:15]
+        return {'id': item['id'][:47], 'label': esp_words(item.get('name') or item['id'], 23),
+                'icon': self.ESP_DECK_ICONS.get(str(item.get('icon') or item.get('kind') or ''), 'dot'),
+                'state': state, 'value': esp_words(text or '', 15),
+                'hold': bool(((caps or {}).get(item.get('cap')) or {}).get('hold'))}
+
+    def esp_deck_layout(self, row):
+        """The layout pushed to the gateway: each page with its tiles, looked up in the deck's catalogue now - a tile
+        whose item went (or that its grants no longer show) is left out."""
+        inst = self._esp_deck_inst(row)
+        caps = inst['caps']
+        items = {it['id']: it for it in self.deck_items()}
+        pages = []
+        for pg in (row.get('deck_pages') or [])[:self.ESP_DECK_PAGES]:
+            if not isinstance(pg, dict):
+                continue
+            tiles = []
+            for iid in pg.get('tiles') or []:
+                it = items.get(iid)
+                if it is not None and self.deck_visible(caps, it):
+                    tiles.append(self._esp_deck_tile(caps, it))
+            pages.append({'name': esp_words(pg.get('name') or '', 23), 'cols': pg['cols'], 'rows': pg['rows'],
+                          'tiles': tiles[:pg['cols'] * pg['rows']]})
+        return {'rev': int(row.get('deck_rev') or 0), 'pages': pages}
+
+    def esp_deck_view(self, gwid):
+        """For the gateway's sheet: its pages, its grants and what the Stream Deck's catalogue offers."""
+        row = self.esp_row(gwid)
+        if row is None:
+            raise ValueError('no such gateway')
+        rt = self._esp_rt_of(gwid)
+        inst = self._esp_deck_inst(row)
+        caps = inst['caps']
+        cat = [{'id': it['id'], 'name': it['name'], 'room': it.get('room'), 'kind': it.get('kind'),
+                'icon': it.get('icon'), 'cap': it.get('cap'), 'visible': self.deck_visible(caps, it)}
+               for it in self.deck_items()]
+        return {'ok': True, 'board': self.esp_deck_board(row, rt), 'pages': row.get('deck_pages') or [],
+                'caps': caps, 'catalog': cat, 'rev': int(row.get('deck_rev') or 0),
+                'sent': rt.get('deck_sent'), 'error': rt.get('deck_error') or ''}
+
+    def esp_deck_set(self, gwid, pages, caps, by):
+        """The pages (and the deck's grants) of a gateway, checked one by one - or ValueError, in words."""
+        row = self.esp_row(gwid)
+        if row is None:
+            raise ValueError('no such gateway')
+        if not isinstance(pages, list) or len(pages) > self.ESP_DECK_PAGES:
+            raise ValueError('pages: a list of at most %d' % self.ESP_DECK_PAGES)
+        known = {it['id'] for it in self.deck_items()}
+        clean = []
+        for i, pg in enumerate(pages):
+            if not isinstance(pg, dict):
+                raise ValueError('page %d: an object' % (i + 1))
+            cols, rows = pg.get('cols'), pg.get('rows')
+            if not (isinstance(cols, int) and isinstance(rows, int) and not isinstance(cols, bool)
+                    and 1 <= cols <= 4 and 1 <= rows <= 3):
+                raise ValueError('page %d: cols 1-4, rows 1-3' % (i + 1))
+            tiles = pg.get('tiles') or []
+            if not isinstance(tiles, list) or len(tiles) > cols * rows:
+                raise ValueError('page %d: at most %d tiles' % (i + 1, cols * rows))
+            ids = []
+            for t in tiles:
+                if not isinstance(t, str) or t not in known:
+                    raise ValueError('page %d: %s is not in the catalogue' % (i + 1, esp_words(str(t), 40)))
+                if len(t) > 47 or not self.DECK_ID.match(t):
+                    raise ValueError('page %d: %s cannot be a tile (its id is too long)' % (i + 1, esp_words(t, 40)))
+                ids.append(t)
+            clean.append({'name': esp_words(str(pg.get('name') or ''), 23), 'cols': cols, 'rows': rows, 'tiles': ids})
+        fields = {'deck_pages': clean, 'deck_rev': int(row.get('deck_rev') or 0) + 1}
+        if caps is not None:
+            fields['deck_caps'] = self._deck_clean_caps(caps, row.get('deck_caps'))
+        row = self._esp_change(gwid, **fields)
+        self.store.add_event('config', 'ESP32 gateway %s: its deck - %d page%s (%s)' % (
+            row.get('name'), len(clean), '' if len(clean) == 1 else 's', by or 'the dashboard'), 'info')
+        threading.Thread(target=self._esp_deck_push_safe, args=(row, self._esp_rt_of(gwid), True), daemon=True).start()
+        return {'ok': True, 'rev': fields['deck_rev']}
+
+    ESP_DECK_TICK_S = 3.0
+
+    def _esp_deck_ticker(self):
+        """The tiles' states between the long polls: every ESP_DECK_TICK_S, to each Core2 with pages that is online
+        (only what changed is sent)."""
+        while not self._stop.is_set():
+            try:
+                for r in self.esp_rows():
+                    if r.get('enabled', True) is False or not r.get('deck_pages'):
+                        continue
+                    rt = self._esp_rt_of(r['id'])
+                    if rt.get('online') and self.esp_deck_board(r, rt) and rt.get('deck_sent') is not None:
+                        self._esp_deck_push_safe(r, rt)
+            except Exception as e:                       # noqa: BLE001
+                log('the gateways\' decks: %s%s' % (type(e).__name__, fault_where(e)), 'debug')
+            self._stop.wait(self.ESP_DECK_TICK_S)
+
+    def _esp_deck_push_safe(self, row, rt, force=False):
+        if self.esp_deck_board(row, rt) and not self.__dict__.get('_esp_deck_tick'):
+            t = self.__dict__['_esp_deck_tick'] = threading.Thread(target=self._esp_deck_ticker, daemon=True,
+                                                                   name='esp-deck')
+            t.start()
+        try:
+            self._esp_deck_push(row, rt, force)
+        except EspError as e:
+            rt['deck_error'] = e.words
+            log('ESP32 gateway %s: its deck: %s' % (row.get('name'), e.words), 'debug')
+        except Exception as e:                           # noqa: BLE001 - the long poll goes on
+            rt['deck_error'] = type(e).__name__
+            log('ESP32 gateway %s: its deck: %s%s' % (row.get('name'), type(e).__name__, fault_where(e)), 'debug')
+
+    def _esp_deck_push(self, row, rt, force=False):
+        """The layout when it changed (or the gateway restarted), else only the tiles whose state changed."""
+        row = self.esp_row(row['id']) or row
+        if not self.esp_deck_board(row, rt):
+            return
+        lay = self.esp_deck_layout(row)
+        if not lay['rev']:
+            return                                       # never laid out: its screen says it waits for ZIGMon
+        boot = (rt.get('hello') or {}).get('boot')
+        if force or rt.get('deck_sent') != lay['rev'] or rt.get('deck_boot') != boot:
+            self._esp_call(row, 'POST', '/m/deck/layout', lay)
+            rt['deck_sent'], rt['deck_boot'], rt['deck_error'] = lay['rev'], boot, ''
+            rt['deck_states'] = {t['id']: (t['state'], t['value']) for p in lay['pages'] for t in p['tiles']}
+            return
+        was = rt.get('deck_states') or {}
+        now = {t['id']: (t['state'], t['value']) for p in lay['pages'] for t in p['tiles']}
+        diff = [{'id': k, 'state': v[0], 'value': v[1]} for k, v in now.items() if was.get(k) != v]
+        if diff:
+            self._esp_call(row, 'POST', '/m/deck/state', {'rev': lay['rev'], 'tiles': diff[:48]})
+            rt['deck_states'] = now
+
+    def _esp_deck_press(self, row, one):
+        """A tile pressed on the gateway (its event "deck_press"): run as the Stream Deck runs a key, with this
+        gateway's grants; the tile's new state goes back at once."""
+        tile = str(one.get('tile') or '')[:47]
+        lay = self.esp_deck_layout(row)
+        if not any(t['id'] == tile for p in lay['pages'] for t in p['tiles']):
+            log('ESP32 gateway %s: a press of %s, not on its deck' % (row.get('name'), esp_words(tile, 40)), 'info')
+            return 404, {'ok': False}
+        inst = self._esp_deck_inst(row)
+        item = next((it for it in self.deck_items() if it['id'] == tile), None)
+        acts = list((item or {}).get('actions') or [])
+        action = next((a for a in ('toggle', 'press', 'run', 'on') if a in acts), acts[0] if acts else 'toggle')
+        body = {'deck': inst['decks'][0]['id'], 'id': tile, 'action': action, 'held_ms': self.DECK_HOLD_MS}
+        st, ans = self.deck_do(inst, body)
+        if st != 200:
+            log('ESP32 gateway %s: deck press of %s refused: %s' % (row.get('name'), esp_words(tile, 40),
+                                                                    esp_words(ans.get('error') or st, 80)), 'info')
+        threading.Thread(target=self._esp_deck_push_safe, args=(row, self._esp_rt_of(row['id'])), daemon=True).start()
+        return st, ans
+
     def esp_fallback_view(self, row, rt):
         """For the gateway's sheet: the switch, whether its firmware takes them, what was sent and when, which rules
         were translated and which not, and why."""
@@ -16431,6 +16621,10 @@ class EspGateways(object):
             return self.esp_set_refind(gwid, body.get('on'), by)
         if act == 'fallback':
             return self.esp_fallback_set(gwid, body.get('on'), by)                                  # (PROTOCOL.md 20)
+        if act == 'deck_get':
+            return self.esp_deck_view(gwid)                                                         # (PROTOCOL.md 25)
+        if act == 'deck_set':
+            return self.esp_deck_set(gwid, body.get('pages'), body.get('caps'), by)
         if act == 'reconnect':
             self._esp_rt_of(gwid)['online'] = None
             self.esp_restart(gwid)

@@ -125,13 +125,37 @@ static void testProfiles() {
   CHECK(&board::current() == &W);
   CHECK_STR(GW_BOARD_KEY, "ws-c5-wifi6-kit");
   CHECK(!GW_SMALL_PSRAM && !GW_WITH_EFR32);
+#elif GW_BOARD == GW_BOARD_M5CORE2
+  // (1.14.0) the M5Stack Core2: Bluetooth Classic (no NimBLE), its screen; no IR, 433 MHz or WS2812 (IRAM)
+  CHECK(&board::current() == &board::of(GW_BOARD_M5CORE2));
+  CHECK_STR(GW_BOARD_KEY, "m5stack-core2");
+  CHECK(GW_IS_CORE2 && GW_WITH_BT_CLASSIC && !GW_WITH_NIMBLE && GW_WITH_SCREEN && GW_WITH_AUDIO);
+  CHECK(!GW_WITH_IR && !GW_WITH_RF433 && !GW_WITH_RGB_LED && !GW_WITH_EFR32 && !GW_SMALL_PSRAM);
 #else
   CHECK(&board::current() == &G);
   CHECK_STR(GW_BOARD_KEY, "generic");
   CHECK(!GW_SMALL_PSRAM);
 #endif
   CHECK_STR(board::key(), GW_BOARD_KEY);
-  CHECK(GW_WITH_NIMBLE && !GW_WITH_BT_CLASSIC && GW_WITH_AUDIO);   // (1.12.0) every board: BLE, and I2S audio
+#if GW_BOARD != GW_BOARD_M5CORE2
+  CHECK(GW_WITH_NIMBLE && !GW_WITH_BT_CLASSIC && GW_WITH_AUDIO);   // (1.12.0) every other board: BLE, and I2S audio
+  CHECK(GW_WITH_IR && GW_WITH_RF433 && GW_WITH_RGB_LED && !GW_WITH_SCREEN && !GW_IS_CORE2);
+#endif
+  {
+    // (1.14.0) the Core2's profile, whatever this build is
+    const board::Profile& C = board::of(GW_BOARD_M5CORE2);
+    CHECK_STR(C.key, "m5stack-core2");
+    CHECK_STR(C.name, "M5Stack Core2");
+    CHECK(board::byKey("m5stack-core2") == &C && board::isCore2(C) && !board::isCore2(G));
+    CHECK(!C.ethernet && C.rgbLed == -1 && C.button == -1 && C.psramBytes == 8u * 1024u * 1024u && !C.consoleUsb);
+    bool lcd = false, spk = false, touch = false;
+    for (size_t i = 0; i < C.nReserved; i++) {
+      if (C.reserved[i].pin == 5) lcd = true;
+      if (C.reserved[i].pin == 12) spk = true;
+      if (C.reserved[i].pin == 39) touch = true;
+    }
+    CHECK(lcd && spk && touch);
+  }
   // (1.13.0) the WROOM-32 profile is gone: its key is unknown, its id is the generic profile
   CHECK(board::byKey("esp32-wroom32") == nullptr && &board::of(5) == &G);
   CHECK(board::scaled(G, 16, 10) == 16 && board::scaled(S, 16, 10) == 12);

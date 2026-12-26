@@ -77,6 +77,9 @@
 #include "mod_tuyalock.h"
 #include "mod_bleproxy.h"
 #include "mod_audio.h"
+#include "mod_deck.h"
+#include "mod_screen.h"
+#include "core_core2.h"
 
 static void registerModules() {
 #if GW_WITH_NIMBLE
@@ -121,6 +124,10 @@ static void registerModules() {
 #if GW_WITH_AUDIO
   gw::registry::add(gw::audioModule());       // (1.12.0) audio (PROTOCOL.md 24): Bluetooth Classic or I2S, off by default
 #endif
+#if GW_WITH_SCREEN
+  gw::registry::add(gw::screenModule());      // (1.14.0) the M5Stack Core2's display and touch panel, on by default
+  gw::registry::add(gw::deckModule());        // (1.14.0, PROTOCOL.md 25) touch tiles laid out in ZIGMon, off by default
+#endif
 #if GW_WITH_BLEHID
   gw::registry::add(gw::blehidModule());      // (PROTOCOL.md 19) the gateway as a Bluetooth LE remote (HID); off by default
 #endif
@@ -164,6 +171,10 @@ void setup() {
   {
     gw::Guard g;
     gw::board::begin();       // (Ethernet) the board's pins claimed, the radio logged
+  }
+  {
+    gw::Guard g;
+    gw::core2hw::begin();     // (1.14.0) the M5Stack Core2: its display (dark), touch panel and power chip
   }
   // (1.0.3) The boot decision of a firmware update: on trial, or back to the previous image.
   gw::ota::begin();
@@ -211,6 +222,7 @@ void loop() {
   loopStage("ota");
   gw::ota::loop();            // (1.0.3) confirm or revert a firmware on trial
   gw::registry::loopAll();
+  gw::core2hw::loop();        // (1.14.0) a vibration ended on time, the battery fresh
   loopStage("fallback");
   gw::fallback::loop();       // (PROTOCOL.md 20) a counter checked while ZIGMon is online; runs them while it is not
   loopStage("health");

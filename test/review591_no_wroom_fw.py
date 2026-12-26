@@ -42,12 +42,12 @@ check('shareConsole' not in src['led_write.h'] + src['mod_led.cpp'] and 'userLed
 check('localtime_r' not in src['core_sys.cpp'], "the classic ESP32's IRAM work-around (localtime_r) is gone")
 check('Serial.setPins(3, 1)' not in src['ZigmonGateway.ino'], 'the UART0 pin reset of the WROOM-32 is gone')
 cfg = src['gw_config.h']
-check(re.search(r'#ifndef GW_WITH_BT_CLASSIC\s*\n#  define GW_WITH_BT_CLASSIC 0', cfg) is not None,
-      'Bluetooth Classic audio stays in the sources, off by default')
+check(re.search(r'#ifndef GW_WITH_BT_CLASSIC\s*\n#  define GW_WITH_BT_CLASSIC (0|GW_IS_CORE2)', cfg) is not None,
+      'Bluetooth Classic audio stays in the sources, off by default (1.14.0: on the M5Stack Core2 only)')
 check('GW_WITH_BT_CLASSIC' in src['mod_audio.cpp'], "the audio module's Bluetooth Classic code is kept (built out)")
 bt_on = [f for f, t in src.items() if re.search(r'#\s*define\s+GW_WITH_BT_CLASSIC\s+1', t)]
 check(not bt_on, 'no board enables GW_WITH_BT_CLASSIC (%s)' % bt_on)
-check(re.search(r'#define GW_FW_VERSION\s+"1\.13\.0"', cfg) is not None, 'gateway firmware 1.13.0')
+check(re.search(r'#define GW_FW_VERSION\s+"1\.1[3-9]\.\d+"', cfg) is not None, 'gateway firmware 1.13.0 or later')
 
 bf = read('tools/build-firmware.sh')
 check('wroom32' not in bf and 'updater' not in bf.replace('echo "updater:"', ''), 'build-firmware.sh builds no WROOM-32 and no updater')

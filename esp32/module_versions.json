@@ -5,8 +5,8 @@
    "audio_logic.h",
    "mod_audio.cpp"
   ],
-  "sha": "fdc70a4a7f64e7fd",
-  "version": "1.0.0"
+  "sha": "844c13b588867db5",
+  "version": "1.1.0"
  },
  "blehid": {
   "files": [
@@ -70,6 +70,13 @@
    "mod_button.cpp"
   ],
   "sha": "1d20c3973248f714",
+  "version": "1.0.0"
+ },
+ "deck": {
+  "files": [
+   "mod_deck.cpp"
+  ],
+  "sha": "cc573bf33bfc1dba",
   "version": "1.0.0"
  },
  "efr32radio": {
@@ -142,8 +149,8 @@
    "led_write.h",
    "mod_led.cpp"
   ],
-  "sha": "3b259be60b764b15",
-  "version": "1.0.3"
+  "sha": "31740d371d00b396",
+  "version": "1.0.4"
  },
  "lightremote": {
   "files": [
@@ -198,6 +205,14 @@
    "rfguard_logic.h"
   ],
   "sha": "631a1fb8ff259501",
+  "version": "1.0.0"
+ },
+ "screen": {
+  "files": [
+   "mod_screen.cpp",
+   "screen_draw.h"
+  ],
+  "sha": "83aafbaa79ca2ae8",
   "version": "1.0.0"
  },
  "tiradio": {

@@ -149,6 +149,43 @@ const Profile kSlzbU = {
     "SMLIGHT slzb-esphome hw_defs/06xu/r1_73.yaml; ostaninkf/slzb-06mu-bridge main/board.h (read over JTAG)",
 };
 
+// (1.14.0) the M5Stack Core2 (v1.0 and v1.1): M5Stack's schematics and M5Unified's board table (M5Unified.cpp,
+// board_M5StackCore2; M5GFX's panel and touch for it). Internal I2C: SDA 21, SCL 22 (the power chip, touch FT6336U
+// at 0x38, RTC BM8563, IMU MPU6886). The display ILI9342C on SPI: SCLK 18, MOSI 23, MISO 38, CS 5, DC 15. The SD card
+// CS 4. The speaker NS4168 on I2S: BCLK 12, LRCK 0, DOUT 2; the microphone SPM1423 (PDM): CLK 0, DATA 34. Touch INT 39.
+// The Port A (Grove, red) is the same I2C on GPIO 32 / 33.
+const Reserved kCore2Fixed[] = {
+    {0, "speaker LRCK / microphone clock"}, {1, "serial console TX"},   {2, "speaker data"},
+    {3, "serial console RX"},              {4, "SD card CS"},           {5, "display CS"},
+    {12, "speaker bit clock"},             {15, "display D/C"},         {18, "display SPI clock"},
+    {21, "internal I2C SDA"},              {22, "internal I2C SCL"},    {23, "display SPI MOSI"},
+    {34, "microphone data"},               {38, "display SPI MISO"},    {39, "touch interrupt"},
+};
+
+const Profile kCore2 = {
+    GW_BOARD_M5CORE2,
+    "m5stack-core2",
+    "M5Stack Core2",
+    false,
+    {-1, -1, -1, -1, -1, -1},
+    0,
+    0,                           // Wi-Fi
+    -1,                          // no WS2812
+    -1, false, 0,                // no plain status LED on a GPIO (the green one is the power chip's)
+    -1, false,
+    -1, false,
+    -1, true, -1,                // no second radio
+    -1,                          // no button on a GPIO: the three touch buttons under the display
+    true,                        // Port A (GPIO 32/33) and the M-Bus pins for wires
+    8u * 1024u * 1024u,
+    false,                       // quad PSRAM on a classic ESP32 (GPIO 16/17 are the PSRAM's)
+    false,
+    false,                       // the CLI on the USB-UART bridge (UART0)
+    -1, 0, "the power chip's green LED is set by silent mode where the chip allows it",
+    kCore2Fixed, sizeof kCore2Fixed / sizeof kCore2Fixed[0],
+    "M5Stack Core2 schematics (v1.0 AXP192, v1.1 AXP2101); M5Unified/M5GFX board tables",
+};
+
 bool validKeyChars(const char* s) {
   size_t n = s ? strlen(s) : 0;
   if (n < 3 || n > 16 || !(s[0] >= 'a' && s[0] <= 'z')) return false;
@@ -179,13 +216,16 @@ const Profile& current() {
   return kSlzbU;
 #elif GW_BOARD == GW_BOARD_WS_C5KIT
   return kWsC5;
+#elif GW_BOARD == GW_BOARD_M5CORE2
+  return kCore2;
 #else
   return kGeneric;
 #endif
 }
 
 const Profile& of(uint8_t id) {
-  return id == GW_BOARD_SLZB06MG26U ? kSlzb : id == GW_BOARD_SLZB06U ? kSlzbU : id == GW_BOARD_WS_C5KIT ? kWsC5 : kGeneric;
+  return id == GW_BOARD_SLZB06MG26U ? kSlzb : id == GW_BOARD_SLZB06U ? kSlzbU : id == GW_BOARD_WS_C5KIT ? kWsC5
+         : id == GW_BOARD_M5CORE2 ? kCore2 : kGeneric;
 }
 
 const Profile* byKey(const char* key) {
@@ -195,6 +235,7 @@ const Profile* byKey(const char* key) {
   if (strcmp(k, kSlzb.key) == 0) return &kSlzb;
   if (strcmp(k, kSlzbU.key) == 0) return &kSlzbU;
   if (strcmp(k, kWsC5.key) == 0) return &kWsC5;
+  if (strcmp(k, kCore2.key) == 0) return &kCore2;
   return nullptr;
 }
 

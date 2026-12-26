@@ -63,7 +63,7 @@ echo "== unit tests"
 # (1.3) the generic modules and core features: I2C drivers (datasheet maths), 1-Wire, GPIO, several Wi-Fi
 # networks, the backup (AES-256-GCM, the passphrase round trip, partial restore, pins across boards), local
 # rules, safe mode - once per board profile
-for b in GW_BOARD_GENERIC_S3 GW_BOARD_SLZB06MG26U GW_BOARD_SLZB06U GW_BOARD_WS_C5KIT; do
+for b in GW_BOARD_GENERIC_S3 GW_BOARD_SLZB06MG26U GW_BOARD_SLZB06U GW_BOARD_WS_C5KIT GW_BOARD_M5CORE2; do
   "$CXX" -std=gnu++17 -O1 $WARN -Werror -g $SAN -DGW_BOARD=$b -I"$here" \
     "$here/test_generic.cpp" "$here/shim_crypto.cpp" "$sketch/core_crypto_portable.cpp" "$sketch/core_util.cpp" \
     "$sketch/core_localevents.cpp" "$sketch/drv_i2c.cpp" "$sketch/drv_bosch.cpp" "$sketch/drv_sensirion.cpp" \
@@ -95,8 +95,11 @@ done
   "$here/test_ghupdate.cpp" "$sketch/core_ed25519.cpp" "$sketch/core_ghlogic.cpp" "$sketch/core_otalogic.cpp" \
   "$sketch/core_util.cpp" "$sketch/core_board.cpp" "$sketch/led_logic.cpp" -o "$out/unit_gh"
 "$out/unit_gh"
+# (1.14.0) the M5Stack Core2's portable logic: its power chip, the battery, touch, the deck's grid and pages
+"$CXX" -std=gnu++17 -O1 $WARN -Werror -g $SAN "$here/test_core2.cpp" -o "$out/unit_core2"
+"$out/unit_core2"
 # (Ethernet) the board profiles, Ethernet, the marker's board field: once per board profile
-for b in GW_BOARD_GENERIC_S3 GW_BOARD_SLZB06MG26U GW_BOARD_SLZB06U GW_BOARD_WS_C5KIT; do
+for b in GW_BOARD_GENERIC_S3 GW_BOARD_SLZB06MG26U GW_BOARD_SLZB06U GW_BOARD_WS_C5KIT GW_BOARD_M5CORE2; do
   "$CXX" -std=gnu++17 -O1 $WARN -Werror -g $SAN -DGW_BOARD=$b \
     "$here/test_board.cpp" "$sketch/core_board.cpp" "$sketch/core_ethlogic.cpp" "$sketch/core_netcfg.cpp" \
     "$sketch/core_util.cpp" "$sketch/core_ghlogic.cpp" "$sketch/core_otalogic.cpp" "$sketch/led_logic.cpp" -o "$out/board_$b"
@@ -116,7 +119,7 @@ rows = re.findall(r"^\s+'([a-z0-9]+)\|([a-z0-9-]+)\|([^|']+)\|", src, re.M)
 byb = {(chip, b): fqbn for chip, b, fqbn in rows}
 # (1.7.0) the ESP32-C5: a generic build and the Waveshare ESP32-C5-WIFI6-KIT's
 assert set(byb) == {('esp32s3', 'generic'), ('esp32s3', 'slzb-06mg26u'), ('esp32s3', 'slzb-06u'), ('esp32c5', 'generic'),
-                    ('esp32c5', 'ws-c5-wifi6-kit')}, \
+                    ('esp32c5', 'ws-c5-wifi6-kit'), ('esp32', 'm5stack-core2')}, \
     'build-firmware.sh: one build per chip and board: %r' % sorted(byb)
 g, s = byb[('esp32s3', 'generic')], byb[('esp32s3', 'slzb-06mg26u')]
 assert 'CDCOnBoot=default' in g and 'CDCOnBoot=cdc' not in g, 'the generic release build must have USB CDC On Boot disabled'
@@ -128,6 +131,10 @@ for k in (('esp32c5', 'generic'), ('esp32c5', 'ws-c5-wifi6-kit')):
     c = byb[k]
     assert c.startswith('esp32:esp32:esp32c5:') and 'CDCOnBoot=default' in c and 'PSRAM=enabled' in c and 'FlashMode=qio' in c, c
     assert 'FlashSize=16M' in c and 'PartitionScheme=custom' in c, c
+# (1.14.0) the M5Stack Core2: a classic ESP32 with PSRAM, 16 MB, the sketch's two 6 MB slots
+c2 = byb[('esp32', 'm5stack-core2')]
+assert c2.startswith('esp32:esp32:esp32:') and 'PSRAM=enabled' in c2 and 'FlashSize=16M' in c2 and 'PartitionScheme=custom' in c2, c2
+assert 'esp32_iram_ld.py' in src and '--check' in src, 'build-firmware.sh: the Core2 needs its patched sections.ld and the IRAM check'
 # (1.13.0) the classic ESP32-WROOM-32 build is gone
 assert 'wroom' not in src.lower().replace('esp32-c5-wroom', ''), 'build-firmware.sh still builds the WROOM-32'
 if os.path.exists(sys.argv[2]):
@@ -163,14 +170,16 @@ z = zipfile.ZipFile(sys.argv[3])
 names = z.namelist()
 assert names[0] == 'README.txt' and sorted(names) == d.expected_zip_names(sys.argv[2]) and not d.zip_problems(sys.argv[3], sys.argv[2])
 folders = [v[0] for v in d.VARIANTS]
-assert folders == ['ESP32-S3-N16R8', 'SMLIGHT-SLZB-06Mg26U', 'SMLIGHT-SLZB-06U', 'Waveshare-ESP32-C5-WIFI6-KIT', 'ESP32-C5-N16R8',
-                   ], folders
+assert folders == ['ESP32-S3-N16R8', 'SMLIGHT-SLZB-06Mg26U', 'SMLIGHT-SLZB-06U', 'Waveshare-ESP32-C5-WIFI6-KIT', 'M5Stack-Core2',
+                   'ESP32-C5-N16R8'], folders
 files = d.sketch_files(sys.argv[2])
 cfg = open(os.path.join(sys.argv[2], 'gw_config.h'), 'rb').read()
 for folder, chip, board, define, ide in d.VARIANTS:
     # (5.83) the web pages' sources once, in web-sources/: not in the board folders
     want = [folder + '/', folder + '/ARDUINO-IDE.txt', folder + '/ZigmonGateway/'] + [folder + '/ZigmonGateway/' + f for f in files
                                                                                       if not f.startswith('web/')]
+    if board == 'm5stack-core2':   # (1.14.0) its linker script step, the tool beside its sketch
+        want.append(folder + '/esp32_iram_ld.py')
     for root, dirs, _f in os.walk(sys.argv[2]):
         for x in dirs:
             rel = os.path.relpath(os.path.join(root, x), sys.argv[2]).replace(os.sep, '/')

@@ -15,7 +15,7 @@
 #  include "esp_idf_version.h"   // ESP_IDF_VERSION_MAJOR/MINOR
 #endif
 
-#define GW_FW_VERSION            "1.13.0"
+#define GW_FW_VERSION            "1.14.0"
 #define GW_PROTOCOL_VERSION  1
 
 // ---- The board (core_board.h) -----------------------------------------------------------
@@ -26,6 +26,7 @@
 // #define GW_BOARD GW_BOARD_SLZB06MG26U
 // #define GW_BOARD GW_BOARD_SLZB06U
 // #define GW_BOARD GW_BOARD_WS_C5KIT
+// #define GW_BOARD GW_BOARD_M5CORE2
 
 // The board ids (core_board.h has the profiles). Here so that the switches below can follow the board.
 #define GW_BOARD_GENERIC_S3 1
@@ -33,12 +34,18 @@
 #define GW_BOARD_WS_C5KIT 3
 #define GW_BOARD_SLZB06U 4
 // 5 was the classic ESP32-WROOM-32 DevKit (1.12.0), removed in 1.13.0: no PSRAM, too little RAM for HTTPS
+#define GW_BOARD_M5CORE2 6     // (1.14.0) M5Stack Core2: classic ESP32 + 8 MB PSRAM, display, touch, speaker, mic
+#if defined(GW_BOARD) && (GW_BOARD == GW_BOARD_M5CORE2)
+#  define GW_IS_CORE2 1
+#else
+#  define GW_IS_CORE2 0
+#endif
 
 // (1.12.0) Bluetooth Classic audio (the audio module's A2DP source and sink, ESP-IDF's Bluedroid). (1.13.0) No board
 // sets it any more (the ESP32-WROOM-32 profile is gone); kept for a classic ESP32 with PSRAM (an ESP32-WROVER). Bluedroid
 // cannot share the controller with NimBLE: with it every BLE module is built out.
 #ifndef GW_WITH_BT_CLASSIC
-#  define GW_WITH_BT_CLASSIC 0
+#  define GW_WITH_BT_CLASSIC GW_IS_CORE2   // (1.14.0) the M5Stack Core2: a classic ESP32 with PSRAM
 #endif
 // GW_WITH_NIMBLE 0 builds every BLE module out (yeelock, tuyalock, blesense, blepresence, bleproxy, blehid, blesniff,
 // lightremote and the Wi-Fi sniffer's BLE parts).
@@ -139,11 +146,22 @@
 // The ir module needs IRremoteESP8266, the rf433 module rc-switch and SmartRC-CC1101-Driver-Lib
 // (README.md, section 2). Set one to 0 to build without its libraries: the module is still listed,
 // but cannot be switched on. Both modules are off by default either way.
+// (1.14.0) Not on the M5Stack Core2: their interrupt code (IRremoteESP8266's timer, rc-switch's edge interrupt) takes
+// IRAM, which Wi-Fi, Bluetooth Classic and the display fill on a classic ESP32 (the modules are listed, they cannot be on).
 #ifndef GW_WITH_IR
-#  define GW_WITH_IR             1
+#  define GW_WITH_IR             (!GW_IS_CORE2)
 #endif
 #ifndef GW_WITH_RF433
-#  define GW_WITH_RF433          1
+#  define GW_WITH_RF433          (!GW_IS_CORE2)
+#endif
+// (1.14.0) A WS2812 (the RMT driver). The Core2 has none: its interrupt code would take IRAM there.
+#ifndef GW_WITH_RGB_LED
+#  define GW_WITH_RGB_LED        (!GW_IS_CORE2)
+#endif
+// (1.14.0) The M5Stack Core2's own parts: its power chip, display, touch and vibration (core_core2.h, mod_screen.cpp),
+// and the deck module (PROTOCOL.md 25)
+#ifndef GW_WITH_SCREEN
+#  define GW_WITH_SCREEN         GW_IS_CORE2
 #endif
 
 // ---- Light remotes (1.2.0, PROTOCOL.md 11.9) --------------------------------------------
