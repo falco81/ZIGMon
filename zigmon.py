@@ -12311,7 +12311,7 @@ def esp_clean_state(raw):
 # nothing here knows a field. A secret's value never comes back from the
 # gateway, and never goes into the log, an event, a template or meta.
 ESP_FW_MAGIC = 0xE9
-ESP_FW_MOST = 4 * 1024 * 1024
+ESP_FW_MOST = 6 * 1024 * 1024       # (5.92) a 6 MB app slot (partitions.csv, esp32_fw_dist.OTA_MAX): the Core2 image is over 4 MB
 ESP_FW_CHIPS = ('esp32', 'esp32s3', 'esp32c3', 'esp32c5')   # (5.80) the ESP32-C5
 # esp_image_header_t.chip_id (bytes 12-13, little-endian) - only to catch a marker that lies
 ESP_FW_CHIP_IDS = {0x0000: 'esp32', 0x0002: 'esp32s2', 0x0005: 'esp32c3', 0x0009: 'esp32s3', 0x000C: 'esp32c2',
@@ -12593,7 +12593,8 @@ def esp_gh_manifest(data):
     isnum = lambda v, most: isinstance(v, int) and not isinstance(v, bool) and 0 < v <= most
     sha = lambda v: isinstance(v, str) and re.match(r'^[0-9a-fA-F]{64}$', v) is not None
     builds, seen = [], set()
-    lists = [b for k in ('builds', 'board_builds') for b in (m.get(k) if isinstance(m.get(k), list) else [])]
+    # (5.92) "large_builds": builds over 4 MB (the M5Stack Core2's), a list older ZIGMon skips
+    lists = [b for k in ('builds', 'board_builds', 'large_builds') for b in (m.get(k) if isinstance(m.get(k), list) else [])]
     for b in lists:
         if not isinstance(b, dict) or b.get('chip') not in ESP_FW_CHIPS:
             continue                                     # a chip this ZIGMon does not know: left out

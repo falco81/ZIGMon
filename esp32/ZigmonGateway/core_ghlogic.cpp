@@ -406,7 +406,8 @@ bool parseManifest(const char* json, size_t n, const char* chip, const char* boa
       } else if (strcmp(key, "proto") == 0) {
         bool isU = false;
         if (!r.num(&out->proto, &isU) || !isU) { say(why, cap, "firmware.json: proto is not a number"); return false; }
-      } else if (strcmp(key, "builds") == 0 || strcmp(key, "board_builds") == 0) {
+      } else if (strcmp(key, "builds") == 0 || strcmp(key, "board_builds") == 0 ||
+                 strcmp(key, "large_builds") == 0) {   // (1.14.0) builds over 4 MB (the Core2's)
         if (!r.eat('[')) { say(why, cap, "firmware.json: builds is not a list"); return false; }
         builds = builds || strcmp(key, "builds") == 0;
         if (!r.eat(']')) {
