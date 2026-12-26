@@ -36,5 +36,28 @@ wr = open(os.path.join(GW, 'led_write.h')).read()
 check('if (pin >= 0 && pin == console_)' in wr and 'Serial.setPins(-1, (int8_t)pin)' in wr,
       'the shared pin is still taken only while lit and handed back to UART0')
 
+# (1.12.1) no PSRAM: a TLS session (~36 KB) leaves no room for another - a kept-alive one is let go after its answer
+# when internal RAM is short, so ZIGMon, the gateway's own page and Detect each find room in turn
+hs = open(os.path.join(GW, 'core_https.cpp')).read()
+m = re.search(r'esp_err_t send\(httpd_req_t\* req, Response& r\) \{(.*?)\n\}', hs, re.S)
+body = m.group(1) if m else ''
+check('const bool lean = leanClose();' in body and 'lean ? "close" : "keep-alive"' in body
+      and 'httpd_sess_trigger_close(req->handle, httpd_req_to_sockfd(req))' in body,
+      'an answer says Connection: close and closes its session when leanClose()')
+check(body.count('"Connection"') == 1, 'one Connection header, never both')
+m = re.search(r'bool leanClose\(\) \{(.*?)\n\}', hs, re.S)
+lc = m.group(1) if m else ''
+check('if (havePsram()) return false;' in lc and 'GW_LEAN_KEEP_FREE' in lc and 'GW_LEAN_KEEP_BLOCK' in lc,
+      'leanClose(): only without PSRAM, by free internal RAM and its largest block')
+cfg = open(os.path.join(GW, 'gw_config.h')).read()
+fr = re.search(r'#define GW_LEAN_KEEP_FREE\s+(\d+)', cfg)
+bl = re.search(r'#define GW_LEAN_KEEP_BLOCK\s+(\d+)', cfg)
+check(fr and bl and int(bl.group(1)) > 16717 and int(fr.group(1)) >= 2 * 16717,
+      'the thresholds leave room for a handshake (two 16 717-byte record buffers)')
+check(re.search(r'#elif GW_IS_WROOM32\s*\n//[^\n]*\n#  define GW_HTTPD_STACK\s+9216', cfg) is not None
+      and re.search(r'#if GW_IS_WROOM32\s*\n#define GW_LOOP_STACK\s+7168', cfg) is not None,
+      'the WROOM-32 gives back the stack it never used (httpd 9 KB, the loop 7 KB)')
+check(cfg.index('#  define GW_IS_WROOM32 1') < cfg.index('GW_HTTPD_STACK'), 'GW_IS_WROOM32 is known before the stacks')
+
 print('%d failed' % len(fails) if fails else 'all good')
 sys.exit(1 if fails else 0)

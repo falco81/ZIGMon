@@ -13092,6 +13092,7 @@ class EspGateways(object):
     """The ESP32 gateways, mixed into the Daemon: kept in meta esp_gateways, one thread each."""
     ESP_WAIT_S = 25                 # the long poll the gateway holds (the contract's most)
     ESP_TIMEOUT_S = 10.0            # an ordinary request
+    ESP_LEAN_POLL_S = 3.0           # (5.90.2) a gateway without PSRAM: its events asked for this often, no long poll held
     ESP_KEEP_IDLE_S = 20.0          # (5.86.1) a kept command connection idle longer: a new one (the gateway may have closed it)
     ESP_BACKOFF_S = (2.0, 60.0)     # after a failure: from, to (doubled each time)
     ESP_CERT_BACKOFF_S = 300.0      # a certificate that is not the pinned one: asked again only this often
@@ -13177,8 +13178,26 @@ class EspGateways(object):
 
     def _esp_call(self, row, method, path, obj=None, timeout=None, raw=None, keep=None):
         host, port, _ = esp_address(row['address'])
+        if self._esp_lean(row):
+            # (5.90.2) a gateway without PSRAM fits one TLS session beside its own work: ZIGMon's calls to it one at a time
+            lock = self._esp_rt_of(row['id']).setdefault('lean_lock', threading.RLock())
+            with lock:
+                return esp_signed(host, port, row['fingerprint'], row['key'], method, ESP_BASE + path, obj,
+                                  timeout or self.ESP_TIMEOUT_S, raw=raw, keep=keep)
         return esp_signed(host, port, row['fingerprint'], row['key'], method, ESP_BASE + path, obj,
                           timeout or self.ESP_TIMEOUT_S, raw=raw, keep=keep)
+
+    def _esp_lean(self, row):
+        """(5.90.2) A gateway without PSRAM - the ESP32-WROOM-32: one TLS session (~36 KB of its internal RAM) leaves no
+        room for a second, so ZIGMon holds no long poll there (its events asked every ESP_LEAN_POLL_S, wait=0) and
+        sends its calls one at a time; its own page and Detect then find room. Its firmware 1.12.1 also closes a
+        connection after the answer when RAM is short."""
+        try:
+            rt = (getattr(self, '_esp_rt', None) or {}).get(row['id']) or {}
+            hello = rt.get('hello') or {}
+        except (KeyError, TypeError, AttributeError):
+            hello = {}
+        return (hello.get('board') or row.get('board')) == 'esp32-wroom32'
 
     def _esp_name_of(self, row, ent):
         dev = self.store.device(self.esp_device_id(row['id'], ent['id'])) or {}
@@ -15361,8 +15380,10 @@ class EspGateways(object):
                     self._esp_fallback_safe(row, rt)       # (PROTOCOL.md 20) fallback rules, opt-in per gateway
                 if not self._esp_current(gwid, gen):
                     return
-                _s, ev = self._esp_call(row, 'GET', '/events?after=%d&wait=%d' % (after, self.ESP_WAIT_S),
-                                        timeout=self.ESP_WAIT_S + self.ESP_TIMEOUT_S,
+                lean = self._esp_lean(row)                # (5.90.2) no long poll held on a gateway without PSRAM
+                wait_s = 0 if lean else self.ESP_WAIT_S
+                _s, ev = self._esp_call(row, 'GET', '/events?after=%d&wait=%d' % (after, wait_s),
+                                        timeout=wait_s + self.ESP_TIMEOUT_S,
                                         keep=keep_ev if rt.get('keep_ev') is keep_ev else None)
                 rt.pop('fail_since', None)               # (5.67) answering again: a glitch is over
                 if not self._esp_current(gwid, gen):
@@ -15458,6 +15479,12 @@ class EspGateways(object):
                         self.esp_detect(gwid, quiet=True)
                     except (EspError, ValueError) as e:
                         log('ESP32 gateway %s: describing it again: %s' % (row.get('name'), getattr(e, 'words', None) or e), 'debug')
+                if lean:
+                    # (5.90.2) the next ask in ESP_LEAN_POLL_S, its connection let go meanwhile so its page finds room;
+                    # a command or a stop wakes it sooner
+                    keep_ev.close()
+                    rt['wake'].wait(self.ESP_LEAN_POLL_S)
+                    rt['wake'].clear()
             except EspError as e:
                 if not self._esp_current(gwid, gen):
                     return

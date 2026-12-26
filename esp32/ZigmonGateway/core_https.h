@@ -44,6 +44,8 @@ struct Response {
 
 // Sends r with the security headers. Safe from another task for an async request copy.
 esp_err_t send(httpd_req_t* req, Response& r);
+// (1.12.1) No PSRAM and too little internal RAM for another TLS session: answers close their connection.
+bool leanClose();
 
 // Request header into buf; false if absent or longer than cap-1.
 bool header(httpd_req_t* req, const char* name, char* buf, size_t cap);

@@ -122,6 +122,9 @@
 // (1.7.4) the C5 has ~206 KB of internal RAM and its Wi-Fi buffers cannot go to PSRAM: 8 KB there
 // (a C5 never used 5.7 KB of the 10 KB with TLS in PSRAM). Every other chip keeps 10 KB.
 #  define GW_HTTPD_STACK         8192
+#elif GW_IS_WROOM32
+// (1.12.1) the WROOM-32 (no PSRAM: every byte of internal RAM counts) never used 3.2 KB of the 10 KB: 9 KB
+#  define GW_HTTPD_STACK         9216
 #else
 #  define GW_HTTPD_STACK         10240
 #endif
@@ -183,7 +186,15 @@
 #define GW_WORKER_STACK          12288    // the network worker (cloud import, network tests): TLS
 // (1.3.0, RAM) the warning thresholds and the reserve a start must leave are in core_memwatch.h
 #define GW_MALLOC_PSRAM_ABOVE    256      // (1.3.0, RAM) malloc() above this many bytes: PSRAM first (from the end of setup())
+#if GW_IS_WROOM32
+#define GW_LOOP_STACK            7168     // (1.12.1) the WROOM-32 never used 6.8 KB of the 10 KB below: 3 KB back for TLS
+#else
 #define GW_LOOP_STACK            10240    // (1.3.0) the Arduino loop task's stack (the core's 8 KB had 1 KB left)
+#endif
+// (1.12.1) With no PSRAM (the WROOM-32) a TLS session (~36 KB: two 16.7 KB record buffers) leaves room for no other:
+// below these, a connection is closed after its answer instead of kept alive, so the next client's handshake fits
+#define GW_LEAN_KEEP_FREE        45000    // bytes of internal RAM free
+#define GW_LEAN_KEEP_BLOCK       17000    // ... and the largest free block (one record buffer is 16 717 bytes)
 #define GW_POLL_STACK            4096     // (1.3.0) the long-poll waiter (6 KB had 5 KB never used)
 // (1.7.4) On the ESP32-C5 only: the long-poll waiter's and the Bluetooth proxy's stacks in PSRAM
 // (neither writes to flash; the C5 is single-core, so no other core runs while the flash cache is off).

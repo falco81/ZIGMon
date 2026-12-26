@@ -4,6 +4,7 @@
 #include <WiFi.h>
 
 #include "esp_https_server.h"
+#include "esp_heap_caps.h"
 
 #include "api.h"
 #include "core_cert.h"
@@ -124,8 +125,10 @@ esp_err_t send(httpd_req_t* req, Response& r) {
   httpd_resp_set_hdr(req, "X-Frame-Options", "DENY");
   httpd_resp_set_hdr(req, "Referrer-Policy", "no-referrer");
   httpd_resp_set_hdr(req, "Cache-Control", r.cacheControl);
-  // (1.0.2) Say it: the whole UI then comes over this one TLS session.
-  httpd_resp_set_hdr(req, "Connection", "keep-alive");
+  // (1.0.2) Say it: the whole UI then comes over this one TLS session. (1.12.1) Unless the next client's handshake
+  // would not fit beside it (no PSRAM, little internal RAM): then it is closed after this answer.
+  const bool lean = leanClose();
+  httpd_resp_set_hdr(req, "Connection", lean ? "close" : "keep-alive");
   if (r.html) {
     httpd_resp_set_hdr(req, "Content-Security-Policy",
                        r.csp ? r.csp
@@ -141,11 +144,24 @@ esp_err_t send(httpd_req_t* req, Response& r) {
                        r.body.length(), sig);
     httpd_resp_set_hdr(req, "X-Gw-Sig", sig);
   }
+  esp_err_t e;
   if (r.asset) {
     httpd_resp_set_hdr(req, "Content-Encoding", "gzip");
-    return httpd_resp_send(req, (const char*)r.asset, (ssize_t)r.assetLen);
+    e = httpd_resp_send(req, (const char*)r.asset, (ssize_t)r.assetLen);
+  } else {
+    e = httpd_resp_send(req, r.body.c_str(), (ssize_t)r.body.length());
   }
-  return httpd_resp_send(req, r.body.c_str(), (ssize_t)r.body.length());
+  if (lean) httpd_sess_trigger_close(req->handle, httpd_req_to_sockfd(req));
+  return e;
+}
+
+// (1.12.1) Whether a kept-alive session would leave the next client no room for its handshake: only without PSRAM
+// (with it mbedTLS takes its buffers there), when internal RAM is below GW_LEAN_KEEP_FREE or its largest block
+// below GW_LEAN_KEEP_BLOCK. ZIGMon (5.90.2) keeps no connection to such a gateway; a browser reconnects per request.
+bool leanClose() {
+  if (havePsram()) return false;
+  return heap_caps_get_free_size(MALLOC_CAP_INTERNAL) < GW_LEAN_KEEP_FREE ||
+         heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) < GW_LEAN_KEEP_BLOCK;
 }
 
 // ---- dispatch -----------------------------------------------------------------------------
