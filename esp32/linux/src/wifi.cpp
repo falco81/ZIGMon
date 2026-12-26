@@ -1,0 +1,232 @@
+// (Pi) WiFi as the firmware sees it, on Linux: the interface Raspberry Pi OS manages (NetworkManager). Its state is read
+// from the kernel (addresses, routes, /proc/net/wireless, the nl80211 link via `iw`); joining a network and scanning go
+// through `nmcli` (the zigmon-gw user is allowed to by a polkit rule the installer puts in place). With no Wi-Fi
+// interface (tests, a wired Pi) the default route's interface stands in and reads as "connected".
+#include <Arduino.h>
+#include <WiFi.h>
+
+#include <arpa/inet.h>
+#include <fcntl.h>
+#include <ifaddrs.h>
+#include <net/if.h>
+#include <netinet/in.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include <cstring>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "linux_platform.h"
+
+WiFiClass WiFi;
+
+namespace {
+
+std::string g_ssid, g_hostname;
+std::mutex g_scanMx;
+struct Net { std::string ssid; int rssi; int ch; bool secure; };
+std::vector<Net> g_scan;
+int g_scanState = -2;   // WIFI_SCAN_FAILED: none yet
+
+// run a program (no shell) and return its output; empty when it is not there or fails
+std::string run(const std::vector<std::string>& argv, int* rc = nullptr) {
+  int pfd[2];
+  if (pipe(pfd) != 0) return "";
+  pid_t pid = fork();
+  if (pid < 0) { close(pfd[0]); close(pfd[1]); return ""; }
+  if (pid == 0) {
+    dup2(pfd[1], 1);
+    int nul = open("/dev/null", O_RDWR);
+    if (nul >= 0) { dup2(nul, 0); dup2(nul, 2); }
+    close(pfd[0]);
+    close(pfd[1]);
+    std::vector<char*> a;
+    for (auto& s : argv) a.push_back(const_cast<char*>(s.c_str()));
+    a.push_back(nullptr);
+    execvp(a[0], a.data());
+    _exit(127);
+  }
+  close(pfd[1]);
+  std::string out;
+  char b[1024];
+  ssize_t n;
+  while ((n = read(pfd[0], b, sizeof b)) > 0) out.append(b, (size_t)n);
+  close(pfd[0]);
+  int st = 0;
+  waitpid(pid, &st, 0);
+  if (rc) *rc = WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+  return out;
+}
+
+bool ifaceAddr(uint32_t* addr, uint32_t* mask) {
+  struct ifaddrs* ifa = nullptr;
+  if (getifaddrs(&ifa) != 0) return false;
+  bool ok = false;
+  for (auto* p = ifa; p; p = p->ifa_next)
+    if (p->ifa_addr && p->ifa_addr->sa_family == AF_INET && !strcmp(p->ifa_name, gwLinuxIface())) {
+      *addr = ((struct sockaddr_in*)p->ifa_addr)->sin_addr.s_addr;
+      *mask = p->ifa_netmask ? ((struct sockaddr_in*)p->ifa_netmask)->sin_addr.s_addr : 0;
+      ok = true;
+      break;
+    }
+  freeifaddrs(ifa);
+  return ok;
+}
+
+bool isWireless() {
+  char p[128];
+  snprintf(p, sizeof p, "/sys/class/net/%s/wireless", gwLinuxIface());
+  return access(p, F_OK) == 0;
+}
+
+}  // namespace
+
+bool WiFiClass::mode(wifi_mode_t) { return true; }
+bool WiFiClass::setHostname(const char* h) { g_hostname = h ? h : ""; return true; }
+void WiFiClass::persistent(bool) {}
+bool WiFiClass::setSleep(bool) { return true; }
+bool WiFiClass::setAutoReconnect(bool) { return true; }
+wl_status_t WiFiClass::begin(const char* ssid, const char* pass, int32_t, const uint8_t*, bool connect) {
+  g_ssid = ssid ? ssid : "";
+  if (!connect || !isWireless() || g_ssid.empty()) return status();
+  // already on it (NetworkManager joined at boot): nothing to do
+  if (SSID() == String(g_ssid.c_str())) return status();
+  std::string s = g_ssid, p = pass ? pass : "";
+  std::thread([s, p] {
+    std::vector<std::string> a = {"nmcli", "--wait", "30", "device", "wifi", "connect", s};
+    if (!p.empty()) { a.push_back("password"); a.push_back(p); }
+    a.push_back("ifname");
+    a.push_back(gwLinuxIface());
+    run(a);
+  }).detach();
+  return WL_DISCONNECTED;
+}
+bool WiFiClass::config(IPAddress, IPAddress, IPAddress, IPAddress, IPAddress) { return false; }   // NetworkManager's
+bool WiFiClass::disconnect(bool, bool, unsigned long) { return true; }
+bool WiFiClass::reconnect() { return true; }
+wl_status_t WiFiClass::status() {
+  uint32_t a = 0, m = 0;
+  return ifaceAddr(&a, &m) && a ? WL_CONNECTED : WL_DISCONNECTED;
+}
+IPAddress WiFiClass::localIP() { uint32_t a = 0, m = 0; ifaceAddr(&a, &m); return IPAddress(a); }
+IPAddress WiFiClass::subnetMask() { uint32_t a = 0, m = 0; ifaceAddr(&a, &m); return IPAddress(m); }
+IPAddress WiFiClass::gatewayIP() {
+  FILE* f = fopen("/proc/net/route", "r");
+  if (!f) return IPAddress();
+  char line[256], name[64];
+  unsigned long dst, gw;
+  uint32_t out = 0;
+  if (fgets(line, sizeof line, f)) {}
+  while (fgets(line, sizeof line, f))
+    if (sscanf(line, "%63s %lx %lx", name, &dst, &gw) == 3 && dst == 0 && !strcmp(name, gwLinuxIface())) { out = (uint32_t)gw; break; }
+  fclose(f);
+  return IPAddress(out);
+}
+IPAddress WiFiClass::dnsIP(uint8_t n) {
+  FILE* f = fopen("/etc/resolv.conf", "r");
+  if (!f) return IPAddress();
+  char line[256], ip[64];
+  uint8_t i = 0;
+  IPAddress out;
+  while (fgets(line, sizeof line, f))
+    if (sscanf(line, "nameserver %63s", ip) == 1 && i++ == n) { out.fromString(ip); break; }
+  fclose(f);
+  return out;
+}
+String WiFiClass::macAddress() {
+  uint8_t m[6];
+  gwLinuxMac(m);
+  char b[18];
+  snprintf(b, sizeof b, "%02X:%02X:%02X:%02X:%02X:%02X", m[0], m[1], m[2], m[3], m[4], m[5]);
+  return String(b);
+}
+static std::string iwLink() { return isWireless() ? run({"iw", "dev", gwLinuxIface(), "link"}) : ""; }
+String WiFiClass::BSSIDstr() {
+  std::string l = iwLink();
+  size_t p = l.find("Connected to ");
+  return p == std::string::npos ? String("00:00:00:00:00:00") : String(l.substr(p + 13, 17).c_str());
+}
+uint8_t* WiFiClass::BSSID(uint8_t* b) {
+  static uint8_t s[6];
+  uint8_t* o = b ? b : s;
+  unsigned m[6] = {0};
+  sscanf(BSSIDstr().c_str(), "%x:%x:%x:%x:%x:%x", &m[0], &m[1], &m[2], &m[3], &m[4], &m[5]);
+  for (int i = 0; i < 6; i++) o[i] = (uint8_t)m[i];
+  return o;
+}
+int32_t WiFiClass::channel() {
+  std::string l = iwLink();
+  size_t p = l.find("freq: ");
+  if (p == std::string::npos) return 0;
+  int f = atoi(l.c_str() + p + 6);
+  if (f == 2484) return 14;
+  if (f >= 2412 && f <= 2472) return (f - 2407) / 5;
+  if (f >= 5000) return (f - 5000) / 5;
+  return 0;
+}
+bool WiFiClass::setTxPower(wifi_power_t) { return false; }
+wifi_power_t WiFiClass::getTxPower() { return WIFI_POWER_19_5dBm; }
+String WiFiClass::SSID() const {
+  if (!isWireless()) return String(g_ssid.c_str());
+  std::string l = run({"iw", "dev", gwLinuxIface(), "link"});
+  size_t p = l.find("SSID: ");
+  if (p == std::string::npos) return String();
+  size_t e = l.find('\n', p);
+  return String(l.substr(p + 6, e == std::string::npos ? std::string::npos : e - p - 6).c_str());
+}
+int8_t WiFiClass::RSSI() {
+  FILE* f = fopen("/proc/net/wireless", "r");
+  if (!f) return 0;
+  char line[256], name[64];
+  float q, lvl;
+  int8_t out = 0;
+  while (fgets(line, sizeof line, f)) {
+    if (sscanf(line, " %63[^:]: %*d %f %f", name, &q, &lvl) == 3 && !strcmp(name, gwLinuxIface())) { out = (int8_t)lvl; break; }
+  }
+  fclose(f);
+  return out;
+}
+int16_t WiFiClass::scanNetworks(bool async, bool, bool, uint32_t, uint8_t, const char*, const uint8_t*) {
+  auto job = [] {
+    std::string o = run({"nmcli", "-t", "-f", "SSID,SIGNAL,CHAN,SECURITY", "device", "wifi", "list", "--rescan", "yes"});
+    std::vector<Net> v;
+    size_t s = 0;
+    while (s < o.size()) {
+      size_t e = o.find('\n', s);
+      std::string line = o.substr(s, e == std::string::npos ? std::string::npos : e - s);
+      s = e == std::string::npos ? o.size() : e + 1;
+      // fields split on unescaped ':' (nmcli escapes ':' in an SSID as '\:')
+      std::vector<std::string> f(1);
+      for (size_t i = 0; i < line.size(); i++) {
+        if (line[i] == '\\' && i + 1 < line.size()) { f.back() += line[++i]; continue; }
+        if (line[i] == ':') { f.emplace_back(); continue; }
+        f.back() += line[i];
+      }
+      if (f.size() < 4 || f[0].empty()) continue;
+      int sig = atoi(f[1].c_str());
+      v.push_back({f[0], sig / 2 - 100, atoi(f[2].c_str()), !f[3].empty() && f[3] != "--"});
+    }
+    std::lock_guard<std::mutex> g(g_scanMx);
+    g_scan = v;
+    g_scanState = (int)v.size();
+  };
+  {
+    std::lock_guard<std::mutex> g(g_scanMx);
+    g_scanState = WIFI_SCAN_RUNNING;
+  }
+  if (async) { std::thread(job).detach(); return WIFI_SCAN_RUNNING; }
+  job();
+  return (int16_t)g_scanState;
+}
+int16_t WiFiClass::scanComplete() { std::lock_guard<std::mutex> g(g_scanMx); return (int16_t)g_scanState; }
+void WiFiClass::scanDelete() { std::lock_guard<std::mutex> g(g_scanMx); g_scan.clear(); g_scanState = WIFI_SCAN_FAILED; }
+String WiFiClass::SSID(uint8_t i) { std::lock_guard<std::mutex> g(g_scanMx); return i < g_scan.size() ? String(g_scan[i].ssid.c_str()) : String(); }
+int32_t WiFiClass::RSSI(uint8_t i) { std::lock_guard<std::mutex> g(g_scanMx); return i < g_scan.size() ? g_scan[i].rssi : 0; }
+wifi_auth_mode_t WiFiClass::encryptionType(uint8_t i) {
+  std::lock_guard<std::mutex> g(g_scanMx);
+  return i < g_scan.size() && g_scan[i].secure ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
+}
+int32_t WiFiClass::channel(uint8_t i) { std::lock_guard<std::mutex> g(g_scanMx); return i < g_scan.size() ? g_scan[i].ch : 0; }

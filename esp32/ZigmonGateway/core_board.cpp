@@ -186,6 +186,41 @@ const Profile kCore2 = {
     "M5Stack Core2 schematics (v1.0 AXP192, v1.1 AXP2101); M5Unified/M5GFX board tables",
 };
 
+// (Pi) the Raspberry Pi Zero 2 W (BCM2710A1, 512 MB): the Linux build. Its 40-pin header's BCM numbers; the ACT LED
+// is the kernel's (/sys/class/leds/ACT), not a GPIO. Pinout: raspberrypi.com, the Zero 2 W product brief.
+const Reserved kPiFixed[] = {
+    {2, "I2C SDA (header pin 3)"}, {3, "I2C SCL (header pin 5)"}, {14, "UART TX (header pin 8)"},
+    {15, "UART RX (header pin 10)"},
+};
+
+const Profile kPi = {
+    GW_BOARD_RPIZERO2W,
+    "rpi-zero2w",
+    "Raspberry Pi Zero 2 W",
+    false,
+    {-1, -1, -1, -1, -1, -1},
+    0,
+    0,                           // Wi-Fi
+    -1,                          // no WS2812
+#if GW_IS_LINUX
+    GW_PI_ACT_LED, false, 2,     // the green ACT LED: the status (led::M2_STATUS), identify; dark in silent mode
+#else
+    -1, false, 0,
+#endif
+    -1, false,
+    -1, false,
+    -1, true, -1,                // no second radio
+    -1,                          // no button
+    true,                        // the 40-pin header
+    0,                           // 512 MB of RAM, no PSRAM to speak of
+    false,
+    false,
+    false,
+    -1, 0, "the power LED (not on the Zero 2 W: it has only ACT)",
+    kPiFixed, sizeof kPiFixed / sizeof kPiFixed[0],
+    "Raspberry Pi Zero 2 W product brief and pinout (raspberrypi.com)",
+};
+
 bool validKeyChars(const char* s) {
   size_t n = s ? strlen(s) : 0;
   if (n < 3 || n > 16 || !(s[0] >= 'a' && s[0] <= 'z')) return false;
@@ -218,6 +253,8 @@ const Profile& current() {
   return kWsC5;
 #elif GW_BOARD == GW_BOARD_M5CORE2
   return kCore2;
+#elif GW_BOARD == GW_BOARD_RPIZERO2W
+  return kPi;
 #else
   return kGeneric;
 #endif
@@ -225,7 +262,7 @@ const Profile& current() {
 
 const Profile& of(uint8_t id) {
   return id == GW_BOARD_SLZB06MG26U ? kSlzb : id == GW_BOARD_SLZB06U ? kSlzbU : id == GW_BOARD_WS_C5KIT ? kWsC5
-         : id == GW_BOARD_M5CORE2 ? kCore2 : kGeneric;
+         : id == GW_BOARD_M5CORE2 ? kCore2 : id == GW_BOARD_RPIZERO2W ? kPi : kGeneric;
 }
 
 const Profile* byKey(const char* key) {
@@ -236,6 +273,7 @@ const Profile* byKey(const char* key) {
   if (strcmp(k, kSlzbU.key) == 0) return &kSlzbU;
   if (strcmp(k, kWsC5.key) == 0) return &kWsC5;
   if (strcmp(k, kCore2.key) == 0) return &kCore2;
+  if (strcmp(k, kPi.key) == 0) return &kPi;
   return nullptr;
 }
 

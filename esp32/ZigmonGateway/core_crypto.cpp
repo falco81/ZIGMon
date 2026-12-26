@@ -1,8 +1,9 @@
-// ZIGMon ESP32 Gateway - crypto primitives over mbedTLS (ESP32 only).
+// ZIGMon ESP32 Gateway - crypto primitives over mbedTLS (ESP32, and the Linux build: esp32/linux).
 //
 // mbedTLS 3.x (ESP-IDF 5, Arduino core 3.x) and 2.x (ESP-IDF 4.4, core 2.x) both have the
 // mbedtls_md_* API used here, with the same signatures.
-#if defined(ESP_PLATFORM)
+#include "gw_config.h"
+#if defined(ESP_PLATFORM) || GW_IS_LINUX
 
 #include "core_crypto.h"
 #include "core_util.h"
@@ -117,4 +118,4 @@ bool aesGcmOpen(const uint8_t key[32], const uint8_t* iv, size_t ivLen, const ui
 }  // namespace crypto
 }  // namespace gw
 
-#endif  // ESP_PLATFORM
+#endif  // ESP_PLATFORM || GW_IS_LINUX

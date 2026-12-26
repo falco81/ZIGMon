@@ -485,6 +485,8 @@ check "ESP32, GW_WITH_BT_CLASSIC=1, GW_WITH_NIMBLE=0" $base -DCONFIG_IDF_TARGET_
 check "ESP32S3, GW_WITH_AUDIO=0" $base -DCONFIG_IDF_TARGET_ESP32S3=1 -DGW_WITH_AUDIO=0
 # (1.7.0) the Waveshare ESP32-C5-WIFI6-KIT profile (its WS2812B on 27, the battery on 6)
 check "ESP32C5, GW_BOARD_WS_C5KIT" $base -DCONFIG_IDF_TARGET_ESP32C5=1 -DSOC_GPIO_PIN_COUNT=29 -DPIN_RGB_LED=27 -DGW_BOARD=GW_BOARD_WS_C5KIT
+# (Pi) the Raspberry Pi Zero 2 W's Linux build: no ESP_PLATFORM (esp32/linux/build.sh links it: test/review593_pizero.py)
+check "Linux, GW_BOARD_RPIZERO2W" -DARDUINO=10819 -DARDUINO_ARCH_ESP32 -DGW_BOARD=GW_BOARD_RPIZERO2W
 # ... and GW_WITH_EFR32 is refused on a board without an EFR32
 if echo '#include "core_board.h"' | "$CXX" -std=gnu++17 -fsyntax-only $base -DCONFIG_IDF_TARGET_ESP32S3=1 \
     -DGW_WITH_EFR32=1 -I"$here/stubs" -I"$sketch" -x c++ - 2>/dev/null; then

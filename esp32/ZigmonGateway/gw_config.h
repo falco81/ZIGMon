@@ -40,6 +40,43 @@
 #else
 #  define GW_IS_CORE2 0
 #endif
+// (Pi) The Raspberry Pi Zero 2 W: the same firmware built for Linux (esp32/linux/, a thin platform layer for the
+// Arduino and ESP-IDF calls; README section 30). Not an ESP: no NimBLE (BlueZ later), no RMT, I2S, WS2812 or radio chip.
+#define GW_BOARD_RPIZERO2W 7
+#if defined(GW_BOARD) && (GW_BOARD == GW_BOARD_RPIZERO2W)
+#  define GW_IS_LINUX 1
+#else
+#  define GW_IS_LINUX 0
+#endif
+#if GW_IS_LINUX
+// the Pi's green ACT LED (/sys/class/leds/ACT, the kernel's): the status LED's pin in the Pi's profile, a number no
+// header GPIO has (esp32/linux/src/arduino.cpp writes it to sysfs)
+#  define GW_PI_ACT_LED 100
+#  ifndef GW_WITH_BT_CLASSIC
+#    define GW_WITH_BT_CLASSIC 0
+#  endif
+#  ifndef GW_WITH_NIMBLE
+#    define GW_WITH_NIMBLE 0
+#  endif
+#  ifndef GW_WITH_AUDIO
+#    define GW_WITH_AUDIO 0
+#  endif
+#  ifndef GW_WITH_DATAFS
+#    define GW_WITH_DATAFS 0
+#  endif
+#  ifndef GW_WITH_IR
+#    define GW_WITH_IR 0
+#  endif
+#  ifndef GW_WITH_RF433
+#    define GW_WITH_RF433 0
+#  endif
+#  ifndef GW_WITH_RGB_LED
+#    define GW_WITH_RGB_LED 0
+#  endif
+#  ifndef GW_WITH_RF24
+#    define GW_WITH_RF24 0
+#  endif
+#endif
 
 // (1.12.0) Bluetooth Classic audio (the audio module's A2DP source and sink, ESP-IDF's Bluedroid). (1.13.0) No board
 // sets it any more (the ESP32-WROOM-32 profile is gone); kept for a classic ESP32 with PSRAM (an ESP32-WROVER). Bluedroid
