@@ -71,7 +71,9 @@ if check('def esp_gh_manifest' in old_src, 'ZIGMon 5.86.1 is not in git (11ff9c2
         spec.loader.exec_module(old)
         try:
             om = old.esp_gh_manifest(raw)
-            check(len(om['builds']) == len(got['builds']), 'ZIGMon 5.86.1 builds: %r' % om['builds'])
+            # (5.92) builds over 4 MB are in "large_builds", which 5.86.1 skips (and must, not refuse the manifest)
+            small = [b for b in got['builds'] if b.get('size', 0) <= 4 * 1024 * 1024]
+            check(len(om['builds']) == len(small), 'ZIGMon 5.86.1 builds: %r' % om['builds'])
             check(om['source'] is None or om['source']['size'] <= 8 * 1024 * 1024, 'ZIGMon 5.86.1 source: %r' % om['source'])
         except ValueError as e:
             check(False, 'ZIGMon 5.86.1 refuses the real manifest: %s' % e)
