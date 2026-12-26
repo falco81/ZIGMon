@@ -61,9 +61,15 @@
 #  include "esp_bt_main.h"
 #  include "esp_gap_bt_api.h"
 #  include "nvs.h"
-#else
+#endif
+// (1.14.0) I2S out: the amplifier of an ESP32-S3 / C5, or the M5Stack Core2's built-in speaker beside Bluetooth
+#define GW_AUDIO_I2S_OUT (!GW_WITH_BT_CLASSIC || GW_IS_CORE2)
+#if GW_AUDIO_I2S_OUT
 #  include "driver/i2s_std.h"
 #  include "soc/soc_caps.h"
+#endif
+#if GW_IS_CORE2
+#  include "core_core2.h"
 #endif
 
 namespace gw {
@@ -329,7 +335,7 @@ class Audio : public Module {
  public:
   const char* id() const override { return MOD; }
   const char* name() const override { return "Audio"; }
-  const char* version() const override { return "1.0.0"; }
+  const char* version() const override { return "1.1.0"; }
   const char* icon() const override { return "speaker"; }
   const char* description() const override {
 #if GW_WITH_BT_CLASSIC
@@ -347,6 +353,21 @@ class Audio : public Module {
     set_ = defaults();
     caps_ = capsFor(GW_WITH_BT_CLASSIC != 0);
     load();
+#if GW_IS_CORE2
+    // (1.14.0) the M5Stack Core2's built-in speaker (an NS4168 on BCLK 12, LRCK 0, DATA 2) beside Bluetooth
+    caps_.i2sOut = true;
+    set_.i2sBclk = 12;
+    set_.i2sLrclk = 0;
+    set_.i2sDout = 2;
+    set_.ampSd = -1;
+    {
+      Preferences p;
+      if (p.begin("m_audio", true)) {
+        builtin_ = p.getBool("c2out", true);
+        p.end();
+      }
+    }
+#endif
     pl_.clear();
     LOGI(MOD, "%s; role %s, volume %u%%", caps_.btClassic ? "Bluetooth Classic" : "I2S", roleName(set_.role),
          (unsigned)set_.volume);
@@ -489,6 +510,15 @@ class Audio : public Module {
                                 "Asked only by old devices without Secure Simple Pairing (most pair with \"just works\").");
       pin["max_len"] = 16;
     }
+#if GW_IS_CORE2
+    {
+      JsonObject o = fieldOut(f, "output", "Sounds to", "select",
+                              "The Core2's built-in speaker, or the Bluetooth speaker paired on this page (speaker role).");
+      JsonArray oo = o["options"].to<JsonArray>();
+      optionOut(oo, "builtin", "The built-in speaker");
+      optionOut(oo, "bluetooth", "The Bluetooth speaker");
+    }
+#endif
     JsonObject v = fieldOut(f, "volume", "Volume", "number", "0-100. ZIGMon and the page's slider change it.");
     v["min"] = 0; v["max"] = 100; v["unit"] = "%"; v["web"] = false;
     JsonObject mv = fieldOut(f, "max_volume", "Highest volume", "number",
@@ -514,6 +544,9 @@ class Audio : public Module {
   void settingsGet(JsonObject v) override {
     char m[18];
     v["role"] = roleName(set_.role);
+#if GW_IS_CORE2
+    v["output"] = builtin_ ? "builtin" : "bluetooth";
+#endif
     if (caps_.btClassic) {
       macText(set_.btTarget, m);
       v["bt_target"] = macSet(set_.btTarget) ? m : "";
@@ -532,6 +565,20 @@ class Audio : public Module {
   }
 
   bool settingsSet(JsonObjectConst in, String& err) override {
+#if GW_IS_CORE2
+    if (!in["output"].isNull()) {
+      const char* o = in["output"] | "";
+      if (strcmp(o, "builtin") && strcmp(o, "bluetooth")) { err = "output: builtin or bluetooth"; return false; }
+      bool bi = !strcmp(o, "builtin");
+      Preferences p;
+      if (p.begin("m_audio", false)) {
+        p.putBool("c2out", bi);
+        p.end();
+      }
+      Lk l;
+      builtin_ = bi;
+    }
+#endif
     Settings s = set_;
     long x;
     bool b;
@@ -739,10 +786,14 @@ class Audio : public Module {
   void btMedia(bool on);
   void pairedOut(JsonArray a);
 #else
-  bool i2sOutOpen();
-  void i2sOutClose();
   bool startMicTask();
 #endif
+#if GW_AUDIO_I2S_OUT
+  bool i2sOutOpen();
+  void i2sOutClose();
+#endif
+  // (1.14.0) the M5Stack Core2: sounds to its built-in speaker (true) or to the paired Bluetooth speaker
+  bool builtin_ = false;
 
  public:
   // the shared state (g_mx)
@@ -778,8 +829,10 @@ class Audio : public Module {
   uint8_t avrcVolSent_ = 0xFF;
   uint8_t pendingAvrc_ = 0xFF;
   // I2S
-#if !GW_WITH_BT_CLASSIC
+#if GW_AUDIO_I2S_OUT
   i2s_chan_handle_t tx_ = nullptr;
+#endif
+#if !GW_WITH_BT_CLASSIC
   TaskHandle_t micTask_ = nullptr;
   volatile bool micStop_ = false, micPause_ = false, micClosed_ = true;
 #endif
@@ -876,6 +929,9 @@ void Audio::statusOut(JsonObject o) {
   c["a2dp_sink"] = caps_.a2dpSink;
   c["i2s_out"] = caps_.i2sOut && i2sOutSet(set_);
   c["i2s_in"] = caps_.i2sIn && i2sInSet(set_);
+#if GW_IS_CORE2
+  o["output"] = builtin_ ? "builtin" : "bluetooth";   // (1.14.0) where a sound goes
+#endif
   c["psram"] = havePsram();
   c["tls_stream"] = havePsram() || freeInternal() >= TLS_STREAM_MIN;   // an https:// play or capture fits now
   o["role"] = roleName(set_.role);
@@ -1316,29 +1372,64 @@ void Audio::playTask() {
     char why[96] = "";
     bool ok = true;
 #if GW_WITH_BT_CLASSIC
-    // the speaker: connected and its stream started
+    bool builtin;   // (1.14.0) the Core2's built-in speaker instead of the Bluetooth one
     {
       Lk l;
-      mediaAsk_ = true;
-      nextConnectMs_ = 0;
+      builtin = builtin_;
     }
-    uint32_t t0 = millis();
-    for (;;) {
-      bool up;
+#else
+    const bool builtin = true;
+#endif
+#if GW_AUDIO_I2S_OUT
+    static int16_t st[2 * 512];
+    if (builtin && ok && !i2sOutOpen()) {
+      ok = false;
+      snprintf(why, sizeof why, "the amplifier's I2S did not start");
+    }
+#endif
+#if GW_WITH_BT_CLASSIC
+    if (!builtin) {
+      // the speaker: connected and its stream started
       {
         Lk l;
-        up = mediaUp_;
+        mediaAsk_ = true;
+        nextConnectMs_ = 0;
       }
-      if (up) break;
-      if (!o.alive()) break;
-      if (millis() - t0 > CONNECT_WAIT_MS) {
-        ok = false;
-        snprintf(why, sizeof why, "the speaker did not connect (is it on, in range, not connected elsewhere?)");
-        break;
+      uint32_t t0 = millis();
+      for (;;) {
+        bool up;
+        {
+          Lk l;
+          up = mediaUp_;
+        }
+        if (up) break;
+        if (!o.alive()) break;
+        if (millis() - t0 > CONNECT_WAIT_MS) {
+          ok = false;
+          snprintf(why, sizeof why, "the speaker did not connect (is it on, in range, not connected elsewhere?)");
+          break;
+        }
+        delay(50);
       }
-      delay(50);
     }
+#endif
     auto deliver = [&](const int16_t* s, size_t n) -> bool {
+#if GW_AUDIO_I2S_OUT
+      if (builtin) {
+        uint16_t g = g_gain;
+        while (n) {
+          size_t k = n > 512 ? 512 : n;
+          for (size_t i = 0; i < k; i++) st[2 * i] = st[2 * i + 1] = applyGain(s[i], g);
+          size_t w = 0;
+          if (i2s_channel_write(tx_, st, k * 4, &w, 1000) != ESP_OK) return false;
+          s += k;
+          n -= k;
+          if (!o.alive()) return false;
+        }
+        return true;
+      }
+#endif
+#if GW_WITH_BT_CLASSIC
       while (n) {
         size_t k = g_play.push(s, n);
         s += k;
@@ -1348,28 +1439,9 @@ void Audio::playTask() {
           delay(8);
         }
       }
-      return true;
-    };
-#else
-    if (ok && !i2sOutOpen()) {
-      ok = false;
-      snprintf(why, sizeof why, "the amplifier's I2S did not start");
-    }
-    static int16_t st[2 * 512];
-    auto deliver = [&](const int16_t* s, size_t n) -> bool {
-      uint16_t g = g_gain;
-      while (n) {
-        size_t k = n > 512 ? 512 : n;
-        for (size_t i = 0; i < k; i++) st[2 * i] = st[2 * i + 1] = applyGain(s[i], g);
-        size_t w = 0;
-        if (i2s_channel_write(tx_, st, k * 4, &w, 1000) != ESP_OK) return false;
-        s += k;
-        n -= k;
-        if (!o.alive()) return false;
-      }
-      return true;
-    };
 #endif
+      return true;
+    };
     if (ok && o.alive()) {
       if (!it.url[0]) {
         // the test sound, generated
@@ -1471,11 +1543,11 @@ void Audio::playTask() {
       }
 #if GW_WITH_BT_CLASSIC
       // the end: let the ring drain to the speaker (unless something else plays now)
-      while (g_play.used() && o.alive()) delay(10);
+      if (!builtin) while (g_play.used() && o.alive()) delay(10);
 #endif
     }
-#if !GW_WITH_BT_CLASSIC
-    i2sOutClose();
+#if GW_AUDIO_I2S_OUT
+    if (builtin) i2sOutClose();
 #endif
     {
       Lk l;
@@ -2225,57 +2297,6 @@ void Audio::onAvrc(esp_avrc_ct_cb_event_t ev, esp_avrc_ct_cb_param_t* p) {
 
 #else  // GW_WITH_BT_CLASSIC
 // ---- I2S (ESP32-S3, ESP32-C5) ---------------------------------------------------------------------------------------
-bool Audio::i2sOutOpen() {
-  Settings s;
-  {
-    Lk l;
-    s = set_;
-  }
-  if (tx_) return true;
-#if SOC_I2S_NUM < 2
-  // one I2S controller (the ESP32-C5): the microphone gives it up while a sound plays
-  if (micTask_) {
-    micPause_ = true;
-    for (int i = 0; i < 100 && !micClosed_; i++) delay(10);
-  }
-#endif
-  i2s_chan_config_t cc = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_AUTO, I2S_ROLE_MASTER);
-  cc.auto_clear = true;   // silence when the DMA runs dry (no buzz between pieces)
-  if (i2s_new_channel(&cc, &tx_, nullptr) != ESP_OK) { tx_ = nullptr; return false; }
-  i2s_std_config_t sc = {};
-  sc.clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(PLAY_RATE);
-  sc.slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_STEREO);
-  sc.gpio_cfg.mclk = I2S_GPIO_UNUSED;
-  sc.gpio_cfg.bclk = (gpio_num_t)s.i2sBclk;
-  sc.gpio_cfg.ws = (gpio_num_t)s.i2sLrclk;
-  sc.gpio_cfg.dout = (gpio_num_t)s.i2sDout;
-  sc.gpio_cfg.din = I2S_GPIO_UNUSED;
-  if (i2s_channel_init_std_mode(tx_, &sc) != ESP_OK || i2s_channel_enable(tx_) != ESP_OK) {
-    i2s_del_channel(tx_);
-    tx_ = nullptr;
-    return false;
-  }
-  if (s.ampSd >= 0) {
-    pinMode((uint8_t)s.ampSd, OUTPUT);
-    digitalWrite((uint8_t)s.ampSd, HIGH);   // the amplifier on
-  }
-  return true;
-}
-
-void Audio::i2sOutClose() {
-  if (!tx_) return;
-  int8_t sd;
-  {
-    Lk l;
-    sd = set_.ampSd;
-  }
-  if (sd >= 0) digitalWrite((uint8_t)sd, LOW);   // shut down: no hiss, 2 uA
-  i2s_channel_disable(tx_);
-  i2s_del_channel(tx_);
-  tx_ = nullptr;
-  micPause_ = false;
-}
-
 void micThunk(void*) {
   g_self->micTask();
   vTaskDelete(nullptr);
@@ -2370,6 +2391,69 @@ void Audio::micTask() {
   micTask_ = nullptr;
 }
 #endif  // GW_WITH_BT_CLASSIC
+
+#if GW_AUDIO_I2S_OUT
+// ---- I2S out: the amplifier (ESP32-S3, ESP32-C5) or (1.14.0) the M5Stack Core2's built-in speaker ---------------
+bool Audio::i2sOutOpen() {
+  Settings s;
+  {
+    Lk l;
+    s = set_;
+  }
+  if (tx_) return true;
+#if SOC_I2S_NUM < 2 && !GW_WITH_BT_CLASSIC
+  // one I2S controller (the ESP32-C5): the microphone gives it up while a sound plays
+  if (micTask_) {
+    micPause_ = true;
+    for (int i = 0; i < 100 && !micClosed_; i++) delay(10);
+  }
+#endif
+  i2s_chan_config_t cc = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_AUTO, I2S_ROLE_MASTER);
+  cc.auto_clear = true;   // silence when the DMA runs dry (no buzz between pieces)
+  if (i2s_new_channel(&cc, &tx_, nullptr) != ESP_OK) { tx_ = nullptr; return false; }
+  i2s_std_config_t sc = {};
+  sc.clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(PLAY_RATE);
+  sc.slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_STEREO);
+  sc.gpio_cfg.mclk = I2S_GPIO_UNUSED;
+  sc.gpio_cfg.bclk = (gpio_num_t)s.i2sBclk;
+  sc.gpio_cfg.ws = (gpio_num_t)s.i2sLrclk;
+  sc.gpio_cfg.dout = (gpio_num_t)s.i2sDout;
+  sc.gpio_cfg.din = I2S_GPIO_UNUSED;
+  if (i2s_channel_init_std_mode(tx_, &sc) != ESP_OK || i2s_channel_enable(tx_) != ESP_OK) {
+    i2s_del_channel(tx_);
+    tx_ = nullptr;
+    return false;
+  }
+  if (s.ampSd >= 0) {
+    pinMode((uint8_t)s.ampSd, OUTPUT);
+    digitalWrite((uint8_t)s.ampSd, HIGH);   // the amplifier on
+  }
+#if GW_IS_CORE2
+  core2hw::speaker(true);                    // the NS4168's enable: the power chip
+#endif
+  return true;
+}
+
+void Audio::i2sOutClose() {
+  if (!tx_) return;
+  int8_t sd;
+  {
+    Lk l;
+    sd = set_.ampSd;
+  }
+  if (sd >= 0) digitalWrite((uint8_t)sd, LOW);   // shut down: no hiss, 2 uA
+#if GW_IS_CORE2
+  core2hw::speaker(false);
+#endif
+  i2s_channel_disable(tx_);
+  i2s_del_channel(tx_);
+  tx_ = nullptr;
+#if !GW_WITH_BT_CLASSIC
+  micPause_ = false;
+#endif
+}
+
+#endif  // GW_AUDIO_I2S_OUT
 
 }  // namespace
 
