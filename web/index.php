@@ -7430,6 +7430,23 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .esp-fb-empty span{line-height:1.5}
   .esp-fb-note{padding:10px 14px;border-radius:12px;border:1px solid var(--line);background:var(--panel2);font-size:13px;color:var(--tx-dim);line-height:1.5}
   .esp-fb-note.warn{border-color:rgba(210,153,34,.4);background:var(--warn-bg)} .esp-fb-note.warn b{color:var(--warn)}
+  /* (5.92) the deck of an M5Stack Core2 (the gateway's sheet) */
+  .esp-deck-page{border:1px solid var(--line);border-radius:12px;padding:12px;margin:12px 0;background:var(--panel,transparent)}
+  .esp-deck-ph{display:flex;gap:8px;align-items:center;margin-bottom:10px}
+  .esp-deck-name{flex:1;min-width:0}
+  .esp-deck-screen{display:grid;gap:6px;aspect-ratio:4/3;max-width:420px;background:#0D1117;border-radius:10px;padding:6px}
+  .esp-deck-tile{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;border:1px solid #262C37;
+    border-radius:9px;background:#161B22;color:#E6E9EF;padding:4px;min-height:0;overflow:hidden;text-align:center;cursor:pointer}
+  .esp-deck-tile b{font-size:13px;line-height:1.2}
+  .esp-deck-tile .dim{font-size:11px}
+  .esp-deck-tile.empty{border-style:dashed;background:transparent}
+  .esp-deck-tile .plus{font-size:22px;color:#8B94A3}
+  .esp-deck-warn{font-size:10px;color:#D29922}
+  .esp-deck-bar{display:flex;gap:8px;align-items:center;margin-top:12px}
+  .esp-deck-list{max-height:50vh;overflow:auto;display:flex;flex-direction:column;gap:4px;margin:10px 0}
+  .esp-deck-li{display:flex;flex-direction:column;align-items:flex-start;text-align:left;padding:8px 10px;border-radius:8px;
+    border:1px solid var(--line);background:transparent;color:inherit;cursor:pointer}
+  .esp-deck-li.off{opacity:.6}
   .esp-fb-list{display:flex;flex-direction:column;border:1px solid var(--line);border-radius:12px;background:var(--panel2);overflow:hidden;min-width:0}
   .esp-fb-item{display:flex;align-items:center;gap:12px;padding:11px 14px;min-width:0}
   .esp-fb-item.skip{align-items:flex-start}
@@ -50372,7 +50389,7 @@ var ESP_R2_WORDS = {ready: 'ZIGMon radio', foreign: 'another firmware (install Z
 var ESP_RMODE_TAG = {running: 'runs', assumed: 'assumed running', needs_image: 'needs its image', bootloader: 'bootloader only',
   no_answer: 'not answering', starting: 'starting', off: 'module off'};
 var ESP_GW_SECS = [['overview', 'Overview', 'chip'], ['firmware', 'Firmware', 'layers'], ['radio', 'Radio', 'radio'],
-  ['modules', 'Modules', 'mods'], ['fallback', 'Fallback', 'fallback'], ['address', 'Address & key', 'key'], ['advanced', 'Advanced', 'gear']];
+  ['modules', 'Modules', 'mods'], ['fallback', 'Fallback', 'fallback'], ['deck', 'Deck', 'deckgrid'], ['address', 'Address & key', 'key'], ['advanced', 'Advanced', 'gear']];
 ESP.view = {q: '', f: 'all', board: '', radio: '', dense: null};
 try { ESP.view.dense = localStorage.getItem('zigmon.espDense') || null; } catch (e) { /* a private window: tiles or the list by their number */ }
 function drawEsp() {
@@ -50993,6 +51010,7 @@ function espSheetDraw(fresh) {
   var badges = espGwBadges(g);
   var mods = espGwMods(g), onN = mods.filter(function (m) { return m.enabled !== false; }).length;
   ESP_GW_SECS.forEach(function (sx) {
+    if (sx[0] === 'deck' && g.board !== 'm5stack-core2') return;   // (5.92) only a screen of its own shows a deck
     var b = el('button', 'esp-sh-nb');
     b.type = 'button'; b.dataset.sec = sx[0];
     b.innerHTML = espSvg(sx[2], 17);
@@ -51018,6 +51036,7 @@ function espSheetDraw(fresh) {
   add('radio', function (sec) { if (g.req_pending && g.req_pending.kind !== 'fw') rq(sec); espShRadio(sec, g); });
   add('modules', function (sec) { espShModules(sec, g); });
   add('fallback', function (sec) { espShFallback(sec, g); });   // (esp32 PROTOCOL.md 20)
+  if (g.board === 'm5stack-core2') add('deck', function (sec) { espShDeck(sec, g); });   // (5.92, esp32 PROTOCOL.md 25)
   add('address', function (sec) { espShAddress(sec, g); });
   add('advanced', function (sec) { espShAdvanced(sec, g); });
   main.appendChild(body);
@@ -51375,6 +51394,153 @@ function espModPanel(g, m, gwOn) {
     p.appendChild(more);
   }
   return p;
+}
+/* (5.92, esp32 PROTOCOL.md 25) The deck of an M5Stack Core2: pages of touch tiles on its screen, laid out here from the
+   Stream Deck's catalogue (the same items, the same grants), pushed to the gateway, which sends a press back; ZIGMon
+   runs it with this gateway's own grants. A page is a grid of 1-4 columns by 1-3 rows; a slot takes one item. */
+ESP_SVG.deckgrid = '<rect x="3.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.5"/>';
+var ESP_DECK = {gw: null, d: null, pages: null, pick: null, dirty: false};
+var ESP_DECK_QS = {
+  all: [], phrase: true,
+  fields: [
+    {k: 'name', label: 'Name', ex: 'Kitchen light, Siren', get: function (it) { return it.name; }},
+    {k: 'room', label: 'Room', ex: 'Kitchen, Hall', get: function (it) { return it.room || ''; }},
+    {k: 'kind', label: 'Kind', ex: 'light, socket, scene', get: function (it) { return it.kind || ''; }},
+    {k: 'cap', label: 'Needs the grant', ex: 'switch, scenes', get: function (it) { return it.cap || ''; }}],
+  rows: function () { return ESP_DECK_QS.all; },
+  text: function (it) { return it.name + ' ' + (it.room || '') + ' ' + (it.kind || ''); }};
+function espShDeck(sec, g) {
+  espShHead(sec, 'Deck on its screen', 'Touch tiles on the Core2\u2019s screen that run what you choose: plugs, lights, scenes, '
+    + 'heating, the alarm, sounds - the Stream Deck\u2019s items. Lay the pages out here; its Deck module shows them (switch it on '
+    + 'under Modules). A press runs with the grants below.');
+  var host = el('div', 'esp-deck');
+  sec.appendChild(host);
+  if (ESP_DECK.gw !== g.id || !ESP_DECK.d) {
+    host.appendChild(el('div', 'dim', 'Loading\u2026'));
+    ESP_DECK.gw = g.id;
+    espAsk({action: 'deck_get', id: g.id}, null).then(function (d) {
+      ESP_DECK.d = d;
+      ESP_DECK.pages = JSON.parse(JSON.stringify(d.pages || []));
+      ESP_DECK.dirty = false;
+      espDeckDraw(host, g);
+    }, function (x) { host.textContent = ''; host.appendChild(el('div', 'esp-fb-note warn', String((x && x.message) || x))); });
+    return;
+  }
+  espDeckDraw(host, g);
+}
+function espDeckItem(id) { return ((ESP_DECK.d || {}).catalog || []).filter(function (it) { return it.id === id; })[0]; }
+function espDeckDraw(host, g) {
+  host.textContent = '';
+  var d = ESP_DECK.d, pages = ESP_DECK.pages;
+  host.appendChild(espShFacts([
+    ['Pages', pages.length + ' of 8'],
+    ['On the gateway', d.sent === d.rev && d.rev ? 'rev ' + d.rev + ', in sync' : d.rev ? 'waiting to send rev ' + d.rev : 'nothing sent yet', d.sent === d.rev ? 'ok' : ''],
+    ['Last error', d.error || 'none', d.error ? 'warn' : '']]));
+  pages.forEach(function (pg, pi) {
+    var card = el('div', 'esp-deck-page');
+    var head = el('div', 'esp-deck-ph');
+    var nm = el('input', 'esp-deck-name');
+    nm.type = 'text'; nm.maxLength = 23; nm.value = pg.name || ''; nm.placeholder = 'Page ' + (pi + 1);
+    nm.oninput = function () { pg.name = nm.value; espDeckDirty(host); };
+    head.appendChild(nm);
+    var grid = el('select', 'esp-deck-sel');
+    [[1, 1], [2, 1], [2, 2], [3, 2], [3, 3], [4, 2], [4, 3]].forEach(function (c) {
+      var o = el('option', '', c[0] + ' \u00d7 ' + c[1]);
+      o.value = c[0] + 'x' + c[1];
+      if (pg.cols === c[0] && pg.rows === c[1]) o.selected = true;
+      grid.appendChild(o);
+    });
+    grid.onchange = function () {
+      var v = grid.value.split('x');
+      pg.cols = +v[0]; pg.rows = +v[1];
+      pg.tiles = pg.tiles.slice(0, pg.cols * pg.rows);
+      espDeckDirty(host); espDeckDraw(host, g);
+    };
+    head.appendChild(grid);
+    var up = el('button', 'btn ghost', '\u2191'); up.type = 'button'; up.title = 'Move the page up'; up.disabled = pi === 0;
+    up.onclick = function () { pages.splice(pi - 1, 0, pages.splice(pi, 1)[0]); espDeckDirty(host); espDeckDraw(host, g); };
+    var del = el('button', 'btn ghost', 'Remove'); del.type = 'button';
+    del.onclick = function () { pages.splice(pi, 1); espDeckDirty(host); espDeckDraw(host, g); };
+    head.appendChild(up); head.appendChild(del);
+    card.appendChild(head);
+    var screen = el('div', 'esp-deck-screen');
+    screen.style.gridTemplateColumns = 'repeat(' + pg.cols + ', 1fr)';
+    for (var i = 0; i < pg.cols * pg.rows; i++) (function (i) {
+      var id = pg.tiles[i], it = id ? espDeckItem(id) : null;
+      var t = el('button', 'esp-deck-tile' + (it ? '' : ' empty'));
+      t.type = 'button';
+      if (it) {
+        t.appendChild(el('b', '', it.name));
+        t.appendChild(el('span', 'dim', [it.room, it.kind].filter(Boolean).join(' \u00b7 ')));
+        if (!it.visible) t.appendChild(el('span', 'esp-deck-warn', 'not granted'));
+        t.title = 'Change or clear this tile';
+      } else {
+        t.appendChild(el('span', 'plus', '+'));
+        t.title = 'Put an item here';
+      }
+      t.onclick = function () { espDeckPick(host, g, pg, i); };
+      screen.appendChild(t);
+    })(i);
+    card.appendChild(screen);
+    host.appendChild(card);
+  });
+  var bar = el('div', 'esp-deck-bar');
+  var add = el('button', 'btn ghost', '+ Add a page'); add.type = 'button'; add.disabled = pages.length >= 8;
+  add.onclick = function () { pages.push({name: '', cols: 3, rows: 2, tiles: []}); espDeckDirty(host); espDeckDraw(host, g); };
+  bar.appendChild(add);
+  bar.appendChild(el('span', 'esp-gap'));
+  var save = el('button', 'btn primary esp-deck-save', 'Save and send'); save.type = 'button'; save.disabled = !ESP_DECK.dirty;
+  save.onclick = function () {
+    save.disabled = true;
+    var clean = pages.map(function (p) { return {name: p.name || '', cols: p.cols, rows: p.rows, tiles: p.tiles.filter(Boolean)}; });
+    espAsk({action: 'deck_set', id: g.id, pages: clean}, null).then(function (r) {
+      toast('The deck is sent to ' + g.name + ' (rev ' + r.rev + ')', true);
+      ESP_DECK.d = null; espShDeckReload(host, g);
+    }, function (x) { save.disabled = false; zoops(x); });
+  };
+  bar.appendChild(save);
+  host.appendChild(bar);
+  host.appendChild(el('p', 'dim', 'Grants: what this deck may do is set like a Stream Deck\u2019s - switches, scenes, heating, locks, '
+    + 'the alarm, audio - each off until you allow it (Settings \u2192 Stream Deck shows the same items). A tile marked "not granted" '
+    + 'is left off the screen.'));
+}
+function espShDeckReload(host, g) {
+  espAsk({action: 'deck_get', id: g.id}, null).then(function (d) {
+    ESP_DECK.d = d; ESP_DECK.pages = JSON.parse(JSON.stringify(d.pages || [])); ESP_DECK.dirty = false; espDeckDraw(host, g);
+  }, zoops);
+}
+function espDeckDirty(host) {
+  ESP_DECK.dirty = true;
+  var b = host.querySelector('.esp-deck-save');
+  if (b) b.disabled = false;
+}
+function espDeckPick(host, g, pg, slot) {
+  var box = el('div', 'esp-deck-pick');
+  var q = el('input', 'esp-deck-q');
+  q.type = 'search'; q.placeholder = 'Find an item';
+  ESP_DECK_QS.all = (ESP_DECK.d.catalog || []).slice();
+  box.appendChild(qsAttach(q, ESP_DECK_QS));
+  var list = el('div', 'esp-deck-list');
+  box.appendChild(list);
+  var fill = function () {
+    list.textContent = '';
+    var want = qsCompile(String(q.value || '').trim(), ESP_DECK_QS);
+    ESP_DECK_QS.all.filter(function (it) { return !want || want(it); }).slice(0, 200).forEach(function (it) {
+      var r = el('button', 'esp-deck-li' + (it.visible ? '' : ' off'));
+      r.type = 'button';
+      r.appendChild(el('b', '', it.name));
+      r.appendChild(el('span', 'dim', [it.room, it.kind, it.visible ? '' : 'not granted'].filter(Boolean).join(' \u00b7 ')));
+      r.onclick = function () { pg.tiles[slot] = it.id; espDeckDirty(host); closeZModal(); espDeckDraw(host, g); };
+      list.appendChild(r);
+    });
+  };
+  q.oninput = fill;
+  fill();
+  var clear = el('button', 'btn ghost', 'Clear this tile'); clear.type = 'button';
+  clear.onclick = function () { pg.tiles[slot] = null; espDeckDirty(host); closeZModal(); espDeckDraw(host, g); };
+  box.appendChild(clear);
+  zmodal('Tile ' + (slot + 1) + (pg.name ? ' on ' + pg.name : ''), box);
+  setTimeout(function () { try { q.focus(); } catch (e) {} }, 30);
 }
 /* (esp32 PROTOCOL.md 20) Fallback rules from ZIGMon: the basics on the gateway itself while ZIGMon is down. Off by
    default per gateway; on, ZIGMon translates its own rules and buttons that the gateway can run by itself and keeps
@@ -53946,7 +54112,10 @@ var FL_BOARDS = {
   'esp32s3/slzb-06mg26u': ['SMLIGHT SLZB-06Mg26U', 'Ethernet and the EFR32MG26 radio. This replaces SMLIGHT’s SLZB-OS - back it up first if you may want it back.'],
   'esp32s3/slzb-06u': ['SMLIGHT SLZB-06U', 'Ethernet and the TI CC2652P radio (Z-Stack coordinator or router). This replaces SMLIGHT’s SLZB-OS - back it up first if you may want it back.'],
   'esp32c5/generic': ['ESP32-C5 N16R8 board', 'Wi-Fi 6 on 2.4 and 5 GHz, Bluetooth 5: 16 MB flash, 8 MB PSRAM.'],
-  'esp32c5/ws-c5-wifi6-kit': ['Waveshare ESP32-C5-WIFI6-KIT', 'Its RGB LED (GPIO 27), BOOT button (GPIO 28) and battery sensor (GPIO 6) known.']
+  'esp32c5/ws-c5-wifi6-kit': ['Waveshare ESP32-C5-WIFI6-KIT', 'Its RGB LED (GPIO 27), BOOT button (GPIO 28) and battery sensor (GPIO 6) known.'],
+  // (5.92) the M5Stack Core2: a classic ESP32 with 8 MB PSRAM, its display and touch panel, its speaker, Bluetooth Classic
+  'esp32/m5stack-core2': ['M5Stack Core2', 'Its screen with the gateway\u2019s pages and the deck\u2019s tiles, its speaker and vibration, '
+    + 'Bluetooth Classic audio to a speaker. No BLE modules (Bluetooth Classic takes the radio). v1.0 and v1.1 alike.']
 };
 /* the flash a build needs: the 16 MB of two 6 MB app slots */
 function flNeedMb() { return 16; }
@@ -54379,7 +54548,9 @@ function flBoardStep() {
     if (FL !== mine) return;
     var r = mine.builds, builds = ((r && r.builds) || []).filter(function (x) { return x.chip === mine.chip; });
     if (!mine.board || !builds.some(function (x) { return x.board === mine.board; })) {
-      var guess = mine.onIt ? mine.onIt.board : mine.chip === 'esp32c5' && mine.vid === 0x1a86 ? 'ws-c5-wifi6-kit' : 'generic';
+      // (5.92) a classic ESP32 is a Core2 here: the only classic-ESP32 build (its CP2104 or CH9102 bridge)
+      var guess = mine.onIt ? mine.onIt.board : mine.chip === 'esp32c5' && mine.vid === 0x1a86 ? 'ws-c5-wifi6-kit'
+        : mine.chip === 'esp32' ? 'm5stack-core2' : 'generic';
       mine.guess = builds.some(function (x) { return x.board === guess; }) ? guess : '';
       mine.board = mine.guess || (builds[0] && builds[0].board) || '';
     }
@@ -56821,6 +56992,7 @@ function audCanIn(g) {
 function audOutRole(g) { return !!g.out && g.role !== 'headphones' && g.role !== 'microphone'; }
 function audInRole(g) { return !!g.in && (audIsBt(g) ? g.role === 'headphones' : g.role !== 'speaker'); }
 function audBoardShort(g) {
+  if (g.board === 'm5stack-core2') return 'Core2';   // (5.92)
   var m = String(g.model || '').toLowerCase();
   return m === 'esp32s3' ? 'ESP32-S3' : m === 'esp32c5' ? 'ESP32-C5' : m === 'esp32' ? 'ESP32' : (g.board_name || 'ESP32');
 }
