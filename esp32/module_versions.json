@@ -76,8 +76,8 @@
   "files": [
    "mod_deck.cpp"
   ],
-  "sha": "cc573bf33bfc1dba",
-  "version": "1.0.0"
+  "sha": "05ddeba96b5094c4",
+  "version": "1.0.1"
  },
  "efr32radio": {
   "files": [
@@ -173,6 +173,13 @@
    "mod_onewire.cpp"
   ],
   "sha": "724aa919aa0ddee0",
+  "version": "1.0.0"
+ },
+ "pirateaudio": {
+  "files": [
+   "mod_pirateaudio.cpp"
+  ],
+  "sha": "a43555c71980e8e1",
   "version": "1.0.0"
  },
  "radiohist": {
