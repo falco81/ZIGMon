@@ -25909,7 +25909,13 @@ AUDIO_PRIORITY_WORDS = ('background', 'normal', 'important', 'siren')
 # id, name, what it is (the pad's colour and icon on the page)
 AUDIO_BUILTINS = (('b-siren-wail', 'Siren wail', 'siren'), ('b-siren-yelp', 'Siren yelp', 'siren'),
                   ('b-alarm', 'Alarm beep', 'alarm'), ('b-doorbell', 'Doorbell chime', 'bell'),
-                  ('b-ping', 'Notification ping', 'ping'), ('b-countdown', 'Countdown beeps', 'timer'))
+                  ('b-ping', 'Notification ping', 'ping'), ('b-countdown', 'Countdown beeps', 'timer'),
+                  # (5.93.3) the desktop app's alarm sounds too (windows/ZigmonNotifier.Core/Audio.cs, AlarmSounds.All),
+                  # made the same way: b-desk-<its id>
+                  ('b-desk-chime', 'Chime', 'bell'), ('b-desk-doorbell', 'Doorbell (ding-dong)', 'bell'),
+                  ('b-desk-bell', 'Bell', 'bell'), ('b-desk-beeps', 'Beeps', 'ping'), ('b-desk-pulse', 'Pulse', 'ping'),
+                  ('b-desk-alarm', 'Alarm', 'alarm'), ('b-desk-siren', 'Siren', 'siren'), ('b-desk-klaxon', 'Klaxon', 'alarm'))
+AUDIO_DESKTOP_PREFIX = 'b-desk-'
 AUDIO_SIREN = 'b-siren-wail'
 _AUD_CTRL = re.compile('[\x00-\x1f\x7f\u200b-\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069\ufeff]')
 
@@ -25930,8 +25936,98 @@ def _aud_env(t, length, attack=0.01, release=0.03):
     return 1.0
 
 
+def _aud_desktop(name):
+    """(5.93.3) One round of the desktop app's alarm sound `name`, drawn as its AlarmSounds.Render draws it (the same
+    bells, tones and sweep, the same lengths), here at AUDIO_RATE: floats, peak AUDIO_DESKTOP_PEAK."""
+    r = AUDIO_RATE
+    two_pi = 2.0 * math.pi
+
+    def buf(sec):
+        return [0.0] * int(r * sec)
+
+    def bell(b, start, freq, amp, decay, inharmonic=False):
+        s0 = int(start * r)
+        for i in range(s0, len(b)):
+            t = (i - s0) / float(r)
+            env = min(1.0, t / 0.006) * math.exp(-t / decay)
+            v = (math.sin(two_pi * freq * t)
+                 + 0.22 * math.sin(two_pi * freq * 2 * t) * math.exp(-t / (decay * 0.45))
+                 + (0.3 * math.sin(two_pi * freq * 2.76 * t) * math.exp(-t / (decay * 0.3)) if inharmonic
+                    else 0.06 * math.sin(two_pi * freq * 3.01 * t) * math.exp(-t / 0.06)))
+            b[i] += amp * env * v
+
+    def tone(b, start, length, freq, square, soft=False):
+        s0, n = int(start * r), int(length * r)
+        edge = length / 2 if soft else 0.004
+        for k in range(n):
+            if s0 + k >= len(b):
+                break
+            t = k / float(r)
+            env = min(1.0, min(t, length - t) / edge)
+            v = math.sin(two_pi * freq * t)
+            if square:
+                v = math.tanh(4 * v)
+            b[s0 + k] += env * v
+
+    def sweep(b, low, high):
+        ph = 0.0
+        for i in range(len(b)):
+            x = i / float(len(b))
+            f = low + (high - low) * (1 - math.cos(two_pi * x)) / 2
+            ph += two_pi * f / r
+            edge = min(1.0, min(i, len(b) - i) / (0.01 * r))
+            b[i] = edge * math.tanh(2 * math.sin(ph))
+
+    if name == 'doorbell':
+        b = buf(1.9)
+        bell(b, 0.00, 659.25, 1.0, 0.45)
+        bell(b, 0.55, 523.25, 1.0, 0.60)
+    elif name == 'bell':
+        b = buf(1.6)
+        for i in range(4):
+            bell(b, i * 0.18, 1318.5, 0.8, 0.35, inharmonic=True)
+    elif name == 'beeps':
+        b = buf(1.2)
+        for i in range(3):
+            tone(b, i * 0.2, 0.12, 1760, False)
+    elif name == 'pulse':
+        b = buf(1.4)
+        tone(b, 0.0, 0.45, 440, False, soft=True)
+    elif name == 'alarm':
+        b = buf(1.0)
+        for i in range(5):
+            tone(b, i * 0.2, 0.1, 2400, True)
+    elif name == 'siren':
+        b = buf(2.0)
+        sweep(b, 600, 1400)
+    elif name == 'klaxon':
+        b = buf(1.3)
+        for at in (0.0, 0.65):
+            tone(b, at, 0.5, 220, True)
+            tone(b, at, 0.5, 277, True)
+    elif name == 'chime':
+        b = buf(1.05)
+        bell(b, 0.00, 1046.50, 0.55, 0.28)
+        bell(b, 0.13, 1567.98, 0.45, 0.28)
+    else:
+        raise ValueError('no such built-in sound')
+    peak = max((abs(x) for x in b), default=0.0)
+    if peak > 0:
+        g = AUDIO_DESKTOP_PEAK / peak
+        b = [x * g for x in b]
+        fade = min(len(b), r // 50)               # the last 20 ms: no click when it repeats
+        for k in range(fade):
+            b[len(b) - 1 - k] *= k / float(fade)
+    return b
+
+
+AUDIO_DESKTOP_PEAK = 0.6   # as loud as the other built-ins (they peak about there)
+
+
 def audio_builtin_pcm(sid):
     """(5.90) One of the built-in sounds, made here: s16le mono 22 050 Hz. No file is shipped for them."""
+    if sid.startswith(AUDIO_DESKTOP_PREFIX):
+        return _aud_s16(_aud_desktop(sid[len(AUDIO_DESKTOP_PREFIX):]))
     r = float(AUDIO_RATE)
     two_pi = 2.0 * math.pi
     out = []

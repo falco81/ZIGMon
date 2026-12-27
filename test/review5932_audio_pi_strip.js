@@ -45,6 +45,10 @@ const ok = (cond, what) => { out.checked++; if (!cond) out.bad.push(what); retur
       ok(got && /SPEAKER IS NOT CONNECTED/.test(r.lcd) && !r.bar && r.badge === 'Not connected' && / y\b/.test(' ' + r.led.replace('aud-led', '')),
         V + 'said not playing, why, no progress bar: ' + JSON.stringify(r));
     }
+    // (5.93.3) the cue's routing row says what the Pi plays to - its speaker by name, its HAT's headphones - not "wired"
+    const route = await p.evaluate(() => { const r = document.querySelector('.aud-route'); return r ? r.textContent : ''; });
+    ok(route && !/wired/.test(route) && (cfg.stage === 'dac' ? /Pirate Audio headphones/.test(route) : /Fake Pi speaker/.test(route))
+       && (cfg.stage !== 'unheard' || /not connected/.test(route)), V + 'the routing row: ' + JSON.stringify(route));
     const over = await p.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
     ok(over <= 1, V + 'nothing wider than the window: ' + over);
     if (shots) await p.locator('#aud-strips .aud-strip').first().screenshot({ path: shots + '/strip-' + cfg.stage + '-' + tag + '.png' });
