@@ -106,6 +106,7 @@ aktuální, červená chyba) a slovy pod řádkem.
    a ostatní; každý druh s vlastním vypínačem a zvukem, ve výchozím stavu
    vypnuté jako ostatní druhy. Okno Security ukáže u výstrahy „Bluetooth sniffer“.
 
+   **(1.13.0) Flash an ESP / Set up over USB** (ZIGMon 5.93.2): nahrání firmwaru do ESP a jeho nastavení přes USB přímo z aplikace, se stejnými volbami jako webový flasher (záloha, podepsaný firmware ZIGMonu, SLZB-OS, vlastní image, update do druhého slotu, Wi-Fi ze skenu ESP, jméno, hostname, spárování). Každá z těchto funkcí i zápis SD karty pro Raspberry Pi potřebuje svůj přepínač u klíče (řádek Devices v Settings → Desktop app), ve výchozím stavu vypnutý.
    **(1.12.1)** Zápis a záloha SD karty: pomocník drží během práce otevřené všechny složky, kam zapisuje, a odmítne odkazy a reparse body; záloha nejdřív ověří cílové místo, starší soubor odsune stranou a vrátí ho, když nový nevznikne, a dialog začíná v tvých Dokumentech. Poznává i značkové čtečky karet (Transcend RDF, SanDisk SDDR / MobileMate / ImageMate, Kingston FCR / MobileLite).
    **(1.12.0) Raspberry Pi SD card** (ZIGMon 5.93): v nabídce nový řádek, který zapíše obraz brány pro Raspberry Pi Zero 2 W na microSD kartu ve čtečce USB (nebo kartu zazálohuje do souboru) a rovnou na ni uloží nastavení `zigmon-gw.txt`. Nabídne jen kartu vloženou až při otevřeném okně a nikdy disk počítače; zápis potvrdíš napsáním velikosti nebo ERASE.
    **(1.11.0) Audio** (ZIGMon 5.90): v nabídce v oznamovací oblasti nový řádek

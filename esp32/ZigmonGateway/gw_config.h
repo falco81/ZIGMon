@@ -16,7 +16,7 @@
 #endif
 
 #ifndef GW_FW_VERSION
-#define GW_FW_VERSION            "1.15.1"
+#define GW_FW_VERSION            "1.15.2"
 #endif
 #define GW_PROTOCOL_VERSION  1
 
