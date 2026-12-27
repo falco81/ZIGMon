@@ -17398,8 +17398,10 @@ class EspGateways(object):
         if not key:
             raise ValueError('firmware.json at %s is not signed by a ZIGMon release key - refused' % base)
         parsed = esp_gh_manifest(man)
-        # (5.93.1) the bytes as signed, for the desktop app to check the signature itself before it flashes
+        # (5.93.1) the bytes as signed, for the desktop app to check the signature itself before it flashes;
+        # (5.93.2) and for a Raspberry Pi build's entry: sent with its image, its root helper checks them
         self.__dict__['_esp_gh_raw_last'] = (man, sig)
+        self.__dict__['_esp_gh_raw'] = (man, sig)
         return base, parsed, key
 
     def esp_fw_github(self, by='', auto=False):
@@ -17464,7 +17466,14 @@ class EspGateways(object):
             for info, data in got:
                 old = [r for r in repo if r.get('origin') == 'github' and r['chip'] == info['chip']
                        and r['board'] == info['board']]
-                if any(r['sha256'] == info['sha256'] for r in old):
+                same = next((r for r in old if r['sha256'] == info['sha256']), None)
+                if same is not None:
+                    raw = self.__dict__.get('_esp_gh_raw')
+                    if info['chip'] == 'linux' and raw and not same.get('signed_manifest'):
+                        # (5.93.2) an entry fetched before ZIGMon kept the signed manifest: given it now
+                        same['signed_manifest'] = base64.b64encode(raw[0]).decode('ascii')
+                        same['signed_manifest_sig'] = base64.b64encode(raw[1]).decode('ascii')
+                        self._esp_fw_put(repo)
                     said.append('%s for %s is the built-in one already' % (info['version'], esp_fw_for(info)))
                     continue
                 hand = next((r for r in repo if r.get('origin') != 'github' and r['chip'] == info['chip']
@@ -17482,6 +17491,12 @@ class EspGateways(object):
                 fw = dict(info, id=fid, notes='', uploaded_at=int(time.time()), uploaded_by=esp_words(by, 60),
                           origin='github', signed_by=esp_words(key, 60), source=esp_words(base, 200),
                           file='zgw-%s-%s-%s.bin' % (info['chip'], info['version'], info['sha256'][:12]))
+                raw = self.__dict__.get('_esp_gh_raw')
+                if info['chip'] == 'linux' and raw:
+                    # (5.93.2) the Pi's root helper takes the image's system files (its own units, itself) only
+                    # from an image firmware.json signed by the release key names: kept to be sent with it
+                    fw['signed_manifest'] = base64.b64encode(raw[0]).decode('ascii')
+                    fw['signed_manifest_sig'] = base64.b64encode(raw[1]).decode('ascii')
                 target = self._esp_fw_file(fw)
                 part_file = directory / ('.%s.new' % fid)
                 with open(part_file, 'wb') as fh:
@@ -18195,9 +18210,12 @@ class EspGateways(object):
             if down and not batch['downgrade']:
                 return self._esp_fw_end(batch, it, 'failed', 'a downgrade from %s, not confirmed' % cur)
             try:
-                _s, b = self._esp_call(row, 'POST', '/firmware/begin', {'size': fw['size'], 'sha256': fw['sha256'],
-                                                                         'version': fw['version'], 'downgrade': bool(down)},
-                                       timeout=60.0)
+                begin = {'size': fw['size'], 'sha256': fw['sha256'], 'version': fw['version'], 'downgrade': bool(down)}
+                if fw.get('chip') == 'linux' and fw.get('signed_manifest') and fw.get('signed_manifest_sig'):
+                    # (5.93.2) the signed firmware.json naming the image: the Pi's root helper checks it itself before
+                    # it takes the system files the image carries (esp32/linux/pi/zigmon-gw-helper.py system-update)
+                    begin.update(manifest=fw['signed_manifest'], manifest_sig=fw['signed_manifest_sig'])
+                _s, b = self._esp_call(row, 'POST', '/firmware/begin', begin, timeout=60.0)
             except EspError as e:
                 if e.status == 409:
                     return self._esp_fw_end(batch, it, 'failed', 'it is busy (%s) - try again later' % e.words)

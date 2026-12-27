@@ -17,6 +17,9 @@
 #endif
 
 #include "core_ed25519.h"
+#if GW_IS_LINUX
+#include "linux_platform.h"
+#endif
 #include "core_ghlogic.h"
 #include "core_json.h"
 #include "core_log.h"
@@ -745,6 +748,10 @@ bool fetchManifest(const char* base, gh::Manifest* m, String& err) {
     char why[96] = {0};
     if (!gh::parseManifest((const char*)man, manLen, GW_CHIP_NAME, GW_BOARD_KEY, m, why, sizeof why)) err = why;
     else ok = true;
+#if GW_IS_LINUX
+    // (Pi, helper 3) kept beside the slots: the root helper checks it before it takes this image's system files
+    if (ok && m->hasBuild) gwLinuxStashSigned(man, manLen, sig, sigLen, m->build.sha256);
+#endif
   }
   LOGD("github", "signature checked in %lu ms", (unsigned long)(millis() - t0));
   bigFree(man);
@@ -1046,6 +1053,12 @@ void begin() {
 bool enabled() {
   Guard gd;
   return ghs().on;
+}
+
+// (Pi, helper 3) where updates come from (the setting, else the default), for the System page's one-time helper step
+void sourceUrl(char* out, size_t cap) {
+  Guard gd;
+  copyStr(out, cap, ghs().url[0] ? ghs().url : gh::DEFAULT_URL);
 }
 
 void settingsGet(JsonObject o) {

@@ -30,7 +30,8 @@ the firmware build uses (`ARDUINOJSON=<dir>` to point elsewhere).
 | `src/blescan_bluez.cpp`, `include/bluez_advparse.h` | the shared BLE scanner (core_blescan.h): a long-running `bluetoothctl` holds an LE discovery (transport le, duplicate data); its lines become each device's advertisement again for blesense, blepresence, blesniff and bleproxy |
 | `src/att_client.cpp`, `src/nimble_bluez.cpp` | a GATT client on the LE L2CAP ATT channel (discovery, reads, writes, notifications, descriptors) behind NimBLE-Arduino 1.4's client API, for yeelock, tuyalock and bleproxy's connections |
 | `src/hostinfo.cpp` | the Pi itself for the pages and `mem`: model, RAM, swap, CPU temperature, the SD card, uptimes, the time zone |
-| `src/helper.cpp` | requests to the root helper (`pi/zigmon-gw-helper.py`, started by `zigmon-gw-helper.path`) |
+| `src/helper.cpp` | requests to the root helper (`pi/zigmon-gw-helper.py`, started by `zigmon-gw-helper.path`); (helper 3) the system files at start (`system-update`) and the System page's Root helper card |
+| `pi/sysbundle.py` | (helper 3) the system bundle compiled into the program by build.sh: the helper, its units, the first start reader, the BlueZ policy - an update over the air brings them, the helper checks the program (the release key's signature on firmware.json) and puts them in place |
 | `src/pi_hw.cpp`, `src/pi_gfx.cpp` | the Pirate Audio HAT: its buttons (GPIO character device), the ST7789 on spidev, drawing (stb_truetype) |
 | `zigmon-gw.service` | the systemd unit: unprivileged, CAP_NET_BIND_SERVICE, the CLI on the USB gadget's serial port |
 

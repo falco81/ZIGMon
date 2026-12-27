@@ -461,12 +461,21 @@ set the boot partition and reboot.
 - This works even where the bootloader has no rollback support, through an NVS flag and
   `esp_ota_set_boot_partition` of the previous partition.
 
+**(Pi, helper 3) 10.2.1 The system files.** The Raspberry Pi program carries a system bundle (the root helper, its
+systemd units, the first start reader, the BlueZ policy; esp32/linux/pi/sysbundle.py). At start, and from the System
+page (`GET`/`POST /api/system/helper`), the gateway asks its root helper (`system-update {"slot"}`) to put them in when
+the bundle the helper put in last is another one. The helper reads the program itself and takes it only when it is the
+installed one (root's own, nobody else may write it) or when `fw/signed-<sha256>.json` beside the slots (from GitHub's
+firmware.json, or the one ZIGMon sends with `begin`) is signed by a release key it holds and names that SHA-256 and
+size; each file goes to its fixed place (written beside it, renamed over it, the helper itself last), never a lower
+helper version. A helper older than 3 cannot: the System page then shows the one command that puts the new helper in.
+
 Signed API, at no more than 1 MB/min, and refused while a BLE job runs:
 
 | Method, path | Body / answer |
 |---|---|
 | `GET /zigmon/v1/firmware` | `{"running":{"version","chip","build","partition"},"other":{"version","build","valid":bool}\|null,"state":"idle"\|"receiving"\|"verifying"\|"rebooting"\|"pending_verify","progress":0-100,"offer":[...],"request":{...}\|null}` |
-| `POST /zigmon/v1/firmware/begin` | `{"size":n,"sha256":"64 hex","version":"x.y.z","downgrade":bool}` → `{"ok":true,"chunk":16384}`; 409 when busy; 400 when the chip or size is wrong. `downgrade` must be true when the version is lower than the running one. |
+| `POST /zigmon/v1/firmware/begin` | `{"size":n,"sha256":"64 hex","version":"x.y.z","downgrade":bool}` → `{"ok":true,"chunk":16384}`; 409 when busy; 400 when the chip or size is wrong. `downgrade` must be true when the version is lower than the running one. (Pi, ZIGMon 5.93.2) Optional `"manifest"` and `"manifest_sig"`: the firmware.json naming the image and its signature, base64 - a Raspberry Pi gateway keeps them beside its slots when they are signed by the release key and name its chip, board and this SHA-256, so its root helper can take the system files the image carries (10.2.1); other gateways ignore them. |
 | `POST /zigmon/v1/firmware/chunk?offset=N` | the raw bytes (≤ chunk), signed like any body → `{"ok":true,"received":n}`. Chunks come in order. A wrong offset gives 409 with `{"expect":n}`. |
 | `POST /zigmon/v1/firmware/finish` | `{}` → verifies the SHA-256 and the marker, then answers `{"ok":true,"rebooting":true}` and reboots about 1 s later; or 400 with the reason. |
 | `POST /zigmon/v1/firmware/abort` | `{}` → abandons the update. |

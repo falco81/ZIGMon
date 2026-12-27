@@ -621,6 +621,22 @@ void systemSsh(Ctx& c) {
 }
 #endif
 
+#if GW_IS_LINUX
+// (Pi, helper 3) GET /api/system/helper: the root helper and the system files (its units, the first start reader, the
+// BlueZ policy) - the ones in this program against the ones put in. POST: put them in now (the helper checks the
+// program's signature itself; nothing in the request names a file).
+void systemHelper(Ctx& c) {
+  if (c.post) {
+    char why[300];
+    bool done = gwLinuxSystemSyncNow(why, sizeof why);
+    LOGI("system", "system files checked (web UI): %s", done ? "in place" : why);
+  }
+  JsonDocument d(jsonAlloc());
+  gwLinuxSystemJson(d.to<JsonObject>());
+  ok(*c.r, d);
+}
+#endif
+
 // (Ethernet) POST /api/system/board {radio, rj45_leds, link_led, eth_*}: the board's hardware.
 void systemBoard(Ctx& c) {
   String err;
@@ -920,6 +936,7 @@ esp_err_t web(httpd_req_t* req) {
     else if (strcmp(route, "/system/restart-service") == 0 && post) systemRestartService(c);
     else if (strcmp(route, "/system/shutdown") == 0 && post) systemShutdown(c);
     else if (strcmp(route, "/system/ssh") == 0) systemSsh(c);   // (Pi)
+    else if (strcmp(route, "/system/helper") == 0) systemHelper(c);   // (Pi, helper 3)
 #endif
     else if (strcmp(route, "/system/board") == 0 && post) systemBoard(c);
     else if (strcmp(route, "/system/factory-reset") == 0 && post) systemFactoryReset(c);
