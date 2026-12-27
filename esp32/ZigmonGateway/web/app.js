@@ -6266,9 +6266,10 @@ function qsTake(i) {
   const auDb = (v) => (v === null || v === undefined ? '-' : fmtNum(v, 1) + ' dBFS');
   // a scan result's kind from its Class of Device (Bluetooth Assigned Numbers: major class 4 = audio/video)
   function auKind(f) {
+    if (f.icon && AU_ICON_KIND[f.icon]) return AU_ICON_KIND[f.icon][1];   // (1.15.1) BlueZ's icon: the plainest word
     const major = (f.cod >> 8) & 0x1f, minor = (f.cod >> 2) & 0x3f;
     if (major === 4) return { 1: 'Headset', 2: 'Hands-free', 4: 'Microphone', 5: 'Loudspeaker', 6: 'Headphones', 7: 'Portable audio', 8: 'Car audio', 10: 'Hi-Fi audio', 12: 'Video camera', 15: 'TV / display' }[minor] || 'Audio device';
-    if (f.kind_known === false) return 'kind not known yet';
+    if (f.kind_known === false) return f.random ? 'LE device, changing address' : 'Kind not known yet';
     if (!f.cod && f.audio) return 'Audio device';
     return { 1: 'Computer', 2: 'Phone', 3: 'Network', 5: 'Keyboard / mouse', 6: 'Imaging', 7: 'Wearable', 8: 'Toy', 9: 'Health' }[major] || 'Other';
   }
@@ -6282,7 +6283,7 @@ function qsTake(i) {
       { k: 'paired', label: 'Paired', ex: 'yes, no', get: (f) => (f.paired ? 'yes' : 'no') }] });
   function auBars(rssi) {
     const n = rssi >= -60 ? 4 : rssi >= -70 ? 3 : rssi >= -80 ? 2 : rssi > -127 ? 1 : 0;
-    const el = h('span.au-bars', { title: rssi > -127 ? rssi + ' dBm' : 'no signal reading', 'aria-label': rssi > -127 ? rssi + ' dBm' : 'no signal reading' });
+    const el = h('span.au-bars.b' + n, { title: rssi > -127 ? rssi + ' dBm' : 'no signal reading', 'aria-label': rssi > -127 ? rssi + ' dBm' : 'no signal reading' });
     for (let i = 1; i <= 4; i++) el.appendChild(h('i' + (i <= n ? '.on' : '')));
     return el;
   }
@@ -6300,10 +6301,10 @@ function qsTake(i) {
     // the paired devices: every 5 s on a Bluetooth board (a TV that paired by itself shows up)
     if ((st.caps.bt_classic || st.caps.bluez) && (force || !ctx.au.pairedAt || Date.now() - ctx.au.pairedAt > 5000)) {
       ctx.au.pairedAt = Date.now();
-      api('/m/audio/x/bt_paired').then((d) => { ctx.au.paired = d.paired || []; auDrawPaired(ctx); }).catch(() => {});
+      api('/m/audio/x/bt_paired').then((d) => { ctx.au.paired = d.paired || []; auDrawPaired(ctx); auDrawFound(ctx); }).catch(() => {});
     }
     // the level and the scan move fast: a quicker look while they run
-    const fast = !!(st.capturing || st.scanning);
+    const fast = !!(st.capturing || st.scanning || st.bt_busy || st.pairing);
     if (fast && !ctx.au.fast) {
       ctx.au.fast = setInterval(() => { if (ctx.token !== S.pageToken) { clearInterval(ctx.au.fast); ctx.au.fast = 0; return; } auQuick(ctx); }, 350);
     } else if (!fast && ctx.au.fast) { clearInterval(ctx.au.fast); ctx.au.fast = 0; }
@@ -6404,18 +6405,34 @@ function qsTake(i) {
     return h('div.card.au-input', h('h2', icon(bt ? 'headphones' : 'mic'), bt ? 'Sound from the TV' : 'Microphone', h('span.right', ui.levelV)),
       ui.meter, ui.inNote, ui.capKv.el, foot(h('div.left', ui.monStop), ui.mon));
   }
-  // Bluetooth: the scan, its list (the shared search box), pair; the paired devices, forget
+  // Bluetooth (1.15.1): the paired devices on top - every one, on or off, as cards with their state and Connect now /
+  // Disconnect / Use / Forget - then what a scan hears nearby (the shared search box, audio devices first, a changing
+  // LE address hidden under "audio only"), a bar while the scan runs
+  const AU_ICON_KIND = { 'audio-card': ['speaker', 'Speaker'], 'audio-headphones': ['headphones', 'Headphones'], 'audio-headset': ['headphones', 'Headset'],
+    phone: ['phone', 'Phone'], computer: ['laptop', 'Computer'], 'video-display': ['tv', 'TV / display'], 'input-keyboard': ['keyboard', 'Keyboard'],
+    'input-mouse': ['mouse', 'Mouse'], 'input-gaming': ['remote', 'Game controller'], 'multimedia-player': ['play', 'Media player'], 'camera-video': ['monitor', 'Camera'] };
+  function auKindIcon(f) {
+    if (f.icon && AU_ICON_KIND[f.icon]) return AU_ICON_KIND[f.icon][0];
+    const major = (f.cod >> 8) & 0x1f, minor = (f.cod >> 2) & 0x3f;
+    if (major === 4) return minor === 15 ? 'tv' : minor === 1 || minor === 2 || minor === 6 ? 'headphones' : minor === 4 ? 'mic' : 'speaker';
+    if (f.audio) return 'speaker';
+    return { 1: 'laptop', 2: 'phone', 5: 'keyboard', 7: 'watch' }[major] || 'bt';
+  }
+  const auName = (f) => f.name || (f.random ? 'Unnamed LE device' : 'Unnamed device');
+  const auSame = (a, b) => !!a && !!b && String(a).toUpperCase() === String(b).toUpperCase();   // aa:.. and AA:.. alike
   function auBtCard(ctx, ui) {
-    ui.scan = h('button.primary', { type: 'button', onclick: async (e) => {
+    ui.scan = h('button.primary.small', { type: 'button', onclick: async (e) => {
       const b = e.currentTarget;
-      await withBusy(b, async () => { await api('/m/audio/x/bt_scan', {}); ui.scanWas = true; ui.scanRunning = true; ctx.au.found = []; auDrawFound(ctx); await audioRefresh(ctx, true); });
-    } }, icon('search'), 'Scan for speakers');
+      await withBusy(b, async () => { await api('/m/audio/x/bt_scan', {}); ui.scanWas = true; ui.scanRunning = true; ui.scanStart = Date.now(); ctx.au.found = []; auDrawFound(ctx); await audioRefresh(ctx, true); });
+    } }, icon('search'), 'Scan');
     const piBt = S.session && S.session.board === 'rpi-zero2w';
-    ui.scanNote = h('div.help', 'Put the speaker in pairing mode (usually: hold its Bluetooth button until it blinks), then Scan. The scan takes ' + (piBt ? 'about 12 s' : '10 s') + '.' +
+    ui.scanSecs = piBt ? 12 : 10.24;
+    ui.scanNote = h('div.help.au-scan-note', 'Put the speaker in pairing mode (usually: hold its Bluetooth button until it blinks), then Scan. The scan takes ' + (piBt ? 'about 12 s' : '10 s') + '.' +
       (piBt ? ' On the Raspberry Pi Zero its Wi-Fi pauses for a few seconds while it looks for classic speakers (one chip does both): the page catches up by itself.' : ''));
+    ui.scanBar = h('div.au-scanbar', { hidden: true, role: 'progressbar', 'aria-label': 'Scanning' }, h('i'));
     // (Pi) pairing by the speaker's address (on its box or in a phone's Bluetooth list): no scan needed
-    const macIn = piBt ? h('input', { placeholder: 'AA:BB:CC:DD:EE:FF', maxlength: 17, autocapitalize: 'characters', spellcheck: 'false', style: 'max-width:190px' }) : null;
-    const macGo = piBt ? h('button', { type: 'button', onclick: (e) => {
+    const macIn = piBt ? h('input.au-mac', { placeholder: 'AA:BB:CC:DD:EE:FF', maxlength: 17, autocapitalize: 'characters', spellcheck: 'false', 'aria-label': 'Speaker address' }) : null;
+    const macGo = piBt ? h('button.small', { type: 'button', onclick: (e) => {
       const m = macIn.value.trim().toUpperCase().replace(/-/g, ':');
       if (!/^([0-9A-F]{2}:){5}[0-9A-F]{2}$/.test(m)) { toast('An address like AA:BB:CC:DD:EE:FF', 'crit'); return; }
       auPost(ctx, 'bt_pair', { mac: m }, e.currentTarget, 'Pairing with ' + m + ': keep the speaker in pairing mode');
@@ -6426,23 +6443,40 @@ function qsTake(i) {
     box.addEventListener('input', () => auDrawFound(ctx, true));
     ui.audioOnly = h('input.toggle', { type: 'checkbox', checked: true, 'aria-label': 'Audio devices only' });
     ui.audioOnly.addEventListener('change', () => auDrawFound(ctx, true));
-    ui.foundCount = h('span.dim.small');
+    ui.foundCount = h('span.au-sec-n');
+    ui.pairedCount = h('span.au-sec-n');
     ui.list = h('div.list.au-found');
-    ui.paired = h('div.list.au-paired');
-    return h('div.card.au-bt', h('h2', icon('bt'), 'Bluetooth devices', h('span.right', ui.foundCount)), ui.scanNote,
+    ui.paired = h('div.au-pgrid');
+    return h('div.card.au-bt', h('h2', icon('bt'), 'Bluetooth devices', h('span.right', ui.scan)),
+      h('div.au-sec', icon('link'), h('span', 'Paired'), ui.pairedCount), ui.paired,
+      h('div.au-sec', icon('search'), h('span', 'Nearby'), ui.foundCount), ui.scanNote, ui.scanBar,
       h('div.ws-bar.au-bar', h('label.ws-search', icon('search'), qsAttach(box, ui.qs)), h('label.learn-filter', ui.audioOnly, h('span', 'Audio devices only'))),
-      ui.list, h('div.sub-h', 'Paired'), ui.paired, foot(h('div.left', macIn ? h('div.row', { style: 'gap:6px' }, macIn, macGo) : null), ui.scan));
+      ui.list, macIn ? h('div.au-bymac', h('span.dim.small', 'Know its address?'), macIn, macGo) : null);
+  }
+  function auScanBar(ctx) {
+    const ui = ctx.au.ui;
+    if (!ui || !ui.scanBar) return;
+    const on = !!ui.scanRunning;
+    showEl(ui.scanBar, on);
+    if (!on) { ui.scanStart = 0; return; }
+    if (!ui.scanStart) ui.scanStart = Date.now();
+    const pct = Math.min(96, (Date.now() - ui.scanStart) / (ui.scanSecs * 1000) * 100);
+    ui.scanBar.firstChild.style.width = pct.toFixed(1) + '%';
   }
   function auDrawFound(ctx, force) {
     const ui = ctx.au.ui, st = ctx.au.st;
     if (!ui || !ui.list) return;
+    auScanBar(ctx);
     const box = ui.q, m = qsCompile(box.value, ui.qs);
-    // (Pi) a device whose kind BlueZ has not learnt yet stays under "audio only" (marked), the named audio ones first
-    let shown = ctx.au.found.filter((f) => !ui.audioOnly.checked || f.audio || f.kind_known === false);
+    const pairedMacs = new Set((ctx.au.paired || []).map((d) => String(d.mac).toUpperCase()));
+    // the paired ones are in their cards above; under "audio only": audio devices and the not-yet-known kinds of a
+    // fixed address (a classic speaker whose class has not come yet) - never a changing LE address
+    const near = ctx.au.found.filter((f) => !pairedMacs.has(String(f.mac).toUpperCase()));
+    let shown = near.filter((f) => !ui.audioOnly.checked || f.audio || (f.kind_known === false && !f.random));
     if (m) shown = shown.filter(m);
-    shown.sort((a, b) => (b.audio - a.audio) || ((b.name ? 1 : 0) - (a.name ? 1 : 0)) || (b.rssi - a.rssi));
-    const key = JSON.stringify([shown, st && st.bt_target, ui.scanRunning, st && st.bt_error]);
-    patch(ui.foundCount, ctx.au.found.length ? shown.length + ' of ' + ctx.au.found.length : '');
+    shown.sort((a, b) => (b.audio - a.audio) || ((b.name ? 1 : 0) - (a.name ? 1 : 0)) || (b.rssi - a.rssi) || a.mac.localeCompare(b.mac));
+    const key = JSON.stringify([shown, st && st.bt_target, ui.scanRunning, st && st.bt_error, st && st.pairing, [...pairedMacs]]);
+    patch(ui.foundCount, near.length ? (shown.length === near.length ? String(near.length) : shown.length + ' of ' + near.length) : '');
     if (!force && key === ctx.au.foundKey) return;
     if (!force && isBusy(ui.list)) return;
     ctx.au.foundKey = key;
@@ -6450,41 +6484,76 @@ function qsTake(i) {
     if (!shown.length) {
       // (Pi) why a scan finds nothing (the radio blocked, BlueZ refusing the gateway's user, the adapter off): said, not hidden
       if (st && st.bt_error && !ui.scanRunning) ui.list.appendChild(banner('crit', 'alert', h('b', 'Bluetooth: '), st.bt_error));
-      else ui.list.appendChild(h('div.item', h('span.dim', ui.scanRunning ? 'Looking for devices...' : ctx.au.found.length ? 'Nothing matches the filter.' : 'Nothing found yet: Scan.')));
+      else ui.list.appendChild(h('div.au-empty', icon(ui.scanRunning ? 'refresh' : 'search'),
+        h('div', h('b', ui.scanRunning ? 'Listening...' : near.length ? 'Nothing matches' : 'Nothing found yet'),
+          h('div.dim.small', ui.scanRunning ? 'Devices show up here as they answer.' : near.length ? (ui.audioOnly.checked ? 'Only audio devices are shown: switch "Audio devices only" off to see all ' + near.length + '.' : 'Change the filter.') : 'Put the speaker in pairing mode, then Scan.'))));
       return;
     }
     for (const f of shown) {
-      const target = (st && st.bt_target === f.mac) || f.paired;   // (Pi) paired before: Paired, not Pair again
-      const pair = h('button' + (target ? '' : '.primary'), { type: 'button', disabled: target, onclick: (e) => auPost(ctx, 'bt_pair', { mac: f.mac }, e.currentTarget, 'Pairing with ' + (f.name || f.mac) + ': confirm on the speaker if it asks') },
-        icon(target ? 'check' : 'link'), target ? 'Paired' : 'Pair');
-      ui.list.appendChild(h('div.item.au-dev', h('div.ent-icon' + (f.audio ? '.on' : ''), icon(f.audio ? 'speaker' : 'bt')),
-        h('div.au-dev-txt', h('div.au-dev-n', f.name || '(no name yet)'), h('div.s.mono', f.mac + ' · ' + auKind(f) + (f.paired ? ' · paired before' : ''))),
+      const pairing = st && st.pairing && auSame(st.bt_target, f.mac);
+      const pair = h('button.small' + (f.audio ? '.primary' : ''), { type: 'button', disabled: !!(st && st.pairing), onclick: (e) => auPost(ctx, 'bt_pair', { mac: f.mac }, e.currentTarget, 'Pairing with ' + auName(f) + ': confirm on the speaker if it asks') },
+        icon(pairing ? 'refresh' : 'link'), pairing ? 'Pairing...' : 'Pair');
+      ui.list.appendChild(h('div.item.au-dev' + (f.audio ? '.audio' : '') + (f.name ? '' : '.noname'), h('div.ent-icon' + (f.audio ? '.on' : ''), icon(auKindIcon(f))),
+        h('div.au-dev-txt', h('div.au-dev-n', auName(f)), h('div.s', h('span', auKind(f)), h('span.au-mac-t', f.mac))),
         auBars(f.rssi), pair));
     }
   }
   function auDrawPaired(ctx) {
     const ui = ctx.au.ui, st = ctx.au.st;
     if (!ui || !ui.paired) return;
-    const list = ctx.au.paired || [];
-    const key = JSON.stringify([list, st && st.bt_target, st && st.peer]);
+    const list = (ctx.au.paired || []).slice().sort((a, b) => (b.target - a.target) || (b.connected - a.connected) || auName(a).localeCompare(auName(b)));
+    const busy = st && st.bt_busy, berr = st && st.bt_busy_error;
+    const key = JSON.stringify([list, st && st.bt_target, st && st.peer, busy, berr, st && st.role, st && st.pairing]);
+    patch(ui.pairedCount, list.length ? String(list.length) : '');
     if (key === ctx.au.pairedKey || isBusy(ui.paired)) return;
     ctx.au.pairedKey = key;
     clear(ui.paired);
-    if (!list.length) { ui.paired.appendChild(h('div.item', h('span.dim', 'No device paired yet.'))); return; }
+    if (!list.length) {
+      ui.paired.appendChild(h('div.au-empty', icon('speaker'), h('div', h('b', 'No device paired yet'),
+        h('div.dim.small', 'Scan below with the speaker in pairing mode, then Pair. It stays here afterwards, also while it is off.'))));
+      return;
+    }
+    const canUse = st && (st.role === 'speaker' || st.role === 'both');
     for (const d of list) {
-      const conn = st && st.peer && st.peer.connected && st.peer.mac === d.mac;
-      const forget = h('button.danger', { type: 'button', title: 'Forget', 'aria-label': 'Forget ' + (d.name || d.mac), onclick: async (e) => {
+      const conn = !!d.connected;
+      const mine = busy && auSame(busy.mac, d.mac);
+      const pairingIt = st && st.pairing && auSame(st.bt_target, d.mac);
+      const state = mine ? (busy.what === 'disconnect' ? ['info', 'Disconnecting...'] : ['info', 'Connecting...']) : pairingIt ? ['info', 'Pairing...']
+        : d.state === 'connecting' ? ['info', 'Connecting...'] : conn ? ['ok', 'Connected'] : d.state === 'lost' ? ['warn', 'Pairing lost'] : ['plain', 'Not connected'];
+      const name = auName(d);
+      const anyBusy = !!busy || !!(st && st.pairing);
+      const connectB = conn ? h('button.small', { type: 'button', disabled: anyBusy, onclick: (e) => auBtAct(ctx, 'bt_disconnect', d, e.currentTarget, 'Disconnecting ' + name) }, icon('x'), 'Disconnect')
+        : h('button.small.primary', { type: 'button', disabled: anyBusy, onclick: (e) => auBtAct(ctx, 'bt_connect', d, e.currentTarget, d.state === 'lost' ? 'Pairing ' + name + ' again: put it in pairing mode' : 'Connecting to ' + name) },
+          icon(mine ? 'refresh' : 'link'), d.state === 'lost' ? 'Pair again' : 'Connect now');
+      const useB = d.target || !canUse ? null : h('button.small', { type: 'button', disabled: anyBusy, title: 'Play the gateway\'s sounds on it', onclick: (e) => auPost(ctx, 'bt_pair', { mac: d.mac }, e.currentTarget, 'Playing to ' + name) }, icon('speaker'), 'Use');
+      const forget = h('button.small.danger.au-forget', { type: 'button', title: 'Forget', 'aria-label': 'Forget ' + name, disabled: anyBusy, onclick: async (e) => {
         const b = e.currentTarget;
-        if (!await confirmSheet('Forget ' + (d.name || d.mac) + '?', 'The gateway deletes its pairing. To use it again, pair it again (on a TV: remove "' + (st.bt_name || 'the gateway') + '" from its Bluetooth list too).', 'Forget', 'danger')) return;
+        if (!await confirmSheet('Forget ' + name + '?', 'The gateway deletes its pairing. To use it again, put it in pairing mode and pair it again' + (st && st.caps && st.caps.bt_classic ? ' (on a TV: remove "' + (st.bt_name || 'the gateway') + '" from its Bluetooth list too)' : '') + '.', 'Forget', 'danger')) return;
         await auPost(ctx, 'bt_forget', { mac: d.mac }, b, 'Forgotten');
         const p = await api('/m/audio/x/bt_paired').catch(() => null);
-        if (p) { ctx.au.paired = p.paired || []; auDrawPaired(ctx); }
+        if (p) { ctx.au.paired = p.paired || []; auDrawPaired(ctx); auDrawFound(ctx, true); }
       } }, icon('trash'));
-      const use = d.target || st.role !== 'speaker' ? null : h('button', { type: 'button', onclick: (e) => auPost(ctx, 'bt_pair', { mac: d.mac }, e.currentTarget, 'Playing to ' + (d.name || d.mac)) }, icon('speaker'), 'Use');
-      ui.paired.appendChild(h('div.item.au-dev', h('div.ent-icon' + (conn ? '.on' : ''), icon(conn ? 'link' : 'bt')),
-        h('div.au-dev-txt', h('div.au-dev-n', d.name || d.mac), h('div.s.mono', d.mac + (d.target ? ' · plays here' : '') + (conn ? ' · connected' : ''))),
-        conn ? badge('Connected', 'ok') : d.target ? badge('Speaker', 'info') : null, use, forget));
+      const meta = [d.target ? badge('Plays here', 'info') : null,
+        typeof d.battery === 'number' ? h('span.au-batt', { title: 'Battery ' + d.battery + ' %' }, h('i', h('b', { style: 'width:' + Math.max(4, d.battery) + '%' })), d.battery + ' %') : null,
+        d.in_range ? auBars(d.rssi) : null,
+        d.state === 'lost' ? h('span.dim.small', 'Bluetooth no longer holds its pairing: put it in pairing mode and Pair again, or Forget it.') : null].filter(Boolean);
+      const err = berr && auSame(berr.mac, d.mac) && !mine ? h('div.au-pc-err', icon('alert'), berr.error) : null;
+      ui.paired.appendChild(h('div.au-pc' + (conn ? '.conn' : '') + (d.target ? '.target' : '') + (d.state === 'lost' ? '.lost' : '') + (mine || pairingIt ? '.busy' : ''),
+        h('div.au-pc-top', h('div.au-pc-ic', icon(auKindIcon(d))),
+          h('div.au-pc-txt', h('div.au-pc-n', name), h('div.s', auKind(d)), h('div.s.au-mac-t', d.mac)),
+          h('span.au-pill.' + state[0], mine || pairingIt ? h('i.spin') : h('i.dot'), state[1])),
+        meta.length ? h('div.au-pc-meta', meta) : null, err,
+        h('div.au-pc-act', connectB, useB, h('span.grow'), forget)));
     }
+  }
+  // Connect now / Disconnect: runs on the gateway in the background, the status says when it ends
+  async function auBtAct(ctx, call, d, btn, words) {
+    await withBusy(btn, async () => {
+      await api('/m/audio/x/' + call, { mac: d.mac });
+      toast(words, 'info');
+      ctx.au.btWatch = Date.now();
+      await audioRefresh(ctx, true);
+    });
   }
   // I2S: the wiring, from the settings
   function auWiringCard(ctx, ui) {
@@ -6618,9 +6687,18 @@ function qsTake(i) {
     if (bt || lx) {
       ui.scan.disabled = !!st.scanning || (bt && st.role === 'headphones');
       ui.scan.title = st.role === 'headphones' ? 'In the Headphones role the TV pairs with the gateway: no scan needed' : '';
-      clear(ui.scan);
-      add(ui.scan, st.scanning ? [icon('refresh'), 'Scanning...'] : [icon('search'), 'Scan for speakers']);
-      if (st.scanning) ui.scanWas = true;
+      const sk = st.scanning ? 1 : 0;
+      if (ui.scanKey !== sk) {
+        ui.scanKey = sk;
+        clear(ui.scan);
+        add(ui.scan, st.scanning ? [h('i.spin'), 'Scanning...'] : [icon('search'), 'Scan']);
+      }
+      if (st.scanning) { ui.scanWas = true; ui.scanRunning = true; }
+      // a Connect now / Disconnect just ended: the paired list read again
+      if (ctx.au.btWas && !st.bt_busy && !st.pairing) {
+        api('/m/audio/x/bt_paired').then((d) => { ctx.au.paired = d.paired || []; auDrawPaired(ctx); auDrawFound(ctx, true); }).catch(() => {});
+      }
+      ctx.au.btWas = !!(st.bt_busy || st.pairing);
       auDrawFound(ctx, force);
       auDrawPaired(ctx);
     } else {

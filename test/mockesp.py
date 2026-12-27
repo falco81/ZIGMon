@@ -814,16 +814,23 @@ class FakeGateway(object):
         self.audio_paired = [{'mac': '11:22:33:44:55:66', 'name': 'Fake BT speaker'}] if audio == 'bt' else []
         self.audio_scan = {'running': False, 'found': []}
         self.audio_peer = {'mac': '11:22:33:44:55:66', 'name': 'Fake BT speaker', 'rssi': -58} if audio == 'bt' else None
-        self.audio_state = {'role': 'speaker' if audio == 'bt' else 'both', 'state': 'connected' if audio == 'bt'
+        self.audio_state = {'role': 'speaker' if audio in ('bt', 'pi') else 'both', 'state': 'connected' if audio == 'bt'
                             else 'idle', 'volume': 60, 'playing': None, 'queue': [], 'capturing': None, 'last_error': ''}
+        self.audio_deaf = False          # (5.93.2) plays are taken but nothing plays (a speaker that went away)
+        if audio == 'pi':                # (5.93.2) the Raspberry Pi: BlueZ, a Bluetooth speaker as its output
+            self.audio_peer = {'mac': 'AA:BB:CC:11:22:33', 'name': 'Fake Pi speaker', 'rssi': None, 'connected': True}
+            self.audio_state.update({'output': 'bluetooth', 'record_from': 'bluetooth', 'bt_target': 'AA:BB:CC:11:22:33'})
         if audio:
             self.states.update({e['id']: {'available': True, 'value': v, 'busy': False, 'attrs': {}, 'last': None}
                                 for e, v in zip(AUDIO_ENTITIES, ['idle', 60, False, False, None])})
 
     def audio_caps(self):
         bt = self.audio == 'bt'
-        return {'bt_classic': bt, 'a2dp_source': bt, 'a2dp_sink': bt, 'i2s_out': not bt, 'i2s_in': not bt,
-                'psram': True, 'tls_stream': True}
+        c = {'bt_classic': bt, 'a2dp_source': bt, 'a2dp_sink': bt, 'i2s_out': not bt, 'i2s_in': not bt,
+             'psram': True, 'tls_stream': True}
+        if self.audio == 'pi':
+            c['bluez'] = True
+        return c
 
     def audio_status(self):
         with self.lock:
@@ -847,6 +854,8 @@ class FakeGateway(object):
                 return 400, {'ok': False, 'error': 'priority 0-3'}
             with self.lock:
                 self.audio_plays.append(dict(body))
+                if self.audio_deaf:
+                    return 200, {'ok': True, 'queued_at': 0}
                 now = {'id': body['id'], 'title': body.get('title') or '', 'priority': p, 'pos_ms': 0,
                        'len_ms': body.get('len_ms')}
                 cur = self.audio_state['playing']
