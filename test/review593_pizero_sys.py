@@ -140,8 +140,13 @@ try:
     check(code == 200, 'GitHub on: %s' % code)
     code, _ = web('/fw/github/check', {})
     check(code == 200, 'Check: %s' % code)
-    st = until(lambda: (lambda c, d: d if d.get('state') not in ('checking', None) else None)(*web('/fw/github')), 30) or {}
-    check(st and (st.get('error') or st.get('last_error')), 'the check\'s answer: %r' % {k: st.get(k) for k in ('state', 'error', 'last_error')})
+    # an answer: an error said, or a state past "checking" - "idle" before the check has begun is not one yet
+    # an answer: an error said, or what the source has (the address may be the default one, reachable here: the point is
+    # that the check ends without a restart or a log-out)
+    st = until(lambda: (lambda c, d: d if (d.get('error') or d.get('last_error') or d.get('latest')) else None)(*web('/fw/github')),
+               30) or web('/fw/github')[1] or {}
+    check(st and (st.get('error') or st.get('last_error') or st.get('latest')),
+          'the check\'s answer: %r' % {k: st.get(k) for k in ('state', 'error', 'last_error', 'latest')})
     time.sleep(1)
     check(proc.poll() is None and out().count('ZIGMon Gateway CLI') == 1, 'the program restarted or ended after the check')
     code, se = web('/session')
