@@ -3336,6 +3336,8 @@ function qsTake(i) {
     // (1.11.0) the Bluetooth sniffer: the same kind of page (bzPage), drawn off too (its Settings tab)
     blesniff: { all: true, enabled: true, page: bzPage, draw: () => {}, refresh: () => {}, poll: 60000 },
     // (Pi) the Pirate Audio HAT: a reboot banner while config.txt waits for one, what works, the live buttons; settings below
+    // (1.15.3) the deck: the layout ZIGMon pushed, drawn as its pages of live tiles (what the screens show)
+    deck: { keys: [], page: deckWebPage, draw: () => {}, refresh: (ctx) => deckWebRefresh(ctx), poll: 2000 },
     pirateaudio: { keys: [], page: piratePage, draw: () => {}, refresh: (ctx) => pirateRefresh(ctx), poll: 1500, settings: (page, ctx, fields) => pirateSettings(page, ctx, fields) },
     // (PROTOCOL.md 19) the Bluetooth remote: its state, pairing, the hosts, a pad to try it; the settings form below
     // (1.5.0) the EFR32 radio's submodules
@@ -6886,6 +6888,46 @@ function qsTake(i) {
     zigmon: { name: 'ZIGMon radio', icon: 'wave', lead: 'ZIGMon\'s own radio firmware: BLE receive and send, the 2.4 GHz remotes, the spectrum, Zigbee monitor and the other radio submodules (the ZIGMon radio page).' },
   };
   // (Pi) the Pirate Audio HAT's page
+  // ---- (1.15.3) the Deck module's page: the layout from ZIGMon, live ----------------------------------------------------
+  function deckWebPage(page, ctx) {
+    ctx.dk = h('div.dk');
+    add(page, [section('Deck from ZIGMon'), ctx.dk]);
+    deckWebRefresh(ctx);
+  }
+  async function deckWebRefresh(ctx) {
+    const L = await api('/m/deck/x/layout').catch(() => null);
+    if (!L || !ctx.dk) return;
+    const sig = JSON.stringify(L);
+    if (ctx.dkSig === sig) return;
+    ctx.dkSig = sig;
+    clear(ctx.dk);
+    const pi = S.modules.some((m) => m.id === 'pirateaudio'), core2 = S.modules.some((m) => m.id === 'screen');
+    const where = pi ? 'On the Pirate Audio HAT: its "deck" screen (A / B to reach it): X next tile, X held the one before, Y runs it (held for a tile that asks to be held). Readings only show.'
+      : core2 ? 'On the Core2\'s screen: its deck pages - tap a tile to run it (hold one that asks to be held). Readings only show.'
+        : 'Shown on the gateway\'s screen, when it has one.';
+    if (!L.have || !(L.pages || []).length) {
+      add(ctx.dk, h('div.card.dk-empty', icon('grid'), h('div', h('b', 'No layout from ZIGMon yet'),
+        h('div.dim', 'Lay it out in ZIGMon \u2192 the gateway \u2192 Deck; it arrives here by itself. ' + (L.on ? '' : 'This module is off: switch it on above.')))));
+      return;
+    }
+    const runs = (L.pages || []).reduce((n, p) => n + (p.tiles || []).filter((t) => !t.ro).length, 0);
+    add(ctx.dk, h('div.dk-head',
+      h('div.dk-stat', h('span.dim', 'Revision'), h('b', String(L.rev))),
+      h('div.dk-stat', h('span.dim', 'Pages'), h('b', String(L.pages.length))),
+      h('div.dk-stat', h('span.dim', 'Tiles that run'), h('b', String(runs))),
+      h('div.dk-stat', h('span.dim', 'Presses'), h('b', String(L.presses || 0)))));
+    add(ctx.dk, h('p.dim.dk-where', where));
+    (L.pages || []).forEach((p, pi2) => {
+      const g = h('div.dk-grid', { style: 'grid-template-columns: repeat(' + Math.max(1, p.cols || 2) + ', minmax(0, 1fr))' });
+      (p.tiles || []).forEach((t) => {
+        add(g, h('div.dk-tile.' + (t.state || 'unknown') + (t.ro ? '.ro' : ''), { title: t.id },
+          h('div.dk-top', h('i.dk-dot'), t.ro ? h('span.dk-tag', 'shows only') : t.hold ? h('span.dk-tag.hold', 'hold to run') : null),
+          h('div.dk-label', t.label || t.id), t.value ? h('div.dk-val', t.value) : null));
+      });
+      if (!(p.tiles || []).length) add(g, h('div.dim.dk-none', 'No tiles on this page'));
+      add(ctx.dk, h('div.card.dk-page', h('div.dk-ph', h('b', p.name || ('Page ' + (pi2 + 1))), h('span.dim', (p.cols || 0) + ' \u00d7 ' + (p.rows || 0))), g));
+    });
+  }
   function piratePage(page, ctx) {
     ctx.pa = h('div');
     add(page, [section('Pirate Audio HAT'), ctx.pa]);

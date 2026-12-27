@@ -195,6 +195,7 @@ struct Tile {
   char value[DECK_VALUE];   // a reading ("21.5 °C"), "" = none
   uint8_t state;            // TileState
   bool hold;                // a press must be held 0.7 s (alarms, sirens)
+  bool ro;                  // (1.15.3) shows only (a reading, a status): nothing to run, the cursor passes it by
 };
 struct Page {
   char name[DECK_LABEL];

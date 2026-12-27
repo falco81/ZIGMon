@@ -93,6 +93,10 @@ const probe = (where) => {
           if (cfg.shots && gw === cfg.pi) await p.screenshot({path: cfg.shots + '/deck.png'});
           const words = await p.evaluate(() => (document.querySelector('#esp-sheet .esp-sh-sec[data-sec="deck"]') || {}).textContent || '');
           if (gw === cfg.pi) ok(!/Core2/.test(words) && /Pirate Audio/.test(words), 'a Pi\'s deck names its own screen: ' + words.slice(0, 160));
+          // (5.93.3) how the HAT's buttons run the tiles, under the grid
+          const how = await p.evaluate(() => { const x = document.querySelector('#esp-sheet .esp-deck-how'); return x ? {keys: x.querySelectorAll('kbd').length, t: x.textContent} : null; });
+          if (gw === cfg.pi) ok(how && how.keys >= 4 && /X held/.test(how.t) && /shows only/.test(how.t), 'the Pi\'s deck says how its buttons run it: ' + JSON.stringify(how));
+          else ok(how && !how.keys && /Tap a tile/.test(how.t), 'a Core2\'s deck: tap: ' + JSON.stringify(how));
           await p.evaluate(() => document.querySelector('#esp-sheet .esp-deck-tile').click());
           await p.waitForFunction(() => document.querySelector('#zmodal .esp-deck-pick'), null, {timeout: 10000});
           await look('gateway ' + gw + ' deck tile picker');

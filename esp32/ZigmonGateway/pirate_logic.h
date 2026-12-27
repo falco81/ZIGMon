@@ -192,7 +192,7 @@ inline bool nightNow(int hour, int from, int to) {
 
 enum Action : uint8_t {
   A_NONE = 0, A_PAGE_PREV, A_PAGE_NEXT, A_TILE_NEXT, A_TILE_RUN, A_TILE_HOLD, A_VOL_UP, A_VOL_DOWN, A_STOP_ALL, A_IDENTIFY,
-  A_WAKE, A_SCREEN_X, A_SCREEN_Y
+  A_WAKE, A_SCREEN_X, A_SCREEN_Y, A_TILE_PREV
 };
 inline const char* actionName(Action a) {
   switch (a) {
@@ -208,6 +208,7 @@ inline const char* actionName(Action a) {
     case A_WAKE: return "wake";
     case A_SCREEN_X: return "screen_x";
     case A_SCREEN_Y: return "screen_y";
+    case A_TILE_PREV: return "tile_prev";
     default: return "none";
   }
 }
@@ -221,6 +222,7 @@ inline Action actionFor(const Ev& e, PageKind page, bool dark, bool tileHold, bo
   if (e.kind == EV_LONG) return e.btn == BY ? A_STOP_ALL : A_NONE;
   if (e.kind == EV_HOLD) {
     if (page == P_DECK && e.btn == BY && tileHold) return A_TILE_HOLD;
+    if (page == P_DECK && e.btn == BX) return A_TILE_PREV;   // (1.15.3) X held: the tile before
     if (page == P_ZIGMON && e.btn == BY && tileHold) return A_SCREEN_Y;   // tileHold: the screen's Y wants a hold
     if (page == P_ZIGMON && e.btn == BX && xHold) return A_SCREEN_X;
     return A_NONE;
@@ -240,6 +242,28 @@ inline Action actionFor(const Ev& e, PageKind page, bool dark, bool tileHold, bo
 // ---- the deck cursor: the tile highlighted on a deck page, kept inside its tiles ---------------------------------
 inline int cursorNext(int cur, int tiles) { return tiles <= 0 ? -1 : (cur < 0 ? 0 : (cur + 1) % tiles); }
 inline int cursorClamp(int cur, int tiles) { return tiles <= 0 ? -1 : cur < 0 ? 0 : cur >= tiles ? tiles - 1 : cur; }
+// (1.15.3) the cursor only on tiles that do something: ok[i] false for a reading or a status (ZIGMon's "ro"). dir +1
+// the next, -1 the one before, around the end; none to run: -1. The count of those that run: cursorRunnable.
+inline int cursorRunnable(const bool* ok, int tiles) {
+  int c = 0;
+  for (int i = 0; i < tiles; i++) c += ok[i] ? 1 : 0;
+  return c;
+}
+inline int cursorStep(int cur, const bool* ok, int tiles, int dir) {
+  if (tiles <= 0 || !cursorRunnable(ok, tiles)) return -1;
+  int i = cur < 0 || cur >= tiles ? (dir > 0 ? -1 : 0) : cur;
+  for (int k = 0; k < tiles; k++) {
+    i = ((i + (dir > 0 ? 1 : -1)) % tiles + tiles) % tiles;
+    if (ok[i]) return i;
+  }
+  return -1;
+}
+// kept where it is when it may run, else the next that runs (a layout that changed under it), -1 when none
+inline int cursorKeep(int cur, const bool* ok, int tiles) {
+  if (tiles <= 0 || !cursorRunnable(ok, tiles)) return -1;
+  if (cur >= 0 && cur < tiles && ok[cur]) return cur;
+  return cursorStep(cur < 0 || cur >= tiles ? -1 : cur, ok, tiles, 1);
+}
 
 // ---- the volume a press moves to (5 % steps, within 0..max) --------------------------------------------------------
 inline int volumeStep(int now, int dir, int maxV) {

@@ -2840,7 +2840,12 @@ each hello. Only a gateway whose hello says `board: m5stack-core2` is sent one.
 TILE: `{"id"` (ZIGMon's item id, `[A-Za-z0-9:._-]`, 1-47), `"label"` (23 bytes of UTF-8 at most, cut at a character),
 `"icon"` (plug, light, power, thermo, lock, bell, siren, speaker, scene, shield, door, fan, grid; anything else a dot),
 `"state"` (`on`, `off`, `alert`, `busy`, `unknown`), `"value"` (a reading's text, 15 bytes), `"hold"` (true: a press must
-be held 0.7 s)`}`.
+be held 0.7 s), `"ro"` (1.15.3, true: it shows only - a reading or a status, nothing to run; the Pirate Audio HAT's
+cursor passes it by, a press on it is not sent; older gateways ignore it)`}`. `m/deck/state` may carry `"ro"` too.
+
+(1.15.3) The gateway's own web page reads the layout back: `GET /api/m/deck/x/layout` (`on`, `have`, `rev`, `presses`,
+`pages` with their tiles as above); its admin may also `POST /api/m/deck/x/layout` / `x/state` (a layout tried by hand,
+ZIGMon's next push replaces it).
 
 ### 25.2 A press: the gateway event `deck_press`
 
