@@ -1471,6 +1471,12 @@ int Audio::call(const char* nm, bool post, JsonObjectConst in, JsonObject out, S
       x["target"] = tset && !strcasecmp(mac, tm);
       bool conn = d && d->connected;
       x["connected"] = conn;
+      // (1.15.3) the speaker's flag (the module's dot, ZIGMon's strip) follows a fresh answer here too: the card and
+      // the dot never disagree
+      if (d && bluez && !stale && tset && !strcasecmp(mac, tm)) {
+        Lk l;
+        if (lxPeerUp_ != conn) { lxPeerUp_ = conn; dirty_ = true; }
+      }
       x["bluez"] = bluez;   // BlueZ holds the pairing (false: remembered here only, pair it again)
       x["state"] = conn ? "connected" : bluez ? "paired" : "lost";
       x["trusted"] = d && d->trusted;

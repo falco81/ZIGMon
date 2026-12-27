@@ -39,7 +39,9 @@ const look = () => {
     const p = await ctx.newPage();
     const errors = [], previews = [], saves = [];
     p.on('pageerror', (e) => errors.push(String(e).slice(0, 300)));
+    let modReads = 0;
     p.on('request', (r) => {
+      if (r.method() === 'GET' && /\/api\/modules$/.test(r.url())) modReads++;
       if (r.method() !== 'POST') return;
       if (/\/api\/m\/pirateaudio\/x\/preview$/.test(r.url())) previews.push(JSON.parse(r.postData() || '{}'));
       if (/\/api\/m\/pirateaudio\/settings$/.test(r.url())) saves.push(JSON.parse(r.postData() || '{}'));
@@ -58,6 +60,14 @@ const look = () => {
         throw new Error('no page: ' + (await p.evaluate(() => document.body.innerText.slice(0, 300))) + ' errors ' + JSON.stringify(errors));
       }
       await wait(1800);   // the status poll fills the badge
+      // (1.15.3) a reboot due while the HAT runs: a calm note, not "switch the HAT on"
+      const bn = await p.evaluate(() => [...document.querySelectorAll('.banner')].map((b) => b.className + ' ' + b.innerText).join(' | '));
+      ok(/The HAT runs/.test(bn) && !/switch the HAT on/.test(bn) && /banner info/.test(bn), W + 'the reboot note for a running HAT: ' + bn.slice(0, 300));
+      if (vw[2] === 'desktop') {   // (1.15.3) the menu's dots re-read: not only once at load
+        const r0 = modReads;
+        for (let i = 0; i < 40 && modReads === r0; i++) await wait(500);
+        ok(modReads > r0, W + 'the menu re-reads the modules for its dots: ' + r0 + ' -> ' + modReads);
+      }
       let s = await p.evaluate(look);
       ok(s && ['brightness', 'dim_level', 'night_level'].every((k) => s.sliders.includes(k)), W + 'the brightness sliders: ' + JSON.stringify(s && s.sliders));
       ok(s && s.numbers === 0 && s.text === 0, W + 'no number or text boxes left: ' + JSON.stringify(s && [s.numbers, s.text]));

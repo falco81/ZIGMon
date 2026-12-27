@@ -1374,6 +1374,22 @@ function qsTake(i) {
     try { S.safe = await api('/recovery'); } catch (e) { S.safe = null; }   // (1.3) safe mode
     drawNav();
     render();
+    // (1.15.3) the menu's dots follow the modules: re-read every 15 s while the page is shown (they were read once, at
+    // load: a speaker that connected later left the Audio dot amber while its card said Connected)
+    if (!S.navTimer) S.navTimer = setInterval(refreshNavDots, 15000);
+  }
+  function navSig(list) { return (list || []).map((m) => m.id + ':' + (m.enabled === false ? 'off' : (m.overview || {}).level || '')).join('|'); }
+  async function refreshNavDots() {
+    if (document.hidden || $('#app').hidden || !S.modules) return;
+    let r;
+    try { r = await api('/modules'); } catch (e) { return; }
+    const list = (r && r.modules) || null;
+    if (!list || navSig(list) === navSig(S.modules)) { if (list) S.modules = list; return; }
+    S.modules = list;
+    const nav = $('#nav'), side = nav && nav.parentElement, y1 = nav ? nav.scrollTop : 0, y2 = side ? side.scrollTop : 0;
+    drawNav();
+    if (nav) nav.scrollTop = y1;   // where the menu was scrolled to stays
+    if (side) side.scrollTop = y2;
   }
   function safeBanner13(x) {
     const leave = h('button.primary', { type: 'button' }, icon('power'), 'Restart normally');
@@ -6916,7 +6932,9 @@ function qsTake(i) {
         if (!await confirmSheet('Reboot the Raspberry Pi?', 'The HAT\'s settings in config.txt take effect: back in about 40-60 seconds.', 'Reboot now')) return;
         withBusy(rb, async () => { await api('/system/reboot', {}); toast('Rebooting...', 'ok'); setTimeout(boot, 50000); });
       } }, icon('power'), 'Reboot now') : null;
-      add(ctx.pa, banner('warn', 'alert', h('b', 'Reboot needed to switch the HAT on. '), 'Its settings are in config.txt (SPI for the display, the DAC, the amplifier); the kernel takes them at the next start. ', rb));
+      // (1.15.3) a HAT that runs already only has new lines waiting (the backlight's hardware PWM): said so, calmly
+      if (st.reboot_apply) add(ctx.pa, banner('info', 'power', h('b', 'The HAT runs. '), 'New settings for it are in config.txt (hardware PWM for the backlight); a reboot applies them, whenever it suits you. ', rb));
+      else add(ctx.pa, banner('warn', 'alert', h('b', 'Reboot needed to switch the HAT on. '), 'Its settings are in config.txt (SPI for the display, the DAC, the amplifier); the kernel takes them at the next start. ', rb));
     } else if (st.problem) {
       add(ctx.pa, banner('crit', 'alert', h('b', 'The display does not start: '), st.problem));
     }

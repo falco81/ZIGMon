@@ -159,6 +159,14 @@ try:
     for badp in ({'brightness': 101}, {'rotation': 45}, {'level': 'x'}, {}):
         code, r = web('/m/pirateaudio/x/preview', badp)
         check(code == 400 and r.get('error'), 'a bad preview refused: %r -> %s %r' % (badp, code, r))
+    print('a reboot due while the HAT runs (1.15.3)')
+    (fake / 'reboot-pending').write_text('')
+    code, st = web('/m/pirateaudio/x/status')
+    check(st.get('reboot_needed') is True and st.get('reboot_apply') is True,
+          'the HAT runs and new lines wait: reboot_apply: %r' % {k: st.get(k) for k in ('reboot_needed', 'reboot_apply', 'display')})
+    ov = next((m.get('overview') or {} for m in web('/modules')[1].get('modules', []) if m.get('id') == 'pirateaudio'), {})
+    check('switch the HAT on' not in (ov.get('text') or '') and ov.get('level') == 'ok',
+          'the overview does not say the running HAT needs switching on: %r' % ov)
     print('the page')
     web('/m/pirateaudio/settings', {'brightness': 60, 'screens': 'home,now,deck,zigmon,clock,network,system,gateway', 'rotation': '270',
                                     'dark_after_s': 120, 'night_from': 22, 'night_to': 7})

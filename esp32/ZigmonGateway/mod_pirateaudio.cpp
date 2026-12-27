@@ -27,6 +27,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <unistd.h>
 
 #include "core2_logic.h"
 #include "core_config.h"
@@ -273,13 +274,16 @@ class Pirate : public Module {
   void overview(JsonObject out) override {
     char t[220];
     bool dac = pihwDacCard();
-    if (rebootNeeded()) snprintf(t, sizeof t, "%s", "reboot needed to switch the HAT on (its settings are in config.txt)");
+    bool rn = rebootNeeded(), live = rn && pihwOpened();
+    if (live) snprintf(t, sizeof t, "%s", "the HAT runs; a reboot applies its new settings in config.txt");
+    else if (rn) snprintf(t, sizeof t, "%s", "reboot needed to switch the HAT on (its settings are in config.txt)");
     else if (problem_[0]) snprintf(t, sizeof t, "%s", problem_);
     else snprintf(t, sizeof t, "display and buttons ready%s, %lu presses", dac ? ", its DAC plays the sounds" : "", (unsigned long)presses_);
     out["text"] = t;
     out["level"] = problem_[0] ? "warn" : "ok";
     out["detected"] = dac;
-    out["reboot_needed"] = rebootNeeded();
+    out["reboot_needed"] = rn;
+    out["reboot_apply"] = live;   // (1.15.3) it runs already: the reboot only applies changed lines
   }
 
   // (PROTOCOL.md 26) ZIGMon's screens: POST screens, POST values, GET status
@@ -336,6 +340,7 @@ class Pirate : public Module {
       out["spi"] = pihwSpiPresent();
       out["reboot_needed"] = rebootNeeded();
       out["display"] = pihwOpened();
+      out["reboot_apply"] = rebootNeeded() && pihwOpened();   // (1.15.3) the HAT runs: a reboot applies new lines
       out["font"] = gfx::fontsLoaded();
       if (!gfx::fontsLoaded()) out["font_problem"] = gfx::fontProblem();
       out["problem"] = problem_;
@@ -597,7 +602,10 @@ class Pirate : public Module {
                                      {25, "amplifier enable"}};
   // config.txt changed since this boot (the helper writes down the boot's id) or its lines are not in effect
   bool rebootNeeded() const {
-    if (getenv("ZGW_PI_FAKE")) return false;
+    if (const char* fk = getenv("ZGW_PI_FAKE")) {   // the tests: a "reboot-pending" file in the fake says one is due
+      std::string p = std::string(fk) + "/reboot-pending";
+      return access(p.c_str(), F_OK) == 0;
+    }
     if (!pihwConfigured()) return false;
     auto rd = [](const std::string& p) {
       FILE* f = fopen(p.c_str(), "r");
