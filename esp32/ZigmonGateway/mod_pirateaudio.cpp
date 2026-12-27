@@ -96,7 +96,7 @@ class Pirate : public Module {
  public:
   const char* id() const override { return MOD; }
   const char* name() const override { return "Pirate Audio"; }
-  const char* version() const override { return "1.4.0"; }
+  const char* version() const override { return "1.4.1"; }
   const char* icon() const override { return "monitor"; }
   const char* description() const override {
     return "The Pimoroni Pirate Audio HAT: its 240x240 display shows the clock, what plays, the deck's tiles and the "

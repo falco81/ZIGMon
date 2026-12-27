@@ -344,7 +344,7 @@ class Audio : public Module {
  public:
   const char* id() const override { return MOD; }
   const char* name() const override { return "Audio"; }
-  const char* version() const override { return "1.1.3"; }
+  const char* version() const override { return "1.2.0"; }
   const char* icon() const override { return "speaker"; }
   const char* description() const override {
 #if GW_IS_LINUX
