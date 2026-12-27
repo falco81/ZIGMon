@@ -43848,6 +43848,25 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                                  % (('gateway', 's', 'its', '', 'it') if len(ann) == 1 else
                                     ('gateways', '', 'their', 'es', 'them')),
                           'rules': both('tcp', '443', 'ESP32 gateway announce', hosts) if hosts else []})
+        # (5.93.1) the audio gateways fetch each sound from this machine and send what they hear to it, over https at
+        # its port 443 (index.php?api=audio-fetch / audio-chunk, a one-use signed token each): each one's address
+        # exactly, while the Audio tab is on - one outside the page lists' networks was dropped and played nothing
+        if self.audio_enabled():
+            hosts = []
+            for r in self.audio_rows():
+                try:
+                    host = esp_address(r.get('address'))[0]
+                    hosts.append(str(ipaddress.ip_address(host.split('%', 1)[0])))
+                except ValueError:
+                    continue
+            hosts = list(dict.fromkeys(hosts))
+            if hosts:
+                items.append({'key': 'audio', 'title': 'Audio gateways',
+                              'why': 'tcp 443 from the gateway%s with the audio module: %s fetch%s each sound from here '
+                                     'and send%s what %s hear%s back (a one-use signed token each)'
+                                     % (('', 'it', 'es', 's', 'it', 's') if len(hosts) == 1 else
+                                        ('s', 'they', '', '', 'they', '')),
+                              'rules': both('tcp', '443', 'ZIGMon audio gateway', hosts)})
         for item in items:
             item['fixed'] = False
             item['on'] = item['key'] not in off

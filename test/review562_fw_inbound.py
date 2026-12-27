@@ -177,7 +177,21 @@ try:
         {'address': '192.168.50.21', 'board': 'esp32s3'})
     zigmon.CONFIG.update({'audio': True, 'audio_url': ''})
     check(item('audiohttp') is None and 'audio_http_port' not in zigmon.CONFIG, 'a plain-HTTP audio port still let in')
+    # -- (5.93.1) the audio gateways reach this machine at 443 for each sound and what they hear -------------
+    AUD = {'modules': [{'id': 'audio', 'enabled': True}]}
+    gws({'address': '192.168.50.30', 'described': AUD},
+        {'address': '192.168.50.31', 'described': {'modules': [{'id': 'audio', 'enabled': False}]}},
+        {'address': '192.168.50.32', 'described': {'modules': [{'id': 'blesense'}]}},
+        {'address': '192.168.50.33', 'described': AUD, 'enabled': False},
+        {'address': 'zigmon-gw-a1b2c3.local', 'described': AUD})
+    it = item('audio')
+    check(it is not None and it['on'], 'the audio gateways: no item')
+    if it:
+        check(sorted(r['source'] for r in it['rules']) == ['192.168.50.30'], 'the audio gateways\' hosts: %r' % it['rules'])
+        check(all(r['proto'] == 'tcp' and r['port'] == '443' for r in it['rules']), 'the audio rules: %r' % it['rules'])
+        every_backend(it['rules'])
     zigmon.CONFIG['audio'] = False
+    check(item('audio') is None, 'the Audio tab off, the audio gateways still let in')
     gws()
     check([x['key'] for x in d.fw_auto()] == BASE_KEYS, 'the gateways gone, items stay: %r'
           % [x['key'] for x in d.fw_auto()])
