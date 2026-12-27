@@ -31,6 +31,9 @@ if lint.is_file():
     check('locklint.py' in (ROOT / 'esp32' / 'tests' / 'run.sh').read_text(), 'run.sh runs the lint')
 sysc = (SK / 'core_sys.cpp').read_text()
 g = re.search(r'Guard::Guard\(\)\s*\{(.*?)\n\}', sysc, re.S)
+if g and 'takeOrRestart()' in g.group(1):
+    # (5.93) the Guard takes the lock through takeOrRestart(), shared with the Pi's Unguard
+    g = re.search(r'static void takeOrRestart\(\)\s*\{(.*?)\n\}', sysc, re.S)
 check(g and 'portMAX_DELAY' not in g.group(1) and 'GW_LOCK_STUCK_MS' in g.group(1) and 'esp_restart' in g.group(1)
       and '"stuck"' in g.group(1), 'the Guard waits GW_LOCK_STUCK_MS, notes "stuck" and restarts')
 m = re.search(r'#define GW_LOCK_STUCK_MS\s+(\d+)', (SK / 'gw_config.h').read_text())
