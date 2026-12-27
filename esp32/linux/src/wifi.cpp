@@ -60,6 +60,7 @@ bool isWireless() {
 }  // namespace
 
 static std::string liveSsid();
+static void ssidForget();
 
 bool WiFiClass::mode(wifi_mode_t) { return true; }
 bool WiFiClass::setHostname(const char* h) { g_hostname = h ? h : ""; return true; }
@@ -68,6 +69,7 @@ bool WiFiClass::setSleep(bool) { return true; }
 bool WiFiClass::setAutoReconnect(bool) { return true; }
 wl_status_t WiFiClass::begin(const char* ssid, const char* pass, int32_t, const uint8_t*, bool connect) {
   g_ssid = ssid ? ssid : "";
+  ssidForget();   // (the fourth bug hunt) a new network: the kept name goes now, and again once nmcli is done
   if (!connect || !isWireless() || g_ssid.empty()) return status();
   // already on it (NetworkManager joined at boot): nothing to do
   if (liveSsid() == g_ssid) return status();
@@ -82,6 +84,7 @@ wl_status_t WiFiClass::begin(const char* ssid, const char* pass, int32_t, const 
     a.push_back(gwLinuxIface());
     std::string in = p.empty() ? std::string() : p + "\n";
     gwLinuxRunIn(a, p.empty() ? nullptr : in.c_str(), nullptr, 40);
+    ssidForget();
   }).detach();
   return WL_DISCONNECTED;
 }
@@ -91,6 +94,7 @@ bool WiFiClass::config(IPAddress, IPAddress, IPAddress, IPAddress, IPAddress) { 
 static bool g_forgetWifi = false;
 void gwLinuxForgetWifi(bool on) { g_forgetWifi = on; }
 bool WiFiClass::disconnect(bool, bool eraseap, unsigned long) {
+  ssidForget();
   if (!eraseap || !g_forgetWifi) return true;
   std::string o = run({"nmcli", "-t", "-f", "NAME,TYPE", "connection", "show"});
   size_t s = 0;
@@ -227,6 +231,10 @@ static std::string g_ssidSeen;
 static unsigned long g_ssidAt = 0;
 static uint32_t g_ssidAddr = 0;
 static bool g_ssidHave = false;
+static void ssidForget() {
+  std::lock_guard<std::mutex> g(g_ssidMx);
+  g_ssidHave = false;
+}
 String WiFiClass::SSID() const {
   if (!isWireless()) return String(g_ssid.c_str());
   uint32_t a = 0, m = 0;
@@ -236,6 +244,7 @@ String WiFiClass::SSID() const {
     if (g_ssidHave && a == g_ssidAddr && millis() - g_ssidAt < 30000) return String(g_ssidSeen.c_str());
   }
   std::string v = liveSsid();
+  if (v.empty()) return String();   // (the fourth bug hunt) a moment off the network is not kept for 30 s
   std::lock_guard<std::mutex> g(g_ssidMx);
   g_ssidSeen = v;
   g_ssidAddr = a;
