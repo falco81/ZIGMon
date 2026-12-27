@@ -116,6 +116,25 @@ void panelInit() {
 
 }  // namespace
 
+namespace {
+const char* kPwm = "/sys/class/pwm/pwmchip0";
+bool g_pwm = false;
+bool writeStr(const std::string& p, const std::string& v) {
+  FILE* f = fopen(p.c_str(), "w");
+  if (!f) return false;
+  bool ok = fputs(v.c_str(), f) >= 0;
+  return fclose(f) == 0 && ok;
+}
+bool pwmUp() {
+  std::string d = std::string(kPwm) + "/pwm1";
+  if (access(d.c_str(), F_OK) != 0) {
+    if (!writeStr(std::string(kPwm) + "/export", "1")) return false;
+    for (int i = 0; i < 20 && access((d + "/period").c_str(), W_OK) != 0; i++) delay(50);   // udev sets the group
+  }
+  writeStr(d + "/enable", "0");
+  return writeStr(d + "/period", "1000000") && writeStr(d + "/duty_cycle", "0") && writeStr(d + "/enable", "1");
+}
+}  // namespace
 bool pihwOpen(int yGpio, char* why, size_t cap) {
   pihwClose();
   const char* f = getenv("ZGW_PI_FAKE");
@@ -152,7 +171,10 @@ bool pihwOpen(int yGpio, char* why, size_t cap) {
   unsigned dc = 9, bl = 13;
   g_dc = requestLines(&dc, 1, true, false, "zigmon-gw lcd dc");
   int eDc = errno;
-  g_bl = requestLines(&bl, 1, true, false, "zigmon-gw lcd bl");
+  // the backlight: PWM when the overlay gave GPIO 13 to it (then the line is the PWM's, not ours), else the GPIO line
+  g_pwm = access(kPwm, F_OK) == 0 && pwmUp();
+  if (g_pwm) LOGI(MOD, "backlight: PWM on GPIO 13 (brightness in steps of 1 %%)");
+  g_bl = g_pwm ? -2 : requestLines(&bl, 1, true, false, "zigmon-gw lcd bl");
   int eBl = errno;
   const char* sd = spiDev();
   g_spi = open(sd, O_RDWR | O_CLOEXEC);
@@ -160,9 +182,9 @@ bool pihwOpen(int yGpio, char* why, size_t cap) {
   char who[48];
   LOGI(MOD, "GPIO: buttons %s, D/C (9) %s, backlight (13) %s; %s %s", g_in >= 0 ? "taken" : strerror(eIn), g_dc >= 0 ? "taken" : strerror(eDc),
        g_bl >= 0 ? "taken" : strerror(eBl), sd, g_spi >= 0 ? "open" : strerror(eSpi));
-  if (g_in < 0 || g_dc < 0 || g_bl < 0 || g_spi < 0) {
+  if (g_in < 0 || g_dc < 0 || g_bl == -1 || g_spi < 0) {
     if (g_dc < 0) snprintf(why, cap, "GPIO 9 (the display's D/C): %s%s", strerror(eDc), lineUser(9, who, sizeof who));
-    else if (g_bl < 0) snprintf(why, cap, "GPIO 13 (the backlight): %s%s", strerror(eBl), lineUser(13, who, sizeof who));
+    else if (g_bl == -1) snprintf(why, cap, "GPIO 13 (the backlight): %s%s", strerror(eBl), lineUser(13, who, sizeof who));
     else if (g_in < 0) {
       int busy = -1;
       for (int i = 0; i < nb && busy < 0; i++) if (lineUser(btns[i], who, sizeof who)[0]) busy = (int)btns[i];
@@ -189,6 +211,7 @@ bool pihwOpen(int yGpio, char* why, size_t cap) {
   return true;
 }
 void pihwClose() {
+  if (g_bl == -2) g_bl = -1;
   for (int* fd : {&g_in, &g_dc, &g_bl, &g_spi, &g_chip, &g_fakeFd}) if (*fd >= 0) { close(*fd); *fd = -1; }
   g_open = false;
 }
@@ -227,15 +250,26 @@ bool pihwButton(int* btn, bool* down, int timeoutMs) {
   return true;
 }
 
-void pihwBacklight(bool on) {
+// (Pi) the backlight's brightness: GPIO 13 is PWM0 channel 1 with dtoverlay=pwm,pin=13,func=4 (the helper writes it):
+// /sys/class/pwm/pwmchip0/pwm1 at 1 kHz, the duty cycle the level (Raspberry Pi OS's udev rule gives the gpio group
+// the pwm files). Without it: on or off on the GPIO line.
+bool pihwPwm() { return g_pwm; }
+void pihwBacklightLevel(int pct) {
+  if (pct < 0) pct = 0;
+  if (pct > 100) pct = 100;
   if (fake()) {
     std::string p = g_fake + "/backlight";
     FILE* f = fopen(p.c_str(), "w");
-    if (f) { fputs(on ? "1\n" : "0\n", f); fclose(f); }
+    if (f) { fprintf(f, pct ? "1 %d\n" : "0\n", pct); fclose(f); }
     return;
   }
-  setLine(g_bl, on);
+  if (g_pwm) {
+    writeStr(std::string(kPwm) + "/pwm1/duty_cycle", std::to_string(pct * 10000));
+    return;
+  }
+  setLine(g_bl, pct > 0);
 }
+void pihwBacklight(bool on) { pihwBacklightLevel(on ? 100 : 0); }
 
 bool pihwFlush(const uint16_t* fb, int rotation) {
   if (!g_open) return false;
@@ -284,6 +318,20 @@ bool pihwSpiPresent() {
   const char* f = getenv("ZGW_PI_FAKE");
   if (f && *f) return true;
   return access("/dev/spidev0.1", F_OK) == 0;
+}
+// the backlight's PWM line too (written since pre4)
+bool pihwConfiguredPwm() {
+  const char* f = getenv("ZGW_PI_FAKE");
+  std::string p = f && *f ? std::string(f) + "/config.txt"
+                          : access("/boot/firmware/config.txt", F_OK) == 0 ? "/boot/firmware/config.txt" : "/boot/config.txt";
+  FILE* fp = fopen(p.c_str(), "r");
+  if (!fp) return false;
+  char line[256];
+  bool pwm = false;
+  while (fgets(line, sizeof line, fp))
+    if (!strncmp(line, "dtoverlay=pwm,pin=13,func=4", 27)) pwm = true;
+  fclose(fp);
+  return pwm;
 }
 bool pihwConfigured() {
   const char* f = getenv("ZGW_PI_FAKE");

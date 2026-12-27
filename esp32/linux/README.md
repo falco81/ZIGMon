@@ -58,12 +58,21 @@ Its 240x240 display shows Home (clock, name, Wi-Fi, ZIGMon), Now playing (volume
 (firmware, RAM, SD card, temperature); A / B the page, X / Y volume or the deck's highlight and run, Y held 1.5 s stops
 the sounds, A + Y held identifies. The buttons are the entity `pirateaudio.button` in ZIGMon.
 
-Not yet (later milestones): the BLE modules and the locks; GPIO, I2C and 1-Wire on the 40-pin header (hidden on the
-Pi for now, as are ir, rf433 and the board button); updates (a signed package, from ZIGMon and GitHub).
+**The 40-pin header**: the gpio module through the kernel's GPIO character device (/dev/gpiochip0, GPIO 0-27; 0/1 are
+the HAT ID EEPROM's and refused), i2c on GPIO 2/3 as /dev/i2c-1 (dtoverlay=i2c1 through the root helper, i2c-dev
+loaded at boot), onewire through the kernel's w1-gpio on a chosen GPIO (default 4; /sys/bus/w1/devices, w1_therm).
+A config.txt change needs one reboot; the module says so.
+
+**Updates**: two slots, $ZGW_DATA/fw/app0 and app1 (app0 is the installed program until an update writes it); the
+Firmware page, ZIGMon and GitHub install the arm64 program ZigmonGateway-<version>-linux-rpi-zero2w.bin as on the
+ESP: marker, chip linux, board, SHA-256, trial, rollback; the starter goes back after 3 failed starts of an update not
+confirmed yet; install.sh resets the boot slot.
+
+Not yet: the BLE modules and the locks (ir, rf433 and the board button are left out on the Pi).
 Not possible on the stock Pi: the Wi-Fi sniffer (brcmfmac has no monitor mode; nexmon's patched firmware might).
 
 Tests: `test/review593_pizero.py` (paired with ZIGMon's real code), `review593_pizero_audio.py`,
-`review593_pizero_sys.py`, `review593_pizero_pirate.py`, `review593_pizero_firstboot.py`; host test `tests/test_pirate.cpp`.
+`review593_pizero_sys.py`, `review593_pizero_pirate.py`, `review593_pizero_firstboot.py`, `review593_pizero_update.py`, `review593_pizero_header.py`; host test `tests/test_pirate.cpp`.
 
 ## The SD card: installer, first start settings, image (`pi/`)
 

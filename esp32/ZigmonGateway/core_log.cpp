@@ -30,6 +30,9 @@ void begin() {
   if (!g_ring) {
     // 4x the lines when there is PSRAM: it costs nothing there.
     g_lines = havePsram() ? GW_LOG_LINES * 4 : GW_LOG_LINES;
+#if GW_IS_LINUX
+    g_lines = 5000;   // (Pi) RAM is plentiful (~1 MB); the journal keeps everything
+#endif
     g_len = havePsram() ? GW_LOG_LINE_LEN_PSRAM : GW_LOG_LINE_LEN;
     g_ring = (char*)bigAlloc(g_lines * g_len);
     if (!g_ring) g_lines = 0;

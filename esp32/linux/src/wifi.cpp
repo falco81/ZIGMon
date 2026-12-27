@@ -19,6 +19,8 @@
 #include <thread>
 #include <vector>
 
+#include <ArduinoJson.h>
+#include "core_log.h"
 #include "linux_platform.h"
 
 WiFiClass WiFi;
@@ -101,7 +103,48 @@ bool WiFiClass::disconnect(bool, bool eraseap, unsigned long) {
   return true;
 }
 bool WiFiClass::reconnect() { return true; }
+// (Pi) the Wi-Fi watchdog: no address for 60 s - NetworkManager is asked to connect again; still none 60 s later - the
+// root helper takes the interface down and up (the Zero's shared Wi-Fi/Bluetooth chip can lose the link under a long
+// Bluetooth inquiry). Each step logged. Started with the first status() call; it only acts once Wi-Fi was up before.
+static void wifiWatchdog() {
+  static bool started = false;
+  if (started) return;
+  started = true;
+  std::thread([] {
+    unsigned long lostAt = 0;
+    int step = 0;
+    bool wasUp = false;
+    for (;;) {
+      delay(10000);
+      uint32_t a = 0, m = 0;
+      bool up = ifaceAddr(&a, &m) && a;
+      if (up) {
+        if (lostAt) LOGI("wifi", "the link is back after %lu s", (millis() - lostAt) / 1000);
+        lostAt = 0;
+        step = 0;
+        wasUp = true;
+        continue;
+      }
+      if (!wasUp) continue;
+      if (!lostAt) { lostAt = millis(); LOGW("wifi", "the link is lost (no address on %s)", gwLinuxIface()); continue; }
+      unsigned long gone = (millis() - lostAt) / 1000;
+      if (step == 0 && gone >= 60) {
+        step = 1;
+        int rc = -1;
+        run({"nmcli", "--wait", "30", "device", "connect", gwLinuxIface()}, &rc);
+        LOGW("wifi", "lost for %lu s: asked NetworkManager to connect again (%s)", gone, rc == 0 ? "done" : "refused");
+      } else if (step == 1 && gone >= 120) {
+        step = 2;
+        JsonDocument d;
+        char why[100];
+        bool ok = gwLinuxHelper("wifi-kick", d.as<JsonObjectConst>(), nullptr, why, sizeof why);
+        LOGW("wifi", "lost for %lu s: the interface down and up again (%s)", gone, ok ? "done" : why);
+      }
+    }
+  }).detach();
+}
 wl_status_t WiFiClass::status() {
+  wifiWatchdog();
   uint32_t a = 0, m = 0;
   return ifaceAddr(&a, &m) && a ? WL_CONNECTED : WL_DISCONNECTED;
 }

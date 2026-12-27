@@ -189,7 +189,7 @@ class Led : public Module {
  public:
   const char* id() const override { return MOD_ID; }
   const char* name() const override { return "Status LED"; }
-  const char* version() const override { return "1.0.4"; }
+  const char* version() const override { return "1.0.5"; }
   const char* icon() const override { return "bolt"; }
   const char* description() const override {
     return board::hasRgb() ? "The board's RGB LED and a second LED: a status signal, a colour set from ZIGMon, identify."

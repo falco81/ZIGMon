@@ -13,9 +13,12 @@ bool pihwOpened();
 // the next button edge (0..3 = a, b, x, y), waiting up to timeoutMs; false = none
 bool pihwButton(int* btn, bool* down, int timeoutMs);
 void pihwBacklight(bool on);
+void pihwBacklightLevel(int pct);   // 0-100: PWM when GPIO 13 is the PWM's (dtoverlay=pwm,pin=13,func=4), else on/off
+bool pihwPwm();                     // the brightness can be set (PWM), not only on and off
 // the frame: 240x240 RGB565 (host order), turned by rotation (0, 90, 180, 270) on the way to the panel
 bool pihwFlush(const uint16_t* fb, int rotation);
 // the HAT's DAC as an ALSA card, and its lines in config.txt
 bool pihwDacCard();
 bool pihwConfigured();   // the lines zigmon-gw-helper writes (with SPI's MISO freed for the D/C pin)
+bool pihwConfiguredPwm();   // and the backlight's PWM line (dtoverlay=pwm,pin=13,func=4)
 bool pihwSpiPresent();   // the display's SPI device, /dev/spidev0.1

@@ -33,6 +33,9 @@ install -d -m 0755 "$R/opt/zigmon-gw"
 install -m 0755 "$BIN" "$R/opt/zigmon-gw/zigmon-gw"
 install -m 0755 "$here/zigmon-gw-firstboot.py" "$R/opt/zigmon-gw/zigmon-gw-firstboot.py"
 install -m 0755 "$here/zigmon-gw-helper.py" "$R/opt/zigmon-gw/zigmon-gw-helper.py"
+# BlueZ for the zigmon-gw user (Raspberry Pi OS lets only root use org.bluez)
+install -d -m 0755 "$R/etc/dbus-1/system.d"
+install -m 0644 "$here/zigmon-gw-bluez.conf" "$R/etc/dbus-1/system.d/zigmon-gw-bluez.conf"
 install -d -m 0755 "$R/etc/systemd/system/multi-user.target.wants"
 install -m 0644 "$here/../zigmon-gw.service" "$R/etc/systemd/system/zigmon-gw.service"
 install -m 0644 "$here/zigmon-gw-firstboot.service" "$R/etc/systemd/system/zigmon-gw-firstboot.service"
@@ -101,13 +104,20 @@ ExecStart=
 ExecStart=/usr/bin/bluealsa -p a2dp-source -p hfp-ag -p hsp-ag
 CONF
 
+# the journal kept across reboots (/var/log/journal): what happened before a hang or a reboot can be read afterwards
+install -d -m 2755 "$R/var/log/journal"
+# Wi-Fi power saving off (NetworkManager): the Zero's shared Wi-Fi/Bluetooth chip keeps the link better while Bluetooth
+# scans or plays
+install -d -m 0755 "$R/etc/NetworkManager/conf.d"
+printf "[connection]\nwifi.powersave = 2\n" > "$R/etc/NetworkManager/conf.d/zigmon-gw-wifi-powersave.conf"
+
 # ping from the gateway's Network page (an unprivileged ICMP socket)
 install -d -m 0755 "$R/etc/sysctl.d"
 echo "net.ipv4.ping_group_range = 0 2147483647" > "$R/etc/sysctl.d/90-zigmon-gw-ping.conf"
 
 # the USB gadget serial console: the Pi's USB data port plugged into a PC shows a serial port with the gateway's CLI
 install -d -m 0755 "$R/etc/modules-load.d"
-echo "g_serial" > "$R/etc/modules-load.d/zigmon-gw.conf"
+printf "g_serial\ni2c-dev\n" > "$R/etc/modules-load.d/zigmon-gw.conf"   # (Pi) the USB console; /dev/i2c-1 for the I2C module
 cfg="$BOOT/config.txt"
 touch "$cfg"
 if ! grep -qE '^\s*dtoverlay=dwc2(,|\s*$)' "$cfg"; then
@@ -129,6 +139,11 @@ if [ "$live" = 1 ]; then
       || echo "packages could not be installed now: sudo apt install bluez-alsa-utils libasound2-plugin-bluez fonts-dejavu-core"
   fi
   sysctl -q -p /etc/sysctl.d/90-zigmon-gw-ping.conf || true
+  systemctl reload dbus 2>/dev/null || true       # the BlueZ policy above
+  systemctl restart systemd-journald 2>/dev/null || true   # the persistent journal from now on
+  iw dev wlan0 set power_save off 2>/dev/null || true      # now; NetworkManager keeps it off from its next start
+  rfkill unblock bluetooth 2>/dev/null || true    # the radio starts soft-blocked on Raspberry Pi OS; systemd-rfkill keeps this
+  bluetoothctl power on >/dev/null 2>&1 || true
   systemctl daemon-reload
   systemctl restart bluealsa.service 2>/dev/null || true
   udevadm control --reload || true

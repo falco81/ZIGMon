@@ -167,6 +167,28 @@ inline int volumeStep(int now, int dir, int maxV) {
   return v;
 }
 
+// ---- the buttons turn with the picture -------------------------------------------------------------------------
+// The four buttons sit at fixed corners of the panel (in its own pixel order: A bottom-left, B bottom-right, X top-left,
+// Y top-right); the picture is turned by `rotation` on the way to the panel (pi_hw.cpp pihwFlush: the panel's (x, y)
+// shows the frame's (sx, sy)). A button does what the label in the frame corner next to it says: frame corners
+// 0 top-left (the "A" place: previous page), 1 bottom-left ("B": next), 2 top-right ("X"), 3 bottom-right ("Y").
+// At 270 every button lands on its own letter's place.
+inline void frameOfPanel(int rotation, int x, int y, int* sx, int* sy) {
+  *sx = x; *sy = y;
+  if (rotation == 90) { *sx = y; *sy = 239 - x; }
+  else if (rotation == 180) { *sx = 239 - x; *sy = 239 - y; }
+  else if (rotation == 270) { *sx = 239 - y; *sy = x; }
+}
+// physical button (BA..BY) -> the logical slot (the frame corner next to it) for this rotation
+inline uint8_t slotOf(uint8_t physical, int rotation) {
+  static const int px[4] = {0, 239, 0, 239}, py[4] = {239, 239, 0, 0};   // A BL, B BR, X TL, Y TR (panel)
+  if (physical >= NBTN) return physical;
+  int sx, sy;
+  frameOfPanel(rotation, px[physical], py[physical], &sx, &sy);
+  bool right = sx > 120, bottom = sy > 120;
+  return right ? (bottom ? BY : BX) : (bottom ? BB : BA);
+}
+
 // ---- the Y button's pin: 24, or 20 on the boards before 23 Jan 2020 -----------------------------------------------
 enum YPin : uint8_t { Y_AUTO = 0, Y_24 = 1, Y_20 = 2 };
 inline const char* yPinName(int y) { return y == Y_24 ? "24" : y == Y_20 ? "20" : "auto"; }

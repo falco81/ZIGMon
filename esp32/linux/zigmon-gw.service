@@ -29,6 +29,8 @@ ProtectHome=yes
 PrivateTmp=yes
 Restart=always
 RestartSec=2
+# a stop (a reboot) takes the gateway under a second; never wait systemd's default 90 s for it
+TimeoutStopSec=10
 
 [Install]
 WantedBy=multi-user.target

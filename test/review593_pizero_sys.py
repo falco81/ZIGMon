@@ -185,6 +185,15 @@ try:
     check(code == 200 and isinstance(t.get('system'), dict) and t['system'].get('ntp_service') == 'systemd-timesyncd',
           'Raspberry Pi OS\'s clock on the time page: %r' % t.get('system'))
     check('\r' not in out() and '\x1b' not in out(), 'the output for the journal is plain text (no CR, no colour codes)')
+    # (pre4) a stop (SIGTERM: systemd, a reboot) ends it at once, not after systemd's 90 s
+    t0 = time.time()
+    proc.terminate()
+    try:
+        rc = proc.wait(5)
+    except Exception:                                       # noqa: BLE001
+        rc = None
+    check(rc == 0 and time.time() - t0 < 3, 'SIGTERM: out in %.1f s, rc %r' % (time.time() - t0, rc))
+    check('TimeoutStopSec=10' in (HERE / 'esp32' / 'linux' / 'zigmon-gw.service').read_text(), 'the unit waits at most 10 s')
 finally:
     proc.terminate()
     try:

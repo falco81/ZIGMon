@@ -63,7 +63,7 @@ base = '# my settings\ndtparam=audio=on\ndtparam=spi=on\ndtoverlay=vc4-kms-v3d\n
 on = H.config_pirate(base, True)
 blk = on.split(H.BEGIN)[1]
 # SPI0 with MISO (GPIO 9, the display's D/C) left free, no dtparam after an overlay line, no gpio-poweroff on the backlight
-check(on.count(H.BEGIN) == 1 and 'dtoverlay=hifiberry-dac' in blk and 'gpio=25=op,dh' in blk and 'dtoverlay=spi0-2cs,no_miso' in blk
+check(on.count(H.BEGIN) == 1 and 'dtoverlay=hifiberry-dac' in blk and 'gpio=25=op,dh' in blk and 'dtoverlay=spi0-2cs,no_miso' in blk and 'dtoverlay=pwm,pin=13,func=4' in blk
       and 'dtparam' not in blk and 'gpio-poweroff' not in on and on.startswith(base.rstrip('\n')) and blk.lstrip().startswith('[all]'),
       'switched on: %r' % on)
 # (pre3) the block pre2 wrote (dtparam=spi=on: GPIO 9 held by the SPI driver) is replaced, the user's lines untouched
@@ -183,7 +183,7 @@ try:
           and any(p.get('gpio') == 20 and 'DAC' in p.get('role', '') for p in st.get('pins') or []), 'its status: %r' % st)
     f = until(lambda: (lambda b: b if len(b) == 240 * 240 * 2 else None)(frame()), 10)
     check(f and len(set(f[i:i + 2] for i in range(0, len(f), 2))) > 8, 'a frame drawn: %d bytes' % len(f or b''))
-    check(until(lambda: (fake / 'backlight').read_text().strip() == '1', 5), 'the backlight lit')
+    check(until(lambda: (fake / 'backlight').read_text().strip().startswith('1'), 5), 'the backlight lit')
 
     print('the buttons')
     code, _ = web('/m/audio/enabled', {'enabled': True})
@@ -212,7 +212,7 @@ try:
     check(until(lambda: (fake / 'backlight').read_text().strip() == '0', 16), 'the backlight went off (after the identify)')
     n = (btn_state().get('attrs') or {}).get('presses')
     press('b 1', 'b 0')
-    check(until(lambda: (fake / 'backlight').read_text().strip() == '1', 3), 'a press woke it')
+    check(until(lambda: (fake / 'backlight').read_text().strip().startswith('1'), 3), 'a press woke it')
     time.sleep(0.5)
     check((btn_state().get('attrs') or {}).get('presses') == n, 'the waking press did something')
 
@@ -222,6 +222,15 @@ try:
         check(code == 400, 'a bad setting taken: %r %s' % (bad_set, code))
     code, _ = web('/m/pirateaudio/settings', {'rotation': '180', 'y_pin': '20'})
     check(code == 200, 'rotation 180, Y on GPIO 20: %s' % code)
+    # (pre4) the brightness and the dimmed level: the backlight file has the level
+    code, _ = web('/m/pirateaudio/settings', {'brightness': 40, 'dim_level': 10, 'dark_after_s': 0})
+    press('b 1', 'b 0')
+    check(code == 200 and until(lambda: (fake / 'backlight').read_text().strip() == '1 40', 5), 'brightness 40 %%: %r' % (fake / 'backlight').read_text())
+    code, _ = web('/m/pirateaudio/settings', {'dark_after_s': 1})
+    check(until(lambda: (fake / 'backlight').read_text().strip() == '1 10', 6), 'dimmed to 10 %%: %r' % (fake / 'backlight').read_text())
+    for bad_set in ({'brightness': 2}, {'dim_level': 60}):
+        code, _ = web('/m/pirateaudio/settings', bad_set)
+        check(code == 400, 'a bad brightness taken: %r' % bad_set)
 finally:
     proc.terminate()
     try:

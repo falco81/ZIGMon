@@ -17,6 +17,7 @@
 #include <string>
 
 #include "linux_platform.h"
+#include "linux_pihw.h"
 
 void setup();
 void loop();
@@ -120,7 +121,12 @@ bool gwLinuxCanReboot() { const char* e = getenv("ZGW_REBOOT_SYSTEM"); return e 
   if (how != LinuxRestart::Service && gwLinuxCanReboot()) {
     int rc = -1;
     gwLinuxRun({"systemctl", how == LinuxRestart::PowerOff ? "poweroff" : "reboot"}, &rc, 20);
-    if (rc == 0) for (;;) pause();   // systemd stops us on the way down
+    // systemd stops us on the way down (SIGTERM): then out at once - pausing here kept the service up until systemd's
+    // stop timeout (90 s) and made a reboot take minutes
+    if (rc == 0) {
+      while (!g_stop) usleep(50000);
+      gwLinuxQuit();
+    }
     // refused (no polkit rule): the service at least
   }
   // close everything but the console, then become a fresh copy of ourselves
@@ -176,7 +182,20 @@ std::string gwLinuxRun(const std::vector<std::string>& argv, int* rc, int timeou
   return out;
 }
 
-static void onSignal(int) { g_stop = true; }
+// SIGTERM (systemd stopping the service, a reboot) or SIGINT: the main loop ends; if it does not within 3 s (a module
+// busy), SIGALRM's default ends the process anyway
+static void onSignal(int) {
+  g_stop = true;
+  alarm(3);
+}
+// the way out: the settings on disk, the display dark, no destructors (threads may still run)
+[[noreturn]] void gwLinuxQuit() {
+  gwLinuxNvsFlush();
+  if (pihwOpened()) pihwBacklight(false);
+  unlink(dataFile("running").c_str());
+  fflush(stdout);
+  _exit(0);
+}
 
 int main(int argc, char** argv) {
   g_argv = argv;
@@ -202,7 +221,5 @@ int main(int argc, char** argv) {
   setup();
   gwLinuxFirstboot();   // the SD card's first start settings, once (firstboot.cpp)
   while (!g_stop) loop();
-  gwLinuxNvsFlush();
-  unlink(dataFile("running").c_str());
-  return 0;
+  gwLinuxQuit();
 }

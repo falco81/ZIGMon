@@ -3,6 +3,8 @@
 // each press does on each page (dark: only waking), the deck cursor, the volume steps and the Y pin setting.
 #include <stdio.h>
 
+#include <initializer_list>
+
 #include "../ZigmonGateway/pirate_logic.h"
 
 using namespace gw::pirate;
@@ -92,7 +94,28 @@ static void testCursorVolume() {
   CHECK(yPinOf("20") == Y_20 && yPinOf("auto") == Y_AUTO && yPinOf("21") == -1 && !strcmp(yPinName(Y_24), "24"));
 }
 
+static void testRotation() {
+  printf("the buttons turn with the picture\n");
+  // at 270 each button is its own letter's place (the real HAT: the labels sit beside A, B, X, Y)
+  CHECK(slotOf(BA, 270) == BA && slotOf(BB, 270) == BB && slotOf(BX, 270) == BX && slotOf(BY, 270) == BY);
+  // every rotation is a one-to-one map, and the four together turn round once
+  for (int r : {0, 90, 180, 270}) {
+    bool seen[4] = {false, false, false, false};
+    for (uint8_t b = 0; b < NBTN; b++) seen[slotOf(b, r)] = true;
+    CHECK(seen[0] && seen[1] && seen[2] && seen[3]);
+  }
+  // 180 from 270 (90): opposite corners
+  CHECK(slotOf(BA, 90) == BY && slotOf(BY, 90) == BA && slotOf(BB, 90) == BX && slotOf(BX, 90) == BB);
+  // and the corner each lands on is the frame corner the panel shows there (pihwFlush's mapping)
+  int sx, sy;
+  frameOfPanel(0, 0, 239, &sx, &sy);
+  CHECK(sx == 0 && sy == 239 && slotOf(BA, 0) == BB);
+  frameOfPanel(180, 0, 239, &sx, &sy);
+  CHECK(sx == 239 && sy == 0 && slotOf(BA, 180) == BX);
+}
+
 int main() {
+  testRotation();
   testButtons();
   testPages();
   testActions();

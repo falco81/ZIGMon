@@ -168,6 +168,7 @@ class JsonDocument {
   template <typename T> bool is() const;
   template <typename T> T to();
   template <typename T> T add();
+  template <typename T> bool set(const T& src);   // ArduinoJson 7: a deep copy into the document
   bool isNull() const;
   void clear();
   bool overflowed() const;

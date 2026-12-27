@@ -16,6 +16,10 @@
 #include <Wire.h>
 
 #include "core_board.h"
+#include "gw_config.h"
+#if GW_IS_LINUX
+#include "linux_platform.h"
+#endif
 #include "core_events.h"
 #include "core_json.h"
 #include "core_log.h"
@@ -116,7 +120,7 @@ class I2c : public Module {
  public:
   const char* id() const override { return MOD; }
   const char* name() const override { return "I2C sensors"; }
-  const char* version() const override { return "1.0.0"; }
+  const char* version() const override { return "1.0.1"; }
   const char* icon() const override { return "thermo"; }
   bool enabled() const override { return enabled_; }
   bool ownsSwitch() const override { return true; }
@@ -132,6 +136,10 @@ class I2c : public Module {
     sda_ = board::current().gpioHeader ? 8 : -1;
     scl_ = board::current().gpioHeader ? 9 : -1;
     loadCfg();
+#if GW_IS_LINUX
+    sda_ = 2;   // (Pi) the header's I2C: GPIO 2 (pin 3) and GPIO 3 (pin 5), /dev/i2c-1
+    scl_ = 3;
+#endif
     if (enabled_ && !bringUp(false)) enabled_ = false;
     LOGI(MOD, "%s; SDA %d, SCL %d, %u kHz, %u device(s)", enabled_ ? "on" : "off (the default)", sda_, scl_, khz_, (unsigned)n_);
   }
@@ -221,7 +229,11 @@ class I2c : public Module {
   void settingsSchema(JsonObject s) override {
     JsonArray f = s["settings"].to<JsonArray>();
     fieldOut(f, "enabled", "Enabled", "bool", "Off by default. Off: the pins are not touched, no entities.");
+#if GW_IS_LINUX
+    JsonObject x = fieldOut(f, "sda", "SDA", "number", "On the Raspberry Pi: GPIO 2 (header pin 3), fixed; switched on, the module turns I2C on in config.txt (a reboot once)");
+#else
     JsonObject x = fieldOut(f, "sda", "SDA", "number", "The bus's data line. On an ESP32-S3 DevKitC: 8. -1 = none");
+#endif
     numRange(x, -1, 48);
     x = fieldOut(f, "scl", "SCL", "number", "The bus's clock line. On an ESP32-S3 DevKitC: 9. -1 = none");
     numRange(x, -1, 48);
@@ -298,6 +310,14 @@ class I2c : public Module {
     }
     if (!in["sda"].isNull()) { if (!jsonLong(in["sda"], &x) || x < -1 || x > 48) { err = "sda: -1 to 48"; return false; } sda = (int8_t)x; }
     if (!in["scl"].isNull()) { if (!jsonLong(in["scl"], &x) || x < -1 || x > 48) { err = "scl: -1 to 48"; return false; } scl = (int8_t)x; }
+#if GW_IS_LINUX
+    if ((!in["sda"].isNull() && sda != 2) || (!in["scl"].isNull() && scl != 3)) {
+      err = "on the Raspberry Pi the I2C bus is GPIO 2 (SDA) and GPIO 3 (SCL)";
+      return false;
+    }
+    sda = 2;
+    scl = 3;
+#endif
     if (!in["khz"].isNull()) {
       if (!jsonLong(in["khz"], &x) || (x != 100 && x != 400)) { err = "khz: 100 or 400"; return false; }
       khz = (uint16_t)x;
@@ -593,7 +613,19 @@ class I2c : public Module {
         busScl_ = scl;
         LOGI(MOD, "bus up: SDA %d, SCL %d, %u kHz", sda, scl, khz);
       } else {
+#if GW_IS_LINUX
+        // (Pi) no /dev/i2c-1 yet: the bus in config.txt through the root helper (dtoverlay=i2c1), then a reboot
+        JsonDocument a(jsonAlloc());
+        a["on"] = true;
+        bool rb = false;
+        char why[120];
+        if (gwLinuxHelper("i2c", a.as<JsonObjectConst>(), &rb, why, sizeof why))
+          snprintf(problem, sizeof problem, "%s", rb ? "reboot the Pi once: I2C is now on in config.txt" : "no /dev/i2c-1 (is i2c-dev loaded?)");
+        else
+          snprintf(problem, sizeof problem, "no /dev/i2c-1: %.40s", why);
+#else
         snprintf(problem, sizeof problem, "the I2C bus did not start on SDA %d, SCL %d", sda, scl);
+#endif
         LOGW(MOD, "%s", problem);
       }
     }

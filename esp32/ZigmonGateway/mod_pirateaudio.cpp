@@ -61,10 +61,12 @@ const char* const NVS = "m_pirate";
 const char* const EID = "pirateaudio.button";
 
 struct Set {
-  int16_t rotation = 90;      // Pimoroni's examples' orientation: the buttons' labels read right
+  int16_t rotation = 270;     // the buttons' places on screen beside the buttons A, B, X, Y (any other: the buttons turn too)
   uint8_t yPin = Y_AUTO;
-  uint16_t darkS = 120;       // the screen dark after this long untouched (0 = never)
+  uint16_t darkS = 120;       // dimmed after this long untouched (0 = never)
   bool offSilent = true;
+  uint8_t brightness = 80;    // % (PWM; without it: on/off)
+  uint8_t dimLevel = 0;       // % while dimmed (0 = dark: the first press only wakes it)
 };
 
 struct Snap {
@@ -83,7 +85,7 @@ class Pirate : public Module {
  public:
   const char* id() const override { return MOD; }
   const char* name() const override { return "Pirate Audio"; }
-  const char* version() const override { return "1.0.1"; }
+  const char* version() const override { return "1.0.2"; }
   const char* icon() const override { return "monitor"; }
   const char* description() const override {
     return "The Pimoroni Pirate Audio HAT: its 240x240 display shows the clock, what plays, the deck's tiles and the "
@@ -96,10 +98,12 @@ class Pirate : public Module {
   void begin() override {
     Preferences p;
     if (p.begin(NVS, true)) {
-      set_.rotation = (int16_t)p.getUShort("rot", 90);
+      set_.rotation = (int16_t)p.getUShort("rot", 270);
       set_.yPin = p.getUChar("ypin", Y_AUTO);
       set_.darkS = p.getUShort("dark", 120);
       set_.offSilent = p.getBool("offs", true);
+      set_.brightness = p.getUChar("bri", 80);
+      set_.dimLevel = p.getUChar("diml", 0);
       p.end();
     }
   }
@@ -112,7 +116,7 @@ class Pirate : public Module {
       for (const auto& c : kPins) cl[n++] = pins::Claim{(int8_t)c.pin, false, c.role, false};
       pins::set(MOD, cl, n);
     }
-    if (!getenv("ZGW_PI_FAKE") && !pihwConfigured()) {   // the HAT's lines in config.txt, once
+    if (!getenv("ZGW_PI_FAKE") && (!pihwConfigured() || !pihwConfiguredPwm())) {   // the HAT's lines in config.txt, once (again for the PWM)
       JsonDocument a(jsonAlloc());
       a["on"] = true;
       bool rb = false;
@@ -166,7 +170,10 @@ class Pirate : public Module {
         b = q_.front().b; d = q_.front().d; at = q_.front().at;
         q_.pop_front();
       }
-      if (d && b >= 0 && b < NBTN) {
+      if (b < 0 || b >= NBTN) continue;
+      if (d) lastPhys_ = (uint8_t)b;
+      b = slotOf((uint8_t)b, set_.rotation);   // the label next to the button says what it does
+      if (d) {
         if (!lit_) swallow_[b] = true;   // the screen was dark: this press only wakes it, its release does nothing
         touchedAt_ = now;
         dirty_ = true;
@@ -264,8 +271,12 @@ class Pirate : public Module {
       out["problem"] = problem_;
       out["frames"] = frames_;
       out["lit"] = lit_;
+      out["pwm"] = pihwPwm();
+      out["level"] = blLevel_;
       out["page"] = pageName();
       out["press"] = lastPress_;
+      out["physical"] = btnName(lastPhys_);
+      out["action"] = lastAction_;
       out["presses"] = presses_;
       out["can_reboot"] = gwLinuxCanReboot();
       JsonArray pins = out["pins"].to<JsonArray>();
@@ -293,7 +304,8 @@ class Pirate : public Module {
     r["key"] = "rotation"; r["label"] = "Rotation"; r["type"] = "select";
     JsonArray ro = r["options"].to<JsonArray>();
     for (const char* o : {"0", "90", "180", "270"}) { JsonObject x = ro.add<JsonObject>(); x["value"] = o; x["label"] = o; }
-    r["help"] = "How the picture is turned on the panel (90: the buttons' labels A, B, X, Y read upright)";
+    r["help"] = "How the picture is turned on the panel. 270: the labels on screen sit next to the buttons A, B, X, Y; with another "
+                "rotation the buttons turn with the picture (each does what the label next to it says)";
     JsonObject y = f.add<JsonObject>();
     y["key"] = "y_pin"; y["label"] = "Y button"; y["type"] = "select";
     JsonArray yo = y["options"].to<JsonArray>();
@@ -304,9 +316,15 @@ class Pirate : public Module {
     }
     y["help"] = "GPIO 24 on today's HATs, GPIO 20 on those from before 23 Jan 2020 (GPIO 20 is also the DAC's I2S line: "
                 "on such a board Y works only while the DAC is off)";
+    JsonObject b = f.add<JsonObject>();
+    b["key"] = "brightness"; b["label"] = "Brightness"; b["type"] = "number"; b["min"] = 5; b["max"] = 100; b["unit"] = "%";
+    b["help"] = pihwPwm() ? "The backlight while the screen is in use" : "Needs the backlight's PWM (in config.txt since this version: reboot once); until then only on or off";
     JsonObject d = f.add<JsonObject>();
-    d["key"] = "dark_after_s"; d["label"] = "Dark after"; d["type"] = "number"; d["min"] = 0; d["max"] = 3600; d["unit"] = "s";
-    d["help"] = "Untouched this long, the backlight goes off (0 = never); the first press wakes it";
+    d["key"] = "dark_after_s"; d["label"] = "Dim after"; d["type"] = "number"; d["min"] = 0; d["max"] = 3600; d["unit"] = "s";
+    d["help"] = "Untouched this long, the backlight dims to the level below (0 = never); a press wakes it";
+    JsonObject dl = f.add<JsonObject>();
+    dl["key"] = "dim_level"; dl["label"] = "Dimmed brightness"; dl["type"] = "number"; dl["min"] = 0; dl["max"] = 50; dl["unit"] = "%";
+    dl["help"] = "0 = dark (then the first press only wakes it)";
     JsonObject o = f.add<JsonObject>();
     o["key"] = "off_in_silent"; o["label"] = "Off in silent mode"; o["type"] = "bool";
     o["help"] = "The backlight off while silent mode is on (a press shows it for 15 s)";
@@ -317,6 +335,8 @@ class Pirate : public Module {
     v["rotation"] = r;
     v["y_pin"] = yPinName(set_.yPin);
     v["dark_after_s"] = set_.darkS;
+    v["brightness"] = set_.brightness;
+    v["dim_level"] = set_.dimLevel;
     v["off_in_silent"] = set_.offSilent;
   }
   bool settingsSet(JsonObjectConst in, String& err) override {
@@ -337,6 +357,14 @@ class Pirate : public Module {
       if (!jsonLong(in["dark_after_s"], &n) || n < 0 || n > 3600) { err = "dark_after_s: 0 to 3600"; return false; }
       s.darkS = (uint16_t)n;
     }
+    if (!in["brightness"].isNull()) {
+      if (!jsonLong(in["brightness"], &n) || n < 5 || n > 100) { err = "brightness: 5 to 100"; return false; }
+      s.brightness = (uint8_t)n;
+    }
+    if (!in["dim_level"].isNull()) {
+      if (!jsonLong(in["dim_level"], &n) || n < 0 || n > 50) { err = "dim_level: 0 to 50"; return false; }
+      s.dimLevel = (uint8_t)n;
+    }
     if (!in["off_in_silent"].isNull()) {
       if (!in["off_in_silent"].is<bool>()) { err = "off_in_silent: true or false"; return false; }
       s.offSilent = in["off_in_silent"].as<bool>();
@@ -347,6 +375,8 @@ class Pirate : public Module {
     p.putUChar("ypin", s.yPin);
     p.putUShort("dark", s.darkS);
     p.putBool("offs", s.offSilent);
+    p.putUChar("bri", s.brightness);
+    p.putUChar("diml", s.dimLevel);
     p.end();
     bool reopen = s.yPin != set_.yPin;
     set_ = s;
@@ -464,6 +494,7 @@ class Pirate : public Module {
         p = buf;
       }
       copyStr(lastPress_, sizeof lastPress_, p);
+      copyStr(lastAction_, sizeof lastAction_, actionName(a));
       presses_++;
       char js[80];
       snprintf(js, sizeof js, "{\"press\":\"%s\",\"action\":\"%s\"}", lastPress_, actionName(a));
@@ -483,15 +514,18 @@ class Pirate : public Module {
   void toast(const char* t, uint32_t now) { copyStr(toast_, sizeof toast_, t); toastAt_ = now; }
 
   void applyBacklight(uint32_t now) {
-    bool want = true;
-    if (set_.darkS && now - touchedAt_ > (uint32_t)set_.darkS * 1000u) want = false;
-    if (set_.offSilent && snap_.silent && now - touchedAt_ > 15000) want = false;
-    if (snap_.idLeft) want = true;
-    if (want != lit_ || !blSet_) {
+    int level = set_.brightness;
+    if (set_.darkS && now - touchedAt_ > (uint32_t)set_.darkS * 1000u) level = set_.dimLevel;
+    if (set_.offSilent && snap_.silent && now - touchedAt_ > 15000) level = 0;
+    if (snap_.idLeft) level = 100;
+    bool want = level > 0;
+    if (level != blLevel_ || !blSet_) {
+      bool wasLit = lit_;
       lit_ = want;
       blSet_ = true;
-      if (pihwOpened()) pihwBacklight(want);
-      if (want) dirty_ = true;
+      blLevel_ = level;
+      if (pihwOpened()) pihwBacklightLevel(level);
+      if (want && !wasLit) dirty_ = true;
     }
   }
 
@@ -735,7 +769,10 @@ class Pirate : public Module {
   uint32_t lastTick_ = 0, lastSnap_ = 0, touchedAt_ = 0, deckSeen_ = 0, flashAt_ = 0, toastAt_ = 0, presses_ = 0;
   bool dirty_ = true, lit_ = false, blSet_ = false, reboot_ = false;
   bool swallow_[NBTN] = {};
+  int blLevel_ = -1;
   bool flushWarned_ = false;
+  uint8_t lastPhys_ = 0;
+  char lastAction_[16] = "";
   uint32_t frames_ = 0, retryAt_ = 0;
   int page_ = 0, cursor_ = 0;
   char lastPress_[12] = "";

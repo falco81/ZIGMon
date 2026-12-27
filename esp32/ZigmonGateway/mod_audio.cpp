@@ -344,7 +344,7 @@ class Audio : public Module {
  public:
   const char* id() const override { return MOD; }
   const char* name() const override { return "Audio"; }
-  const char* version() const override { return "1.1.1"; }
+  const char* version() const override { return "1.1.2"; }
   const char* icon() const override { return "speaker"; }
   const char* description() const override {
 #if GW_IS_LINUX
@@ -1077,6 +1077,7 @@ void Audio::statusOut(JsonObject o) {
     o["bt_target"] = macSet(set_.btTarget) ? m : "";
     o["bt_target_name"] = macSet(set_.btTarget) ? lxPeerName_ : "";
     o["scanning"] = lbtScanning();
+    o["bt_error"] = lbtLastError();   // (Pi) why Bluetooth does not work (blocked, no permission, not powered): the page shows it
     o["pairing"] = (bool)lxPairing_;
   }
 #endif
@@ -1328,7 +1329,8 @@ int Audio::call(const char* nm, bool post, JsonObjectConst in, JsonObject out, S
       x["name"] = f[i].name;
       x["rssi"] = f[i].rssi ? f[i].rssi : -127;
       x["cod"] = f[i].cod;
-      x["audio"] = ((f[i].cod >> 8) & 0x1F) == 4 || (f[i].cod & (0x40000u | 0x200000u)) != 0;
+      x["audio"] = ((f[i].cod >> 8) & 0x1F) == 4 || (f[i].cod & (0x40000u | 0x200000u)) != 0 || f[i].audioUuid;
+      x["kind_known"] = f[i].kindKnown;   // (Pi) not yet: shown under "audio only" too, marked
       x["paired"] = f[i].paired;
     }
     return 200;
@@ -2182,8 +2184,30 @@ void Audio::loop() {
     }
   }
 #endif
-  for (int i = 0; i < N_ENT; i++)
-    if (emit[i] && i != E_STOP) events::emitEntity(kEnt[i], "state");
+  // an entity's event only when what it says changed (its state as JSON), never more than every 250 ms: a play tick
+  // marks several dirty at once, many times a second (all at once on a start: emitAll)
+  static uint32_t lastSig[N_ENT] = {0};
+  static uint32_t lastAt[N_ENT] = {0};
+  static bool held[N_ENT] = {false};
+  for (int i = 0; i < N_ENT; i++) {
+    if (i == E_STOP) continue;
+    if (!emit[i] && !held[i]) continue;
+    if (now - lastAt[i] < 250 && lastAt[i]) { held[i] = true; continue; }   // sent again once the 250 ms are over
+    held[i] = false;
+    JsonDocument d(jsonAlloc());
+    {
+      Guard g;
+      stateOf(kEnt[i], d.to<JsonObject>());
+    }
+    String body;
+    serializeJson(d, body);
+    uint32_t sig = 2166136261u;
+    for (size_t k = 0; k < body.length(); k++) sig = (sig ^ (uint8_t)body[k]) * 16777619u;
+    if (sig == lastSig[i] && lastAt[i]) continue;
+    lastSig[i] = sig;
+    lastAt[i] = now ? now : 1;
+    events::emitEntity(kEnt[i], "state");
+  }
 }
 
 bool Audio::cliCommand(Print& p, int argc, char** argv) {

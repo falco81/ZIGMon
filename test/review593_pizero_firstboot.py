@@ -203,13 +203,18 @@ else:
         check(r.returncode == 0, 'install.sh: %s %s' % (r.stdout, r.stderr))
     for f in ('opt/zigmon-gw/zigmon-gw', 'opt/zigmon-gw/zigmon-gw-firstboot.py', 'etc/systemd/system/zigmon-gw.service',
               'etc/systemd/system/zigmon-gw-firstboot.service', 'etc/udev/rules.d/90-zigmon-gw-led.rules',
-              'etc/polkit-1/rules.d/50-zigmon-gw.rules', 'etc/modules-load.d/zigmon-gw.conf'):
+              'etc/polkit-1/rules.d/50-zigmon-gw.rules', 'etc/modules-load.d/zigmon-gw.conf',
+              'etc/dbus-1/system.d/zigmon-gw-bluez.conf', 'etc/NetworkManager/conf.d/zigmon-gw-wifi-powersave.conf'):
         check((froot / f).exists(), 'not installed: %s' % f)
     for u in ('zigmon-gw', 'zigmon-gw-firstboot'):
         lk = froot / 'etc/systemd/system/multi-user.target.wants' / (u + '.service')
         check(lk.is_symlink() and os.readlink(lk) == '/etc/systemd/system/%s.service' % u, 'not enabled: %s' % u)
     check((froot / 'etc/systemd/system/serial-getty@ttyGS0.service').is_symlink()
           and os.readlink(froot / 'etc/systemd/system/serial-getty@ttyGS0.service') == '/dev/null', 'a login prompt on ttyGS0')
+    bz = (froot / 'etc/dbus-1/system.d/zigmon-gw-bluez.conf').read_text()
+    check('policy user="zigmon-gw"' in bz and 'send_destination="org.bluez"' in bz and 'context="default"' not in bz, 'the BlueZ D-Bus policy: the gateway\'s user only')
+    check('wifi.powersave = 2' in (froot / 'etc/NetworkManager/conf.d/zigmon-gw-wifi-powersave.conf').read_text(), 'Wi-Fi power save off')
+    check((froot / 'var/log/journal').is_dir(), 'the journal kept across reboots')
     check((froot / 'etc/systemd/system/zigmon-gw-helper.path').is_file() and (froot / 'opt/zigmon-gw/zigmon-gw-helper.py').is_file()
           and os.path.islink(froot / 'etc/systemd/system/multi-user.target.wants/zigmon-gw-helper.path'), 'the root helper installed and enabled')
     check('-p a2dp-source -p hfp-ag -p hsp-ag' in (froot / 'etc/systemd/system/bluealsa.service.d/zigmon-gw.conf').read_text(),

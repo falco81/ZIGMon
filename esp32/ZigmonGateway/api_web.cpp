@@ -591,6 +591,34 @@ void systemShutdown(Ctx& c) {
   defer(Deferred::Reboot, 800);
   okEmpty(*c.r);
 }
+
+// (Pi) GET /api/system/ssh: SSH and the Pi's own users (through the root helper). POST {action, args, password}: one
+// change, the admin password again; the helper checks everything once more (zigmon-gw-helper.py ssh_verb). A password
+// travels only in the request to the helper (a 0600 file it deletes at once) and on to chpasswd's stdin, never logged.
+void systemSsh(Ctx& c) {
+  static const char* const kActions[] = {"ssh-enable", "sshd-config", "root-password", "user-add", "user-del", "user-sudo",
+                                         "user-password", "key-add", "key-del"};
+  const char* verb = "ssh-status";
+  if (c.post) {
+    const char* a = jstr(c.in, "action", 24);
+    verb = nullptr;
+    for (const char* k : kActions) if (!strcmp(a, k)) verb = k;
+    if (!verb) { https::error(*c.r, 400, "action: not one of the SSH and user changes"); return; }
+    if (!auth::checkPassword(jstr(c.in, "password", 128))) { https::error(*c.r, 403, "the admin password is wrong"); return; }
+  }
+  JsonDocument args(jsonAlloc()), data(jsonAlloc());
+  if (c.post && c.in["args"].is<JsonObjectConst>()) args.set(c.in["args"]);
+  else args.to<JsonObject>();
+  char why[160];
+  if (!gwLinuxHelper(verb, args.as<JsonObjectConst>(), nullptr, why, sizeof why, 30, &data)) {
+    https::error(*c.r, 400, why);
+    return;
+  }
+  if (c.post) LOGI("ssh", "%s (web UI)", verb);   // never the arguments
+  JsonDocument d(jsonAlloc());
+  d.set(data);
+  ok(*c.r, d);
+}
 #endif
 
 // (Ethernet) POST /api/system/board {radio, rj45_leds, link_led, eth_*}: the board's hardware.
@@ -891,6 +919,7 @@ esp_err_t web(httpd_req_t* req) {
 #if GW_IS_LINUX
     else if (strcmp(route, "/system/restart-service") == 0 && post) systemRestartService(c);
     else if (strcmp(route, "/system/shutdown") == 0 && post) systemShutdown(c);
+    else if (strcmp(route, "/system/ssh") == 0) systemSsh(c);   // (Pi)
 #endif
     else if (strcmp(route, "/system/board") == 0 && post) systemBoard(c);
     else if (strcmp(route, "/system/factory-reset") == 0 && post) systemFactoryReset(c);

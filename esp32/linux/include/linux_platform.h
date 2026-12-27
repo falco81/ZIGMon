@@ -17,6 +17,7 @@ const char* gwLinuxIface();          // ZGW_IFACE, default wlan0 (else the defau
 enum class LinuxRestart : uint8_t { Service = 0, Reboot = 1, PowerOff = 2 };
 void gwLinuxNextRestart(LinuxRestart how);
 bool gwLinuxCanReboot();             // the service may reboot the Pi (ZGW_REBOOT_SYSTEM=1)
+[[noreturn]] void gwLinuxQuit();     // out at once: settings flushed, the display dark, no destructors
 void gwLinuxForgetWifi(bool on);
 bool gwLinuxStartSlot(char** argv);  // main(): the update slot $ZGW_DATA/fw/boot names, exec'd (returns when none)     // a factory reset deletes Raspberry Pi OS's Wi-Fi profiles too
 #include <ArduinoJson.h>
@@ -24,7 +25,8 @@ class Print;
 void gwLinuxHostJson(JsonObject o);  // the Pi: model, RAM, temperature, SD card, uptime (src/hostinfo.cpp)
 void gwLinuxMemText(Print& p);       // the CLI's `mem` on the Pi
 // one of the root helper's fixed few things (pirate-audio, timezone: esp32/linux/pi/zigmon-gw-helper.py)
-bool gwLinuxHelper(const char* verb, JsonObjectConst args, bool* reboot, char* why, size_t cap, int timeoutS = 15);
+bool gwLinuxHelper(const char* verb, JsonObjectConst args, bool* reboot, char* why, size_t cap, int timeoutS = 15,
+                   JsonDocument* data = nullptr);   // data: what the helper answers with (ssh-status)
 void gwLinuxNvsFlush();
 int gwLinuxPortSecure(int dflt);     // ZGW_HTTPS_PORT (tests, an unprivileged run), default 443
 int gwLinuxPortPlain(int dflt);      // ZGW_HTTP_PORT, default 80 (0 = no redirect server)

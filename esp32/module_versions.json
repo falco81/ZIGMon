@@ -5,8 +5,8 @@
    "audio_logic.h",
    "mod_audio.cpp"
   ],
-  "sha": "0f5979d8a308d31b",
-  "version": "1.1.1"
+  "sha": "28df81034808cf4a",
+  "version": "1.1.2"
  },
  "blehid": {
   "files": [
@@ -132,8 +132,8 @@
   "files": [
    "mod_i2c.cpp"
   ],
-  "sha": "97b57dcbf34d5e6b",
-  "version": "1.0.0"
+  "sha": "87592dac4d8a98dc",
+  "version": "1.0.1"
  },
  "ir": {
   "files": [
@@ -149,8 +149,8 @@
    "led_write.h",
    "mod_led.cpp"
   ],
-  "sha": "31740d371d00b396",
-  "version": "1.0.4"
+  "sha": "3d3ee1d89b376fdb",
+  "version": "1.0.5"
  },
  "lightremote": {
   "files": [
@@ -172,15 +172,15 @@
   "files": [
    "mod_onewire.cpp"
   ],
-  "sha": "724aa919aa0ddee0",
-  "version": "1.0.0"
+  "sha": "7541df0486cf8035",
+  "version": "1.0.1"
  },
  "pirateaudio": {
   "files": [
    "mod_pirateaudio.cpp"
   ],
-  "sha": "74fdd875ab70e9a9",
-  "version": "1.0.1"
+  "sha": "345f7ea90f3b7a30",
+  "version": "1.0.2"
  },
  "radiohist": {
   "files": [

@@ -18,8 +18,11 @@ struct LbtDev {
   int rssi;          // 0 = not heard in this scan
   uint32_t cod;      // Class of Device (0 = not known)
   bool paired, connected;
+  bool audioUuid;    // it offers Audio Sink, A2DP, Headset or Handsfree (or its icon is audio-*)
+  bool kindKnown;    // a class, UUIDs or an icon were heard (an unknown kind stays under "audio only")
 };
-bool lbtUp();                                          // bluetoothctl answers and a controller is there
+bool lbtUp();                                          // bluetoothctl answers and a controller is there (powered, unblocked)
+const char* lbtLastError();   // the last Bluetooth problem in words ("" = none): the page shows it
 bool lbtScanStart(int seconds);                        // a scan in the background
 bool lbtScanning();
 int lbtFound(LbtDev* out, int max);                    // what the last scan heard (and the paired ones)

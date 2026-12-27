@@ -188,9 +188,9 @@ const Profile kCore2 = {
 
 // (Pi) the Raspberry Pi Zero 2 W (BCM2710A1, 512 MB): the Linux build. Its 40-pin header's BCM numbers; the ACT LED
 // is the kernel's (/sys/class/leds/ACT), not a GPIO. Pinout: raspberrypi.com, the Zero 2 W product brief.
+// I2C (GPIO 2/3) is the I2C module's when it is on (its own claim), not held here.
 const Reserved kPiFixed[] = {
-    {2, "I2C SDA (header pin 3)"}, {3, "I2C SCL (header pin 5)"}, {14, "UART TX (header pin 8)"},
-    {15, "UART RX (header pin 10)"},
+    {14, "UART TX (header pin 8)"}, {15, "UART RX (header pin 10)"},
 };
 
 const Profile kPi = {

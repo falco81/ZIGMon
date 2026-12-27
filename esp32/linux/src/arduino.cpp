@@ -14,6 +14,13 @@
 #include <termios.h>
 #include <time.h>
 #include <unistd.h>
+#include <vector>
+#include <linux/i2c-dev.h>
+#include <linux/i2c.h>
+#include <atomic>
+#include <thread>
+#include <sys/ioctl.h>
+#include <linux/gpio.h>
 
 #include <algorithm>
 #include <cctype>
@@ -258,13 +265,133 @@ static void actWrite(bool on) {
   const char* v = on ? "1\n" : "0\n";
   if (pwrite(g_actFd, v, 2, 0) < 0) {}
 }
-void pinMode(uint8_t, uint8_t) {}
-void digitalWrite(uint8_t pin, uint8_t val) {
-  if (pin == GW_PI_ACT_LED) actWrite(val == HIGH);
+// ---- (Pi) GPIO 0-27 of the 40-pin header through the kernel's GPIO character device (uAPI v2, /dev/gpiochip0; the
+// zigmon-gw user is in the gpio group). A line is asked for when a pin gets a mode and let go when it goes back to
+// INPUT without a pull; an interrupt is a thread reading the line's edge events. ZGW_GPIOCHIP for another chip.
+namespace {
+struct PinLine {
+  int fd = -1;
+  uint8_t mode = 0;
+  std::thread* th = nullptr;
+  std::atomic<bool> stop{false};
+};
+PinLine g_pin[28];
+std::mutex g_pinMx;
+int g_gpioChip = -2;
+int gpioChip() {
+  if (g_gpioChip == -2) {
+    const char* c = getenv("ZGW_GPIOCHIP");
+    g_gpioChip = open(c && *c ? c : "/dev/gpiochip0", O_RDWR | O_CLOEXEC);
+  }
+  return g_gpioChip;
 }
-int digitalRead(uint8_t) { return 0; }
-void attachInterruptArg(uint8_t, void (*)(void*), void*, int) {}
-void detachInterrupt(uint8_t) {}
+uint64_t flagsFor(uint8_t mode, int edge) {
+  uint64_t f = 0;
+  if (mode == OUTPUT || mode == OUTPUT_OPEN_DRAIN) {
+    f = GPIO_V2_LINE_FLAG_OUTPUT | (mode == OUTPUT_OPEN_DRAIN ? GPIO_V2_LINE_FLAG_OPEN_DRAIN : 0);
+  } else {
+    f = GPIO_V2_LINE_FLAG_INPUT;
+    if (mode == INPUT_PULLUP) f |= GPIO_V2_LINE_FLAG_BIAS_PULL_UP;
+    else if (mode == INPUT_PULLDOWN) f |= GPIO_V2_LINE_FLAG_BIAS_PULL_DOWN;
+    else f |= GPIO_V2_LINE_FLAG_BIAS_DISABLED;
+    if (edge == RISING || edge == CHANGE) f |= GPIO_V2_LINE_FLAG_EDGE_RISING;
+    if (edge == FALLING || edge == CHANGE) f |= GPIO_V2_LINE_FLAG_EDGE_FALLING;
+  }
+  return f;
+}
+void stopIrq(PinLine& l) {
+  if (!l.th) return;
+  l.stop = true;
+  l.th->join();
+  delete l.th;
+  l.th = nullptr;
+  l.stop = false;
+}
+// (re)asks for the line; the pin's last value when it becomes an output
+bool request(uint8_t pin, uint8_t mode, int edge, int value) {
+  PinLine& l = g_pin[pin];
+  if (l.fd >= 0) { close(l.fd); l.fd = -1; }
+  if (gpioChip() < 0) return false;
+  struct gpio_v2_line_request r;
+  memset(&r, 0, sizeof r);
+  r.offsets[0] = pin;
+  r.num_lines = 1;
+  snprintf(r.consumer, sizeof r.consumer, "zigmon-gw");
+  r.config.flags = flagsFor(mode, edge);
+  if (value >= 0 && (mode == OUTPUT || mode == OUTPUT_OPEN_DRAIN)) {
+    r.config.num_attrs = 1;
+    r.config.attrs[0].attr.id = GPIO_V2_LINE_ATTR_ID_OUTPUT_VALUES;
+    r.config.attrs[0].attr.values = value ? 1 : 0;
+    r.config.attrs[0].mask = 1;
+  }
+  if (ioctl(gpioChip(), GPIO_V2_GET_LINE_IOCTL, &r) < 0) return false;
+  l.fd = r.fd;
+  l.mode = mode;
+  return true;
+}
+}  // namespace
+
+void pinMode(uint8_t pin, uint8_t mode) {
+  if (pin >= 28) return;
+  std::lock_guard<std::mutex> g(g_pinMx);
+  stopIrq(g_pin[pin]);
+  if (mode == INPUT) {   // back to an input without a pull: let it go (the line keeps its last function)
+    if (g_pin[pin].fd >= 0) { close(g_pin[pin].fd); g_pin[pin].fd = -1; }
+    g_pin[pin].mode = INPUT;
+    return;
+  }
+  request(pin, mode, 0, -1);
+}
+void digitalWrite(uint8_t pin, uint8_t val) {
+  if (pin == GW_PI_ACT_LED) { actWrite(val == HIGH); return; }
+  if (pin >= 28) return;
+  std::lock_guard<std::mutex> g(g_pinMx);
+  PinLine& l = g_pin[pin];
+  if (l.fd < 0 || (l.mode != OUTPUT && l.mode != OUTPUT_OPEN_DRAIN)) {
+    request(pin, l.mode == OUTPUT_OPEN_DRAIN ? OUTPUT_OPEN_DRAIN : OUTPUT, 0, val ? 1 : 0);
+    return;
+  }
+  struct gpio_v2_line_values v;
+  v.mask = 1;
+  v.bits = val ? 1 : 0;
+  ioctl(l.fd, GPIO_V2_LINE_SET_VALUES_IOCTL, &v);
+}
+int digitalRead(uint8_t pin) {
+  if (pin >= 28) return 0;
+  std::lock_guard<std::mutex> g(g_pinMx);
+  PinLine& l = g_pin[pin];
+  if (l.fd < 0 && !request(pin, INPUT, 0, -1)) return 0;
+  struct gpio_v2_line_values v;
+  v.mask = 1;
+  v.bits = 0;
+  if (ioctl(l.fd, GPIO_V2_LINE_GET_VALUES_IOCTL, &v) < 0) return 0;
+  return (v.bits & 1) ? HIGH : LOW;
+}
+void attachInterruptArg(uint8_t pin, void (*fn)(void*), void* arg, int mode) {
+  if (pin >= 28 || !fn) return;
+  std::lock_guard<std::mutex> g(g_pinMx);
+  PinLine& l = g_pin[pin];
+  stopIrq(l);
+  uint8_t m = l.mode == INPUT_PULLUP || l.mode == INPUT_PULLDOWN ? l.mode : INPUT;
+  if (!request(pin, m, mode, -1)) return;
+  int fd = l.fd;
+  PinLine* lp = &l;
+  l.th = new std::thread([fd, fn, arg, lp] {
+    while (!lp->stop) {
+      struct pollfd p = {fd, POLLIN, 0};
+      if (poll(&p, 1, 100) <= 0) continue;
+      struct gpio_v2_line_event ev;
+      if (::read(fd, &ev, sizeof ev) == (ssize_t)sizeof ev) fn(arg);
+    }
+  });
+}
+void detachInterrupt(uint8_t pin) {
+  if (pin >= 28) return;
+  std::lock_guard<std::mutex> g(g_pinMx);
+  PinLine& l = g_pin[pin];
+  stopIrq(l);
+  request(pin, l.mode ? l.mode : INPUT, 0, -1);
+}
 uint32_t analogReadMilliVolts(uint8_t) { return 0; }
 bool ledcAttach(uint8_t, uint32_t, uint8_t) { return false; }
 bool ledcWrite(uint8_t, uint32_t) { return false; }
@@ -343,22 +470,69 @@ IPAddress NetworkInterface::subnetMask() const { return IPAddress(); }
 IPAddress NetworkInterface::gatewayIP() const { return IPAddress(); }
 IPAddress NetworkInterface::dnsIP(uint8_t) const { return IPAddress(); }
 
-// ---- I2C: /dev/i2c-1 is a later milestone; for now no device answers ------------------------------------------------
+// ---- (Pi) I2C on the header's GPIO 2/3: /dev/i2c-1 (i2c-dev; dtoverlay=i2c1 through the root helper; the zigmon-gw
+// user is in the i2c group). ZGW_I2C_DEV for another bus. A write waits for endTransmission(); endTransmission(false)
+// keeps it for the next requestFrom() as one transaction with a repeated start (a register read).
+namespace {
+int g_i2c = -1;
+uint8_t g_txAddr = 0;
+std::vector<uint8_t> g_tx, g_rx;
+size_t g_rxAt = 0;
+bool g_txHeld = false;   // endTransmission(false): sent with the next read
+int i2cXfer(uint8_t addr, const uint8_t* w, size_t wn, uint8_t* r, size_t rn) {
+  if (g_i2c < 0) return -1;
+  struct i2c_msg m[2];
+  int n = 0;
+  if (wn || !rn) m[n++] = {addr, 0, (uint16_t)wn, const_cast<uint8_t*>(w)};
+  if (rn) m[n++] = {addr, I2C_M_RD, (uint16_t)rn, r};
+  struct i2c_rdwr_ioctl_data d = {m, (uint32_t)n};
+  return ioctl(g_i2c, I2C_RDWR, &d) < 0 ? -1 : 0;
+}
+}  // namespace
 TwoWire Wire(0);
 TwoWire Wire1(1);
 TwoWire::TwoWire(uint8_t) {}
-bool TwoWire::begin(int, int, uint32_t) { return false; }
-bool TwoWire::end() { return true; }
-bool TwoWire::setClock(uint32_t) { return false; }
+bool TwoWire::begin(int, int, uint32_t) {
+  if (g_i2c >= 0) return true;
+  const char* d = getenv("ZGW_I2C_DEV");
+  g_i2c = open(d && *d ? d : "/dev/i2c-1", O_RDWR | O_CLOEXEC);
+  return g_i2c >= 0;
+}
+bool TwoWire::end() {
+  if (g_i2c >= 0) close(g_i2c);
+  g_i2c = -1;
+  return true;
+}
+bool TwoWire::setClock(uint32_t) { return g_i2c >= 0; }   // the kernel's (dtparam i2c_arm_baudrate)
 void TwoWire::setTimeOut(uint16_t) {}
-void TwoWire::beginTransmission(uint8_t) {}
-uint8_t TwoWire::endTransmission(bool) { return 2; }   // 2 = address NACK: nothing there
-uint8_t TwoWire::endTransmission() { return 2; }
-size_t TwoWire::requestFrom(uint8_t, size_t, bool) { return 0; }
-uint8_t TwoWire::requestFrom(uint8_t, uint8_t) { return 0; }
-size_t TwoWire::write(uint8_t) { return 0; }
-size_t TwoWire::write(const uint8_t*, size_t) { return 0; }
-int TwoWire::available() { return 0; }
-int TwoWire::read() { return -1; }
-int TwoWire::peek() { return -1; }
+void TwoWire::beginTransmission(uint8_t address) {
+  g_txAddr = address;
+  g_tx.clear();
+  g_txHeld = false;
+}
+uint8_t TwoWire::endTransmission(bool sendStop) {
+  if (g_i2c < 0) return 4;
+  if (!sendStop) { g_txHeld = true; return 0; }
+  // an empty write: the address alone (a scan); a device that answers ACKs it
+  int rc = i2cXfer(g_txAddr, g_tx.data(), g_tx.size(), nullptr, 0);
+  g_tx.clear();
+  return rc == 0 ? 0 : 2;
+}
+uint8_t TwoWire::endTransmission() { return endTransmission(true); }
+size_t TwoWire::requestFrom(uint8_t address, size_t size, bool) {
+  g_rx.assign(size, 0);
+  g_rxAt = 0;
+  bool held = g_txHeld && address == g_txAddr;
+  int rc = i2cXfer(address, held ? g_tx.data() : nullptr, held ? g_tx.size() : 0, g_rx.data(), size);
+  g_tx.clear();
+  g_txHeld = false;
+  if (rc != 0) g_rx.clear();
+  return g_rx.size();
+}
+uint8_t TwoWire::requestFrom(uint8_t address, uint8_t size) { return (uint8_t)requestFrom(address, (size_t)size, true); }
+size_t TwoWire::write(uint8_t c) { g_tx.push_back(c); return 1; }
+size_t TwoWire::write(const uint8_t* b, size_t n) { g_tx.insert(g_tx.end(), b, b + n); return n; }
+int TwoWire::available() { return (int)(g_rx.size() - g_rxAt); }
+int TwoWire::read() { return g_rxAt < g_rx.size() ? g_rx[g_rxAt++] : -1; }
+int TwoWire::peek() { return g_rxAt < g_rx.size() ? g_rx[g_rxAt] : -1; }
 void TwoWire::flush() {}
