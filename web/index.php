@@ -1340,7 +1340,8 @@ if (isset($_GET['api'])) {
                    || $do === 'topic-switch' || $do === 'topic-hush'                 /* a socket switched, the alerts hushed */
                    || $do === 'topic-detail' || $do === 'topic-rename'               /* (5.68) a device's details, its name */
                    || $do === 'rotate'                                               /* (5.67) the app's new key */
-                   || $do === 'audio-do');                                           /* (5.90) a sound, stop, the siren */
+                   || $do === 'audio-do'                                             /* (5.90) a sound, stop, the siren */
+                   || $do === 'devices-pair');                                       /* (5.93.1) a gateway paired over USB */
         if ($byPost ? $method !== 'POST' : $method !== 'GET') {
             http_response_code(405);
             echo json_encode(['ok' => false, 'error' => $byPost ? $do . ' is asked by POST'
@@ -1349,11 +1350,13 @@ if (isset($_GET['api'])) {
         }
         if (!in_array($do, ['hello', 'sensors', 'wait', 'update', 'download', 'sms', 'contacts', 'sms-send',
                             'contacts-save', 'contacts-export', 'tv', 'tv-do', 'topic', 'topic-ack', 'topic-switch',
-                            'topic-hush', 'rotate', 'topic-detail', 'topic-rename', 'audio', 'audio-do', 'audio-live'], true)) {
+                            'topic-hush', 'rotate', 'topic-detail', 'topic-rename', 'audio', 'audio-do', 'audio-live',
+                            'pi-image', 'devices-builds', 'devices-factory', 'devices-slzb', 'devices-known', 'devices-pair'], true)) {
             http_response_code(400);
             echo json_encode(['ok' => false, 'error' => 'do is hello, sensors, wait, update, download, sms, contacts, '
                               . 'sms-send, contacts-save, contacts-export, tv, tv-do, topic, topic-ack, topic-switch, '
-                              . 'topic-hush, topic-detail, topic-rename, audio, audio-do, audio-live or rotate']);
+                              . 'topic-hush, topic-detail, topic-rename, audio, audio-do, audio-live, pi-image, '
+                              . 'devices-builds, devices-factory, devices-slzb, devices-known, devices-pair or rotate']);
             exit;
         }
         $key = substr(preg_replace('/[^A-Za-z0-9_-]/', '', (string) ($_SERVER['HTTP_X_ZIGMON_NOTIFIER'] ?? '')), 0, 80);
@@ -1457,6 +1460,33 @@ if (isset($_GET['api'])) {
                                          . '&after=' . max(0, (int) ($_GET['after'] ?? 0)) : '';
             zigmon_relay('/api/notifier/' . ($do === 'audio' ? 'audio' : 'audio/live') . $ask, 'GET', null, 25.0,
                          ['X-Zigmon-Notifier: ' . $key]);
+            exit;
+        }
+        if ($do === 'pi-image' || strpos($do, 'devices-') === 0) {
+            /* (5.93.1) the desktop app's hardware tools - the Pi's SD card image, flashing an ESP, setting one up over USB:
+               each a switch on the key, checked there. Only a chip, a board and a family name go into the address. */
+            if ($do === 'devices-pair') {
+                $raw = (string) file_get_contents('php://input', false, null, 0, 4097);
+                $in = strlen($raw) > 4096 ? null : ($raw === '' ? [] : json_decode($raw, true));
+                if (!is_array($in)) {
+                    http_response_code(400);
+                    echo json_encode(['ok' => false, 'error' => 'The app sent something ZIGMon cannot read (not a JSON object).']);
+                    exit;
+                }
+                zigmon_relay('/api/notifier/devices/pair', 'POST', $in, 45.0, ['X-Zigmon-Notifier: ' . $key]);
+                exit;
+            }
+            $ask = '';
+            if ($do === 'devices-factory') {
+                $ask = '?chip=' . preg_replace('/[^a-z0-9]/', '', substr((string) ($_GET['chip'] ?? ''), 0, 16))
+                     . '&board=' . preg_replace('/[^a-z0-9-]/', '', substr((string) ($_GET['board'] ?? ''), 0, 40));
+            } elseif ($do === 'devices-slzb') {
+                $ask = '?family=' . preg_replace('/[^a-z]/', '', substr((string) ($_GET['family'] ?? ''), 0, 12));
+            }
+            $road = $do === 'pi-image' ? 'pi-image' : 'devices/' . substr($do, strlen('devices-'));
+            /* a factory image or SLZB-OS is fetched from GitHub or SMLIGHT first: the relay is given its time */
+            zigmon_relay('/api/notifier/' . $road . $ask, 'GET', null,
+                         in_array($do, ['devices-factory', 'devices-slzb'], true) ? 120.0 : 30.0, ['X-Zigmon-Notifier: ' . $key]);
             exit;
         }
         if ($do === 'topic') {
@@ -45598,6 +45628,7 @@ function ntfRow(k) {
   r.appendChild(ntfSmsRow(k));         /* (5.59.4) what it may do with SMS, and the Stream Decks */
   r.appendChild(ntfTvRow(k));          /* (5.62) the TV remote: control, type text */
   if (AUD.settingOn || k.audio) r.appendChild(ntfAudioRow(k));   /* (5.90) the gateways' audio: play, the siren, listen */
+  r.appendChild(ntfHwRow(k));          /* (5.93.1) the hardware tools: the Pi's SD card, flashing an ESP, set-up over USB */
   r.appendChild(ntfTopicsRow(k));      /* (5.63) the topic windows a Stream Deck key opens */
   r.appendChild(ntfOverviewRow(k));    /* (5.63) the overview in the tray, and the alerts as cards */
   r.appendChild(ntfConds(k));          /* (5.58) its conditions on any sensor */
@@ -45616,7 +45647,7 @@ function ntfDecksAuto(name) {
     return x.auto && n && String(x.computer || '').trim().toLowerCase() === n;
   }).map(function (x) { return x.id; });
 }
-function ntfSummary(name, mode, nsens, nrules, sms, decks, tv, topics, overview, controls) {
+function ntfSummary(name, mode, nsens, nrules, sms, decks, tv, topics, overview, controls, hw) {
   var who = name || 'This computer';
   var parts = [mode === 'all' ? 'sees every sensor that can trigger' : 'sees ' + nsens + ' sensor' + (nsens === 1 ? '' : 's')];
   if (nrules) parts[0] += ' and ' + nrules + ' condition' + (nrules === 1 ? '' : 's') + ' of its own';
@@ -45640,6 +45671,10 @@ function ntfSummary(name, mode, nsens, nrules, sms, decks, tv, topics, overview,
   if (controls && controls.hush) parts.push('hushes the alerts');
   if (controls && controls.details) parts.push('shows a device’s details');      /* (5.68) */
   if (controls && controls.configure) parts.push('renames devices');
+  /* (5.93.1) the hardware tools - switched on on the key's card, never by a preset */
+  if (hw && hw.sd) parts.push('writes Raspberry Pi SD cards');
+  if (hw && hw.flash) parts.push('flashes ESPs over USB');
+  if (hw && hw.usb) parts.push('sets gateways up over USB and pairs them');
   var none = !sms.read && !sms.send && !sms.contacts;
   return who + ' ' + parts[0] + (parts.length > 2 ? ', ' : parts.length > 1 ? ' and ' : '')
     + parts.slice(1, -1).join(', ') + (parts.length > 2 ? ' and ' : '') + (parts.length > 1 ? parts[parts.length - 1] : '')
@@ -45698,7 +45733,7 @@ function ntfEdit(k) {
     summary.textContent = ntfSummary(name.value.trim(), mode, Object.keys(chosen).length, rules.length, sms, decks,
                                      {control: tv.control, text: tv.text, devices: tvMode === 'some' ? tv.devices : []}, topics, overview,
                                      {switch: controls.switch, hush: controls.hush, details: controls.details, configure: controls.configure,
-                                      plugs: plugMode === 'some' ? controls.plugs : []});
+                                      plugs: plugMode === 'some' ? controls.plugs : []}, (k && k.hardware) || null);
     capPresetsMark(presets, function (pid) {
       if (pid === 'alerts') return !sms.read && !sms.send && !sms.contacts && !sms.contacts_edit && !decks.length && !tv.control && !overview;
       if (pid === 'read') return sms.read && !sms.send && !sms.contacts && !sms.contacts_edit && !decks.length && !tv.control && !overview;
@@ -46213,6 +46248,36 @@ function ntfAudioRow(k) {
   });
   row.appendChild(el('span', 'ntf-smsdecks' + (flags.play || flags.siren || flags.listen ? '' : ' none'),
     AUD.settingOn ? (flags.play || flags.siren || flags.listen ? 'every audio gateway' : 'no audio') : 'the Audio tab is off'));
+  return row;
+}
+/* (5.93.1) A key's row: the desktop app's tools for the hardware - the Raspberry Pi SD card writer, flashing an ESP over USB,
+   setting a gateway up over USB (and pairing it) - as three switches, saved at once. Each off until switched on here: no
+   preset of the key's dialog holds them, since they hand out firmware and pair gateways. */
+function ntfHwRow(k) {
+  var row = el('div', 'ntf-smsrow ntf-hwrow');
+  row.appendChild(el('span', 'ntf-smsrow-k', '\ud83d\udd0c Devices'));
+  var flags = Object.assign({sd: false, flash: false, usb: false}, k.hardware || {});
+  [['sd', 'Pi SD card'], ['flash', 'flash an ESP'], ['usb', 'set up over USB']].forEach(function (f) {
+    var sw = makeSwitch(flags[f[0]], function (on, box) {
+      box.disabled = true;
+      var want = {sd: flags.sd, flash: flags.flash, usb: flags.usb};
+      want[f[0]] = on;
+      ntfAsk({action: 'update', id: k.id, hardware: want}, null).then(function (x) { if (x.message) toast(x.message, true); },
+        function (e) { box.checked = !on; box.disabled = false; zoops(e); });
+    }, {small: true, title: {sd: 'The app may write the Raspberry Pi gateway\u2019s image (from ZIGMon or a file) to a microSD card in a USB '
+                               + 'card reader, back a card up, and put zigmon-gw.txt on it',
+                             flash: 'The app may flash an ESP over USB: ZIGMon\u2019s signed firmware, a backup first, SMLIGHT\u2019s SLZB-OS back, '
+                               + 'an image of your own',
+                             usb: 'The app may set a gateway up over its USB console (Wi-Fi, names, admin password), pair it with this '
+                               + 'ZIGMon, and update it over USB'}[f[0]]});
+    sw.input.dataset.hw = f[0];
+    var lab = el('span', 'ntf-smsflag' + (flags[f[0]] ? ' on' : ''));
+    lab.appendChild(sw);
+    lab.appendChild(el('span', '', f[1]));
+    row.appendChild(lab);
+  });
+  row.appendChild(el('span', 'ntf-smsdecks' + (flags.sd || flags.flash || flags.usb ? '' : ' none'),
+    flags.sd || flags.flash || flags.usb ? 'switched on here only - no preset holds them' : 'no hardware tools'));
   return row;
 }
 /* (5.63) A key's row: the topic windows - opening them, acknowledging from them - as two switches, saved at once. */

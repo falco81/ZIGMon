@@ -27265,6 +27265,75 @@ class AudioMixin(object):
             out[f] = one
         return out
 
+    # -- (5.93.1) the desktop app's tools for the house's hardware: the Raspberry Pi SD card writer, flashing an ESP over
+    # USB (ZIGMon's signed firmware, a backup, SMLIGHT's SLZB-OS back) and setting one up over USB (Wi-Fi, names, pairing
+    # with this ZIGMon, an update over USB). Each a permission of its own on the key, off unless an administrator switches
+    # it on - no preset holds them, since they hand out firmware and pair gateways. Kept as the key's "hardware" block
+    # ("devices" is its list of sensors).
+    NOTIFIER_HW_FLAGS = ('sd', 'flash', 'usb')
+    NOTIFIER_HW_WORDS = {'sd': 'Raspberry Pi SD card', 'flash': 'Flash an ESP', 'usb': 'Set up over USB'}
+
+    @classmethod
+    def notifier_hw_flags(cls, key):
+        got = (key or {}).get('hardware')
+        got = got if isinstance(got, dict) else {}
+        return {f: got.get(f) is True for f in cls.NOTIFIER_HW_FLAGS}
+
+    def _ntf_clean_hw(self, v):
+        if v in (None, ''):
+            return {f: False for f in self.NOTIFIER_HW_FLAGS}
+        if not isinstance(v, dict):
+            raise ValueError('hardware is an object: {"sd": true|false, "flash": ..., "usb": ...}')
+        unknown = [k for k in v if k not in self.NOTIFIER_HW_FLAGS]
+        if unknown:
+            raise ValueError('hardware.%s is not a permission (sd, flash, usb)' % str(unknown[0])[:20])
+        out = {}
+        for f in self.NOTIFIER_HW_FLAGS:
+            one = v.get(f, False)
+            if not isinstance(one, bool):
+                raise ValueError('hardware.%s is true or false' % f)
+            out[f] = one
+        return out
+
+    def _ntf_hw_said(self, key):
+        on = [self.NOTIFIER_HW_WORDS[f] for f, v in self.notifier_hw_flags(key).items() if v]
+        return '; devices: %s' % ', '.join(on) if on else ''
+
+    def notifier_hw_refusal(self, key, *need):
+        """None when the key holds one of `need`; else the words of a 403 naming the switch it lacks."""
+        f = self.notifier_hw_flags(key)
+        if any(f.get(n) for n in need):
+            return None
+        names = ' or '.join('"%s"' % self.NOTIFIER_HW_WORDS[n] for n in need)
+        return ('This desktop app may not do that - an administrator allows it in ZIGMon under Settings - Messages - '
+                'Desktop app (Devices: %s).' % names)
+
+    def notifier_hw_known(self):
+        """(5.93.1) The gateways this ZIGMon has, for the app's Set up over USB to tell one it knows: id, name, firmware,
+        chip, board and the certificate's fingerprint - no address, no key."""
+        out = []
+        for r in self.esp_rows():
+            out.append({'id': r['id'], 'name': r.get('name') or r['id'], 'fingerprint': r.get('fingerprint') or '',
+                        'fw': r.get('fw') or '', 'chip': r.get('chip') or '', 'board': r.get('board') or ''})
+        return {'ok': True, 'gateways': out}
+
+    def notifier_hw_pair(self, key, body):
+        """(5.93.1) Set up over USB from the desktop app: the pairing code and the certificate's fingerprint the gateway
+        showed on its console, and the address it said it has. ZIGMon looks at that address itself: the certificate it
+        sees there must be the one the gateway showed over the cable - only then is it paired, by the same steps as the
+        web page's (esp_pair: the code's proof and a new device key over HTTPS pinned to it, a signed hello back)."""
+        body = body if isinstance(body, dict) else {}
+        addr = str(body.get('address') or '').strip()[:120]
+        fp = re.sub(r'[^0-9a-f]', '', str(body.get('fingerprint') or '').lower())
+        if len(fp) != 64:
+            raise ValueError('the fingerprint is the 64 hex digits the gateway showed')
+        seen = self.esp_probe(addr)
+        if seen['fingerprint'] != fp:
+            raise ValueError('ZIGMon sees another certificate at %s than the gateway showed over USB: something stands '
+                             'between them, or the address is another device. Not paired.' % seen['address'])
+        by = 'the desktop app %s' % (key.get('name') or key.get('id'))
+        return self.esp_pair(seen['address'], body.get('code'), fp, True, by=by, name=str(body.get('name') or '')[:40])
+
     def _ntf_audio_said(self, key):
         on = [f for f, v in self.notifier_audio_flags(key).items() if v]
         return '; audio: %s' % ', '.join(on) if on else ''
@@ -29987,6 +30056,9 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
             au = self.notifier_audio_flags(r)
             if any(au.values()):
                 row['audio'] = au                   # (5.90) play, the siren, listen - only when granted
+            hw = self.notifier_hw_flags(r)
+            if any(hw.values()):
+                row['hardware'] = hw                # (5.93.1) the SD card, flashing, set-up over USB - only when granted
             topics = self.notifier_topic_flags(r)
             if topics['view']:
                 # (5.63) the topic windows - only when granted, the same way
@@ -30362,6 +30434,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
             topics = self._ntf_clean_topics(body.get('topics')) if 'topics' in body else None   # (5.63)
             controls = self._ntf_clean_controls(body.get('controls')) if 'controls' in body else None
             audio = self._ntf_clean_audio(body.get('audio')) if 'audio' in body else None      # (5.90)
+            hw = self._ntf_clean_hw(body.get('hardware')) if 'hardware' in body else None     # (5.93.1)
             key = 'zmn_' + secrets.token_urlsafe(30)
             kid = secrets.token_hex(6)
             row = {'id': kid, 'name': name, 'devices': devs, 'created': time.time(), 'by': by or '',
@@ -30377,6 +30450,8 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                 row['controls'] = controls
             if audio is not None and any(audio.values()):
                 row['audio'] = audio
+            if hw is not None and any(hw.values()):
+                row['hardware'] = hw
             if self._ntf_clean_overview(body.get('overview')):                  # (5.63)
                 row['overview'] = True
             rows.append(row)
@@ -30386,7 +30461,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
             self.store.add_event('control', "%s made the desktop notifier key '%s' (%s)"
                                  % (by or 'somebody', name, said(devs) + self._ntf_sms_said(row) + self._ntf_tv_said(row)
                                     + self._ntf_topics_said(row) + self._ntf_controls_said(row) + self._ntf_audio_said(row)
-                                    + ('; overview in the tray' if row.get('overview') else '')),
+                                    + self._ntf_hw_said(row) + ('; overview in the tray' if row.get('overview') else '')),
                                  'info')
             return {'key': key, 'id': kid, 'message': "the key '%s' is made" % name}
         kid = str(body.get('id') or '')
@@ -30421,6 +30496,8 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                 mine['controls'] = self._ntf_clean_controls(body.get('controls'))
             if 'audio' in body:                                              # (5.90)
                 mine['audio'] = self._ntf_clean_audio(body.get('audio'))
+            if 'hardware' in body:                                           # (5.93.1)
+                mine['hardware'] = self._ntf_clean_hw(body.get('hardware'))
             if 'overview' in body:                                           # (5.63)
                 if self._ntf_clean_overview(body.get('overview')):
                     mine['overview'] = True
@@ -30435,7 +30512,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
             self.store.add_event('control', "%s changed the desktop notifier key '%s' (%s)"
                                  % (by or 'somebody', mine['name'],
                                     said(mine['devices']) + self._ntf_sms_said(mine) + self._ntf_tv_said(mine)
-                                    + self._ntf_topics_said(mine) + self._ntf_controls_said(mine)
+                                    + self._ntf_topics_said(mine) + self._ntf_controls_said(mine) + self._ntf_hw_said(mine)
                                     + ('; overview in the tray' if mine.get('overview') else '')),
                                  'info')
             return {'message': "the key '%s' is saved" % mine['name']}
@@ -30524,6 +30601,8 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                 'controls': self._ntf_controls_hello(key),
                 # (5.90) the gateways' audio: what it may do (play, the siren, listen) and whether there is any
                 'audio': self._ntf_audio_hello(key),
+                # (5.93.1) the hardware tools: the Pi's SD card, flashing an ESP, setting one up over USB
+                'hardware': self.notifier_hw_flags(key),
                 # (5.63) the tray's overview - only for a key granted it; absent, the app shows none
                 **({'overview': self.notifier_overview()} if self.notifier_overview_flag(key) else {})}
 
@@ -30815,7 +30894,8 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                 # (5.58) and its conditions after them, kind "rule"
                 + self.notifier_rule_sensors(key)}
 
-    NOTIFIER_PERM_FIELDS = ('name', 'devices', 'sms', 'tv', 'topics', 'controls', 'overview', 'rules', 'decks')
+    NOTIFIER_PERM_FIELDS = ('name', 'devices', 'sms', 'tv', 'topics', 'controls', 'overview', 'rules', 'decks', 'audio',
+                            'hardware')
 
     def notifier_perm_mark(self, key):
         """(5.67) A short mark of everything a key may do and see, and whether a new key is wanted: the app is told it
@@ -74430,17 +74510,18 @@ class ApiHandler(BaseHTTPRequestHandler):
         who = self._caller()
         if which not in ('hello', 'sensors', 'wait', 'update', 'download', 'sms', 'contacts', 'sms/send',
                          'contacts/export', 'tv', 'tv/do', 'topic/ack', 'topic/switch', 'topic/hush', 'rotate',
-                         'audio', 'audio/do', 'audio/live', 'pi-image') \
+                         'audio', 'audio/do', 'audio/live', 'pi-image', 'devices/builds', 'devices/factory',
+                         'devices/slzb', 'devices/known', 'devices/pair') \
                 and not re.match(r'^topic/[a-z]{1,20}$', which):
             return self._error(400, 'hello, sensors, wait, update, download, sms, contacts, contacts/export, sms/send, '
                                     'tv, tv/do, topic/<name>, topic/ack, topic/switch, topic/hush, topic/detail or topic/rename')
         # (5.59.4) a message is sent by POST, and only that is - and (5.60) a change to the
         # contacts, by POST to contacts, whose GET is still the read
         if which in ('sms/send', 'tv/do', 'topic/ack', 'topic/switch', 'topic/hush', 'topic/detail', 'topic/rename',
-                     'rotate', 'audio/do') and method != 'POST':
+                     'rotate', 'audio/do', 'devices/pair') and method != 'POST':
             return self._error(405, '%s is asked by POST' % which)
         if which not in ('sms/send', 'contacts', 'tv/do', 'topic/ack', 'topic/switch', 'topic/hush', 'topic/detail',
-                         'topic/rename', 'rotate', 'audio/do') and method != 'GET':
+                         'topic/rename', 'rotate', 'audio/do', 'devices/pair') and method != 'GET':
             return self._error(405, '%s is asked by GET' % which)
         if not d.notifier_enabled():
             # (5.59.1) switched off: every road says so, the app's own update too
@@ -74470,8 +74551,28 @@ class ApiHandler(BaseHTTPRequestHandler):
             return self._send(200, d.notifier_sensors_for(key))
         if which == 'update':
             return self._send(200, d.notifier_update())
-        if which == 'pi-image':
-            return self._send(200, d.notifier_pi_image())                 # (5.93) the Raspberry Pi's SD card image
+        if which == 'pi-image' or which.startswith('devices/'):
+            # (5.93.1) the hardware tools, each behind its own switch on the key
+            need = {'pi-image': ('sd',), 'devices/builds': ('flash', 'usb'), 'devices/factory': ('flash', 'usb'),
+                    'devices/slzb': ('flash',), 'devices/known': ('usb',), 'devices/pair': ('usb',)}[which]
+            no = d.notifier_hw_refusal(key, *need)
+            if no:
+                return self._send(403, {'ok': False, 'error': no})
+            by = 'the desktop app %s' % (key.get('name') or key.get('id'))
+            try:
+                if which == 'pi-image':
+                    return self._send(200, d.notifier_pi_image())         # (5.93) the Raspberry Pi's SD card image
+                if which == 'devices/builds':
+                    return self._send(200, d.esp_fw_flash_builds(by))
+                if which == 'devices/factory':
+                    return self._send(200, d.esp_fw_factory(q.get('chip'), q.get('board'), by))
+                if which == 'devices/slzb':
+                    return self._send(200, d.esp_fw_slzb_factory(q.get('family'), by))
+                if which == 'devices/known':
+                    return self._send(200, d.notifier_hw_known())
+                return self._send(200, d.notifier_hw_pair(key, body))
+            except (ValueError, EspError, OSError) as e:
+                return self._error(400, getattr(e, 'words', None) or str(e))
         if which == 'download':
             return self._send_notifier_app(d)
         if which == 'contacts/export' or (which == 'contacts' and method == 'POST'):
