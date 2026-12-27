@@ -181,6 +181,7 @@ bool lbtInfo(const char* mac, LbtDev* d) {
   d->kindKnown = d->cod != 0 || !icon.empty() || o.find("UUID: ") != std::string::npos;
   // a name that is only the address ("AA-BB-CC-DD-EE-FF") is no name
   if (strlen(d->name) == 17 && d->name[2] == '-' && d->name[5] == '-') d->name[0] = 0;
+  snprintf(d->vendor, sizeof d->vendor, "%s", lbtVendorOf(o, d->mac, d->randomAddr).c_str());
   std::string r = field(o, "RSSI");
   if (!r.empty()) d->rssi = atoi(r.c_str() + (r[0] == '0' && r.find('(') != std::string::npos ? r.find('(') + 1 : 0));
   return true;
@@ -220,6 +221,7 @@ bool lbtScanStart(int seconds) {
           if (it != f.end()) {
             if (!x.rssi) x.rssi = it->second.rssi;
             if (!x.name[0]) snprintf(x.name, sizeof x.name, "%s", it->second.name);
+            if (!x.vendor[0]) snprintf(x.vendor, sizeof x.vendor, "%s", it->second.vendor);
           }
           f[x.mac] = x;
         }

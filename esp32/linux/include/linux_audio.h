@@ -24,7 +24,10 @@ struct LbtDev {
   bool trusted;      // (1.15.1) BlueZ trusts it (it may connect by itself)
   char icon[24];     // (1.15.1) BlueZ's Icon: audio-card, audio-headphones, audio-headset, phone, computer, video-display...
   int battery;       // (1.15.1) Battery Percentage, -1 = not known
+  char vendor[32];   // (1.15.2) who made it, for one with no name: its advert's company (Apple, Xiaomi...) or its address's maker
 };
+#include <string>
+std::string lbtVendorOf(const std::string& info, const char* mac, bool randomAddr);   // (1.15.2) testable
 bool lbtUp();                                          // bluetoothctl answers and a controller is there (powered, unblocked)
 const char* lbtLastError();   // the last Bluetooth problem in words ("" = none): the page shows it
 bool lbtScanStart(int seconds);                        // a scan in the background

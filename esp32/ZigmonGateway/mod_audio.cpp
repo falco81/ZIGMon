@@ -1380,6 +1380,7 @@ int Audio::call(const char* nm, bool post, JsonObjectConst in, JsonObject out, S
       x["paired"] = f[i].paired;
       x["random"] = f[i].randomAddr;      // (1.15.1) a changing LE address: never a speaker, off under "audio only"
       x["icon"] = f[i].icon;
+      if (f[i].vendor[0]) x["vendor"] = f[i].vendor;   // (1.15.2) who made one with no name
     }
     return 200;
   }

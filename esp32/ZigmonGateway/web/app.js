@@ -6418,7 +6418,7 @@ function qsTake(i) {
     if (f.audio) return 'speaker';
     return { 1: 'laptop', 2: 'phone', 5: 'keyboard', 7: 'watch' }[major] || 'bt';
   }
-  const auName = (f) => f.name || (f.random ? 'Unnamed LE device' : 'Unnamed device');
+  const auName = (f) => f.name || (f.vendor ? f.vendor + ' device' : f.random ? 'Unnamed LE device' : 'Unnamed device');   // (1.15.2) its maker when it gives no name
   const auSame = (a, b) => !!a && !!b && String(a).toUpperCase() === String(b).toUpperCase();   // aa:.. and AA:.. alike
   function auBtCard(ctx, ui) {
     ui.scan = h('button.primary.small', { type: 'button', onclick: async (e) => {
