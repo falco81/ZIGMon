@@ -178,6 +178,7 @@ internal sealed partial class AppController : IDisposable
             SetSmsPermissions(hello.Sms, fresh: true);
             SetRemotePermissions(hello.Remote, fresh: true);
             SetAudioPermissions(hello.Audio);   // (ZIGMon 5.90) the gateways' audio
+            SetHardwarePermissions(hello.Hardware);   // (1.12.1) the SD card, flashing, set-up over USB
             SetTopicPermissions(hello.Topics, hello.Controls);
             RunDeckAskWaiting();
             Overview = hello.Overview;
@@ -915,6 +916,7 @@ internal sealed partial class AppController : IDisposable
             SetRemotePermissions(hello.Remote, fresh: false);
         SetAudioPermissions(hello.Audio);
             SetAudioPermissions(hello.Audio);
+            SetHardwarePermissions(hello.Hardware);
             SetTopicPermissions(hello.Topics, hello.Controls);
             SetOverview(hello.Overview);
         }
@@ -1262,6 +1264,7 @@ internal sealed partial class AppController : IDisposable
     private SdCardWindow? _sdWindow;
     public void ShowSdCard()
     {
+        if (!HardwareGate("sd", "Raspberry Pi SD card")) return;   // (1.12.1) its own switch on the key, as ZIGMon's road
         if (_sdWindow is null)
         {
             _sdWindow = new SdCardWindow(this);

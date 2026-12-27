@@ -147,6 +147,16 @@ public partial class TrayMenu : Window
         AudioRow.Opacity = audioWhy is null ? 1 : 0.55;
         AudioRow.ToolTip = audioWhy ?? (_app.ListeningTo is not null ? "Listening live - open to stop" : "The siren, stop the sound, a sound, listen live");
 
+        // (1.12.1) the hardware tools: each dimmed, saying which switch on the key in ZIGMon allows it
+        foreach (var (row, tool, does) in new[] { (SdRow, "sd", "Write the Raspberry Pi gateway onto a microSD card in a USB card reader"),
+                                                  (FlashRow, "flash", "Flash ZIGMon's gateway firmware into an ESP over USB - a backup first, SLZB-OS back, an image of your own"),
+                                                  (UsbSetupRow, "usb", "Talk to a gateway over its USB console: its Wi-Fi, names, password, pairing with ZIGMon, an update") })
+        {
+            string? why = _app.HardwareLockedReason(tool);
+            row.Opacity = why is null ? 1 : 0.55;
+            row.ToolTip = why ?? does;
+        }
+
         bool paused = _app.IsPaused;
         PauseWords.Text = paused ? "Alerts paused" : "Pause alerts";
         PauseNote.Text = paused ? _app.PauseText : "";
@@ -376,6 +386,8 @@ public partial class TrayMenu : Window
     }
     private void OnTest(object sender, RoutedEventArgs e) => Then(_app.TestAlert);
     private void OnSdCard(object sender, RoutedEventArgs e) => Then(() => _app.ShowSdCard());   // (Pi)
+    private void OnEspFlash(object sender, RoutedEventArgs e) => Then(() => _app.ShowEspFlash());   // (1.12.1)
+    private void OnEspSetup(object sender, RoutedEventArgs e) => Then(() => _app.ShowEspSetup());
     private void OnOpen(object sender, RoutedEventArgs e) => Then(_app.OpenDashboard);
     private void OnExit(object sender, RoutedEventArgs e) => Then(_app.RequestExit);
 

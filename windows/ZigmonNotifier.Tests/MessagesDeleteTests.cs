@@ -343,6 +343,7 @@ public class MenuXamlTests
     [InlineData("Views/ConfirmWindow.xaml")]
     [InlineData("Views/ConnectionWindow.xaml")]
     [InlineData("Views/SdCardWindow.xaml")]
+    [InlineData("Views/EspWindow.xaml")]
     [InlineData("Views/SensorsWindow.xaml")]
     [InlineData("Views/NoticeWindow.xaml")]
     [InlineData("Views/AlertWindow.xaml")]
