@@ -72,6 +72,11 @@ check([b['chip'] for b in m.get('large_builds', [])] == ['linux'] and not m.get(
 # check() refuses it anywhere else
 probs = [p for p in D.check.__code__.co_consts if isinstance(p, str) and 'Raspberry Pi build' in p]
 check(probs, 'check() has the large_builds rule for the Pi build')
+# (5.93.0) the release's own esp32/dist, with the Pi package in it, passes check(): no Arduino folder or factory image asked of it
+real = HERE / 'esp32/dist'
+if any(e.get('chip') == 'linux' for e in json.loads((real / 'firmware.json').read_text()).get('large_builds', [])):
+    rb = [x for x in D.check(str(real), str(HERE / 'esp32/ZigmonGateway')) if 'linux' in x]
+    check(not rb, 'check() asks nothing an Arduino build needs of the Pi package: %r' % rb)
 
 spec = importlib.util.spec_from_file_location('zigmon', HERE / 'zigmon.py')
 Z = importlib.util.module_from_spec(spec)

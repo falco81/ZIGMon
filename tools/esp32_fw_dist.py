@@ -1012,6 +1012,9 @@ def check(dist=DIST, sketch=SKETCH):
     var = {(c, b): ide for _f, c, b, _d, ide in VARIANTS}
     for e in entries + others:
         key = (e.get('chip'), e.get('board') or GENERIC)
+        if e.get('chip') == 'linux':
+            # (1.15.0) the Raspberry Pi's package is not an Arduino sketch and goes on an SD card, not over USB
+            continue
         if key not in var:
             bad.append('the build for %s/%s has no folder in the source package (VARIANTS)' % key)
         elif e.get('ide') and e.get('ide') != var[key]:
