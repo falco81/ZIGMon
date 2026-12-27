@@ -26,6 +26,7 @@ import base64
 import json
 import math
 import socket
+import re
 import struct
 import sys
 import tempfile
@@ -240,6 +241,22 @@ try:
               and len(s.get('peaks') or []) == zigmon.AUDIO_PEAKS and max(s['peaks']) > 20,
               'built-in %s: %r' % (sid, {k: v for k, v in s.items() if k != 'peaks'}))
     check((W / 'state' / 'audio' / 'sounds' / 'b-siren-wail.pcm').stat().st_size == 8 * 22050 * 2, 'kept on disk once made')
+    # (5.93.3) the desktop app's alarm sounds in the library too, each as long as the app's round of it
+    # (windows/ZigmonNotifier.Core/Audio.cs AlarmSounds.Render) - and every one the app has, so none is forgotten
+    cs = (HERE / 'windows' / 'ZigmonNotifier.Core' / 'Audio.cs').read_text(encoding='utf-8')
+    desk = re.findall(r'new AlarmSound\("([a-z]+)", "([^"]+)"', cs)
+    check(len(desk) >= 8, 'the desktop app\'s sounds read: %r' % desk)
+    secs = {'chime': 1.05, 'doorbell': 1.9, 'bell': 1.6, 'beeps': 1.2, 'pulse': 1.4, 'alarm': 1.0, 'siren': 2.0, 'klaxon': 1.3}
+    names = [s.get('name') for s in sd.values()]
+    for did, dname in desk:
+        s = sd.get('b-desk-' + did) or {}
+        n = int(22050 * secs.get(did, 0))
+        check(s.get('builtin') and s.get('bytes') == n * 2 and max(s.get('peaks') or [0]) > 20
+              and dname.split()[0] in (s.get('name') or ''),
+              'the desktop sound %s in the library: %r' % (did, {k: v for k, v in s.items() if k != 'peaks'}))
+    check(len(names) == len(set(names)), 'every sound\'s name its own: %r' % names)
+    code, out = call('/api/audio', {'action': 'play', 'sound': 'b-desk-klaxon', 'gateways': '*'}, S)
+    check(code in (200, 409) and 'no such sound' not in json.dumps(out), 'a desktop sound plays like any built-in: %s %r' % (code, out))
     code, data, heads = call('/api/audio/sound?id=b-ping', session=S, raw=True)
     fmt = struct.unpack('<4sI4s4sIHHIIHH4sI', data[:44]) if len(data) >= 44 else None
     check(code == 200 and heads.get('Content-Type') == 'audio/wav' and fmt and fmt[0] == b'RIFF' and fmt[6] == 1

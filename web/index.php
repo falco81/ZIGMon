@@ -58468,6 +58468,17 @@ function audIsBt(g) { return !!(g.caps && g.caps.bt_classic); }
 function audIsPi(g) { return !!(g.caps && g.caps.bluez); }
 function audPiBt(g) { return audIsPi(g) && g.output !== 'dac'; }
 function audPiConn(g) { return !!(g.peer && g.peer.connected); }
+// (5.93.3) what a gateway plays to, in a few words (the cue's routing rows): the Pi's speaker by name, its HAT's
+// headphones, or both - never "wired" for a Bluetooth speaker
+function audOutWords(g) {
+  if (audIsPi(g)) {
+    var pn = g.peer && g.peer.name ? g.peer.name : g.bt_target ? 'Bluetooth speaker' : 'no speaker paired';
+    if (audPiBt(g) && !audPiConn(g) && (g.peer && g.peer.name || g.bt_target)) pn += ' (not connected)';
+    return g.output === 'dac' ? 'Pirate Audio headphones' : g.output === 'both' ? pn + ' + headphones' : pn;
+  }
+  if (audIsBt(g)) return g.peer && g.peer.name ? g.peer.name : 'no speaker paired';
+  return 'wired';
+}
 // (5.93.2) a sound ZIGMon sent that the gateway has not played for a few seconds: said so, and no level drawn for it
 function audUnheard(g, zp) {
   zp = zp || audPlaysOn(g.id)[0];
@@ -59440,7 +59451,7 @@ function audLoopPaint() {
 function audPaintRoutes() {
   var host = $('aud-routes');
   if (!host) return;
-  var sig = JSON.stringify(AUD.gws.map(function (g) { return [g.id, g.name, audCanOut(g), audOutRole(g), audRouteOn(g), g.peer && g.peer.name, g.online]; }));
+  var sig = JSON.stringify(AUD.gws.map(function (g) { return [g.id, g.name, audCanOut(g), audOutRole(g), audRouteOn(g), g.peer && g.peer.name, g.online, audOutWords(g)]; }));   // (5.93.3) its words too
   if (host._sig === sig) { audCueLcd(); return; }
   host._sig = sig;
   host.textContent = '';
@@ -59455,7 +59466,7 @@ function audPaintRoutes() {
     r.appendChild(el('span', 'aud-led' + (on ? ' g' : '')));
     r.insertAdjacentHTML('beforeend', audSvg(audOutRole(g) ? 'spk' : 'hp', 14));
     r.appendChild(el('b', '', g.name));
-    r.appendChild(el('span', 'dim', !g.online ? 'offline' : !audOutRole(g) ? 'input only' : audIsBt(g) ? (g.peer && g.peer.name ? g.peer.name : 'no speaker paired') : 'wired'));
+    r.appendChild(el('span', 'dim', !g.online ? 'offline' : !audOutRole(g) ? 'input only' : audOutWords(g)));
     r.appendChild(el('span', 'sp'));
     r.appendChild(el('span', 'aud-b ' + (on ? 'info' : 'mut'), on ? 'ON' : can ? 'OFF' : '\u2014'));
     r.onclick = function () { AUD.cue.route[g.id] = !audRouteOn(g); audKeep(); host._sig = ''; audPaintRoutes(); };
