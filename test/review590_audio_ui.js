@@ -86,11 +86,11 @@ let b = null;
       else ok(/for an administrator/.test(st.text) && !st.btn, V + 'a viewer is told it is an administrator\'s');
       ok(asked.length === 0, V + 'asked the daemon: ' + asked.map(a => a[1]).join(' '));
       if (cfg.stage === 'off') {
-        const set = await p.evaluate(() => { showTab('control'); showControlSection('sys-diag');
+        const set = await p.evaluate(() => { showTab('control'); showControlSection('dev-audio');
           return new Promise(r => setTimeout(() => { const k = document.querySelector('[data-k="audio"]');
             const d = document.querySelector('[data-k="audio_recordings_days"]');
             r({found: !!k, on: k ? !!k.checked : null, sec: k ? (k.closest('[data-sec]') || {}).dataset.sec : '', days: d ? d.value : null}); }, 600)); });
-        ok(set.found && set.on === false && set.sec === 'sys-diag' && set.days === '30', V + 'the switch on Diagnostics: ' + JSON.stringify(set));
+        ok(set.found && set.on === false && set.sec === 'dev-audio' && set.days === '30', V + 'the switch on Settings -> Audio (5.93.1): ' + JSON.stringify(set));
       }
       ok(!errors.length, V + 'page errors: ' + errors.join(' | '));
       await ctx.close();

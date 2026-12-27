@@ -9945,6 +9945,7 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
     <button type="button" data-sec="dev-zigbee" data-icon="mesh">Zigbee</button>
     <button type="button" data-sec="dev-health" data-icon="pulse">Health</button>
     <button type="button" data-sec="dev-polling" data-icon="clock">Polling</button>
+    <button type="button" data-sec="dev-audio" data-icon="speaker" title="The Audio tab: sounds on the gateways with the audio module, the siren, recordings and listening live - off until it is switched on.">Audio</button>
     <button type="button" data-sec="dev-backups" data-icon="archive" title="The configuration of the Shelly sockets and lights backed up into the database and put back - each backup restarts the device.">Device backups</button>
     <div class="ctl-group">Automation</div>
     <button type="button" data-sec="auto-rules" data-icon="bolt">Rules</button>
@@ -10950,6 +10951,14 @@ sudo ./install.sh --upgrade                # a backup first, and the old one put
     <div class="card full" data-sec="sys-diag" data-old="system">
       <h2>Daemon</h2>
       <div id="health-kv"></div>
+    </div>
+    <div class="card full set-card" data-sec="dev-audio" data-old="system">
+      <h2>The Audio tab</h2>
+      <div class="set-host" id="set-host-dev-audio" data-for="dev-audio"></div>
+      <div class="btnrow set-bar">
+        <button class="btn cmd primary set-save-alt" type="button">Save settings</button>
+        <span class="muted small set-note-alt"></span>
+      </div>
     </div>
     <div class="card full set-card" data-sec="sys-diag" data-old="system">
       <h2>Settings</h2>
@@ -25608,6 +25617,8 @@ var ICONS = {
   door: '<path d="M14 3H6v18h8"/><path d="M14 3l4 2v14l-4 2z"/><circle cx="15.5" cy="12" r="1"/>',
   upload: '<path d="M12 16V4"/><path d="M7 9l5-5 5 5"/><path d="M4 20h16"/>',
   bell: '<path d="M6 16V11a6 6 0 0 1 12 0v5l2 2H4z"/><path d="M10 20a2 2 0 0 0 4 0"/>',
+  // (5.93.1) Settings -> Audio
+  speaker: '<path d="M4 9h4l5-4v14l-5-4H4z"/><path d="M16.5 8.5a5 5 0 0 1 0 7"/><path d="M19 6a8.5 8.5 0 0 1 0 12"/>',
   // (5.87) Bluetooth's rune: the WiFi tab's Bluetooth part, the band's Bluetooth security
   bluetooth: '<path d="M7 7.5l10 9-5 4.5V3l5 4.5-10 9"/>',
   close: '<path d="M6 6l12 12M18 6L6 18"/>',
@@ -29608,7 +29619,7 @@ var SETTINGS_LAYOUT = [
      + 'tab is shown and closes 30 s after it is left or the window hidden; nothing is kept on disk. Read-only. Off: '
      + 'the tab is not there and nothing connects'],
   ]],
-  // (5.90) the Audio tab: drawn on Diagnostics
+  // (5.90) the Audio tab: (5.93.1) drawn on its own section, Settings -> Audio
   ['The Audio tab', [
     ['audio', 'The Audio tab',
      'A tab after MQTT for the gateways with the audio module (a Raspberry Pi Zero 2 W with a Bluetooth speaker or the Pirate Audio HAT, an M5Stack Core2, an ESP32-S3 / C5 with an I2S amplifier and microphone): each as a channel strip with its volume, what plays and what it '
@@ -30248,7 +30259,7 @@ var SETTINGS_WHERE = {
   'When, how many, and the password': 'sys-backup-rb',
   'The performance meter in the header': 'sys-about',
   'The MQTT tab': 'sys-diag',
-  'The Audio tab': 'sys-diag',
+  'The Audio tab': 'dev-audio',          // (5.93.1) its own section, Settings -> Audio
   'The desktop app': 'msg-desktop'
 };
 function settingsHosts() {
@@ -56850,6 +56861,7 @@ var CONTROL_SECTIONS = {
   'dev-zigbee': ['Zigbee', 'The gateways that carry the mesh, and what each device was told to report.'],
   'dev-health': ['Health', 'When a device counts as unwell: batteries, signal, readings out of range and devices gone quiet.'],
   'dev-polling': ['Polling', 'How often the boxes are asked, and how they are spoken to.'],
+  'dev-audio': ['Audio', 'The Audio tab: the gateways with the audio module (a Raspberry Pi with a Bluetooth speaker or the Pirate Audio HAT, an M5Stack Core2, an ESP32-S3 / C5 with an amplifier) as channel strips, the sound library, the siren, recordings and listening live. Off until it is switched on here; then the tab is after MQTT.'],
   'dev-backups': ['Device backups', 'The whole configuration of each Shelly socket and light - its settings, schedules, webhooks, scripts and Wi-Fi - backed up by the device itself into this dashboard\u2019s database, and put back when it is needed. The firmware makes a backup as it starts, so each backup restarts the device; a restore wipes its files and restarts it. A change since the last backup is noticed without a restart.'],
   'auto-rules': ['Rules', 'What happens when a reading crosses a line — and a way to try it before it does.'],
   'auto-scenes': ['Scenes & time', 'Named bundles of actions, steps in order, and things that happen on the clock.'],
@@ -57614,7 +57626,7 @@ function audPaintOff() {
     row.appendChild(on);
     var where = el('button', 'btn cmd', 'Where it is set');
     where.type = 'button';
-    where.onclick = function () { goControl('sys-diag', function () { return settingsQuery('[data-k="audio"]'); }); };
+    where.onclick = function () { goControl('dev-audio', function () { return settingsQuery('[data-k="audio"]'); }); };
     row.appendChild(where);
   }
   card.appendChild(row);
