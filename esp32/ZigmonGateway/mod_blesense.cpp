@@ -23,7 +23,7 @@
 // has it) only while the module is on.
 #include "gw_config.h"
 // (1.12.0) BLE (NimBLE): not on a board without it (the WROOM-32, Bluetooth Classic there)
-#if GW_WITH_NIMBLE
+#if GW_WITH_BLESCAN
 
 #include "mod_blesense.h"
 
@@ -170,7 +170,7 @@ class BleSense : public Module, public blescan::Listener {
  public:
   const char* id() const override { return MOD_ID; }
   const char* name() const override { return "BLE sensors"; }
-  const char* version() const override { return "1.2.1"; }
+  const char* version() const override { return "1.2.2"; }
   const char* icon() const override { return "thermo"; }
   const char* description() const override {
     return "BLE sensors read passively: LYWSD03MMC (ATC/PVVX), MiJia, SwitchBot, Govee, Mi Flora, BTHome (Shelly BLU), "
@@ -1383,4 +1383,4 @@ const uint8_t* blesenseKeyFor(const uint8_t mac[6]) {
 
 }  // namespace gw
 
-#endif  // GW_WITH_NIMBLE
+#endif  // GW_WITH_BLESCAN

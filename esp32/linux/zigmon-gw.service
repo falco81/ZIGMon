@@ -1,0 +1,36 @@
+# (Pi) The gateway as a service on Raspberry Pi OS Lite (esp32/linux/pi/install.sh puts it in place): the program
+# /opt/zigmon-gw/zigmon-gw as the unprivileged zigmon-gw user, settings in /var/lib/zigmon-gw.
+[Unit]
+Description=ZIGMon Gateway (Raspberry Pi)
+After=network-online.target zigmon-gw-firstboot.service
+Wants=network-online.target
+
+[Service]
+User=zigmon-gw
+Group=zigmon-gw
+Environment=ZGW_DATA=/var/lib/zigmon-gw
+# Reboot and Shut down reach the whole Pi (logind; the polkit rule install.sh puts in place allows this user)
+Environment=ZGW_REBOOT_SYSTEM=1
+# the CLI on the USB gadget's serial port (dtoverlay=dwc2 + g_serial: plug the Pi's USB data port into a PC), the
+# same console the ESP has on its USB; opened when it is there, the log goes to the journal either way
+Environment=ZGW_CONSOLE=/dev/ttyGS0
+StateDirectory=zigmon-gw
+StateDirectoryMode=0700
+ExecStart=/opt/zigmon-gw/zigmon-gw
+StandardInput=null
+StandardOutput=journal
+StandardError=journal
+# ports 443 and 80 without root
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=yes
+ProtectSystem=full
+ProtectHome=yes
+PrivateTmp=yes
+Restart=always
+RestartSec=2
+# a stop (a reboot) takes the gateway under a second; never wait systemd's default 90 s for it
+TimeoutStopSec=10
+
+[Install]
+WantedBy=multi-user.target

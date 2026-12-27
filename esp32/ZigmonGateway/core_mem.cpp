@@ -4,6 +4,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "gw_config.h"
+
 #if defined(ESP_PLATFORM)
 #  include "esp_heap_caps.h"
 #endif
@@ -13,6 +15,8 @@ namespace gw {
 bool havePsram() {
 #if defined(ESP_PLATFORM)
   return heap_caps_get_total_size(MALLOC_CAP_SPIRAM) > 0;
+#elif GW_IS_LINUX
+  return true;   // (Pi) the Linux build: hundreds of MB, so every table at its PSRAM size
 #else
   return false;
 #endif

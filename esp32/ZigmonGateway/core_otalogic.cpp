@@ -208,7 +208,26 @@ const char* chipOfId(int id) {
   return nullptr;
 }
 
+// (Pi) the Raspberry Pi build: the program itself, a 64-bit ELF for this processor
+#if defined(__aarch64__)
+static const int kLinuxMachine = 183;   // EM_AARCH64
+#elif defined(__x86_64__)
+static const int kLinuxMachine = 62;    // EM_X86_64 (the host tests)
+#else
+static const int kLinuxMachine = 0;
+#endif
+const char* linuxImageProblem(const uint8_t* head, size_t n, int machine) {
+  if (!head || n < 64 || memcmp(head, "\x7f" "ELF", 4) != 0)
+    return "not a Raspberry Pi package: use the zigmon-gw program of a release (ZigmonGateway-<version>-linux-rpi-zero2w.bin)";
+  if (head[4] != 2 || head[5] != 1) return "not a 64-bit little-endian program: the Raspberry Pi build is 64-bit (arm64)";
+  if ((head[16] | (head[17] << 8)) != 2 && (head[16] | (head[17] << 8)) != 3) return "not a program (an ELF object or library)";
+  int m = head[18] | (head[19] << 8);
+  if (machine && m != machine) return m == 183 ? "the program is for arm64 (a Raspberry Pi), not this computer" : "the program is for another processor, not arm64";
+  return nullptr;
+}
+
 const char* imageProblem(const uint8_t* head, size_t n, const char* chip) {
+  if (chip && strcmp(chip, "linux") == 0) return linuxImageProblem(head, n, kLinuxMachine);
   if (n < IMAGE_HEAD_MIN || !head || head[0] != 0xE9)
     return "not an ESP32 app image (no 0xE9 magic): use ZigmonGateway.ino.bin from Export Compiled Binary";
   int id = head[12] | (head[13] << 8);

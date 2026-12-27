@@ -47,8 +47,11 @@
 #endif
 
 #if GW_BOARD != GW_BOARD_GENERIC_S3 && GW_BOARD != GW_BOARD_SLZB06MG26U && GW_BOARD != GW_BOARD_WS_C5KIT && \
-    GW_BOARD != GW_BOARD_SLZB06U && GW_BOARD != GW_BOARD_M5CORE2
-#  error "GW_BOARD: GW_BOARD_GENERIC_S3, GW_BOARD_SLZB06MG26U, GW_BOARD_SLZB06U, GW_BOARD_WS_C5KIT or GW_BOARD_M5CORE2"
+    GW_BOARD != GW_BOARD_SLZB06U && GW_BOARD != GW_BOARD_M5CORE2 && GW_BOARD != GW_BOARD_RPIZERO2W
+#  error "GW_BOARD: GW_BOARD_GENERIC_S3, GW_BOARD_SLZB06MG26U, GW_BOARD_SLZB06U, GW_BOARD_WS_C5KIT, GW_BOARD_M5CORE2 or GW_BOARD_RPIZERO2W"
+#endif
+#if GW_BOARD == GW_BOARD_RPIZERO2W && defined(ESP_PLATFORM)
+#  error "GW_BOARD_RPIZERO2W is the Linux build (esp32/linux/build.sh), not an ESP image"
 #endif
 #if GW_BOARD == GW_BOARD_M5CORE2 && defined(ESP_PLATFORM) && !defined(CONFIG_IDF_TARGET_ESP32)
 #  error "GW_BOARD_M5CORE2 is a classic ESP32 board: Tools > Board > ESP32 Dev Module, PSRAM Enabled"
@@ -107,6 +110,8 @@
 #  define GW_BOARD_KEY "ws-c5-wifi6-kit"
 #elif GW_BOARD == GW_BOARD_M5CORE2
 #  define GW_BOARD_KEY "m5stack-core2"
+#elif GW_BOARD == GW_BOARD_RPIZERO2W
+#  define GW_BOARD_KEY "rpi-zero2w"
 #else
 #  define GW_BOARD_KEY "generic"
 #endif
@@ -179,6 +184,8 @@ inline const char* key() { return current().key; }
 inline bool isSlzbU(const Profile& p) { return p.id == GW_BOARD_SLZB06MG26U || p.id == GW_BOARD_SLZB06U; }
 // (1.14.0) the M5Stack Core2: its power chip, display and touch (core_core2.h)
 inline bool isCore2(const Profile& p) { return p.id == GW_BOARD_M5CORE2; }
+// (Pi) the Raspberry Pi Zero 2 W: the Linux build
+inline bool isPi(const Profile& p) { return p.id == GW_BOARD_RPIZERO2W; }
 
 // A board id as a reader takes it: "" / missing means "generic" (old gateways, old manifests).
 // nullptr when it is not a valid id ([a-z][a-z0-9-]{2,15}).

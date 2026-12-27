@@ -2678,3 +2678,19 @@ puts it first on the linker's path; the build fails with less than 2 KB of IRAM 
 Not verified: everything above is untested on a real Core2 (the pins and registers are M5Stack's own libraries'); the
 microphone's PDM slot (left) and gain are the likeliest to need a change on the board.
 
+
+## 30. Raspberry Pi Zero 2 W: the gateway built for Linux (work in progress)
+
+The same sketch, compiled unchanged for Linux with a thin platform layer for the Arduino and ESP-IDF calls
+(`esp32/linux/`, its README has the layout): board id `rpi-zero2w`, `GW_BOARD_RPIZERO2W` (7), `GW_IS_LINUX`.
+`esp32/linux/build.sh` builds it for this machine or, with `CROSS=aarch64-linux-gnu-`, for the Pi (64-bit Raspberry Pi
+OS Bookworm: glibc 2.36 at most, the C++ runtime linked in). It runs as a systemd service (`esp32/linux/zigmon-gw.service`):
+unprivileged, ports 443/80 by CAP_NET_BIND_SERVICE, settings in `/var/lib/zigmon-gw/nvs.bin`, the CLI on the USB
+gadget's serial port, the green ACT LED as the status LED (identify, silent mode). Wi-Fi is Raspberry Pi OS's
+(NetworkManager). Audio: a Bluetooth speaker or headset through bluez-alsa, or the HAT's DAC. The **Pirate Audio
+HAT** has its own module (pirateaudio): its display (Home, Now playing, the deck, Gateway) and its four buttons.
+Root actions (config.txt for the HAT, the time zone) go only through an allow-listed helper (`pi/zigmon-gw-helper.py`).
+Reboot restarts the whole Pi; Restart the gateway service and Shut down are on the System page. Installer, first-start
+file `zigmon-gw.txt` and SD image: `esp32/linux/pi/`. Not yet: the BLE modules and the locks, the 40-pin header's
+GPIO/I2C/1-Wire, updates (a signed package). The Wi-Fi sniffer cannot run on the Pi's stock Wi-Fi driver.
+Tests: `test/review593_pizero*.py` (the real program paired with ZIGMon's real code), `tests/test_pirate.cpp`.

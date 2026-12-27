@@ -97,6 +97,9 @@ done
 "$out/unit_gh"
 # (1.14.0) the M5Stack Core2's portable logic: its power chip, the battery, touch, the deck's grid and pages
 "$CXX" -std=gnu++17 -O1 $WARN -Werror -g $SAN "$here/test_core2.cpp" -o "$out/unit_core2"
+# (Pi) the Pirate Audio HAT's buttons, pages and presses (pirate_logic.h)
+"$CXX" -std=gnu++17 -O1 $WARN -Werror -g $SAN "$here/test_pirate.cpp" -o "$out/unit_pirate"
+"$out/unit_pirate"
 "$out/unit_core2"
 # (Ethernet) the board profiles, Ethernet, the marker's board field: once per board profile
 for b in GW_BOARD_GENERIC_S3 GW_BOARD_SLZB06MG26U GW_BOARD_SLZB06U GW_BOARD_WS_C5KIT GW_BOARD_M5CORE2; do
@@ -485,6 +488,8 @@ check "ESP32, GW_WITH_BT_CLASSIC=1, GW_WITH_NIMBLE=0" $base -DCONFIG_IDF_TARGET_
 check "ESP32S3, GW_WITH_AUDIO=0" $base -DCONFIG_IDF_TARGET_ESP32S3=1 -DGW_WITH_AUDIO=0
 # (1.7.0) the Waveshare ESP32-C5-WIFI6-KIT profile (its WS2812B on 27, the battery on 6)
 check "ESP32C5, GW_BOARD_WS_C5KIT" $base -DCONFIG_IDF_TARGET_ESP32C5=1 -DSOC_GPIO_PIN_COUNT=29 -DPIN_RGB_LED=27 -DGW_BOARD=GW_BOARD_WS_C5KIT
+# (Pi) the Raspberry Pi Zero 2 W's Linux build: no ESP_PLATFORM (esp32/linux/build.sh links it: test/review593_pizero.py)
+check "Linux, GW_BOARD_RPIZERO2W" -DARDUINO=10819 -DARDUINO_ARCH_ESP32 -DGW_BOARD=GW_BOARD_RPIZERO2W -I"$here/../linux/include"
 # ... and GW_WITH_EFR32 is refused on a board without an EFR32
 if echo '#include "core_board.h"' | "$CXX" -std=gnu++17 -fsyntax-only $base -DCONFIG_IDF_TARGET_ESP32S3=1 \
     -DGW_WITH_EFR32=1 -I"$here/stubs" -I"$sketch" -x c++ - 2>/dev/null; then

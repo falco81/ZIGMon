@@ -88,7 +88,7 @@ class DeckMod : public Module {
  public:
   const char* id() const override { return MOD; }
   const char* name() const override { return "Deck"; }
-  const char* version() const override { return "1.0.0"; }
+  const char* version() const override { return "1.0.1"; }
   const char* icon() const override { return "grid"; }
   const char* description() const override {
     return "Touch tiles on the screen that run what you choose in ZIGMon (Settings -> Devices -> this gateway -> Deck "
@@ -252,6 +252,15 @@ bool press(int page, int tile) {
     events::emitGateway("deck_press", json);
     events::emitEntity("deck.presses", "state");
   }
+  return true;
+}
+
+// (Pi) a copy of a page, for a screen that draws its own way (the Pirate Audio HAT's)
+bool pageCopy(int page, core2::Page* out) {
+  if (page < 0 || page >= pages()) return false;
+  portENTER_CRITICAL(&g_mux);
+  memcpy(out, &g_deck->pages[page], sizeof *out);
+  portEXIT_CRITICAL(&g_mux);
   return true;
 }
 

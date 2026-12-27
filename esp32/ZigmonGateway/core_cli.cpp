@@ -33,6 +33,9 @@
 #include "core_sys.h"
 #include "core_util.h"
 #include "gw_config.h"
+#if GW_IS_LINUX
+#  include "linux_platform.h"
+#endif
 
 namespace gw {
 namespace cli {
@@ -628,7 +631,11 @@ static void run(char* line) {
   else if (strcmp(c, "net") == 0) cmdNet(argc, argv);
   else if (strcmp(c, "eth") == 0) eth::command(argc, argv);
   else if (strcmp(c, "board") == 0) board::command(argc, argv);
+#if GW_IS_LINUX
+  else if (strcmp(c, "mem") == 0) gwLinuxMemText(O());   // (Pi) Linux's memory, not the ESP's heaps
+#else
   else if (strcmp(c, "mem") == 0) cmdMem();
+#endif
   else if (g_web && (strcmp(c, "password") == 0 || strcmp(c, "webinit") == 0)) {
     // never over the web (core_console.cpp refuses them before they get here)
     O().println(console::classify(argc, argv).refuse);
@@ -698,6 +705,9 @@ static void run(char* line) {
       O().println();
     }
   } else if (strcmp(c, "reboot") == 0) {
+#if GW_IS_LINUX
+    gwLinuxNextRestart(LinuxRestart::Reboot);   // (Pi) the whole Raspberry Pi
+#endif
     if (g_web) {   // the web console's answer goes out first
       O().println("rebooting: the gateway is back in 10-20 s");
       defer(Deferred::Reboot, 1500);

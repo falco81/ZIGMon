@@ -40,6 +40,9 @@
 #include "core_wifimode.h"
 #include "core_blescan.h"
 #include "gw_config.h"
+#if GW_IS_LINUX
+#  include "linux_platform.h"
+#endif
 
 #include "esp_chip_info.h"
 
@@ -189,6 +192,9 @@ void overview(Ctx& c) {
   g["psram"] = havePsram();
   g["board"] = board::key();            // (Ethernet)
   g["board_name"] = board::current().name;
+#if GW_IS_LINUX
+  gwLinuxHostJson(g["host"].to<JsonObject>());   // (Pi) the Pi's model, RAM, temperature, SD card
+#endif
   d["safe_mode"] = health::safeMode();          // (1.3) the banner on every page
   if (health::safeMode()) d["safe_reason"] = health::safeReason();
   addWifi(d["wifi"].to<JsonObject>());
@@ -383,6 +389,9 @@ void systemGet(Ctx& c) {
   d["heap_min"] = (uint32_t)ESP.getMinFreeHeap();
   d["uptime"] = (uint32_t)(millis() / 1000);
   d["last_reset"] = health::lastReset();   // (1.3.0)
+#if GW_IS_LINUX
+  gwLinuxHostJson(d["host"].to<JsonObject>());   // (Pi)
+#endif
   d["hostname"] = config::net().hostname;
   d["name"] = config::net().name;
   d["id"] = gatewayId();
@@ -561,9 +570,56 @@ void systemIdentify(Ctx& c) {
 }
 
 void systemReboot(Ctx& c) {
+#if GW_IS_LINUX
+  gwLinuxNextRestart(LinuxRestart::Reboot);   // (Pi) the whole Raspberry Pi
+#endif
   defer(Deferred::Reboot, 800);
   okEmpty(*c.r);
 }
+#if GW_IS_LINUX
+// (Pi) POST /api/system/restart-service: only the gateway's program (back in a few seconds); /api/system/shutdown:
+// the Pi powers off safely (then it can be unplugged without harming the SD card)
+void systemRestartService(Ctx& c) {
+  gwLinuxNextRestart(LinuxRestart::Service);
+  defer(Deferred::Reboot, 800);
+  okEmpty(*c.r);
+}
+void systemShutdown(Ctx& c) {
+  if (!gwLinuxCanReboot()) { https::error(*c.r, 409, "this service may not power the Pi off (ZGW_REBOOT_SYSTEM)"); return; }
+  LOGW("sys", "shutting down: the Pi can be unplugged once its green LED stays dark");
+  gwLinuxNextRestart(LinuxRestart::PowerOff);
+  defer(Deferred::Reboot, 800);
+  okEmpty(*c.r);
+}
+
+// (Pi) GET /api/system/ssh: SSH and the Pi's own users (through the root helper). POST {action, args, password}: one
+// change, the admin password again; the helper checks everything once more (zigmon-gw-helper.py ssh_verb). A password
+// travels only in the request to the helper (a 0600 file it deletes at once) and on to chpasswd's stdin, never logged.
+void systemSsh(Ctx& c) {
+  static const char* const kActions[] = {"ssh-enable", "sshd-config", "root-password", "user-add", "user-del", "user-sudo",
+                                         "user-password", "key-add", "key-del"};
+  const char* verb = "ssh-status";
+  if (c.post) {
+    const char* a = jstr(c.in, "action", 24);
+    verb = nullptr;
+    for (const char* k : kActions) if (!strcmp(a, k)) verb = k;
+    if (!verb) { https::error(*c.r, 400, "action: not one of the SSH and user changes"); return; }
+    if (!auth::checkPassword(jstr(c.in, "password", 128))) { https::error(*c.r, 403, "the admin password is wrong"); return; }
+  }
+  JsonDocument args(jsonAlloc()), data(jsonAlloc());
+  if (c.post && c.in["args"].is<JsonObjectConst>()) args.set(c.in["args"]);
+  else args.to<JsonObject>();
+  char why[160];
+  if (!gwLinuxHelper(verb, args.as<JsonObjectConst>(), nullptr, why, sizeof why, 30, &data)) {
+    https::error(*c.r, 400, why);
+    return;
+  }
+  if (c.post) LOGI("ssh", "%s (web UI)", verb);   // never the arguments
+  JsonDocument d(jsonAlloc());
+  d.set(data);
+  ok(*c.r, d);
+}
+#endif
 
 // (Ethernet) POST /api/system/board {radio, rj45_leds, link_led, eth_*}: the board's hardware.
 void systemBoard(Ctx& c) {
@@ -585,7 +641,13 @@ void systemFactoryReset(Ctx& c) {
     https::error(*c.r, 403, "the password is wrong");
     return;
   }
+#if GW_IS_LINUX
+  bool forget = c.in["forget_wifi"] | false;   // (Pi) Raspberry Pi OS's Wi-Fi stays unless asked
+  gwLinuxForgetWifi(forget);
+  LOGW("sys", "factory reset requested from the web UI%s", forget ? " (the Wi-Fi profiles too)" : "");
+#else
   LOGW("sys", "factory reset requested from the web UI");
+#endif
   defer(Deferred::FactoryReset, 1000);
   okEmpty(*c.r);
 }
@@ -854,6 +916,11 @@ esp_err_t web(httpd_req_t* req) {
     else if (strcmp(route, "/system/identify") == 0 && post) systemIdentify(c);
     else if (strcmp(route, "/system/silent") == 0) systemSilent(c, post);                         // (1.6.4)
     else if (strcmp(route, "/system/reboot") == 0 && post) systemReboot(c);
+#if GW_IS_LINUX
+    else if (strcmp(route, "/system/restart-service") == 0 && post) systemRestartService(c);
+    else if (strcmp(route, "/system/shutdown") == 0 && post) systemShutdown(c);
+    else if (strcmp(route, "/system/ssh") == 0) systemSsh(c);   // (Pi)
+#endif
     else if (strcmp(route, "/system/board") == 0 && post) systemBoard(c);
     else if (strcmp(route, "/system/factory-reset") == 0 && post) systemFactoryReset(c);
     else if (strcmp(route, "/system/datafs") == 0 && post) systemDatafs(c);           // (1.3.0)

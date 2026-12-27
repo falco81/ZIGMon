@@ -21,7 +21,7 @@
 // learn list are allocated (PSRAM when there is some) only while the module is on.
 #include "gw_config.h"
 // (1.12.0) BLE (NimBLE): not on a board without it (the WROOM-32, Bluetooth Classic there)
-#if GW_WITH_NIMBLE
+#if GW_WITH_BLESCAN
 
 #include "mod_blepresence.h"
 
@@ -107,7 +107,7 @@ class BlePresence : public Module, public blescan::Listener {
  public:
   const char* id() const override { return MOD_ID; }
   const char* name() const override { return "BLE presence"; }
-  const char* version() const override { return "1.0.1"; }
+  const char* version() const override { return "1.0.2"; }
   const char* icon() const override { return "presence"; }
   const char* description() const override {
     return "Who is here, by BLE tags, iBeacons and phones (paired once, then known behind their rotating address): "
@@ -1215,4 +1215,4 @@ Module* blepresenceModule() {
 
 }  // namespace gw
 
-#endif  // GW_WITH_NIMBLE
+#endif  // GW_WITH_BLESCAN

@@ -79,24 +79,28 @@
 #include "mod_audio.h"
 #include "mod_deck.h"
 #include "mod_screen.h"
+#include "mod_pirateaudio.h"
 #include "core_core2.h"
 
 static void registerModules() {
-#if GW_WITH_NIMBLE
+#if GW_WITH_BLEGATT   // (Pi) BlueZ's GATT on the Raspberry Pi
   gw::registry::add(gw::yeelockModule());
   gw::registry::add(gw::tuyalockModule());     // (1.4.0) Tuya BLE locks, off by default
   gw::registry::add(gw::bleproxyModule());     // (1.6.0) a Bluetooth proxy for Home Assistant (ESPHome API), off by default
 #endif
   gw::registry::add(gw::ledModule());
-#if GW_WITH_NIMBLE
+#if GW_WITH_BLESCAN   // (Pi) BlueZ's advertisements on the Raspberry Pi
   gw::registry::add(gw::blesenseModule());     // (1.1.0) off by default
   gw::registry::add(gw::blepresenceModule());  // (1.1.0) off by default
 #endif
+#if !GW_IS_LINUX   // (Pi) not on the Raspberry Pi build: no RMT/CC1101, no board button, no monitor mode
   gw::registry::add(gw::irModule());      // (1.1.0) off by default
   gw::registry::add(gw::rf433Module());   // (1.1.0) off by default
+#endif
 #if GW_WITH_LIGHTREMOTE
   gw::registry::add(gw::lightremoteModule());   // (1.2.0) off by default
 #endif
+  // (Pi) on the Raspberry Pi too: the 40-pin header's GPIO (the kernel's GPIO device), I2C (/dev/i2c-1), 1-Wire (w1-gpio)
   gw::registry::add(gw::gpioModule());         // (1.3) off by default
   gw::registry::add(gw::i2cModule());          // (1.3) off by default
   gw::registry::add(gw::onewireModule());      // (1.3) off by default
@@ -115,10 +119,14 @@ static void registerModules() {
   gw::registry::add(gw::radiohistModule());
   gw::registry::add(gw::rangetestModule());
 #endif
+#if !GW_IS_LINUX   // (Pi) not on the Raspberry Pi build: no RMT/CC1101, no board button, no monitor mode
   gw::registry::add(gw::buttonModule());   // (1.3.0) off by default
+#endif
   gw::registry::add(gw::healthModule());   // (1.3.0) off by default
+#if !GW_IS_LINUX   // (Pi) not on the Raspberry Pi build: no RMT/CC1101, no board button, no monitor mode
   gw::registry::add(gw::wifisniffModule());   // (1.3.0) the Wi-Fi sniffer: its switch is the Wi-Fi mode, off by default
-#if GW_WITH_NIMBLE
+#endif
+#if GW_WITH_BLESCAN
   gw::registry::add(gw::blesniffModule());    // (1.11.0) the Bluetooth sniffer (PROTOCOL.md 23), off by default
 #endif
 #if GW_WITH_AUDIO
@@ -126,7 +134,12 @@ static void registerModules() {
 #endif
 #if GW_WITH_SCREEN
   gw::registry::add(gw::screenModule());      // (1.14.0) the M5Stack Core2's display and touch panel, on by default
+#endif
+#if GW_WITH_SCREEN || GW_IS_LINUX
   gw::registry::add(gw::deckModule());        // (1.14.0, PROTOCOL.md 25) touch tiles laid out in ZIGMon, off by default
+#endif
+#if GW_IS_LINUX
+  gw::registry::add(gw::pirateaudioModule()); // (Pi) the Pimoroni Pirate Audio HAT: its display and buttons, off by default
 #endif
 #if GW_WITH_BLEHID
   gw::registry::add(gw::blehidModule());      // (PROTOCOL.md 19) the gateway as a Bluetooth LE remote (HID); off by default

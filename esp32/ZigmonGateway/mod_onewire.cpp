@@ -13,6 +13,18 @@
 #include <Preferences.h>
 
 #include "core_board.h"
+#include "gw_config.h"
+#if GW_IS_LINUX
+#include <dirent.h>
+#include <unistd.h>
+
+#include <atomic>
+#include <cmath>
+#include <string>
+#include <thread>
+
+#include "linux_platform.h"
+#endif
 #include "core_events.h"
 #include "core_json.h"
 #include "core_log.h"
@@ -63,12 +75,17 @@ class Line : public drv::OneWireBus {
   int8_t pin = -1;
   void attach(int8_t p) {
     pin = p;
+#if GW_IS_LINUX
+    return;   // (Pi) the kernel's w1-gpio has the pin
+#endif
     if (p < 0) return;
     digitalWrite((uint8_t)p, HIGH);
     pinMode((uint8_t)p, OUTPUT_OPEN_DRAIN);
   }
   void detach() {
+#if !GW_IS_LINUX
     if (pin >= 0) pinMode((uint8_t)pin, INPUT);
+#endif
     pin = -1;
   }
   bool reset() override {
@@ -112,7 +129,7 @@ class OneWire : public Module {
  public:
   const char* id() const override { return MOD; }
   const char* name() const override { return "1-Wire"; }
-  const char* version() const override { return "1.0.0"; }
+  const char* version() const override { return "1.0.1"; }
   const char* icon() const override { return "thermo"; }
   bool enabled() const override { return enabled_; }
   bool ownsSwitch() const override { return true; }
@@ -125,6 +142,9 @@ class OneWire : public Module {
   void begin() override {
     max_ = board::scaled(12, 8);
     pin_ = board::current().gpioHeader ? 14 : -1;
+#if GW_IS_LINUX
+    pin_ = 4;   // (Pi) the w1-gpio overlay's own default: GPIO 4 (header pin 7)
+#endif
     loadCfg();
     if (enabled_ && !bringUp(false)) enabled_ = false;
     LOGI(MOD, "%s; GPIO %d, %u sensor(s)", enabled_ ? "on" : "off (the default)", pin_, (unsigned)n_);
@@ -135,6 +155,10 @@ class OneWire : public Module {
     if (line_.pin < 0) return;
     uint32_t now = (uint32_t)millis();
     if (scanWanted_) { runScan(); return; }
+#if GW_IS_LINUX
+    linuxLoop(now);
+    return;
+#endif
     SensCfg cfg[12];
     size_t n;
     uint32_t gen;
@@ -247,7 +271,11 @@ class OneWire : public Module {
   void settingsSchema(JsonObject s) override {
     JsonArray f = s["settings"].to<JsonArray>();
     fieldOut(f, "enabled", "Enabled", "bool", "Off by default. Off: the pin is not touched, no entities.");
+#if GW_IS_LINUX
+    JsonObject x = fieldOut(f, "pin", "Data GPIO", "number", "The DQ line, with a 4.7 kΩ resistor to 3.3 V. On the Raspberry Pi GPIO 4 (header pin 7) by default; the kernel's w1-gpio drives it (set in config.txt: a reboot once)");
+#else
     JsonObject x = fieldOut(f, "pin", "Data GPIO", "number", "The DQ line, with a 4.7 kΩ resistor to 3.3 V. On an ESP32-S3 DevKitC: 14. -1 = none");
+#endif
     numRange(x, -1, 48);
     x = fieldOut(f, "interval_s", "Every", "number", "How often all sensors are read");
     numRange(x, 5, 3600, "s");
@@ -457,6 +485,125 @@ class OneWire : public Module {
     return -1;
   }
 
+#if GW_IS_LINUX
+  // ---- (Pi) the kernel's 1-Wire: w1-gpio on the pin (config.txt through the root helper), the devices and their
+  // temperatures in /sys/bus/w1/devices (w1_therm; ZGW_W1_DIR for the tests). A read blocks the conversion's time, so
+  // they run in a thread of their own and the loop picks the results up.
+  static std::string w1Dir() { const char* d = getenv("ZGW_W1_DIR"); return d && *d ? d : "/sys/bus/w1/devices"; }
+  static size_t w1List(uint8_t (*out)[8], size_t max) {
+    size_t n = 0;
+    DIR* d = opendir(w1Dir().c_str());
+    if (!d) return 0;
+    struct dirent* e;
+    while ((e = readdir(d)) && n < max) {
+      const char* nm = e->d_name;
+      if (strlen(nm) != 15 || nm[2] != '-') continue;   // "28-0000a1b2c3d4"
+      if (drv::parseRom(nm, out[n])) n++;
+    }
+    closedir(d);
+    return n;
+  }
+  // the sensor's temperature in °C: "temperature" (millidegrees) or w1_slave's "t=23125"; NAN when it does not answer
+  static float w1Read(const uint8_t rom[8]) {
+    char rt[20];
+    drv::romText(rom, rt);
+    std::string base = w1Dir() + "/" + rt;
+    FILE* f = fopen((base + "/temperature").c_str(), "r");
+    long mc = 0;
+    if (f) {
+      bool ok = fscanf(f, "%ld", &mc) == 1;
+      fclose(f);
+      return ok ? mc / 1000.0f : NAN;
+    }
+    f = fopen((base + "/w1_slave").c_str(), "r");
+    if (!f) return NAN;
+    char buf[160];
+    size_t k = fread(buf, 1, sizeof buf - 1, f);
+    fclose(f);
+    buf[k] = 0;
+    const char* t = strstr(buf, "t=");
+    if (!strstr(buf, "YES") || !t) return NAN;
+    return atol(t + 2) / 1000.0f;
+  }
+  void w1Configure(int8_t pin) {
+    if (w1Pin_ == pin) return;
+    w1Pin_ = pin;
+    std::thread([this, pin] {
+      JsonDocument a(jsonAlloc());
+      a["on"] = true;
+      a["pin"] = pin;
+      bool rb = false;
+      char why[100];
+      if (!gwLinuxHelper("onewire", a.as<JsonObjectConst>(), &rb, why, sizeof why)) setProblem(why);
+      else if (rb) setProblem("reboot the Pi once: 1-Wire is now on in config.txt");
+    }).detach();
+  }
+  void linuxLoop(uint32_t now) {
+    SensCfg cfg[12];
+    size_t n;
+    uint32_t gen;
+    uint16_t iv;
+    {
+      Guard g;
+      if (!enabled_) return;
+      n = n_;
+      memcpy(cfg, cfg_, sizeof(SensCfg) * n);
+      gen = gen_;
+      iv = intervalS_;
+    }
+    if (phase_ == 0) {
+      if ((int32_t)(now - dueMs_) < 0 || !n) return;
+      dueMs_ = now + (uint32_t)iv * 1000u;
+      w1Done_ = false;
+      for (size_t i = 0; i < n; i++) memcpy(w1Rom_[i], cfg[i].rom, 8);
+      w1N_ = n;
+      std::thread([this] {
+        for (size_t i = 0; i < w1N_; i++) w1T_[i] = w1Read(w1Rom_[i]);
+        w1Done_ = true;
+      }).detach();
+      phase_ = 1;
+      return;
+    }
+    if (!w1Done_) return;
+    phase_ = 0;
+    bool any = false;
+    for (size_t i = 0; i < n && i < w1N_; i++) any |= !std::isnan(w1T_[i]);
+    if (!any) {
+      bool master = access(w1Dir().c_str(), F_OK) == 0;
+      if (!problem_[0] || strncmp(problem_, "reboot", 6) != 0)
+        setProblem(master ? "no sensor answers (check the 4.7 kOhm pull-up)" : "no 1-Wire in the kernel yet: reboot the Pi once");
+      markAllFailed(gen);
+      return;
+    }
+    setProblem("");
+    Guard g;
+    if (gen != gen_) return;
+    char eid[32];
+    for (size_t i = 0; i < n && i < n_ && i < w1N_; i++) {
+      SensRun& r = run_[i];
+      bool ok = !std::isnan(w1T_[i]) && w1T_[i] > -55 && w1T_[i] < 125;
+      bool changed = false;
+      if (ok) {
+        float t = w1T_[i] + cfg[i].offset;
+        changed = !r.have || r.fails >= FAILS_UNAVAILABLE || rounded(r.t, 2) != rounded(t, 2);
+        r.t = t;
+        r.have = true;
+        r.fails = 0;
+        r.seenAt = nowUnix();
+      } else {
+        if (r.fails < 250) r.fails++;
+        changed = r.fails == FAILS_UNAVAILABLE;
+      }
+      if (changed) events::emitEntity(entId(cfg_[i].id, eid), "state");
+    }
+  }
+  int8_t w1Pin_ = -1;
+  std::atomic<bool> w1Done_{false};
+  uint8_t w1Rom_[12][8];
+  float w1T_[12];
+  size_t w1N_ = 0;
+#endif
+
   void setProblem(const char* p) {
     Guard g;
     copyStr(problem_, sizeof problem_, p);
@@ -493,6 +640,9 @@ class OneWire : public Module {
     }
     line_.detach();
     if (pin >= 0) line_.attach(pin);
+#if GW_IS_LINUX
+    if (pin >= 0) w1Configure(pin);
+#endif
     phase_ = 0;
     dueMs_ = (uint32_t)millis() + 500;
     memset(bitsSet_, 0, sizeof bitsSet_);
@@ -501,7 +651,11 @@ class OneWire : public Module {
   void runScan() {
     scanWanted_ = false;
     uint8_t roms[16][8];
+#if GW_IS_LINUX
+    size_t n = w1List(roms, 16);
+#else
     size_t n = drv::searchRoms(line_, roms, 16);
+#endif
     Guard g;
     memcpy(found_, roms, sizeof(roms[0]) * n);
     nFound_ = n;

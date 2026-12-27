@@ -29,6 +29,9 @@
 #include "core_wifimulti.h"
 #include "core_wifimode.h"
 #include "gw_config.h"
+#if GW_IS_LINUX
+#  include "linux_platform.h"
+#endif
 
 namespace gw {
 namespace api {
@@ -495,6 +498,9 @@ void systemAction(JsonObjectConst in, https::Response& r) {
   const char* act = jstr(in, "action", 16);
   if (strcmp(act, "reboot") == 0) {
     LOGW("sys", "reboot asked by ZIGMon");
+#if GW_IS_LINUX
+    gwLinuxNextRestart(LinuxRestart::Reboot);   // (Pi) the whole Raspberry Pi
+#endif
     defer(Deferred::Reboot, 1000);
   } else if (strcmp(act, "ntp_sync") == 0) {
     if (!net::connected()) { https::error(r, 409, "not on the network (no Wi-Fi or Ethernet address)"); return; }

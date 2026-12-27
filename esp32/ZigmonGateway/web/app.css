@@ -1992,3 +1992,13 @@ button.ident.on svg{color:#ffd866;animation:identPulse .25s steps(2,end) infinit
 .au-pin b { font-size: 13px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .au-pin.none b { color: var(--dim); font-weight: 500; }
 @media (max-width: 560px) { .au-wire-pins { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+/* (Pi) the 40-pin header map */
+.ph-grid { display: grid; gap: 3px; font-size: 12px; }
+.ph-row { display: grid; grid-template-columns: 1fr 1fr; gap: 3px; }
+.ph-pin { display: flex; align-items: center; gap: 6px; padding: 3px 7px; border-radius: 7px; background: var(--panel2); min-width: 0; }
+.ph-row .ph-pin:first-child { flex-direction: row-reverse; text-align: right; }
+.ph-pin.pw { opacity: .55; }
+.ph-pin.held { background: color-mix(in srgb, var(--info) 22%, var(--panel2)); }
+.ph-no { color: var(--dim); font-variant-numeric: tabular-nums; width: 18px; flex: none; text-align: center; }
+.ph-use { color: var(--info); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }

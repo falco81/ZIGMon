@@ -180,6 +180,14 @@ void begin() {
   g_choose.reset(config::net().eth.priority, monoS());
   wifiRadio();
   if (configured() && g_choose.wifiWanted()) connectNow();
+#if GW_IS_LINUX
+  // (Pi) Raspberry Pi OS already on a Wi-Fi network (NetworkManager, set by Imager or zigmon-gw.txt): that is it
+  else if (!configured() && WiFi.status() == WL_CONNECTED && WiFi.SSID().length()) {
+    copyStr(config::net().ssid, sizeof config::net().ssid, WiFi.SSID().c_str());
+    config::saveNet();
+    LOGI("wifi", "Raspberry Pi OS's Wi-Fi \"%s\" (NetworkManager)", config::net().ssid);
+  }
+#endif
   else if (!configured() && !eth::started())
     LOGW("wifi", "not configured: use the CLI command  wifi set \"<ssid>\" <password>");
 }

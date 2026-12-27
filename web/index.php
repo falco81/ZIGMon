@@ -7637,6 +7637,11 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .esp-done{display:flex;align-items:center;gap:16px;padding:16px 18px;border-radius:14px;background:var(--ok-bg);border:1px solid rgba(63,185,80,.4)}
   .esp-done-ic{width:58px;height:58px;border-radius:50%;background:var(--ok);color:#0d1117}
   .esp-done-t{display:flex;flex-direction:column;gap:3px} .esp-done-t b{font-size:17px} .esp-done-t span{color:var(--tx-dim)}
+  /* (Pi) Raspberry Pi SD card: a password with its eye */
+  .pisd-pw{display:flex;gap:6px;align-items:center}
+  .pisd-pw input{flex:1;min-width:0}
+  .pisd-eye{padding:6px 8px}
+  .set-item .says.bad{color:var(--bad)}
   /* (5.81) Flash a new ESP: from the browser over USB */
   .fl-wrap{display:flex;flex-direction:column;gap:16px;min-width:0}
   #zmodal-x:disabled{opacity:.3;cursor:not-allowed;background:none;color:var(--tx-mut)}
@@ -9992,7 +9997,7 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
     </div>
     <!-- (5.59.4) the ESP32 gateways: paired here, their modules detected, what they carry used -->
     <div class="card full esp-card" data-sec="dev-devices" id="esp-card">
-      <h2>ESP32 gateways <button class="btn cmd primary esp-h-add" id="esp-add" type="button" hidden>Add gateway</button><button class="btn cmd esp-h-add" id="esp-flash" type="button" hidden>Flash a new ESP</button><button class="btn cmd esp-h-add" id="esp-usb" type="button" hidden>Set up over USB</button></h2>
+      <h2>ESP32 gateways <button class="btn cmd primary esp-h-add" id="esp-add" type="button" hidden>Add gateway</button><button class="btn cmd esp-h-add" id="esp-flash" type="button" hidden>Flash a new ESP</button><button class="btn cmd esp-h-add" id="esp-usb" type="button" hidden>Set up over USB</button><button class="btn cmd esp-h-add" id="esp-pisd" type="button" hidden>Raspberry Pi SD card</button></h2>
       <p class="note">An ESP32 on the house’s Wi-Fi that carries <b>modules</b> - the first drives <b>Xiaomi Yeelock</b> locks over Bluetooth, several on one gateway. Paired here by comparing its certificate’s fingerprint and typing the 6-digit code it shows; then everything goes over HTTPS pinned to that certificate, each request and each answer signed with a key only ZIGMon and the gateway hold. <b>Detect</b> asks what its modules expose, and each thing becomes a device of the house: on the dashboard, in the history, in rules, scenes, buttons and on a Stream Deck.</p>
       <div id="esp-host"></div>
       <div id="esp-fw-host"></div>
@@ -50338,6 +50343,7 @@ function loadEsp(quiet) {
     $('esp-add').hidden = true;
     if ($('esp-flash')) $('esp-flash').hidden = true;
     if ($('esp-usb')) $('esp-usb').hidden = true;
+    if ($('esp-pisd')) $('esp-pisd').hidden = true;
     rootLocked(host, 'An administrator’s to see: a paired gateway can open the locks it carries.', loadEsp);
     return;
   }
@@ -50399,6 +50405,7 @@ function drawEsp() {
   $('esp-add').hidden = !gws.length;
   if ($('esp-flash')) $('esp-flash').hidden = false;
   if ($('esp-usb')) $('esp-usb').hidden = false;
+  if ($('esp-pisd')) $('esp-pisd').hidden = false;   // (Pi) the SD card's settings file
   drawEspFw();                         // (5.59.6) the Firmware section under the gateways
   drawEspTags();                       // (5.62) the BLE tags' rooms
   drawEspBleKnown();                   // (esp32 PROTOCOL.md 11.11) our devices heard over Bluetooth
@@ -50558,7 +50565,7 @@ function espGwWebLink(g, cls, words) {
 function espGwModel(g) {
   if (g.board && g.board !== 'generic') return g.board_name || espBoardName(g.board);
   var chip = String((g.fw && g.fw.chip) || '').toLowerCase();
-  var names = {esp32: 'ESP32', esp32s3: 'ESP32-S3', esp32c3: 'ESP32-C3', esp32c5: 'ESP32-C5'};
+  var names = {esp32: 'ESP32', esp32s3: 'ESP32-S3', esp32c3: 'ESP32-C3', esp32c5: 'ESP32-C5', linux: 'Raspberry Pi'};   // (Pi) the Raspberry Pi build
   return names[chip] ? names[chip] + ' (generic board)' : 'ESP32 gateway';
 }
 function espGwSub(g) {
@@ -56289,6 +56296,209 @@ function espDetect(g, inWizard) {
 if ($('esp-add')) { setButtonIcon($('esp-add'), 'add', 'Add gateway'); $('esp-add').onclick = function () { espWizard({step: 1}); }; }
 if ($('esp-flash')) { $('esp-flash').innerHTML = espSvg('usb', 16) + '<span>Flash a new ESP</span>'; $('esp-flash').onclick = function () { flashNewEsp(); }; }
 if ($('esp-usb')) { $('esp-usb').innerHTML = espSvg('console', 16) + '<span>Set up over USB</span>'; $('esp-usb').onclick = function () { flUsbSetup(); }; }
+if ($('esp-pisd')) { $('esp-pisd').innerHTML = espSvg('chip', 16) + '<span>Raspberry Pi SD card</span>'; $('esp-pisd').onclick = function () { piSdCard(); }; }
+
+// (Pi) Raspberry Pi SD card: zigmon-gw.txt for a Raspberry Pi Zero 2 W's first start, made here in the browser from
+// what is typed (never sent to ZIGMon or kept), downloaded to be put on the card's boot partition. PI_TXT is
+// esp32/linux/pi/zigmon-gw.txt as it is (test/review593_pizero_sd_ui.py keeps the two the same).
+var PI_TXT = "# ZIGMon Gateway for Raspberry Pi - first start settings\n#\n# Fill in your Wi-Fi below, save this file on the SD card and put the card in the Pi.\n# Only the two Wi-Fi lines are needed: everything else can be set later on the gateway's web page.\n#\n# How to write a value:   key = value\n#   - a line starting with # is a note and is never used (the examples below are notes too);\n#   - spaces around \"=\" do not matter; put a value in \"quotes\" if it starts or ends with a space;\n#   - Notepad, Windows line ends and UTF-8 are all fine.\n#\n# On its first start the gateway uses this file, then rewrites it as zigmon-gw.applied.txt with every\n# password removed, so no password stays readable on the card. To use it again, edit it and rename it\n# back to zigmon-gw.txt.\n\n# ---------------------------------------------------------------- REQUIRED ----\n\n# The name of your Wi-Fi network (2.4 GHz: the Zero 2 W has no 5 GHz).\n# example: wifi_ssid = MyHomeWiFi\nwifi_ssid =\n\n# The Wi-Fi password (8-63 characters).\n# example: wifi_password = correct horse battery\nwifi_password =\n\n# ---------------------------------------------------------------- OPTIONAL ----\n# Remove the # at the start of a line to use it.\n\n# Your country, two letters: Wi-Fi channels are allowed by it (default: GB).\n# example: wifi_country = CZ\n#wifi_country =\n\n# yes when your Wi-Fi network does not show its name.\n# example: wifi_hidden = yes\n#wifi_hidden = no\n\n# A fixed address instead of one from your router (DHCP): the address with its prefix, the router, DNS servers.\n# example: static_ip = 192.168.1.50/24\n# example: static_gateway = 192.168.1.1\n# example: static_dns = 192.168.1.1, 1.1.1.1\n#static_ip =\n#static_gateway =\n#static_dns =\n\n# The name ZIGMon shows for this gateway.\n# example: name = Obyvak Pi\n#name =\n\n# The network name (letters, digits and -, made lower case): the gateway is then at https://<hostname>.local\n# Default: zigmon-gw- and the end of its Wi-Fi address.\n# example: hostname = zigmon-obyvak\n#hostname =\n\n# The time zone, as in the list of tz database names.\n# example: timezone = Europe/Prague\n#timezone =\n\n# The gateway web page's admin password (8-64 characters). Without it the page asks for one on the first visit.\n# example: admin_password = choose a long one\n#admin_password =\n\n# Tell ZIGMon where this gateway is, so you only press Pair there (ZIGMon's address, https).\n# example: zigmon_address = https://192.168.1.10\n#zigmon_address =\n\n# ---------------------------------------------------------------- SSH (advanced) ----\n# Remote login to the Pi itself. Off unless you turn it on here or on the gateway's System page.\n\n# on or off.\n# example: ssh = on\n#ssh = off\n\n# The user you log in as (lower case letters, digits, - and _; not root).\n# example: ssh_user = admin\n#ssh_user =\n\n# Your public key (the one line from a .pub file): logging in with it needs no password.\n# example: ssh_public_key = ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleExampleExampleExampleExampleExample user@pc\n#ssh_public_key =\n\n# The user's password (needed only for password login or sudo).\n# example: ssh_password = another long one\n#ssh_password =\n\n# yes lets the user also run commands as root (sudo).\n# example: ssh_sudo = yes\n#ssh_sudo = no\n\n# yes allows logging in with a password instead of only a key. Less safe: anyone may try passwords.\n# example: ssh_password_login = yes\n#ssh_password_login = no\n\n# yes allows logging in as root. Less safe. With ssh_password_login = no, root may log in only with a key.\n# example: ssh_root_login = yes\n#ssh_root_login = no\n\n# root's password (only with ssh_root_login = yes and password login).\n# example: root_password = a third long one\n#root_password =\n";
+var PI_SECRET = {wifi_password: 1, admin_password: 1, ssh_password: 1, root_password: 1};
+// the template with the values filled in: a required line gets its value, an optional one is uncommented with it;
+// a value with a leading or trailing space goes in "quotes"; Windows line ends (Notepad)
+function piTxt(v) {
+  var lines = PI_TXT.split('\n');
+  return lines.map(function (line) {
+    var m = /^(#?)([a-z_]+) =(.*)$/.exec(line);
+    if (!m) return line;
+    var k = m[2], val = v[k];
+    if (val === undefined || val === null || String(val) === '') return line;
+    val = String(val).replace(/[\r\n]+/g, ' ');
+    if (/^\s|\s$/.test(val) || /^["']/.test(val)) val = '"' + val + '"';
+    return k + ' = ' + val;
+  }).join('\r\n');
+}
+// what is wrong with the values, by field ({} = nothing); the gateway checks them again on the Pi
+function piCheck(v) {
+  var bad = {};
+  var bytes = function (s) { return unescape(encodeURIComponent(s)).length; };
+  if (!v.wifi_ssid) bad.wifi_ssid = 'Required';
+  else if (bytes(v.wifi_ssid) > 32) bad.wifi_ssid = 'At most 32 bytes';
+  if (!v.wifi_password) bad.wifi_password = 'Required';
+  else if (!(/^[0-9a-fA-F]{64}$/.test(v.wifi_password) || (v.wifi_password.length >= 8 && v.wifi_password.length <= 63))) bad.wifi_password = '8-63 characters';
+  if (v.wifi_country && !/^[A-Za-z]{2}$/.test(v.wifi_country)) bad.wifi_country = 'Two letters, like CZ';
+  if (v.hostname && !/^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$/.test(v.hostname)) bad.hostname = 'a-z, 0-9 and -, not at the ends';
+  if (v.name && v.name.length > 40) bad.name = 'At most 40 characters';
+  if (v.admin_password && (v.admin_password.length < 8 || v.admin_password.length > 64)) bad.admin_password = '8-64 characters';
+  if (v.zigmon_address && !/^https:\/\/[A-Za-z0-9.\-\[\]:]+\/?$/.test(v.zigmon_address)) bad.zigmon_address = 'https:// and ZIGMon’s address';
+  if (v.static_ip && !/^\d{1,3}(\.\d{1,3}){3}\/\d{1,2}$/.test(v.static_ip)) bad.static_ip = 'Like 192.168.1.50/24';
+  if (v.static_ip && !v.static_gateway) bad.static_gateway = 'Needed with a fixed address';
+  if (v.ssh === 'on') {
+    if (!v.ssh_user && v.ssh_root_login !== 'yes') bad.ssh_user = 'Needed to log in';
+    if (v.ssh_user && !/^[a-z_][a-z0-9_-]{0,31}$/.test(v.ssh_user)) bad.ssh_user = 'a-z, 0-9, - and _';
+    if (v.ssh_user === 'root' || v.ssh_user === 'pi' || v.ssh_user === 'zigmon-gw') bad.ssh_user = 'A system user: choose another';
+    if (v.ssh_public_key && !/^(ssh-ed25519|ecdsa-sha2-nistp(256|384|521)|ssh-rsa|sk-ssh-ed25519@openssh\.com|sk-ecdsa-sha2-nistp256@openssh\.com) [A-Za-z0-9+\/=]+( .*)?$/.test(v.ssh_public_key.trim()))
+      bad.ssh_public_key = 'One line from a .pub file (never the private key)';
+    if (v.ssh_user && !v.ssh_public_key && !(v.ssh_password && v.ssh_password_login === 'yes')) bad.ssh_public_key = 'A key, or a password with password login';
+    ['ssh_password', 'root_password'].forEach(function (k) {
+      if (v[k] && (v[k].length < 8 || v[k].indexOf(':') >= 0)) bad[k] = '8 characters or more, no “:”';
+    });
+  }
+  return bad;
+}
+function piSdCard() {
+  var v = {wifi_ssid: '', wifi_password: '', wifi_country: '', name: '', hostname: '', admin_password: '',
+    timezone: (window.Intl && Intl.DateTimeFormat().resolvedOptions().timeZone) || '',
+    zigmon_address: location.protocol === 'https:' ? location.origin : '', ssh: 'off', ssh_user: '', ssh_public_key: '',
+    ssh_password: '', ssh_password_login: 'no', ssh_root_login: 'no', root_password: ''};
+  var inputs = {};
+  var said = {};
+  function txt(k, ph, cls) {
+    var i = zText(v[k], ph, cls);
+    i.oninput = function () { v[k] = i.value; refresh(); };
+    inputs[k] = i;
+    return i;
+  }
+  function secret(k, ph) {
+    var wrap = el('div', 'pisd-pw');
+    var i = zSecret(ph);
+    i.oninput = function () { v[k] = i.value; refresh(); };
+    var eye = el('button', 'btn cmd pisd-eye', 'Show');
+    eye.type = 'button';
+    eye.onclick = function () {
+      var hide = i.type === 'password';
+      i.type = hide ? 'text' : 'password';
+      eye.textContent = hide ? 'Hide' : 'Show';
+    };
+    wrap.appendChild(i); wrap.appendChild(eye);
+    wrap._input = i;
+    inputs[k] = i;
+    return wrap;
+  }
+  function field(label, input, k, says) {
+    var f = zField(label, input, says || ' ');
+    said[k] = f.querySelector('.says');
+    said[k]._words = says || '';
+    return f;
+  }
+  function yn(k) {
+    var s = zSelect([['no', 'No'], ['yes', 'Yes']], v[k]);
+    s.onchange = function () { v[k] = s.value; refresh(); };
+    inputs[k] = s;
+    return s;
+  }
+  var go;
+  function refresh() {
+    var bad = piCheck(v);
+    Object.keys(said).forEach(function (k) {
+      var s = said[k];
+      if (!s) return;
+      s.textContent = bad[k] || s._words || ' ';
+      s.classList.toggle('bad', !!bad[k] && (k in inputs) && (inputs[k].value !== '' || k === 'ssh_public_key'));
+    });
+    if (go) go.disabled = Object.keys(bad).length > 0;
+    var sshBox = $('pisd-ssh-more');
+    if (sshBox) sshBox.hidden = v.ssh !== 'on';
+    var warn = $('pisd-ssh-warn');
+    if (warn) warn.hidden = !(v.ssh === 'on' && (v.ssh_password_login === 'yes' || v.ssh_root_login === 'yes'));
+  }
+  zmodal('Raspberry Pi SD card', function (body) {
+    var hero = el('div', 'esp-wiz-hero');
+    hero.appendChild(espIcon('chip', 30));
+    var ht = el('div', 'esp-hero-t');
+    ht.appendChild(el('b', '', 'A Raspberry Pi Zero 2 W as a ZIGMon gateway'));
+    ht.appendChild(el('span', '', 'The settings file for its SD card is made here in your browser: nothing you type is sent to ZIGMon or kept.'));
+    hero.appendChild(ht);
+    body.appendChild(hero);
+    var ol = el('ol', 'esp-steps');
+    ['Write the ZIGMon Gateway image to a microSD card in a USB card reader (Raspberry Pi Imager: Choose OS → Use custom).',
+     'Fill in at least the Wi-Fi below and download zigmon-gw.txt.',
+     'Open the card’s boot partition (bootfs) on the PC and put the file there, replacing the empty one.',
+     'Put the card in the Pi and power it: in about two minutes it joins the Wi-Fi; then Add gateway here.'
+    ].forEach(function (x) { ol.appendChild(el('li', '', x)); });
+    body.appendChild(ol);
+
+    var wifi = el('section', 'fl-sec');
+    wifi.appendChild(flSecH('wifi', 'Wi-Fi', 'required'));
+    var g = el('div', 'fl-grid2');
+    g.appendChild(field('Network name (SSID)', txt('wifi_ssid', 'MyHomeWiFi'), 'wifi_ssid', '2.4 GHz: the Zero 2 W has no 5 GHz'));
+    g.appendChild(field('Password', secret('wifi_password', '8-63 characters'), 'wifi_password', ''));
+    var cc = txt('wifi_country', 'CZ');
+    cc.maxLength = 2;
+    cc.oninput = function () { cc.value = cc.value.toUpperCase(); v.wifi_country = cc.value; refresh(); };
+    g.appendChild(field('Country', cc, 'wifi_country', 'Two letters: the Wi-Fi channels allowed'));
+    wifi.appendChild(g);
+    body.appendChild(wifi);
+
+    var gw = el('section', 'fl-sec');
+    gw.appendChild(flSecH('tag', 'The gateway', 'optional'));
+    var g2 = el('div', 'fl-grid2');
+    var nIn = txt('name', 'Obyvak Pi');
+    nIn.maxLength = 40;
+    g2.appendChild(field('Name shown in ZIGMon', nIn, 'name', 'As typed, capitals and spaces too'));
+    var hIn = txt('hostname', 'zigmon-obyvak');
+    hIn.maxLength = 32; hIn.autocapitalize = 'none';
+    hIn.oninput = function () {
+      var x = flHostClean(hIn.value, true);
+      if (x !== hIn.value) hIn.value = x;
+      v.hostname = flHostClean(x);
+      said.hostname._words = (v.hostname || 'its-name') + '.local · a-z, 0-9 and -';
+      refresh();
+    };
+    g2.appendChild(field('Hostname (mDNS)', hIn, 'hostname', 'its-name.local · a-z, 0-9 and -'));
+    g2.appendChild(field('Time zone', txt('timezone', 'Europe/Prague'), 'timezone', 'Taken from this computer'));
+    g2.appendChild(field('Admin password of its web page', secret('admin_password', 'empty: asked on the first visit'), 'admin_password', ''));
+    g2.appendChild(field('ZIGMon’s address', txt('zigmon_address', 'https://192.168.1.10'), 'zigmon_address',
+      'The gateway tells ZIGMon where it is: you only press Pair'));
+    gw.appendChild(g2);
+    body.appendChild(gw);
+
+    var ssh = el('section', 'fl-sec');
+    ssh.appendChild(flSecH('console', 'SSH (advanced)', 'off unless turned on'));
+    var g3 = el('div', 'fl-grid2');
+    var sOn = zSelect([['off', 'Off'], ['on', 'On']], v.ssh);
+    sOn.onchange = function () { v.ssh = sOn.value; refresh(); };
+    inputs.ssh = sOn;
+    g3.appendChild(field('Remote login to the Pi', sOn, 'ssh', 'Key login only, unless allowed below'));
+    ssh.appendChild(g3);
+    var more = el('div', 'fl-grid2');
+    more.id = 'pisd-ssh-more';
+    more.appendChild(field('User', txt('ssh_user', 'admin'), 'ssh_user', 'a-z, 0-9, - and _ (not root)'));
+    var key = el('textarea', 'mono');
+    key.rows = 2;
+    key.placeholder = 'ssh-ed25519 AAAA… user@pc';
+    key.oninput = function () { v.ssh_public_key = key.value.trim(); refresh(); };
+    inputs.ssh_public_key = key;
+    more.appendChild(field('Public key (.pub)', key, 'ssh_public_key', 'The one line from your .pub file'));
+    more.appendChild(field('User’s password', secret('ssh_password', 'for sudo or password login'), 'ssh_password', ''));
+    more.appendChild(field('Password login', yn('ssh_password_login'), 'ssh_password_login', 'No: only with the key'));
+    more.appendChild(field('Root login', yn('ssh_root_login'), 'ssh_root_login', 'Without password login: root only with a key'));
+    more.appendChild(field('Root’s password', secret('root_password', 'only for root with a password'), 'root_password', ''));
+    ssh.appendChild(more);
+    var warn = el('p', 'note bad');
+    warn.id = 'pisd-ssh-warn';
+    warn.textContent = 'Password or root login: anyone on your network may try passwords. A key is much safer.';
+    ssh.appendChild(warn);
+    body.appendChild(ssh);
+    body.appendChild(el('p', 'says', 'On its first start the Pi rewrites the file as zigmon-gw.applied.txt with every password removed.'));
+  }, [{words: 'Close', close: true}, {words: 'Download zigmon-gw.txt', icon: 'download', cls: 'primary', go: function () {
+    if (Object.keys(piCheck(v)).length) return;
+    var out = {};
+    Object.keys(v).forEach(function (k) { if (v[k] !== '' && !(k === 'ssh' && v.ssh === 'off' && !v.ssh_user)) out[k] = v[k]; });
+    if (v.ssh !== 'on') ['ssh_user', 'ssh_public_key', 'ssh_password', 'ssh_password_login', 'ssh_root_login', 'root_password'].forEach(function (k) { delete out[k]; });
+    if (out.ssh_password_login === 'no') delete out.ssh_password_login;
+    if (out.ssh_root_login === 'no') delete out.ssh_root_login;
+    var blob = new Blob([piTxt(out)], {type: 'text/plain'});
+    var a = el('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'zigmon-gw.txt';
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+    toast('zigmon-gw.txt downloaded: put it on the card’s boot partition', true);
+  }}], 'large');
+  go = $('zmodal-foot').querySelector('.btn.primary');
+  refresh();
+}
 function rootPaneShown(sec) {
   if (sec === 'sec-firewall') {
     $('fw-save').onclick = fwSave;

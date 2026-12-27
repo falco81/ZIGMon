@@ -340,7 +340,7 @@ void tick() {
 }  // namespace blescan
 }  // namespace gw
 
-#else  // GW_WITH_NIMBLE: (1.12.0) no BLE radio in this image (GW_WITH_NIMBLE 0): no listener ever hears an advertisement
+#elif !GW_IS_LINUX  // GW_WITH_NIMBLE: (1.12.0) no BLE radio in this image (the Pi: esp32/linux/src/blescan_bluez.cpp) (GW_WITH_NIMBLE 0): no listener ever hears an advertisement
 
 namespace gw {
 namespace blescan {

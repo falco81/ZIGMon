@@ -13,7 +13,7 @@
 // never logged; the web UI shows a key's last two characters at most.
 #include "gw_config.h"
 // (1.12.0) BLE (NimBLE): not on a board without it (the WROOM-32, Bluetooth Classic there)
-#if GW_WITH_NIMBLE
+#if GW_WITH_BLEGATT
 
 #include "mod_tuyalock.h"
 
@@ -206,7 +206,7 @@ class TuyaLock : public Module {
  public:
   const char* id() const override { return MOD_ID; }
   const char* name() const override { return "Tuya locks"; }
-  const char* version() const override { return "1.2.1"; }
+  const char* version() const override { return "1.2.2"; }
   const char* icon() const override { return "lock"; }
   const char* description() const override {
     return "Tuya BLE furniture and cabinet locks (Smart Life): open, unlock, lock, battery - locally, without the cloud.";
@@ -1990,4 +1990,4 @@ Module* tuyalockModule() {
 
 }  // namespace gw
 
-#endif  // GW_WITH_NIMBLE
+#endif  // GW_WITH_BLEGATT

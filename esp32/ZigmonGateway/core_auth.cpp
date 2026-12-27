@@ -8,6 +8,15 @@
 #include "core_sys.h"
 #include "core_util.h"
 #include "gw_config.h"
+#if GW_IS_LINUX
+#include <fcntl.h>
+#include <unistd.h>
+
+#include <string>
+#include <vector>
+
+#include "linux_platform.h"
+#endif
 
 namespace gw {
 namespace auth {
@@ -16,7 +25,35 @@ static SessionTable g_sessions;
 static LoginThrottle g_throttle;
 static uint32_t g_firstRunUntil = 0;
 
-void begin() { g_firstRunUntil = monoS() + GW_FIRSTRUN_WINDOW_S; }
+#if GW_IS_LINUX
+// (Pi) the sessions in the data folder (0600, the folder 0700): a service restart or an update keeps the web logins
+static std::string sessFile() { return std::string(gwLinuxDataDir()) + "/sessions.bin"; }
+static void saveSessions() {
+  std::string p = sessFile(), tmp = p + ".tmp";
+  int fd = open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+  if (fd < 0) return;
+  bool ok = write(fd, g_sessions.raw(), g_sessions.rawSize()) == (ssize_t)g_sessions.rawSize();
+  close(fd);
+  if (ok) rename(tmp.c_str(), p.c_str());
+  else unlink(tmp.c_str());
+}
+static void loadSessions() {
+  int fd = open(sessFile().c_str(), O_RDONLY | O_CLOEXEC);
+  if (fd < 0) return;
+  std::vector<char> b(g_sessions.rawSize() + 1);
+  ssize_t n = read(fd, b.data(), b.size());
+  close(fd);
+  if (n > 0) g_sessions.setRaw(b.data(), (size_t)n);
+}
+#else
+static void saveSessions() {}
+static void loadSessions() {}
+#endif
+
+void begin() {
+  g_firstRunUntil = monoS() + GW_FIRSTRUN_WINDOW_S;
+  loadSessions();
+}
 
 bool passwordSet() { return config::hasPassword(); }
 
@@ -79,17 +116,18 @@ Login login(const char* pw, char token[33], char csrfOut[33], uint32_t* waitS) {
   }
   g_throttle.succeeded();
   g_sessions.create(now, token, csrfOut);
+  saveSessions();
   LOGI("auth", "web login");
   return Login::Ok;
 }
 
-void newSession(char token[33], char csrfOut[33]) { g_sessions.create(monoS(), token, csrfOut); }
+void newSession(char token[33], char csrfOut[33]) { g_sessions.create(monoS(), token, csrfOut); saveSessions(); }
 
 int session(const char* token) { return g_sessions.find(token, monoS()); }
 bool csrfOk(int slot, const char* header) { return g_sessions.csrfOk(slot, header); }
 const char* csrf(int slot) { return g_sessions.csrf(slot); }
-void logout(int slot) { g_sessions.remove(slot); }
-void logoutAll() { g_sessions.clear(); }
+void logout(int slot) { g_sessions.remove(slot); saveSessions(); }
+void logoutAll() { g_sessions.clear(); saveSessions(); }
 uint32_t lockoutLeft() { return g_throttle.waitLeft(monoS()); }
 
 String cookieFor(const char* token) {

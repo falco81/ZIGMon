@@ -288,7 +288,8 @@ void abortLocked(const char* why) {
 }
 
 void confirmNow(const char* who) {
-#if GW_OTA_BOOTLOADER_ROLLBACK
+#if GW_OTA_BOOTLOADER_ROLLBACK || GW_IS_LINUX
+  // (Pi) the Linux layer keeps the confirmed slot for its starter's safety net (esp32/linux/src/esp_misc.cpp)
   esp_err_t e = esp_ota_mark_app_valid_cancel_rollback();
   if (e != ESP_OK) LOGW("ota", "esp_ota_mark_app_valid_cancel_rollback: %s", esp_err_to_name(e));
 #endif
@@ -390,8 +391,12 @@ void begin() {
 #endif
   BootInput in = {run ? run->label : "", tryL, boots, GW_OTA_BOOTLOADER_ROLLBACK != 0, blPending};
   BootDecision d = decideBoot(in);
+#if GW_IS_LINUX
+  LOGI("ota", "running %s (Raspberry Pi: updates come as a package)", markerText());
+#else
   LOGI("ota", "running %s from %s (%s rollback)%s", markerText(), run ? run->label : "?",
        GW_OTA_BOOTLOADER_ROLLBACK ? "bootloader" : "NVS", d.verdict == BootVerdict::Pending ? ", pending verify" : "");
+#endif
 
   if (d.updateFailed) {
     const esp_partition_t* tried = byLabel(tryL);

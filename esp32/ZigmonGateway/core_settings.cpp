@@ -1,5 +1,12 @@
 // ZIGMon ESP32 Gateway - settings sections as JSON (see core_settings.h).
 #include "core_settings.h"
+#include "gw_config.h"
+#if GW_IS_LINUX
+#include <string>
+#include <thread>
+
+#include "linux_platform.h"
+#endif
 
 #include "core_config.h"
 #include "core_eth.h"
@@ -153,6 +160,18 @@ int netSet(JsonObjectConst in, const char* source, String& err) {
   memcpy(n.dns, next.dns1, 4);
   memcpy(n.dns2, next.dns2, 4);
   bool hostChanged = strcmp(radio.hostname, cur.hostname) != 0;
+#if GW_IS_LINUX
+  if (hostChanged && radio.hostname[0]) {   // (Pi) the same name for Raspberry Pi OS (SSH, avahi), through the root helper
+    std::string h = radio.hostname;
+    std::thread([h] {
+      JsonDocument a(jsonAlloc());
+      a["name"] = h.c_str();
+      char why[160];
+      if (gwLinuxHelper("hostname", a.as<JsonObjectConst>(), nullptr, why, sizeof why)) LOGI("net", "Raspberry Pi OS's host name: %s", h.c_str());
+      else LOGW("net", "Raspberry Pi OS's host name stays as it was: %s", why);
+    }).detach();
+  }
+#endif
   if (hostChanged && strcmp(cur.name, cur.hostname) == 0) copyStr(n.name, sizeof n.name, radio.hostname);
   copyStr(n.hostname, sizeof n.hostname, radio.hostname);
   n.txPower = radio.txPower;
@@ -195,6 +214,27 @@ void timeGet(JsonObject o) {
   o["tz_off"] = clockSet() ? net::localOffset(now) : 0;
   o["last_sync"] = net::lastSync();
   o["syncs"] = net::syncCount();
+#if GW_IS_LINUX
+  // (Pi) Raspberry Pi OS keeps the clock (systemd-timesyncd) and has its own zone: shown, and set with the gateway's
+  {
+    JsonObject sy = o["system"].to<JsonObject>();
+    int rc = 0;
+    std::string v = gwLinuxRun({"timedatectl", "show", "-p", "Timezone", "-p", "NTPSynchronized", "-p", "NTP"}, &rc, 5);
+    auto val = [&](const char* k) -> std::string {
+      size_t p = v.find(std::string(k) + "=");
+      if (p == std::string::npos) return "";
+      size_t e = v.find('\n', p);
+      return v.substr(p + strlen(k) + 1, e == std::string::npos ? std::string::npos : e - p - strlen(k) - 1);
+    };
+    sy["timezone"] = val("Timezone").c_str();
+    sy["ntp_service"] = "systemd-timesyncd";
+    sy["ntp_on"] = val("NTP") == "yes";
+    sy["synced"] = val("NTPSynchronized") == "yes";
+    std::string srv = gwLinuxRun({"timedatectl", "show-timesync", "-p", "ServerName", "--value"}, &rc, 5);
+    while (!srv.empty() && (srv.back() == '\n' || srv.back() == ' ')) srv.pop_back();
+    sy["server"] = srv.c_str();
+  }
+#endif
   JsonArray z = o["zones"].to<JsonArray>();
   size_t n = 0;
   const netcfg::TzPreset* p = netcfg::tzPresets(&n);
@@ -237,6 +277,22 @@ int timeSet(JsonObjectConst in, const char* source, String& err) {
   if (!config::saveTime()) { err = "could not save"; return 500; }
   net::applyTime();   // zone and formats at once; SNTP restarted (asks now)
   LOGI("time", "settings changed (%s): %s%s", source, cur.tz, ntpChanged ? ", NTP servers/interval" : "");
+#if GW_IS_LINUX
+  // (Pi) the same zone for Raspberry Pi OS, through the root helper (timedatectl), in the background
+  const char* zn = netcfg::tzPresetName(cur.tz);
+  if (zn && *zn) {
+    std::string zone = zn;
+    std::thread([zone] {
+      JsonDocument a(jsonAlloc());
+      a["zone"] = zone.c_str();
+      char why[160];
+      if (gwLinuxHelper("timezone", a.as<JsonObjectConst>(), nullptr, why, sizeof why))
+        LOGI("time", "Raspberry Pi OS's time zone: %s", zone.c_str());
+      else
+        LOGW("time", "Raspberry Pi OS's time zone stays as it was: %s", why);
+    }).detach();
+  }
+#endif
   return 0;
 }
 

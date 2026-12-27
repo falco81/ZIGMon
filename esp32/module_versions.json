@@ -5,8 +5,8 @@
    "audio_logic.h",
    "mod_audio.cpp"
   ],
-  "sha": "3bfe1d612ac25dd0",
-  "version": "1.1.0"
+  "sha": "28df81034808cf4a",
+  "version": "1.1.2"
  },
  "blehid": {
   "files": [
@@ -28,8 +28,8 @@
    "blepresence_logic.h",
    "mod_blepresence.cpp"
   ],
-  "sha": "f27705a6df6f1e8d",
-  "version": "1.0.1"
+  "sha": "6e0606a9f9d0fbb6",
+  "version": "1.0.2"
  },
  "bleproxy": {
   "files": [
@@ -37,8 +37,8 @@
    "bleproxy_api.h",
    "mod_bleproxy.cpp"
   ],
-  "sha": "73e91c2d8cde4de9",
-  "version": "1.0.1"
+  "sha": "cdc91c078996ff66",
+  "version": "1.0.2"
  },
  "blesense": {
   "files": [
@@ -46,8 +46,8 @@
    "blesense_parse.h",
    "mod_blesense.cpp"
   ],
-  "sha": "dfcb4d4d96fddfa6",
-  "version": "1.2.1"
+  "sha": "e25e34be55db9a95",
+  "version": "1.2.2"
  },
  "blesniff": {
   "files": [
@@ -60,8 +60,8 @@
    "core_blesniffdb.h",
    "mod_blesniff.cpp"
   ],
-  "sha": "1dd8ff5a6ef6576a",
-  "version": "1.1.1"
+  "sha": "6a5daf952f27f583",
+  "version": "1.1.2"
  },
  "button": {
   "files": [
@@ -76,8 +76,8 @@
   "files": [
    "mod_deck.cpp"
   ],
-  "sha": "73b4bc3aa863acd9",
-  "version": "1.0.0"
+  "sha": "d88038d3f484aedc",
+  "version": "1.0.1"
  },
  "efr32radio": {
   "files": [
@@ -132,8 +132,8 @@
   "files": [
    "mod_i2c.cpp"
   ],
-  "sha": "97b57dcbf34d5e6b",
-  "version": "1.0.0"
+  "sha": "87592dac4d8a98dc",
+  "version": "1.0.1"
  },
  "ir": {
   "files": [
@@ -149,8 +149,8 @@
    "led_write.h",
    "mod_led.cpp"
   ],
-  "sha": "31740d371d00b396",
-  "version": "1.0.4"
+  "sha": "3d3ee1d89b376fdb",
+  "version": "1.0.5"
  },
  "lightremote": {
   "files": [
@@ -172,8 +172,15 @@
   "files": [
    "mod_onewire.cpp"
   ],
-  "sha": "724aa919aa0ddee0",
-  "version": "1.0.0"
+  "sha": "7541df0486cf8035",
+  "version": "1.0.1"
+ },
+ "pirateaudio": {
+  "files": [
+   "mod_pirateaudio.cpp"
+  ],
+  "sha": "ae2664d4d8dd69a7",
+  "version": "1.1.0"
  },
  "radiohist": {
   "files": [
@@ -237,8 +244,8 @@
    "tuyalock_proto.cpp",
    "tuyalock_proto.h"
   ],
-  "sha": "3c553c633d4b763c",
-  "version": "1.2.1"
+  "sha": "1db4ab992e62106d",
+  "version": "1.2.2"
  },
  "wifisniff": {
   "files": [
@@ -259,8 +266,8 @@
    "yeelock_proto.cpp",
    "yeelock_proto.h"
   ],
-  "sha": "a2d4e0db978ba7d1",
-  "version": "1.1.1"
+  "sha": "525d0815ecee9b77",
+  "version": "1.1.2"
  },
  "zbmon": {
   "files": [

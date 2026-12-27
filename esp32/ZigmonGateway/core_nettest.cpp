@@ -340,9 +340,16 @@ static void runPing(const Req& q, Result& r) {
   cb.on_ping_end = pingEnd;
   esp_ping_handle_t h = nullptr;
   uint32_t t0 = millis();
-  if (esp_ping_new_session(&pc, &cb, &h) != ESP_OK || esp_ping_start(h) != ESP_OK) {
+  esp_err_t pe = esp_ping_new_session(&pc, &cb, &h);
+  if (pe != ESP_OK || esp_ping_start(h) != ESP_OK) {
     if (h) esp_ping_delete_session(h);
     free(st);
+#if GW_IS_LINUX
+    if (pe == ESP_ERR_NOT_SUPPORTED) {   // (Pi) a ping socket refused: the kernel's net.ipv4.ping_group_range
+      snprintf(r.summary, sizeof r.summary, "%s", "ping is not allowed for the service's user (net.ipv4.ping_group_range)");
+      return;
+    }
+#endif
     snprintf(r.summary, sizeof r.summary, "%s", "could not start the ping (out of memory?)");
     return;
   }

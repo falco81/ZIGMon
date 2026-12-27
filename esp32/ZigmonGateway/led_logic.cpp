@@ -21,6 +21,8 @@ Target buildTarget() {
   return T_ESP32C5;
 #elif defined(CONFIG_IDF_TARGET_ESP32)
   return T_ESP32;
+#elif GW_IS_LINUX
+  return T_RPI;   // (Pi) the Raspberry Pi's 40-pin header
 #else
   return T_OTHER;
 #endif
@@ -69,6 +71,12 @@ const char* pinProblem(int pin, Target t, int boardPin) {
       if (pin == 2 || pin == 3 || in(pin, 25, 28)) return "a strapping pin (2, 3, 25-28)";
       if (pin == 13 || pin == 14) return "GPIO 13/14 are the native USB (the serial console)";
       if (pin == 11 || pin == 12) return "GPIO 11/12 are UART0 (the serial console)";
+      return nullptr;
+    case T_RPI:
+      // (Pi) the 40-pin header: BCM GPIO 0-27; 0/1 are the HAT's ID EEPROM (ID_SD/ID_SC); the ACT LED is the board's own
+      if (pin == boardPin) return nullptr;
+      if (pin > 27) return "the Raspberry Pi's header has GPIO 0-27";
+      if (pin == 0 || pin == 1) return "GPIO 0/1 are the HAT ID EEPROM's lines (ID_SD, ID_SC)";
       return nullptr;
     default:
       return pin > 63 ? "no such GPIO" : nullptr;

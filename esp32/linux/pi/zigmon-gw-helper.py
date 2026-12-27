@@ -1,0 +1,488 @@
+#!/usr/bin/python3
+"""ZIGMon Gateway for Raspberry Pi: the root helper. The gateway runs as an unprivileged user (zigmon-gw, with
+NoNewPrivileges); the few things it may ask root for go through here, each one checked against a fixed list:
+
+    pirate-audio {"on": true|false}   the Pimoroni Pirate Audio HAT's lines in config.txt (its DAC, SPI for the
+                                      display, the amplifier's enable pin); a reboot makes them work
+    timezone     {"zone": "Europe/Prague"}   the system's time zone (timedatectl), a tz database name that exists
+    hostname     {"name": "zigmon-pi"}       the system's host name (hostnamectl) and its /etc/hosts line
+    ssh-status, ssh-enable, sshd-config, root-password, user-add, user-del, user-sudo, user-password, key-add, key-del:
+                 SSH (on/off, password and root login in /etc/ssh/sshd_config.d/50-zigmon-gw.conf, checked by sshd -t
+                 and put back when refused) and the people's accounts (UID 1000+: sudo, passwords by chpasswd's stdin,
+                 authorized_keys); root and zigmon-gw are never touched, the last sudo user stays
+    wifi-kick    {"iface": "wlan0"}          the Wi-Fi watchdog's last step: ip link down and up
+    bt-unblock   {}                          rfkill unblock bluetooth (Raspberry Pi OS can start with the radio blocked)
+    i2c          {"on": true}                the header's I2C bus (GPIO 2/3) as /dev/i2c-1: dtoverlay=i2c1
+    onewire      {"on": true, "pin": 4}      1-Wire on a GPIO (the kernel's w1-gpio, /sys/bus/w1/devices)
+
+The gateway writes /var/lib/zigmon-gw/helper/request.json ({"id", "verb", "args"}); zigmon-gw-helper.path starts this
+as root, which answers in result.json ({"id", "ok", "error", "reboot"}) and deletes the request. Nothing else is
+accepted, no argument reaches a shell. Tested by test/review593_pizero_pirate.py (config.txt kept tidy: one block, no
+duplicate lines, taken out again when switched off).
+"""
+import base64
+import binascii
+import hashlib
+import json
+import os
+import pwd
+import re
+import subprocess
+import sys
+
+DATA = '/var/lib/zigmon-gw'
+BEGIN = '# --- ZIGMon Gateway: Pirate Audio (zigmon-gw-helper keeps this block) ---'
+END = '# --- end of ZIGMon Gateway: Pirate Audio ---'
+# SPI0 through the spi0-2cs overlay (CE0 GPIO 8, CE1 GPIO 7: the display stays /dev/spidev0.1) with MISO (GPIO 9) not
+# claimed: it is the ST7789's D/C pin, which the gateway drives; with plain dtparam=spi=on the SPI driver holds it and
+# the kernel refuses it (EBUSY). No dtparam lines: after an overlay line (Raspberry Pi OS's config.txt has
+# dtoverlay=vc4-kms-v3d above) a dtparam would be that overlay's parameter. No gpio-poweroff on 13: the backlight.
+# The backlight on GPIO 13 as PWM0 channel 1 (its brightness): dtoverlay=pwm,pin=13,func=4.
+PIRATE = ['dtoverlay=spi0-2cs,no_miso', 'dtoverlay=hifiberry-dac', 'gpio=25=op,dh', 'dtoverlay=pwm,pin=13,func=4']
+
+
+def config_block(text, begin, end, lines):
+    """config.txt with one of the helper's marked blocks put in (lines) or taken out (None): only the lines between
+    its begin and end marks change, the rest of the file is left as it was. Idempotent."""
+    rows = text.replace('\r\n', '\n').split('\n')
+    out, inside = [], False
+    for ln in rows:
+        if ln.strip() == begin:
+            inside = True
+            continue
+        if ln.strip() == end:
+            inside = False
+            continue
+        if not inside:
+            out.append(ln)
+    while out and out[-1] == '':
+        out.pop()
+    if lines:
+        out += ['', begin, '[all]'] + list(lines) + [end]
+    return '\n'.join(out) + '\n'
+
+
+def config_pirate(text, on):
+    """config.txt with the Pirate Audio block put in (on) or taken out (off)."""
+    return config_block(text, BEGIN, END, PIRATE if on else None)
+
+
+# (Pi) the header's I2C (GPIO 2/3, /dev/i2c-1) and 1-Wire (w1-gpio on one GPIO): blocks of their own
+I2C_BEGIN = '# --- ZIGMon Gateway: I2C (zigmon-gw-helper keeps this block) ---'
+I2C_END = '# --- end of ZIGMon Gateway: I2C ---'
+W1_BEGIN = '# --- ZIGMon Gateway: 1-Wire (zigmon-gw-helper keeps this block) ---'
+W1_END = '# --- end of ZIGMon Gateway: 1-Wire ---'
+
+
+def mark_reboot(data=DATA):
+    """config.txt changed: written down with this boot's id, so the gateway asks for a reboot until there was one."""
+    try:
+        with open('/proc/sys/kernel/random/boot_id', encoding='ascii') as f:
+            bid = f.read().strip()
+        d = os.path.join(data, 'helper')
+        os.makedirs(d, exist_ok=True)
+        p = os.path.join(d, 'reboot-pending')
+        with open(p, 'w', encoding='ascii') as f:
+            f.write(bid + '\n')
+        try:
+            pw = pwd.getpwnam('zigmon-gw')
+            os.chown(p, pw.pw_uid, pw.pw_gid)
+        except KeyError:
+            pass
+    except OSError:
+        pass
+
+
+def zone_ok(zone, root='/'):
+    return bool(re.fullmatch(r'[A-Za-z0-9_+\-]+(/[A-Za-z0-9_+\-]+)*', zone or '')) and '..' not in zone and \
+        os.path.isfile(os.path.join(root, 'usr/share/zoneinfo', zone))
+
+
+def boot_dir():
+    """Bookworm and Trixie keep config.txt in /boot/firmware, older images in /boot."""
+    return '/boot/firmware' if os.path.isfile('/boot/firmware/config.txt') else '/boot'
+
+
+def write_config(boot, change):
+    """config.txt changed by change(text) when it differs: {'ok', 'reboot'}."""
+    cfg = os.path.join(boot, 'config.txt')
+    try:
+        with open(cfg, encoding='utf-8') as f:
+            old = f.read()
+    except OSError:
+        old = ''
+    new = change(old)
+    if new == old.replace('\r\n', '\n') and old.endswith('\n'):
+        return {'ok': True, 'reboot': False}
+    with open(cfg + '.zgw-tmp', 'w', encoding='utf-8') as f:
+        f.write(new)
+    os.replace(cfg + '.zgw-tmp', cfg)
+    mark_reboot()
+    return {'ok': True, 'reboot': True}
+
+
+# ---- SSH and the Pi's own users (the System page's SSH and users card) -------------------------------------------
+SSHD_DROPIN = 'etc/ssh/sshd_config.d/50-zigmon-gw.conf'
+USER_RE = re.compile(r'[a-z_][a-z0-9_-]{0,30}')
+KEY_TYPES = ('ssh-ed25519', 'ssh-rsa', 'ecdsa-sha2-nistp256', 'ecdsa-sha2-nistp384', 'ecdsa-sha2-nistp521',
+             'sk-ssh-ed25519@openssh.com', 'sk-ecdsa-sha2-nistp256@openssh.com')
+PROTECTED = ('root', 'zigmon-gw')
+
+
+def key_parse(line):
+    """(type, base64 blob, comment, fingerprint 'SHA256:...') of one OpenSSH public key line, or None."""
+    parts = (line or '').strip().split(None, 2)
+    if len(parts) < 2 or parts[0] not in KEY_TYPES or len(line) > 16384:
+        return None
+    try:
+        blob = base64.b64decode(parts[1], validate=True)
+    except (ValueError, binascii.Error):
+        return None
+    # the blob starts with the key type again, length-prefixed
+    if len(blob) < 4 + len(parts[0]) or blob[4:4 + len(parts[0])] != parts[0].encode():
+        return None
+    fp = 'SHA256:' + base64.b64encode(hashlib.sha256(blob).digest()).decode().rstrip('=')
+    comment = re.sub(r'[^\x20-\x7e]', '', parts[2] if len(parts) > 2 else '')[:80]
+    return parts[0], parts[1], comment, fp
+
+
+def passwd_rows(root):
+    rows = []
+    try:
+        with open(os.path.join(root, 'etc/passwd'), encoding='utf-8') as f:
+            for ln in f:
+                p = ln.rstrip('\n').split(':')
+                if len(p) >= 7:
+                    rows.append({'name': p[0], 'uid': int(p[2]) if p[2].isdigit() else -1, 'home': p[5], 'shell': p[6]})
+    except OSError:
+        pass
+    return rows
+
+
+def group_members(root, group):
+    try:
+        with open(os.path.join(root, 'etc/group'), encoding='utf-8') as f:
+            for ln in f:
+                p = ln.rstrip('\n').split(':')
+                if len(p) >= 4 and p[0] == group:
+                    return [m for m in p[3].split(',') if m]
+    except OSError:
+        pass
+    return []
+
+
+def login_users(root):
+    """the people's accounts: UID 1000-59999 with a login shell, and root"""
+    return [r for r in passwd_rows(root) if (1000 <= r['uid'] < 60000 and not r['shell'].endswith(('nologin', 'false')))]
+
+
+def keys_of(root, home):
+    out = []
+    try:
+        with open(os.path.join(root, home.lstrip('/'), '.ssh/authorized_keys'), encoding='utf-8') as f:
+            for ln in f:
+                k = key_parse(ln)
+                if k:
+                    out.append({'type': k[0], 'comment': k[2], 'fp': k[3]})
+    except OSError:
+        pass
+    return out
+
+
+def sshd_settings(root):
+    """the drop-in's PasswordAuthentication and PermitRootLogin (Raspberry Pi OS's defaults when it has none)"""
+    st = {'password_auth': True, 'root_login': 'prohibit-password'}
+    try:
+        with open(os.path.join(root, SSHD_DROPIN), encoding='utf-8') as f:
+            for ln in f:
+                p = ln.split()
+                if len(p) == 2 and p[0] == 'PasswordAuthentication':
+                    st['password_auth'] = p[1] == 'yes'
+                if len(p) == 2 and p[0] == 'PermitRootLogin':
+                    st['root_login'] = p[1]
+    except OSError:
+        pass
+    return st
+
+
+def root_has_password(root):
+    try:
+        with open(os.path.join(root, 'etc/shadow'), encoding='utf-8') as f:
+            for ln in f:
+                p = ln.split(':')
+                if p[0] == 'root':
+                    return len(p) > 1 and p[1] not in ('', '*', '!', '!*') and not p[1].startswith('!')
+    except OSError:
+        pass
+    return False
+
+
+def ssh_status(root, run_out):
+    sudo = set(group_members(root, 'sudo'))
+    users = [{'name': u['name'], 'uid': u['uid'], 'sudo': u['name'] in sudo, 'keys': keys_of(root, u['home'])} for u in login_users(root)]
+    st = sshd_settings(root)
+    st.update({'enabled': run_out(['systemctl', 'is-active', 'ssh']).strip() == 'active', 'users': users,
+               'root_password': root_has_password(root), 'root_keys': keys_of(root, '/root')})
+    return st
+
+
+def pw_ok(pw):
+    return isinstance(pw, str) and 8 <= len(pw) <= 128 and '\n' not in pw and ':' not in pw and '\x00' not in pw
+
+
+def ssh_verb(verb, args, root, run, run_in):
+    """one SSH or user change -> (ok, error, data). run(argv) -> rc; run_in(argv, stdin) -> rc (chpasswd)."""
+    name = args.get('name')
+    known = {u['name']: u for u in login_users(root)}
+    if verb == 'ssh-enable':
+        on = args.get('on')
+        if not isinstance(on, bool):
+            return False, 'on: true or false', None
+        rc = run(['systemctl', 'enable' if on else 'disable', '--now', 'ssh'])
+        return rc == 0, '' if rc == 0 else 'systemctl refused it', None
+    if verb == 'sshd-config':
+        pa, rl = args.get('password_auth'), args.get('root_login')
+        if not isinstance(pa, bool) or rl not in ('no', 'prohibit-password', 'yes'):
+            return False, 'password_auth: true/false, root_login: no, prohibit-password or yes', None
+        path = os.path.join(root, SSHD_DROPIN)
+        try:
+            with open(path, encoding='utf-8') as f:
+                old = f.read()
+        except OSError:
+            old = None
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path + '.zgw-tmp', 'w', encoding='utf-8') as f:
+            f.write('# ZIGMon Gateway (its System page) keeps this file\nPasswordAuthentication %s\nKbdInteractiveAuthentication %s\n'
+                    'PermitRootLogin %s\n' % ('yes' if pa else 'no', 'yes' if pa else 'no', rl))
+        os.chmod(path + '.zgw-tmp', 0o644)
+        os.replace(path + '.zgw-tmp', path)
+        if run(['sshd', '-t']) != 0:            # a configuration sshd refuses: the old one back
+            if old is None:
+                os.remove(path)
+            else:
+                with open(path, 'w', encoding='utf-8') as f:
+                    f.write(old)
+            return False, 'sshd -t refused the new settings: the old ones stay', None
+        run(['systemctl', 'reload', 'ssh'])
+        return True, '', None
+    if verb == 'root-password':
+        pw = args.get('password')
+        if not pw_ok(pw):
+            return False, 'password: 8-128 characters, no ":" or line break', None
+        rc = run_in(['chpasswd'], 'root:%s\n' % pw)
+        return rc == 0, '' if rc == 0 else 'chpasswd refused it', None
+    if not isinstance(name, str) or not USER_RE.fullmatch(name) or name in PROTECTED:
+        return False, 'name: a user name (a-z, 0-9, _ and -), not root or zigmon-gw', None
+    if verb == 'user-add':
+        pw, sudo = args.get('password'), args.get('sudo')
+        if name in known or any(r['name'] == name for r in passwd_rows(root)):
+            return False, 'that user exists', None
+        if not pw_ok(pw) or not isinstance(sudo, bool):
+            return False, 'password: 8-128 characters, no ":" or line break; sudo: true or false', None
+        if run(['useradd', '-m', '-s', '/bin/bash', '-G', 'sudo' if sudo else 'users', name]) != 0:
+            return False, 'useradd refused it', None
+        if run_in(['chpasswd'], '%s:%s\n' % (name, pw)) != 0:
+            run(['userdel', '-r', name])
+            return False, 'chpasswd refused the password', None
+        return True, '', None
+    if name not in known:
+        return False, 'no such user', None
+    if verb == 'user-del':
+        sudoers = [u for u in group_members(root, 'sudo') if u in known and u != name]
+        if name in group_members(root, 'sudo') and not sudoers:
+            return False, 'the last user with sudo stays (else nobody can administer the Pi over SSH)', None
+        rc = run(['userdel', '-r', name])
+        return rc == 0, '' if rc == 0 else 'userdel refused it', None
+    if verb == 'user-sudo':
+        on = args.get('on')
+        if not isinstance(on, bool):
+            return False, 'on: true or false', None
+        if not on and not [u for u in group_members(root, 'sudo') if u in known and u != name]:
+            return False, 'the last user with sudo keeps it', None
+        rc = run(['usermod', '-aG', 'sudo', name] if on else ['gpasswd', '-d', name, 'sudo'])
+        return rc == 0, '' if rc == 0 else 'usermod refused it', None
+    if verb == 'user-password':
+        pw = args.get('password')
+        if not pw_ok(pw):
+            return False, 'password: 8-128 characters, no ":" or line break', None
+        rc = run_in(['chpasswd'], '%s:%s\n' % (name, pw))
+        return rc == 0, '' if rc == 0 else 'chpasswd refused it', None
+    if verb in ('key-add', 'key-del'):
+        home = os.path.join(root, known[name]['home'].lstrip('/'))
+        d = os.path.join(home, '.ssh')
+        ak = os.path.join(d, 'authorized_keys')
+        try:
+            with open(ak, encoding='utf-8') as f:
+                lines = f.read().splitlines()
+        except OSError:
+            lines = []
+        if verb == 'key-add':
+            k = key_parse(args.get('key'))
+            if not k:
+                return False, 'key: one OpenSSH public key line (ssh-ed25519 AAAA... comment)', None
+            if any((key_parse(ln) or (0, 0, 0, None))[3] == k[3] for ln in lines):
+                return False, 'that key is there already', None
+            lines.append('%s %s %s' % (k[0], k[1], k[2]) if k[2] else '%s %s' % (k[0], k[1]))
+        else:
+            fp = args.get('fp')
+            keep = [ln for ln in lines if (key_parse(ln) or (0, 0, 0, None))[3] != fp]
+            if len(keep) == len(lines):
+                return False, 'no key with that fingerprint', None
+            lines = keep
+        os.makedirs(d, mode=0o700, exist_ok=True)
+        with open(ak + '.zgw-tmp', 'w', encoding='utf-8') as f:
+            f.write('\n'.join(lines) + ('\n' if lines else ''))
+        os.chmod(ak + '.zgw-tmp', 0o600)
+        os.replace(ak + '.zgw-tmp', ak)
+        try:
+            uid, gid = known[name]['uid'], pwd.getpwnam(name).pw_gid
+            for p in (d, ak):
+                os.chown(p, uid, gid)
+        except (KeyError, OSError):
+            pass
+        return True, '', None
+    return False, 'not something the helper does', None
+
+
+SSH_VERBS = ('ssh-status', 'ssh-enable', 'sshd-config', 'root-password', 'user-add', 'user-del', 'user-sudo', 'user-password',
+             'key-add', 'key-del')
+
+
+def handle(req, root='/', boot=None, run=None, run_in=None, run_out=None):
+    """One request -> the answer. run(argv) runs a command (the tests record it)."""
+    run = run or (lambda argv: subprocess.run(argv, capture_output=True, timeout=30).returncode)
+    run_in = run_in or (lambda argv, text: subprocess.run(argv, input=text, capture_output=True, text=True, timeout=30).returncode)
+    run_out = run_out or (lambda argv: subprocess.run(argv, capture_output=True, text=True, timeout=30).stdout)
+    boot = boot or boot_dir()
+    verb = req.get('verb')
+    args = req.get('args') if isinstance(req.get('args'), dict) else {}
+    ans = {'id': str(req.get('id') or '')[:40], 'ok': False, 'error': '', 'reboot': False}
+    if verb == 'pirate-audio':
+        on = args.get('on')
+        if not isinstance(on, bool):
+            ans['error'] = 'on: true or false'
+            return ans
+        ans.update(write_config(boot, lambda t: config_pirate(t, on)))
+        return ans
+    if verb in ('i2c', 'onewire'):
+        on = args.get('on')
+        pin = args.get('pin', 4)
+        if not isinstance(on, bool):
+            ans['error'] = 'on: true or false'
+            return ans
+        if verb == 'onewire' and (not isinstance(pin, int) or isinstance(pin, bool) or not 2 <= pin <= 27):
+            ans['error'] = 'pin: a GPIO 2 to 27'
+            return ans
+        begin, end = (I2C_BEGIN, I2C_END) if verb == 'i2c' else (W1_BEGIN, W1_END)
+        lines = (['dtoverlay=i2c1'] if verb == 'i2c' else ['dtoverlay=w1-gpio,gpiopin=%d' % pin]) if on else None
+        ans.update(write_config(boot, lambda t: config_block(t, begin, end, lines)))
+        return ans
+    if verb == 'wifi-kick':   # the Wi-Fi watchdog's last step: the interface down and up
+        iface = args.get('iface', 'wlan0')
+        if not isinstance(iface, str) or not re.fullmatch(r'wlan[0-9]', iface):
+            ans['error'] = 'iface: wlan0'
+            return ans
+        rc = run(['ip', 'link', 'set', iface, 'down'])
+        rc = run(['ip', 'link', 'set', iface, 'up']) or rc
+        ans['ok'] = rc == 0
+        ans['error'] = '' if rc == 0 else 'ip refused it'
+        return ans
+    if verb == 'bt-unblock':
+        if run(['rfkill', 'unblock', 'bluetooth']) != 0:
+            ans['error'] = 'rfkill refused it'
+            return ans
+        ans['ok'] = True
+        return ans
+    if verb == 'timezone':
+        zone = args.get('zone')
+        if not isinstance(zone, str) or not zone_ok(zone, root):
+            ans['error'] = 'zone: a tz database name, like Europe/Prague'
+            return ans
+        if run(['timedatectl', 'set-timezone', zone]) != 0:
+            ans['error'] = 'timedatectl refused it'
+            return ans
+        ans['ok'] = True
+        return ans
+    if verb == 'hostname':
+        name = args.get('name')
+        if not isinstance(name, str) or not re.fullmatch(r'[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?', name):
+            ans['error'] = 'name: a host name (a-z, 0-9 and -, up to 63)'
+            return ans
+        if run(['hostnamectl', 'set-hostname', name]) != 0:
+            ans['error'] = 'hostnamectl refused it'
+            return ans
+        hosts = os.path.join(root, 'etc/hosts')
+        try:
+            with open(hosts, encoding='utf-8') as f:
+                text = f.read()
+        except OSError:
+            text = ''
+        new = hosts_with(text, name)
+        if new != text:
+            with open(hosts + '.zgw-tmp', 'w', encoding='utf-8') as f:
+                f.write(new)
+            os.replace(hosts + '.zgw-tmp', hosts)
+        ans['ok'] = True
+        return ans
+    if verb in SSH_VERBS:
+        if verb == 'ssh-status':
+            ans.update(ok=True, data=ssh_status(root, run_out))
+            return ans
+        ok, err, data = ssh_verb(verb, args, root, run, run_in)
+        ans.update(ok=ok, error=err)
+        if ok:
+            ans['data'] = ssh_status(root, run_out)
+        return ans
+    ans['error'] = 'not something the helper does'
+    return ans
+
+
+def hosts_with(text, name):
+    """/etc/hosts with Debian's 127.0.1.1 line naming the host; the other lines as they were."""
+    lines = text.split('\n') if text else []
+    done = False
+    for i, ln in enumerate(lines):
+        if ln.split()[:1] == ['127.0.1.1']:
+            lines[i] = '127.0.1.1\t' + name
+            done = True
+    if not done:
+        while lines and lines[-1] == '':
+            lines.pop()
+        lines.append('127.0.1.1\t' + name)
+    return '\n'.join(lines).rstrip('\n') + '\n'
+
+
+def main():
+    d = os.path.join(DATA, 'helper')
+    req_p, res_p = os.path.join(d, 'request.json'), os.path.join(d, 'result.json')
+    try:
+        st = os.lstat(req_p)
+        if not os.path.isfile(req_p) or os.path.islink(req_p) or st.st_size > 32768:
+            os.remove(req_p)
+            return 0
+        with open(req_p, encoding='utf-8') as f:
+            req = json.load(f)
+    except (OSError, ValueError):
+        return 0
+    finally:
+        try:
+            os.remove(req_p)
+        except OSError:
+            pass
+    ans = handle(req if isinstance(req, dict) else {})
+    tmp = res_p + '.tmp'
+    with open(tmp, 'w', encoding='utf-8') as f:
+        json.dump(ans, f)
+    try:
+        pw = pwd.getpwnam('zigmon-gw')
+        os.chown(tmp, pw.pw_uid, pw.pw_gid)
+    except KeyError:
+        pass
+    os.replace(tmp, res_p)
+    # never the arguments: a password or a key may be in them
+    print('zigmon-gw-helper: %s: %s' % (req.get('verb') if isinstance(req, dict) else '?', 'done' if ans['ok'] else ans['error']))
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
