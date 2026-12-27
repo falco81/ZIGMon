@@ -271,6 +271,45 @@ check(st.get('state') == 'failed', 'a network carrying a new line went into ngin
 st = ask({'kind': 'apply', 'id': 'b4', 'access': {'sms': {'any': False, 'from': []}}})
 check(st.get('state') == 'failed', 'a list for nobody was taken')
 
+# ---- (5.93.3) the gateways' audio: its roads put in where missing, its list written, nothing else touched ------
+print("the gateways' audio")
+had = NGINX_CONF.read_text()
+a, b = had.index('    location = /gw/audio-fetch {'), had.index('    location ~ \\.php$ {')
+zone = 'limit_req_zone $binary_remote_addr zone=zigmon_gwaudio:1m rate=20r/s;\n'
+bare = (had[:a] + had[b:]).replace(zone, '')
+check('/gw/audio' not in bare and 'zigmon_gwaudio' not in bare, 'the file without the roads still has them')
+NGINX_CONF.write_text(bare)
+dash_before = bare.split('# DASHBOARD-ALLOW-BEGIN')[1].split('# DASHBOARD-ALLOW-END')[0]
+st = ask({'kind': 'apply', 'id': 'g1', 'access': {'gwaudio': {'any': False, 'from': ['10.20.30.40', '10.20.31.0/24']}}})
+check(st.get('state') == 'done', 'the gateways\' audio was not put in: %r' % st.get('said'))
+text = NGINX_CONF.read_text()
+check(text.count('location = /gw/audio-fetch {') == 1 and text.count('location = /gw/audio-chunk {') == 1
+      and text.count('zone=zigmon_gwaudio:1m') == 1, 'the two roads and their zone are not in once each')
+check(text.count('# GWAUDIO-ALLOW-BEGIN') == 2 and text.count('allow 10.20.30.40;') == 2
+      and text.count('allow 10.20.31.0/24;') == 2, 'the list is not in both roads')
+check(text.split('# DASHBOARD-ALLOW-BEGIN')[1].split('# DASHBOARD-ALLOW-END')[0] == dash_before,
+      'the dashboard\'s own list was touched')
+check('QUERY_STRING    api=audio-fetch&t=$arg_t;' in text and '$args' not in text.split('location = /gw/audio-fetch {')[1].split('location ~')[0],
+      'the fetch road hands PHP more than its road and token')
+check(nginx_ok(), 'nginx does not take the gateways\' roads')
+now = json.loads((STATE / 'root' / 'look.json').read_text())['access']
+check(now.get('gwaudio') == {'any': False, 'from': ['10.20.30.40', '10.20.31.0/24'], 'marked': True, 'present': True},
+      'the gateways\' audio does not read back: %r' % now.get('gwaudio'))
+st = ask({'kind': 'apply', 'id': 'g2', 'access': {'gwaudio': {'any': False, 'from': []}}})
+text2 = NGINX_CONF.read_text()
+check(st.get('state') == 'done' and text2.count('location = /gw/audio-fetch {') == 1 and '10.20.30.40' not in text2,
+      'again: not once, or the old addresses stayed (no audio gateway: only this machine): %r' % st.get('said'))
+check(text2.split('location = /gw/audio-chunk {')[1].split('}')[0].count('allow ') == 2,
+      'no audio gateway: only this machine is let in')
+NGINX_CONF.write_text(bare)
+st = ask({'kind': 'apply', 'id': 'g3', 'access': {'gwaudio': {'any': False, 'from': ['10.20.30.40']}}},
+         env=dict(ENV, ZIGMON_NGINX_TEST='false'))
+check(st.get('state') == 'failed' and NGINX_CONF.read_text() == bare,
+      'nginx refusing the roads did not put the file back as it was: %r' % st.get('said'))
+st = ask({'kind': 'apply', 'id': 'g4', 'access': {'gwaudio': {'any': False, 'from': ['10.20.30.40;\n    allow all']}}})
+check(st.get('state') == 'failed' and NGINX_CONF.read_text() == bare, 'a list carrying a new line was taken')
+NGINX_CONF.write_text(had)
+
 # ---- the firewall: iptables, for real, in a namespace of its own --------------------
 print('firewall: iptables')
 FW4.write_text('*filter\n:INPUT ACCEPT [0:0]\n:FORWARD ACCEPT [0:0]\n:OUTPUT ACCEPT [0:0]\n'

@@ -499,6 +499,71 @@ def server_block(text):
             return start, end
         i = end
 
+# ---- (5.93.3) the audio gateways' roads in nginx -------------------------------
+# /gw/audio-fetch and /gw/audio-chunk, each with its own list ("The gateways'
+# audio", one of the lists of who may reach the pages: the audio gateways'
+# addresses, kept in step by the daemon). Put in by nginx_part when the list is
+# asked for and the file has no such roads yet - a fixed text, the two locations
+# and their rate zone, nothing else of the file touched. The same text as
+# deploy/nginx-zigmon.conf (test/review5933_gw_audio_road.py holds them equal).
+GW_AUDIO_HEADS = ('    location = /gw/audio-fetch {', '    location = /gw/audio-chunk {')
+GW_AUDIO_ZONE = 'limit_req_zone $binary_remote_addr zone=zigmon_gwaudio:1m rate=20r/s;'
+GW_AUDIO_BLOCKS = '    location = /gw/audio-fetch {\n        # ---- (5.93.3) the road an audio gateway fetches its sound down -----\n        # Its own location for the reason /tap and the SMS road have one: the\n        # allow rules at the top of the server would refuse a gateway on a\n        # network of its own (an IoT VLAN), and the 403 it got from nginx\n        # never reached ZIGMon at all - the speaker simply stayed silent.\n        # Who may ask is its own list, "The gateways\' audio" under Settings ->\n        # Firewall -> Who may reach the pages: the audio gateways\' addresses,\n        # kept in step by ZIGMon (written between the marks below). What lets\n        # a fetch through is still the play\'s one-use token AND the gateway\'s\n        # signature with its own device key, both checked by the daemon.\n        # GWAUDIO-ALLOW-BEGIN (set on the dashboard)\n        allow 127.0.0.1;\n        allow ::1;\n        # GWAUDIO-ALLOW-END\n        deny  all;\n        if ($request_method != GET) {\n            return 405 "";\n        }\n        limit_req zone=zigmon_gwaudio burst=20 nodelay;\n        limit_req_status 429;\n        # handed to PHP here, not rewritten (a rewrite lands in the php block,\n        # under the server\'s allow rules); the query pinned to the road and its\n        # token - nothing else of the caller\'s query reaches PHP\n        include        fastcgi_params;\n        fastcgi_pass   unix:/run/php-fpm/www.sock;\n        fastcgi_param  SCRIPT_FILENAME $document_root/index.php;\n        fastcgi_param  QUERY_STRING    api=audio-fetch&t=$arg_t;\n        fastcgi_param  HTTPS on;\n        # a sound streams as it is played (a siren up to an hour): no buffering,\n        # and a long wait between pieces is allowed\n        fastcgi_buffering    off;\n        fastcgi_read_timeout 3700s;\n    }\n\n    location = /gw/audio-chunk {\n        # ---- (5.93.3) the road a gateway sends what it hears down ----------\n        # The same list as the fetch above (both locations carry it); the\n        # capture\'s token and the gateway\'s signature on every piece are its\n        # authority. A piece is at most 16 KB of PCM.\n        # GWAUDIO-ALLOW-BEGIN (set on the dashboard)\n        allow 127.0.0.1;\n        allow ::1;\n        # GWAUDIO-ALLOW-END\n        deny  all;\n        if ($request_method != POST) {\n            return 405 "";\n        }\n        limit_req zone=zigmon_gwaudio burst=40 nodelay;\n        limit_req_status 429;\n        client_max_body_size 20k;\n        include        fastcgi_params;\n        fastcgi_pass   unix:/run/php-fpm/www.sock;\n        fastcgi_param  SCRIPT_FILENAME $document_root/index.php;\n        fastcgi_param  QUERY_STRING    api=audio-chunk&t=$arg_t;\n        fastcgi_param  HTTPS on;\n    }\n'
+
+
+def gw_audio_block(text, head):
+    at = text.find(head)
+    if at < 0:
+        return ''
+    end = block_end(text, text.index('{', at))
+    return text[at:end] if end else ''
+
+
+def gw_audio_state(text):
+    """present (both roads), missing (neither), partial (one), from an nginx file's text."""
+    have = [bool(gw_audio_block(text, h)) for h in GW_AUDIO_HEADS]
+    return 'present' if all(have) else 'missing' if not any(have) else 'partial'
+
+
+def gw_audio_into(text):
+    """The file with the roads put in: (new text, what was done). Inside the HTTPS server, before its
+    location for .php (else before its closing brace); the zone above the first server block."""
+    if gw_audio_state(text) == 'present':
+        return text, []
+    srv = server_block(text)
+    if not srv:
+        raise Refused('the nginx file has no HTTPS server block to put the audio roads in')
+    s, e = srv
+    block = text[s:e]
+    # the way this file reaches PHP (its own .php location's fastcgi_pass and fastcgi_params include): a machine
+    # with another php-fpm socket, or a full path to the params, keeps it
+    php = re.search(r'(?ms)^[ \t]*location[ \t]+~[ \t]+\\\.php\$.*?^[ \t]*\}', block)
+    php = php.group(0) if php else ''
+    pass_m = re.search(r'(?m)^[ \t]*fastcgi_pass[ \t]+([^;\s]+);', php)
+    inc_m = re.search(r'(?m)^[ \t]*include[ \t]+([^;\s]*fastcgi_params);', php)
+    add = ''
+    for h in GW_AUDIO_HEADS:
+        if not gw_audio_block(text, h):
+            one = gw_audio_block(GW_AUDIO_BLOCKS, h)
+            if pass_m:
+                one = one.replace('fastcgi_pass   unix:/run/php-fpm/www.sock;', 'fastcgi_pass   %s;' % pass_m.group(1))
+            if inc_m:
+                one = one.replace('include        fastcgi_params;', 'include        %s;' % inc_m.group(1))
+            add += one + '\n\n'
+    m = re.search(r'(?m)^[ \t]*location[ \t]+~[ \t]+\\\.php\$', block)
+    if m:
+        at = s + m.start()
+    else:
+        at = s + block.rstrip().rindex('}')
+        add = '\n' + add
+    text = text[:at] + add + text[at:]
+    if 'zone=zigmon_gwaudio:' not in text:
+        first = re.search(r'(?m)^[ \t]*server[ \t]*\{', text)
+        text = text[:first.start()] + GW_AUDIO_ZONE + '\n\n' + text[first.start():]
+    return text, ['nginx: the audio gateways\' roads /gw/audio-fetch and /gw/audio-chunk put in']
+
+
+
 
 def directive(block, name):
     """The value of `name` at the server's own level, or None."""
@@ -736,7 +801,9 @@ def mosquitto_hup():
 # the first save puts the marks round them.
 ACCESS_PAGES = (('dashboard', 'DASHBOARD', None),
                 ('links', 'LINKS', ('location = /tap {', 'location ~ "^/tap/')),
-                ('sms', 'SMS', ('location = /api/sms/incoming {',)))
+                ('sms', 'SMS', ('location = /api/sms/incoming {',)),
+                # (5.93.3) the audio gateways' roads: put in by nginx_part first when missing
+                ('gwaudio', 'GWAUDIO', ('location = /gw/audio-fetch {', 'location = /gw/audio-chunk {')))
 ALWAYS = ('127.0.0.1', '::1')
 
 
@@ -758,7 +825,8 @@ def access_checked(a):
                 raise Refused('%r is not an address or a network' % str(x)[:60])
             # one address is written as one address, as people write it
             nets.append(str(net.network_address) if net.prefixlen == net.max_prefixlen else str(net))
-        if not one.get('any') and not nets:
+        if not one.get('any') and not nets and k != 'gwaudio':
+            # (the gateways' audio may be for nobody but this machine: no audio gateway yet)
             raise Refused('the %s would be for nobody: give a network or everybody' % k)
         out[k] = {'any': bool(one.get('any')),
                   'from': [n for n in dict.fromkeys(nets) if n not in ALWAYS]}
@@ -929,6 +997,12 @@ def nginx_part(r, last):
             said += words
             if wrote and mosquitto_reads([files['cert'], files['key']]):
                 hup = True
+        if r['access'] and 'gwaudio' in r['access'] and gw_audio_state(main) != 'present':
+            # (5.93.3) the roads its list is for, put in first (the fixed text, nothing else of the file)
+            new_main, words = gw_audio_into(main)
+            write_root(conf, new_main, 0o644)
+            main, changed = new_main, True
+            said += words
         if r['access']:
             new_main = access_into(main, r['access'])
             if new_main != main:

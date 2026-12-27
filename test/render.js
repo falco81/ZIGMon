@@ -3312,7 +3312,10 @@ const { JSDOM } = require('jsdom');
       for (let i = 0; i < 300 && !d.querySelector('#fw-access .fw-acc-row'); i++) await wait(100);
       const rows = d.querySelectorAll('#fw-access .fw-acc-row').length;
       const autos = d.querySelectorAll('#fw-body .fw-auto-card').length;
-      if (rows !== 3) errors.push('the access lists drew ' + rows + ' row(s), not 3');
+      if (rows !== 4) errors.push('the access lists drew ' + rows + ' row(s), not 4');
+      // (5.93.3) the fourth: the gateways' audio, by default the audio gateways themselves
+      const gwRow = Array.from(d.querySelectorAll('#fw-access .fw-acc-row')).find(r => /The gateways’ audio|The gateways' audio/.test(r.textContent));
+      if (!gwRow || !/The audio gateways/.test(gwRow.textContent)) errors.push('no row for the gateways\' audio, or it does not offer the audio gateways');
       if (!autos) errors.push('the firewall pane does not show what zigmon lets in by itself');
       if (!d.querySelector('#fw-master .sw')) errors.push('the firewall has no switch to turn it on');
       // a rule of one's own, through the popup and the daemon's own check
