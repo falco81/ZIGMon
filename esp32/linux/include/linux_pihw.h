@@ -14,7 +14,9 @@ bool pihwOpened();
 bool pihwButton(int* btn, bool* down, int timeoutMs);
 void pihwBacklight(bool on);
 void pihwBacklightLevel(int pct);   // 0-100: PWM when GPIO 13 is the PWM's (dtoverlay=pwm,pin=13,func=4), else on/off
-bool pihwPwm();                     // the brightness can be set (PWM), not only on and off
+bool pihwPwm();                     // the brightness can be set (hardware or software PWM), not only on and off
+const char* pihwBacklightMode();    // (1.15.1) "pwm" (GPIO 13 the SoC's PWM), "soft" (PWM by a thread on the line), "onoff", "off"
+const char* pihwPwmProblem();       // why the hardware PWM is not used ("" when it is)
 // the frame: 240x240 RGB565 (host order), turned by rotation (0, 90, 180, 270) on the way to the panel
 bool pihwFlush(const uint16_t* fb, int rotation);
 // the HAT's DAC as an ALSA card, and its lines in config.txt
