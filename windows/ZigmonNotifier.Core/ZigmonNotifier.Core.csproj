@@ -7,4 +7,8 @@
   <ItemGroup>
     <InternalsVisibleTo Include="ZigmonNotifier.Tests" />
   </ItemGroup>
+  <ItemGroup>
+    <!-- (1.12.1) esptool's stub flashers for the ESP32, ESP32-S3 and ESP32-C5, as esptool.js carries them (web/esptool.js) -->
+    <EmbeddedResource Include="Esp/Stubs/*.json" />
+  </ItemGroup>
 </Project>
