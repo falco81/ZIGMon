@@ -144,16 +144,29 @@ bool gwLinuxCanReboot() { const char* e = getenv("ZGW_REBOOT_SYSTEM"); return e 
 void esp_restart(void) { gwLinuxRestart(); }
 
 std::string gwLinuxRun(const std::vector<std::string>& argv, int* rc, int timeoutS) {
+  return gwLinuxRunIn(argv, nullptr, rc, timeoutS);
+}
+// (1.15.0) the same with text on the program's stdin (a secret never on its command line: /proc/*/cmdline is readable
+// by every local user)
+std::string gwLinuxRunIn(const std::vector<std::string>& argv, const char* input, int* rc, int timeoutS) {
   if (rc) *rc = -1;
-  int pfd[2];
+  int pfd[2], ifd[2] = {-1, -1};
   if (argv.empty() || pipe2(pfd, O_CLOEXEC) != 0) return "";
+  if (input && pipe2(ifd, O_CLOEXEC) != 0) { close(pfd[0]); close(pfd[1]); return ""; }
   pid_t pid = fork();
-  if (pid < 0) { close(pfd[0]); close(pfd[1]); return ""; }
+  if (pid < 0) {
+    close(pfd[0]); close(pfd[1]);
+    if (input) { close(ifd[0]); close(ifd[1]); }
+    return "";
+  }
   if (pid == 0) {
     dup2(pfd[1], 1);
     dup2(pfd[1], 2);
-    int nul = open("/dev/null", O_RDONLY);
-    if (nul >= 0) dup2(nul, 0);
+    if (input) dup2(ifd[0], 0);
+    else {
+      int nul = open("/dev/null", O_RDONLY);
+      if (nul >= 0) dup2(nul, 0);
+    }
     std::vector<char*> a;
     for (auto& s : argv) a.push_back(const_cast<char*>(s.c_str()));
     a.push_back(nullptr);
@@ -161,6 +174,16 @@ std::string gwLinuxRun(const std::vector<std::string>& argv, int* rc, int timeou
     _exit(127);
   }
   close(pfd[1]);
+  if (input) {   // small (a password): written at once, then EOF
+    close(ifd[0]);
+    size_t len = strlen(input), off = 0;
+    while (off < len) {
+      ssize_t w = write(ifd[1], input + off, len - off);
+      if (w <= 0) break;
+      off += (size_t)w;
+    }
+    close(ifd[1]);
+  }
   fcntl(pfd[0], F_SETFL, O_NONBLOCK);
   std::string out;
   char b[2048];

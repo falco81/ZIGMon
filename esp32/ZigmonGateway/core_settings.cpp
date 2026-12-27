@@ -273,6 +273,9 @@ int timeSet(JsonObjectConst in, const char* source, String& err) {
   const char* e = netcfg::validateTime(ti, next);
   if (e) { err = e; return 400; }
   bool ntpChanged = memcmp(next.ntp, cur.ntp, sizeof cur.ntp) != 0 || next.ntpMin != cur.ntpMin;
+#if GW_IS_LINUX
+  bool tzChanged = strcmp(next.tz, cur.tz) != 0;   // (1.15.0) the system's zone only when it changed
+#endif
   cur = next;
   if (!config::saveTime()) { err = "could not save"; return 500; }
   net::applyTime();   // zone and formats at once; SNTP restarted (asks now)
@@ -280,7 +283,7 @@ int timeSet(JsonObjectConst in, const char* source, String& err) {
 #if GW_IS_LINUX
   // (Pi) the same zone for Raspberry Pi OS, through the root helper (timedatectl), in the background
   const char* zn = netcfg::tzPresetName(cur.tz);
-  if (zn && *zn) {
+  if (tzChanged && zn && *zn) {
     std::string zone = zn;
     std::thread([zone] {
       JsonDocument a(jsonAlloc());

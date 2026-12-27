@@ -137,7 +137,7 @@ check(sum(1 for r in rec if r['argv'] == ['chpasswd'] and r['stdin_len'] > 0) ==
 check(['useradd', '--create-home', '--shell', '/bin/bash', '--groups', 'sudo', 'admin'] in [r['argv'] for r in rec], 'useradd')
 ak = root / 'home/admin/.ssh/authorized_keys'
 check(ak.exists() and ak.read_text().strip() == ED and stat.S_IMODE(ak.stat().st_mode) == 0o600, 'authorized_keys')
-drop = (root / 'etc/ssh/sshd_config.d/zigmon-gw.conf').read_text()
+drop = (root / 'etc/ssh/sshd_config.d/50-zigmon-gw.conf').read_text()   # (1.15.0) the helper's name
 check('PasswordAuthentication yes' in drop and 'PermitRootLogin yes' in drop, 'the drop-in: %r' % drop)
 check(any('WARNING' in s for s in said), 'no warning for password/root login: %r' % said)
 check('127.0.1.1\tkitchen' in (root / 'etc/hosts').read_text(), 'the hosts file')
@@ -151,7 +151,7 @@ class Refusing(fb.System):
 r2 = W / 'root2'
 r2.mkdir()
 aprobs, _ = fb.apply({'ssh': True, 'ssh_root_login': True}, Refusing(str(r2)), lambda s: None)
-check(not (r2 / 'etc/ssh/sshd_config.d/zigmon-gw.conf').exists() and any('sshd -t' in p for p in aprobs), 'a refused drop-in kept')
+check(not (r2 / 'etc/ssh/sshd_config.d/50-zigmon-gw.conf').exists() and any('sshd -t' in p for p in aprobs), 'a refused drop-in kept')
 blanked = fb.blank('wifi_ssid = Home\r\nwifi_password = secret pass 1\r\n# example: wifi_password = x\r\nroot_password=root pass 123\r\n',
                    ['hostname: bad'], '2026-01-01 10:00')
 check('secret pass 1' not in blanked and 'root pass 123' not in blanked and 'wifi_ssid = Home' in blanked

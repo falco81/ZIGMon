@@ -26,7 +26,11 @@ void gwLinuxHostJson(JsonObject o);  // the Pi: model, RAM, temperature, SD card
 void gwLinuxMemText(Print& p);       // the CLI's `mem` on the Pi
 // one of the root helper's fixed few things (pirate-audio, timezone: esp32/linux/pi/zigmon-gw-helper.py)
 bool gwLinuxHelper(const char* verb, JsonObjectConst args, bool* reboot, char* why, size_t cap, int timeoutS = 15,
-                   JsonDocument* data = nullptr);   // data: what the helper answers with (ssh-status)
+                   JsonDocument* data = nullptr);
+// (1.15.0) the installed helper's version (-1: none answered); GW_PI_HELPER_VERSION is the one this firmware needs
+int gwLinuxHelperVersion();
+#define GW_PI_HELPER_VERSION 2
+   // data: what the helper answers with (ssh-status)
 void gwLinuxNvsFlush();
 int gwLinuxPortSecure(int dflt);     // ZGW_HTTPS_PORT (tests, an unprivileged run), default 443
 int gwLinuxPortPlain(int dflt);      // ZGW_HTTP_PORT, default 80 (0 = no redirect server)
@@ -34,3 +38,4 @@ int gwLinuxPortPlain(int dflt);      // ZGW_HTTP_PORT, default 80 (0 = no redire
 #include <vector>
 // a program run with these arguments (no shell), its output (stdout and stderr) back; killed after timeoutS
 std::string gwLinuxRun(const std::vector<std::string>& argv, int* rc = nullptr, int timeoutS = 30);
+std::string gwLinuxRunIn(const std::vector<std::string>& argv, const char* input, int* rc = nullptr, int timeoutS = 30);

@@ -51,6 +51,7 @@ bool ifaceAddr(uint32_t* addr, uint32_t* mask) {
 }
 
 bool isWireless() {
+  if (getenv("ZGW_FAKE_WIRELESS")) return true;   // the tests (with a fake nmcli on the PATH)
   char p[128];
   snprintf(p, sizeof p, "/sys/class/net/%s/wireless", gwLinuxIface());
   return access(p, F_OK) == 0;
@@ -70,11 +71,15 @@ wl_status_t WiFiClass::begin(const char* ssid, const char* pass, int32_t, const 
   if (SSID() == String(g_ssid.c_str())) return status();
   std::string s = g_ssid, p = pass ? pass : "";
   std::thread([s, p] {
-    std::vector<std::string> a = {"nmcli", "--wait", "30", "device", "wifi", "connect", s};
-    if (!p.empty()) { a.push_back("password"); a.push_back(p); }
+    // (1.15.0) the password on nmcli's stdin (--ask), never on its command line (any local user reads /proc/*/cmdline)
+    std::vector<std::string> a = {"nmcli", "--wait", "30"};
+    if (!p.empty()) a.push_back("--ask");
+    for (const char* x : {"device", "wifi", "connect"}) a.push_back(x);
+    a.push_back(s);
     a.push_back("ifname");
     a.push_back(gwLinuxIface());
-    run(a);
+    std::string in = p.empty() ? std::string() : p + "\n";
+    gwLinuxRunIn(a, p.empty() ? nullptr : in.c_str(), nullptr, 40);
   }).detach();
   return WL_DISCONNECTED;
 }

@@ -166,7 +166,9 @@ bool Client::services(std::vector<Svc>* out) {
 bool Client::characteristics(Svc* s) {
   s->chrs.clear();
   uint16_t start = s->start;
-  while (start <= s->end) {
+  // (1.15.0) every round must move forward: a device answering with handles below the asked start kept the job task
+  // in here for ever; and never more than 256 rounds or characteristics
+  for (int round = 0; start <= s->end && round < 256 && s->chrs.size() < 256; round++) {
     std::vector<uint8_t> r;
     if (!request({0x08, (uint8_t)start, (uint8_t)(start >> 8), (uint8_t)s->end, (uint8_t)(s->end >> 8), 0x03, 0x28}, 0x09, &r)) break;
     if (r.size() < 2) break;
@@ -186,13 +188,13 @@ bool Client::characteristics(Svc* s) {
       s->chrs.push_back(c);
       last = c.decl;
     }
-    if (last == 0 || last >= s->end) break;
+    if (last == 0 || last < start || last >= s->end) break;
     start = (uint16_t)(last + 1);
   }
   // each one's descriptors (the client configuration 0x2902 among them, for notify / indicate)
   for (auto& c : s->chrs) {
     uint16_t a = (uint16_t)(c.value + 1);
-    while (a && a <= c.end) {
+    for (int round = 0; a && a <= c.end && round < 64 && c.descs.size() < 64; round++) {
       std::vector<uint8_t> r;
       if (!request({0x04, (uint8_t)a, (uint8_t)(a >> 8), (uint8_t)c.end, (uint8_t)(c.end >> 8)}, 0x05, &r) || r.size() < 2) break;
       size_t len = r[1] == 1 ? 4 : 18;
@@ -207,7 +209,7 @@ bool Client::characteristics(Svc* s) {
         c.descs.push_back({h, u});
         last = h;
       }
-      if (!last || last >= c.end) break;
+      if (!last || last < a || last >= c.end) break;
       a = (uint16_t)(last + 1);
     }
   }

@@ -244,6 +244,22 @@ try:
     check(any(v == b'\x01\x00' for v in TUYA.cccd.values()), 'its notifications on: %r' % TUYA.cccd)
     check(got and all(len(w[1]) <= 20 for w in got), 'its first frame written: %r' % got)
 
+    print('a device answering discovery backwards does not keep the job task (1.15.0)')
+    BACK = fake_gatt.FakeDevice(str(W / 'gatt-back.sock'), [
+        (fake_gatt.u16(0x1910), [(fake_gatt.u16(0x2B11), 0x0C, b'', False), (fake_gatt.u16(0x2B10), 0x10, b'', True)]),
+    ], backwards=True)
+    os.replace(str(W / 'gatt.sock'), str(W / 'gatt-tuya2.sock'))
+    os.replace(str(W / 'gatt-back.sock'), str(W / 'gatt.sock'))
+    stop[0] = False
+    threading.Thread(target=advertise_tuya, daemon=True).start()
+    code, r = web('/command', {'entity': 'tuyalock.box', 'action': 'unlock'})
+    bjob = r.get('job')
+    bj = until(lambda: next((j for j in web('/state')[1].get('jobs') or [] if j.get('id') == bjob and j.get('status') == 'done'), None),
+               60, 0.5)
+    stop[0] = True
+    check(code == 202 and bj is not None, 'the job against a backwards device ended: %s %r' % (code, bj))
+    BACK.close()
+
     print('the Bluetooth proxy (ESPHome API)')
     PROXY = 20653
     code, _ = web('/m/bleproxy/enabled', {'enabled': True})

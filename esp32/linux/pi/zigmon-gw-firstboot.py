@@ -11,7 +11,7 @@ What it applies (only Wi-Fi is required):
     hidden networks, a fixed address;
   * the host name (avahi announces <hostname>.local), the time zone;
   * SSH: off by default; a user (with sudo only if asked), its key and password (chpasswd on stdin), the drop-in
-    /etc/ssh/sshd_config.d/zigmon-gw.conf (password login, root login), checked by `sshd -t` and removed if refused;
+    /etc/ssh/sshd_config.d/50-zigmon-gw.conf (password login, root login), checked by `sshd -t` and removed if refused;
   * for the gateway itself: its name, host name, admin password, ZIGMon's address and the time zone, in
     /var/lib/zigmon-gw/firstboot.json (0600, the gateway's own user), which the gateway reads once and deletes.
 
@@ -34,8 +34,9 @@ KEYS = {
     'ssh', 'ssh_user', 'ssh_public_key', 'ssh_password', 'ssh_sudo', 'ssh_password_login', 'ssh_root_login',
     'root_password',
 }
+SSHD_DROPIN = 'etc/ssh/sshd_config.d/50-zigmon-gw.conf'   # the same file as zigmon-gw-helper.py's
 SECRETS = {'wifi_password', 'admin_password', 'ssh_password', 'root_password'}
-REQUIRED = ('wifi_ssid', 'wifi_password')
+REQUIRED = ('wifi_ssid',)          # (1.15.0) an empty wifi_password: an open network
 RESERVED_USERS = {'root', 'zigmon-gw', 'daemon', 'bin', 'sys', 'sync', 'games', 'man', 'lp', 'mail', 'news', 'uucp',
                   'proxy', 'www-data', 'backup', 'list', 'irc', 'nobody', 'systemd-network', 'systemd-timesync',
                   'messagebus', 'avahi', 'sshd', 'polkitd', 'pi'}
@@ -148,11 +149,13 @@ def check(values, zone_exists=None):
         else:
             ok['wifi_ssid'] = ssid
     pw = values.get('wifi_password', '')
+    if not pw:
+        ok['wifi_open'] = True          # (1.15.0) no password: an open network (a wrong one is NOT taken as open)
     if pw:
         if re.fullmatch(r'[0-9a-fA-F]{64}', pw) or 8 <= len(pw) <= 63:
             ok['wifi_password'] = pw
         else:
-            bad('wifi_password', '8-63 characters')
+            bad('wifi_password', '8-63 characters (empty for an open network)')
     if values.get('wifi_country'):
         c = values['wifi_country'].strip().upper()
         if re.fullmatch(r'[A-Z]{2}', c):
@@ -313,12 +316,23 @@ class System:
             return False
 
 
+def kf_escape(v):
+    """(1.15.0) a value as GKeyFile (NetworkManager's keyfile) reads it back: \\ \\s \\n \\t \\r escaped, a leading
+    space kept as \\s - else a password with a backslash or a leading space joins with the wrong key, or not at all"""
+    out = v.replace('\\', '\\\\').replace('\n', '\\n').replace('\t', '\\t').replace('\r', '\\r')
+    if out.startswith(' '):
+        out = '\\s' + out[1:]
+    return out
+
+
 def nm_keyfile(ok):
     lines = ['[connection]', 'id=zigmon-wifi', 'type=wifi', 'interface-name=wlan0', 'autoconnect=true',
-             'autoconnect-priority=10', '', '[wifi]', 'mode=infrastructure', 'ssid=%s' % ok['wifi_ssid']]
+             'autoconnect-priority=10', '', '[wifi]', 'mode=infrastructure', 'ssid=%s' % kf_escape(ok['wifi_ssid'])]
     if ok.get('wifi_hidden'):
         lines.append('hidden=true')
-    lines += ['', '[wifi-security]', 'key-mgmt=wpa-psk', 'psk=%s' % ok['wifi_password'], '', '[ipv4]']
+    if ok.get('wifi_password'):
+        lines += ['', '[wifi-security]', 'key-mgmt=wpa-psk', 'psk=%s' % kf_escape(ok['wifi_password'])]
+    lines += ['', '[ipv4]']
     if ok.get('static_ip'):
         lines += ['method=manual', 'address1=%s,%s' % (ok['static_ip'], ok['static_gateway'])]
         if ok.get('static_dns'):
@@ -343,7 +357,7 @@ def posix_tz(sysm, zone):
 def apply(ok, sysm, say):
     """Apply what checked out; returns [problems] met while applying."""
     problems = []
-    if 'wifi_ssid' in ok and 'wifi_password' in ok:
+    if 'wifi_ssid' in ok and ('wifi_password' in ok or ok.get('wifi_open')):
         if ok.get('wifi_country'):
             rc, _ = sysm.run(['raspi-config', 'nonint', 'do_wifi_country', ok['wifi_country']])
             if rc:
@@ -417,7 +431,8 @@ def apply(ok, sysm, say):
             conf = ('# written by ZIGMon Gateway (zigmon-gw.txt / the System page)\n'
                     'PasswordAuthentication %s\nKbdInteractiveAuthentication no\nPermitRootLogin %s\n'
                     % ('yes' if pwlogin else 'no', root))
-            dropin = '/etc/ssh/sshd_config.d/zigmon-gw.conf'
+            dropin = '/' + SSHD_DROPIN            # (1.15.0) the helper's file, one name for both
+            sysm.remove('/etc/ssh/sshd_config.d/zigmon-gw.conf')
             sysm.write(dropin, conf)
             rc, _ = sysm.run(['sshd', '-t'])
             if rc:

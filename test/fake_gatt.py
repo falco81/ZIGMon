@@ -25,8 +25,9 @@ class Attr:
 class FakeDevice:
     """services: [(uuid_bytes, [(char_uuid_bytes, props, value, has_cccd)])]"""
 
-    def __init__(self, path, services, on_write=None):
-        self.path, self.on_write = path, on_write
+    def __init__(self, path, services, on_write=None, backwards=False):
+        # backwards: a misbehaving device answering a discovery with handles below the start it was asked for
+        self.path, self.on_write, self.backwards = path, on_write, backwards
         self.attrs, self.writes, self.connects, self.cccd = [], [], [], {}
         self.value_of = {}
         h = 1
@@ -96,7 +97,7 @@ class FakeDevice:
             elif op in (0x10, 0x08):   # read by group type / read by type
                 start, end = struct.unpack('<HH', p[1:5])
                 want = p[5:]
-                hits = [a for a in self.attrs if start <= a.h <= end and a.type == want]
+                hits = [a for a in self.attrs if (self.backwards and op == 0x08 or start <= a.h) and a.h <= end and a.type == want]
                 if not hits:
                     self._err(c, op, start, 0x0A)
                     continue

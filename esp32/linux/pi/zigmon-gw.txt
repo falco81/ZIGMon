@@ -18,7 +18,7 @@
 # example: wifi_ssid = MyHomeWiFi
 wifi_ssid =
 
-# The Wi-Fi password (8-63 characters).
+# The Wi-Fi password (8-63 characters; leave it empty only for an open network without a password).
 # example: wifi_password = correct horse battery
 wifi_password =
 

@@ -8,18 +8,27 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <atomic>
+#include <mutex>
 #include <string>
 
 #include "linux_platform.h"
 
+// (1.15.0) one request file, so one call at a time: two at once (a host name and a time zone from the same settings
+// save, the Wi-Fi watchdog, the Bluetooth unblock) overwrote each other's request or deleted each other's answer
+static std::mutex g_helperMu;
+static std::atomic<unsigned> g_helperSeq{0};
+
 bool gwLinuxHelper(const char* verb, JsonObjectConst args, bool* reboot, char* why, size_t cap, int timeoutS, JsonDocument* data) {
+  std::lock_guard<std::mutex> lk(g_helperMu);
   if (reboot) *reboot = false;
   std::string dir = std::string(gwLinuxDataDir()) + "/helper";
   mkdir(dir.c_str(), 0700);
   std::string req = dir + "/request.json", res = dir + "/result.json";
   unlink(res.c_str());
-  char id[24];
-  snprintf(id, sizeof id, "%08lx%04lx", (unsigned long)time(nullptr), (unsigned long)(millis() & 0xFFFF));
+  char id[32];
+  snprintf(id, sizeof id, "%08lx%04lx%04x", (unsigned long)time(nullptr), (unsigned long)(millis() & 0xFFFF),
+           (unsigned)(++g_helperSeq & 0xFFFF));
   JsonDocument d;
   d["id"] = id;
   d["verb"] = verb;
@@ -47,10 +56,28 @@ bool gwLinuxHelper(const char* verb, JsonObjectConst args, bool* reboot, char* w
     if (data && !a["data"].isNull()) data->set(a["data"]);
     unlink(res.c_str());
     if (reboot) *reboot = a["reboot"] | false;
-    if (!(a["ok"] | false)) { snprintf(why, cap, "%s", a["error"] | "the helper refused it"); return false; }
+    if (!(a["ok"] | false)) {
+      const char* e = a["error"] | "the helper refused it";
+      // (1.15.0) an update brings the program only: an older helper does not know a newer verb
+      if (strcmp(e, "not something the helper does") == 0)
+        snprintf(why, cap, "the root helper is older than this firmware (it does not know \"%s\"): run install.sh from "
+                 "the newest bundle once", verb);
+      else
+        snprintf(why, cap, "%s", e);
+      return false;
+    }
     return true;
   }
   unlink(req.c_str());
   snprintf(why, cap, "the root helper did not answer (zigmon-gw-helper.path: is it installed and enabled?)");
   return false;
+}
+
+// (1.15.0) the helper's version against the one this firmware was built with: an update over the air replaces the
+// program only, the helper stays as install.sh left it. -1: no answer (none installed).
+int gwLinuxHelperVersion() {
+  JsonDocument a, data;
+  char why[160];
+  if (!gwLinuxHelper("version", a.to<JsonObject>(), nullptr, why, sizeof why, 5, &data)) return -1;
+  return data["version"] | 0;
 }

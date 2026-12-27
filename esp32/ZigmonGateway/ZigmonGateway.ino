@@ -81,6 +81,10 @@
 #include "mod_screen.h"
 #include "mod_pirateaudio.h"
 #include "core_core2.h"
+#if GW_IS_LINUX
+#include <thread>
+#include "linux_platform.h"
+#endif
 
 static void registerModules() {
 #if GW_WITH_BLEGATT   // (Pi) BlueZ's GATT on the Raspberry Pi
@@ -192,6 +196,16 @@ void setup() {
   // (1.0.3) The boot decision of a firmware update: on trial, or back to the previous image.
   gw::ota::begin();
   gw::ghupdate::begin();      // (1.1.0) updates from GitHub: the setting (off by default)
+#if GW_IS_LINUX
+  // (1.15.0) an update over the air brings the program only: a helper older than this firmware is said in the log
+  std::thread([] {
+    int v = gwLinuxHelperVersion();
+    if (v < 0) LOGW("sys", "the root helper does not answer: is zigmon-gw-helper.path installed and enabled?");
+    else if (v < GW_PI_HELPER_VERSION)
+      LOGW("sys", "the root helper is version %d, this firmware needs %d: run install.sh from the newest bundle once", v,
+           GW_PI_HELPER_VERSION);
+  }).detach();
+#endif
   gw::log::setLevel((gw::log::Level)gw::config::logLevel());
   gw::events::begin();
   gw::auth::begin();

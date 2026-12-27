@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """(Pi) Updating the Raspberry Pi build from its Firmware page, the real programs:
 
-  * two builds: the installed one (1.14.0) and an update (1.14.9, built with another GW_FW_VERSION);
+  * two builds: the installed one (the version in gw_config.h) and an update (9.9.9, built with another GW_FW_VERSION);
   * the update uploaded as the web page sends it (begin, chunks, finish): written into the other slot
     ($ZGW_DATA/fw/app1), the boot slot set, the program restarts into it, it is on trial and confirms itself (fw/valid);
   * refused: an ESP image, an ELF without the marker, a wrong SHA-256;
@@ -66,7 +66,7 @@ def build(out, extra=''):
 
 tmp = Path(os.environ.get('TMPDIR', '/tmp'))
 A = build(tmp / 'zigmon-gw-linux-test')
-B = build(tmp / 'zigmon-gw-linux-upd', '-DGW_FW_VERSION="1.14.9"')
+B = build(tmp / 'zigmon-gw-linux-upd-999', '-DGW_FW_VERSION="9.9.9"')   # a folder of its own: build.sh keeps objects
 base = W / 'opt' / 'zigmon-gw'
 base.parent.mkdir(parents=True)
 shutil.copy(A, base)
@@ -127,27 +127,27 @@ try:
     esp = (HERE / 'esp32' / 'dist').glob('ZigmonGateway-*-esp32s3.bin')
     esp = next(iter(sorted(esp)), None)
     if esp:
-        code, r = send(esp.read_bytes(), '1.14.9')
+        code, r = send(esp.read_bytes(), '9.9.9')
         check(code == 400 and 'Raspberry Pi package' in r.get('error', ''), 'an ESP image: %s %r' % (code, r))
-    code, r = send(Path('/bin/true').read_bytes(), '1.14.9')
+    code, r = send(Path('/bin/true').read_bytes(), '9.9.9')
     check(code == 400 and 'marker' in r.get('error', ''), 'an ELF without the marker: %s %r' % (code, r))
     blob = Path(B).read_bytes()
-    code, r = send(blob, '1.14.9', sha='0' * 64)
+    code, r = send(blob, '9.9.9', sha='0' * 64)
     check(code == 400 and 'SHA-256' in r.get('error', ''), 'a wrong SHA-256: %s %r' % (code, r))
 
     print('the update')
-    code, r = send(blob, '1.14.9')
+    code, r = send(blob, '9.9.9')
     check(code == 200, 'finish: %s %r' % (code, r))
     check(until(lambda: (data / 'fw' / 'app1').is_file() and (data / 'fw' / 'boot').read_text().strip() == 'app1', 10),
           'written into app1, boot app1')
     check(until(lambda: out().count('ZIGMon Gateway CLI') >= 2, 20), 'restarted')
-    check(until(lambda: 'ZIGMon Gateway 1.14.9' in out(), 10), 'the update runs: ' + out()[-600:])
+    check(until(lambda: 'ZIGMon Gateway 9.9.9' in out(), 10), 'the update runs: ' + out()[-600:])
     code, s = until(lambda: (lambda c, d: (c, d) if c == 200 else None)(*web('/session')), 20) or (0, {})
-    check(s.get('fw') == '1.14.9' and s.get('logged_in') is True, 'the session after the update: %r' % s)
+    check(s.get('fw') == '9.9.9' and s.get('logged_in') is True, 'the session after the update: %r' % s)
     check(until(lambda: (data / 'fw' / 'valid').is_file() and (data / 'fw' / 'valid').read_text().strip() == 'app1', 40),
           'confirmed on trial (fw/valid app1): ' + ' | '.join(l.strip() for l in OUT if ' ota' in l or 'trial' in l))
     code, f = web('/fw')
-    check(code == 200 and (f.get('running') or {}).get('version') == '1.14.9', 'the Firmware page: %r' % f.get('running'))
+    check(code == 200 and (f.get('running') or {}).get('version') == '9.9.9', 'the Firmware page: %r' % f.get('running'))
 finally:
     proc.terminate()
     try:
@@ -165,7 +165,7 @@ p4 = subprocess.Popen([str(base)], stdin=subprocess.PIPE, stdout=subprocess.PIPE
 O4 = []
 threading.Thread(target=lambda: [O4.append(l.decode(errors='replace')) for l in p4.stdout], daemon=True).start()
 try:
-    check(until(lambda: 'ZIGMon Gateway 1.14.9' in ''.join(O4), 15) and 'did not come up in 3 starts' in ''.join(O4),
+    check(until(lambda: 'ZIGMon Gateway 9.9.9' in ''.join(O4), 15) and 'did not come up in 3 starts' in ''.join(O4),
           'the 4th start: back to the confirmed app1: ' + ''.join(O4)[-500:])
     check((data / 'fw' / 'boot').read_text().strip() == 'app1', 'boot back to app1')
 finally:

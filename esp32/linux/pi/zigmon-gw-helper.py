@@ -31,6 +31,8 @@ import subprocess
 import sys
 
 DATA = '/var/lib/zigmon-gw'
+# (1.15.0) asked for by the gateway (verb version): firmware that needs a newer helper says to run install.sh
+HELPER_VERSION = 2
 BEGIN = '# --- ZIGMon Gateway: Pirate Audio (zigmon-gw-helper keeps this block) ---'
 END = '# --- end of ZIGMon Gateway: Pirate Audio ---'
 # SPI0 through the spi0-2cs overlay (CE0 GPIO 8, CE1 GPIO 7: the display stays /dev/spidev0.1) with MISO (GPIO 9) not
@@ -39,6 +41,72 @@ END = '# --- end of ZIGMon Gateway: Pirate Audio ---'
 # dtoverlay=vc4-kms-v3d above) a dtparam would be that overlay's parameter. No gpio-poweroff on 13: the backlight.
 # The backlight on GPIO 13 as PWM0 channel 1 (its brightness): dtoverlay=pwm,pin=13,func=4.
 PIRATE = ['dtoverlay=spi0-2cs,no_miso', 'dtoverlay=hifiberry-dac', 'gpio=25=op,dh', 'dtoverlay=pwm,pin=13,func=4']
+
+
+def safe_write(path, data, mode=0o600, owner=None):
+    """(1.15.0) a file written as root in a directory someone else may own (the gateway's helper folder): never through
+    a link someone planted - the name unlinked first, then created with O_EXCL|O_NOFOLLOW (a link put back in between
+    makes it fail, not follow), its mode and owner set on the open descriptor, not on the path."""
+    try:
+        st = os.lstat(path)
+        if os.path.isdir(path) and not os.path.islink(path):
+            raise OSError('%s is a directory' % path)
+        os.unlink(path)
+    except FileNotFoundError:
+        pass
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0), mode)
+    try:
+        os.fchmod(fd, mode)
+        if owner is not None:
+            os.fchown(fd, owner[0], owner[1])
+        os.write(fd, data.encode('utf-8') if isinstance(data, str) else data)
+    finally:
+        os.close(fd)
+
+
+def gw_owner():
+    try:
+        pw = pwd.getpwnam('zigmon-gw')
+        return (pw.pw_uid, pw.pw_gid)
+    except KeyError:
+        return None
+
+
+def as_user(uid, gid, fn, real=True):
+    """(1.15.0) fn() run in a child with the user's own ids (a file in someone's home, written as root, could follow a
+    link they planted): its JSON-able result back over a pipe. Without root, or on a fake root (the tests: its users
+    do not exist on this machine), it simply runs."""
+    if os.geteuid() != 0 or not real:
+        return fn()
+    r, w = os.pipe()
+    pid = os.fork()
+    if pid == 0:
+        os.close(r)
+        code = 1
+        try:
+            os.setgroups([])
+            os.setgid(gid)
+            os.setuid(uid)
+            os.umask(0o077)
+            out = json.dumps(fn())
+            os.write(w, out.encode('utf-8'))
+            code = 0
+        except BaseException:
+            pass
+        finally:
+            os._exit(code)
+    os.close(w)
+    chunks = []
+    while True:
+        b = os.read(r, 65536)
+        if not b:
+            break
+        chunks.append(b)
+    os.close(r)
+    _, status = os.waitpid(pid, 0)
+    if status != 0 or not chunks:
+        return [False, 'could not write the keys as the user', None]
+    return json.loads(b''.join(chunks).decode('utf-8'))
 
 
 def config_block(text, begin, end, lines):
@@ -81,14 +149,7 @@ def mark_reboot(data=DATA):
             bid = f.read().strip()
         d = os.path.join(data, 'helper')
         os.makedirs(d, exist_ok=True)
-        p = os.path.join(d, 'reboot-pending')
-        with open(p, 'w', encoding='ascii') as f:
-            f.write(bid + '\n')
-        try:
-            pw = pwd.getpwnam('zigmon-gw')
-            os.chown(p, pw.pw_uid, pw.pw_gid)
-        except KeyError:
-            pass
+        safe_write(os.path.join(d, 'reboot-pending'), bid + '\n', 0o644, gw_owner())
     except OSError:
         pass
 
@@ -123,6 +184,7 @@ def write_config(boot, change):
 
 # ---- SSH and the Pi's own users (the System page's SSH and users card) -------------------------------------------
 SSHD_DROPIN = 'etc/ssh/sshd_config.d/50-zigmon-gw.conf'
+SSHD_OLD = 'etc/ssh/sshd_config.d/zigmon-gw.conf'      # (1.15.0) what the first start wrote before: read, then replaced
 USER_RE = re.compile(r'[a-z_][a-z0-9_-]{0,30}')
 KEY_TYPES = ('ssh-ed25519', 'ssh-rsa', 'ecdsa-sha2-nistp256', 'ecdsa-sha2-nistp384', 'ecdsa-sha2-nistp521',
              'sk-ssh-ed25519@openssh.com', 'sk-ecdsa-sha2-nistp256@openssh.com')
@@ -153,7 +215,8 @@ def passwd_rows(root):
             for ln in f:
                 p = ln.rstrip('\n').split(':')
                 if len(p) >= 7:
-                    rows.append({'name': p[0], 'uid': int(p[2]) if p[2].isdigit() else -1, 'home': p[5], 'shell': p[6]})
+                    rows.append({'name': p[0], 'uid': int(p[2]) if p[2].isdigit() else -1, 'gid': int(p[3]) if p[3].isdigit() else -1,
+                                 'home': p[5], 'shell': p[6]})
     except OSError:
         pass
     return rows
@@ -192,8 +255,11 @@ def keys_of(root, home):
 def sshd_settings(root):
     """the drop-in's PasswordAuthentication and PermitRootLogin (Raspberry Pi OS's defaults when it has none)"""
     st = {'password_auth': True, 'root_login': 'prohibit-password'}
+    path = os.path.join(root, SSHD_DROPIN)
+    if not os.path.exists(path) and os.path.exists(os.path.join(root, SSHD_OLD)):
+        path = os.path.join(root, SSHD_OLD)       # the first start's file: its settings are the ones sshd uses
     try:
-        with open(os.path.join(root, SSHD_DROPIN), encoding='utf-8') as f:
+        with open(path, encoding='utf-8') as f:
             for ln in f:
                 p = ln.split()
                 if len(p) == 2 and p[0] == 'PasswordAuthentication':
@@ -256,7 +322,17 @@ def ssh_verb(verb, args, root, run, run_in):
                     'PermitRootLogin %s\n' % ('yes' if pa else 'no', 'yes' if pa else 'no', rl))
         os.chmod(path + '.zgw-tmp', 0o644)
         os.replace(path + '.zgw-tmp', path)
+        old_first = None
+        try:                                    # one file only: the first start's own (an older name) goes
+            with open(os.path.join(root, SSHD_OLD), encoding='utf-8') as f:
+                old_first = f.read()
+            os.remove(os.path.join(root, SSHD_OLD))
+        except OSError:
+            pass
         if run(['sshd', '-t']) != 0:            # a configuration sshd refuses: the old one back
+            if old_first is not None:
+                with open(os.path.join(root, SSHD_OLD), 'w', encoding='utf-8') as f:
+                    f.write(old_first)
             if old is None:
                 os.remove(path)
             else:
@@ -309,38 +385,46 @@ def ssh_verb(verb, args, root, run, run_in):
         return rc == 0, '' if rc == 0 else 'chpasswd refused it', None
     if verb in ('key-add', 'key-del'):
         home = os.path.join(root, known[name]['home'].lstrip('/'))
-        d = os.path.join(home, '.ssh')
-        ak = os.path.join(d, 'authorized_keys')
-        try:
-            with open(ak, encoding='utf-8') as f:
-                lines = f.read().splitlines()
-        except OSError:
-            lines = []
-        if verb == 'key-add':
-            k = key_parse(args.get('key'))
-            if not k:
-                return False, 'key: one OpenSSH public key line (ssh-ed25519 AAAA... comment)', None
-            if any((key_parse(ln) or (0, 0, 0, None))[3] == k[3] for ln in lines):
-                return False, 'that key is there already', None
-            lines.append('%s %s %s' % (k[0], k[1], k[2]) if k[2] else '%s %s' % (k[0], k[1]))
-        else:
-            fp = args.get('fp')
-            keep = [ln for ln in lines if (key_parse(ln) or (0, 0, 0, None))[3] != fp]
-            if len(keep) == len(lines):
-                return False, 'no key with that fingerprint', None
-            lines = keep
-        os.makedirs(d, mode=0o700, exist_ok=True)
-        with open(ak + '.zgw-tmp', 'w', encoding='utf-8') as f:
-            f.write('\n'.join(lines) + ('\n' if lines else ''))
-        os.chmod(ak + '.zgw-tmp', 0o600)
-        os.replace(ak + '.zgw-tmp', ak)
-        try:
-            uid, gid = known[name]['uid'], pwd.getpwnam(name).pw_gid
-            for p in (d, ak):
-                os.chown(p, uid, gid)
-        except (KeyError, OSError):
-            pass
-        return True, '', None
+        uid, gid = known[name]['uid'], known[name]['gid']
+        if uid < 1000 or gid < 0:
+            return False, 'no such user', None
+        key, fp = args.get('key'), args.get('fp')
+        if verb == 'key-add' and not key_parse(key):
+            return False, 'key: one OpenSSH public key line (ssh-ed25519 AAAA... comment)', None
+
+        def edit():
+            # (1.15.0) read and written as the user: ~/.ssh and authorized_keys are theirs, a link in there leads only
+            # where they could write themselves (as root it would let them overwrite /etc/shadow)
+            d = os.path.join(home, '.ssh')
+            ak = os.path.join(d, 'authorized_keys')
+            try:
+                with open(ak, encoding='utf-8') as f:
+                    lines = f.read().splitlines()
+            except OSError:
+                lines = []
+            if verb == 'key-add':
+                k = key_parse(key)
+                if any((key_parse(ln) or (0, 0, 0, None))[3] == k[3] for ln in lines):
+                    return [False, 'that key is there already', None]
+                lines.append('%s %s %s' % (k[0], k[1], k[2]) if k[2] else '%s %s' % (k[0], k[1]))
+            else:
+                keep = [ln for ln in lines if (key_parse(ln) or (0, 0, 0, None))[3] != fp]
+                if len(keep) == len(lines):
+                    return [False, 'no key with that fingerprint', None]
+                lines = keep
+            os.makedirs(d, mode=0o700, exist_ok=True)
+            tmp = ak + '.zgw-tmp'
+            try:
+                os.unlink(tmp)
+            except FileNotFoundError:
+                pass
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0), 0o600)
+            with os.fdopen(fd, 'w', encoding='utf-8') as f:
+                f.write('\n'.join(lines) + ('\n' if lines else ''))
+            os.replace(tmp, ak)
+            return [True, '', None]
+        res = as_user(uid, gid, edit, real=os.path.realpath(root) == '/')
+        return res[0], res[1], res[2]
     return False, 'not something the helper does', None
 
 
@@ -357,6 +441,9 @@ def handle(req, root='/', boot=None, run=None, run_in=None, run_out=None):
     verb = req.get('verb')
     args = req.get('args') if isinstance(req.get('args'), dict) else {}
     ans = {'id': str(req.get('id') or '')[:40], 'ok': False, 'error': '', 'reboot': False}
+    if verb == 'version':
+        ans.update(ok=True, data={'version': HELPER_VERSION})
+        return ans
     if verb == 'pirate-audio':
         on = args.get('on')
         if not isinstance(on, bool):
@@ -471,13 +558,7 @@ def main():
             pass
     ans = handle(req if isinstance(req, dict) else {})
     tmp = res_p + '.tmp'
-    with open(tmp, 'w', encoding='utf-8') as f:
-        json.dump(ans, f)
-    try:
-        pw = pwd.getpwnam('zigmon-gw')
-        os.chown(tmp, pw.pw_uid, pw.pw_gid)
-    except KeyError:
-        pass
+    safe_write(tmp, json.dumps(ans), 0o600, gw_owner())   # (1.15.0) never through a link planted in the folder
     os.replace(tmp, res_p)
     # never the arguments: a password or a key may be in them
     print('zigmon-gw-helper: %s: %s' % (req.get('verb') if isinstance(req, dict) else '?', 'done' if ans['ok'] else ans['error']))

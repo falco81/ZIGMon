@@ -82,6 +82,7 @@ bool setPassword(const char* pw, String& err) {
   secureZero(dk, sizeof dk);
   if (!ok) { err = "could not save to NVS"; return false; }
   g_sessions.clear();
+  saveSessions();   // (1.15.0) the Pi keeps sessions in a file: cleared there too, or a restart brought them back
   g_throttle.reset();
   g_firstRunUntil = 0;
   LOGI("auth", "admin password changed; all sessions logged out");

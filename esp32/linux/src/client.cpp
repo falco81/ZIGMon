@@ -82,6 +82,7 @@ struct ClientState {
   mbedtls_ctr_drbg_context drbg;
   mbedtls_entropy_context ent;
   bool tlsUp = false;
+  bool handshaken = false;   // (1.15.0) the handshake done: verify() checks the peer now
 };
 static std::map<const WiFiClient*, ClientState*> g_cs;
 static ClientState& cs(const WiFiClient* c) {
@@ -175,6 +176,7 @@ void WiFiClient::stop() {
     mbedtls_entropy_free(&s.ent);
     s.tlsUp = false;
   }
+  s.handshaken = false;
   if (s.fd >= 0) { close(s.fd); s.fd = -1; }
   s.peek = -1;
 }
@@ -211,6 +213,18 @@ static int netRecv(void* ctx, unsigned char* b, size_t n) {
   if (r < 0) return (errno == EAGAIN || errno == EWOULDBLOCK) ? MBEDTLS_ERR_SSL_TIMEOUT : MBEDTLS_ERR_NET_RECV_FAILED;
   return (int)r;
 }
+// the open connection's peer certificate against a pin (its SHA-256 in hex; separators ignored)
+static bool pinMatches(ClientState& s, const std::string& pin) {
+  const mbedtls_x509_crt* c = mbedtls_ssl_get_peer_cert(&s.ssl);
+  if (!c) return false;
+  unsigned char h[32];
+  mbedtls_sha256(c->raw.p, c->raw.len, h, 0);
+  char hex[65];
+  for (int i = 0; i < 32; i++) snprintf(hex + 2 * i, 3, "%02x", h[i]);
+  std::string want;
+  for (char ch : pin) if (isxdigit((unsigned char)ch)) want += (char)tolower((unsigned char)ch);
+  return want.size() == 64 && want == hex;
+}
 static bool tlsHandshake(ClientState& s, const char* host) {
   mbedtls_ssl_init(&s.ssl);
   mbedtls_ssl_config_init(&s.conf);
@@ -238,17 +252,8 @@ static bool tlsHandshake(ClientState& s, const char* host) {
   int rc;
   while ((rc = mbedtls_ssl_handshake(&s.ssl)) != 0)
     if (rc != MBEDTLS_ERR_SSL_WANT_READ && rc != MBEDTLS_ERR_SSL_WANT_WRITE) return false;
-  if (!s.pin.empty()) {   // the peer's certificate must be the one pinned
-    const mbedtls_x509_crt* c = mbedtls_ssl_get_peer_cert(&s.ssl);
-    if (!c) return false;
-    unsigned char h[32];
-    mbedtls_sha256(c->raw.p, c->raw.len, h, 0);
-    char hex[65];
-    for (int i = 0; i < 32; i++) snprintf(hex + 2 * i, 3, "%02x", h[i]);
-    std::string want;
-    for (char ch : s.pin) if (isxdigit((unsigned char)ch)) want += (char)tolower((unsigned char)ch);
-    if (want != hex) return false;
-  }
+  if (!s.pin.empty() && !pinMatches(s, s.pin)) return false;   // the peer's certificate must be the one pinned
+  s.handshaken = true;
   return true;
 }
 int WiFiClientSecure::connect(const char* host, uint16_t port, int32_t timeout_ms) {
@@ -259,9 +264,13 @@ int WiFiClientSecure::connect(const char* host, uint16_t port, int32_t timeout_m
   return 1;
 }
 bool WiFiClientSecure::verify(const char* fp, const char*) {
-  // checked again after the fact for an open connection: the pin is enforced at the handshake when set before
-  cs(this).pin = fp ? fp : "";
-  return true;
+  // (1.15.0) as on the ESP: an open connection's peer certificate checked now (the audio module calls this after
+  // connect() with setInsecure(): before, it only stored the pin and said yes); before a connection, kept for the
+  // handshake
+  auto& s = cs(this);
+  s.pin = fp ? fp : "";
+  if (s.tls && s.handshaken) return !s.pin.empty() && pinMatches(s, s.pin);
+  return !s.pin.empty();
 }
 
 // ---- esp_http_client -----------------------------------------------------------------------------------------------
