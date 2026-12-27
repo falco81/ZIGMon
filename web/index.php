@@ -9136,6 +9136,7 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .aud-lcd.p{color:#d2a8ff;border-color:#33264d;background:#0d0a12}
   .aud-lcd.d{color:#8b94a3;border-color:#262c37;background:#0b0e13}
   .aud-lcd.r{color:#ffa198;border-color:#3d2326;background:#130b0c}
+  .aud-lcd.w{color:#e3b341;border-color:#3d3220;background:#13100a}
   .aud-lcd.big{font-size:13px}
   .aud-lcd .bar{display:inline-block;vertical-align:-1px;width:96px;height:10px;background:#16301c;border-radius:2px;position:relative;overflow:hidden}
   .aud-lcd .bar i{position:absolute;left:0;top:0;bottom:0;background:#3fb950}
@@ -57513,6 +57514,16 @@ function audSoundOf(id) { return ((AUD.data || {}).sounds || []).filter(function
 function audSoundByTitle(t) { return ((AUD.data || {}).sounds || []).filter(function (s) { return s.name === t; })[0] || null; }
 function audGw(id) { return AUD.gws.filter(function (g) { return g.id === id; })[0] || null; }
 function audIsBt(g) { return !!(g.caps && g.caps.bt_classic); }
+// (5.93.2) the Raspberry Pi gateway (BlueZ): its output is a paired Bluetooth speaker, the HAT's headphone DAC or both;
+// its role "headphones" is a headset's microphone
+function audIsPi(g) { return !!(g.caps && g.caps.bluez); }
+function audPiBt(g) { return audIsPi(g) && g.output !== 'dac'; }
+function audPiConn(g) { return !!(g.peer && g.peer.connected); }
+// (5.93.2) a sound ZIGMon sent that the gateway has not played for a few seconds: said so, and no level drawn for it
+function audUnheard(g, zp) {
+  zp = zp || audPlaysOn(g.id)[0];
+  return !!(zp && g.online && !g.playing && Date.now() / 1000 - AUD.skew - zp.at > 6);
+}
 function audCanOut(g) { return !!g.online && !!g.out && g.role !== 'headphones' && g.role !== 'microphone' && g.role !== 'off'; }
 function audCanIn(g) {
   if (!g.online || !g.in || g.role === 'off') return false;
@@ -57522,15 +57533,22 @@ function audOutRole(g) { return !!g.out && g.role !== 'headphones' && g.role !==
 function audInRole(g) { return !!g.in && (audIsBt(g) ? g.role === 'headphones' : g.role !== 'speaker'); }
 function audBoardShort(g) {
   if (g.board === 'm5stack-core2') return 'Core2';   // (5.92)
+  if (g.board === 'rpi-zero2w') return 'Pi Zero 2 W';   // (5.93.2)
   var m = String(g.model || '').toLowerCase();
   return m === 'esp32s3' ? 'ESP32-S3' : m === 'esp32c5' ? 'ESP32-C5' : m === 'esp32' ? 'ESP32' : (g.board_name || 'ESP32');
 }
 function audRoleWords(g) {
+  if (audIsPi(g)) {   // (5.93.2) what it plays to, not "I2S"
+    if (g.role === 'off') return 'audio off';
+    var to = g.output === 'dac' ? 'headphones' : g.output === 'both' ? 'BT speaker + headphones' : 'BT speaker';
+    return g.role === 'headphones' ? 'BT headset mic' : g.role === 'both' ? to + ' + mic' : to;
+  }
   if (audIsBt(g)) return g.role === 'headphones' ? 'BT headphones' : g.role === 'off' ? 'audio off' : 'BT speaker';
   var o = audOutRole(g), i = audInRole(g);
   return 'I2S ' + (o && i ? 'out + mic' : o ? 'out' : i ? 'mic' : 'off');
 }
 function audLook(g) {
+  if (audIsPi(g)) return g.role === 'headphones' ? ['mic', 'pu'] : ['spk', 'bl'];
   if (audIsBt(g)) return g.role === 'headphones' ? ['hp', 'pu'] : ['spk', 'bl'];
   return audOutRole(g) && !audInRole(g) ? ['spk', 'gr'] : ['mic', 'gr'];
 }
@@ -57545,6 +57563,7 @@ function audDb(level) { return isNum(level) ? Math.max(0, Math.min(1, (level + 6
 function audLevelOf(g) {
   if (AUD.listen && AUD.listen.gw === g.id && isNum(AUD.listen.level) && Date.now() - AUD.listen.levelAt < 1500) return audDb(AUD.listen.level);
   if (g.capture && isNum(g.capture.level)) return audDb(g.capture.level);
+  if (audUnheard(g)) return 0;
   var p = audPlaysOn(g.id)[0] || (g.playing ? {title: g.playing.title, at: (g.asked_at || Date.now() / 1000) - (g.playing.pos_ms || 0) / 1000} : null);
   if (p) {
     var s = audSoundByTitle(p.title), t = Date.now() / 1000 - AUD.skew - p.at;
@@ -57926,15 +57945,24 @@ function audStripUpdate(s, g) {
   if (s.ic._icon !== look[0]) { s.ic.innerHTML = audSvg(look[0], 17); s.ic._icon = look[0]; }
   setIf(s.name, 'textContent', g.name);
   setIf(s.sub, 'textContent', audBoardShort(g) + ' \u00b7 ' + audRoleWords(g));
-  var plays = audPlaysOn(g.id), playing = g.playing || (plays[0] ? {title: plays[0].title, priority: plays[0].priority, pos_ms: null, len_ms: plays[0].len_ms} : null);
+  var plays = audPlaysOn(g.id);
+  // (5.93.2) what ZIGMon asked for stands in for the gateway's own word only for its first seconds (the next status):
+  // after that, a sound the gateway does not play is said so, with its reason - never a progress bar for nothing
+  var zp = plays[0], unheard = audUnheard(g, zp);
+  var playing = g.playing || (zp && !unheard ? {title: zp.title, priority: zp.priority, pos_ms: null, len_ms: zp.len_ms} : null);
   var led = !g.online || g.error ? (g.online ? 'y' : '') : g.state === 'error' ? 'r' : g.capture || g.state === 'capturing' ? 'p'
-    : playing || /^(connected|playing)$/.test(g.state) ? 'g' : '';
+    : unheard ? 'y' : playing || /^(connected|playing)$/.test(g.state) ? 'g' : '';
   s.led.className = 'aud-led' + (led ? ' ' + led : '');
   s.led.title = !g.online ? 'Offline' : g.state || '';
   // who it is paired with
   s.peer.textContent = '';
-  var conn = /^(connected|playing|capturing)$/.test(g.state);
-  if (audIsBt(g)) {
+  var conn = audIsPi(g) ? audPiConn(g) : /^(connected|playing|capturing)$/.test(g.state);
+  if (audIsPi(g)) {
+    // (5.93.2) the Pi: its Bluetooth speaker by name (and whether it is connected), the HAT's headphones by what they are
+    s.peer.insertAdjacentHTML('beforeend', audSvg(audPiBt(g) ? 'bt' : 'spk', 13));
+    var pn = g.peer && g.peer.name ? g.peer.name : g.bt_target ? 'The Bluetooth speaker' : 'No speaker paired';
+    s.peer.appendChild(el('b', '', g.output === 'dac' ? 'Pirate Audio headphones' : g.output === 'both' ? pn + ' + headphones' : pn));
+  } else if (audIsBt(g)) {
     s.peer.insertAdjacentHTML('beforeend', audSvg(g.role === 'headphones' ? 'tv' : 'bt', 13));
     s.peer.appendChild(el('b', '', g.peer && g.peer.name ? g.peer.name : g.role === 'headphones' ? 'No TV paired yet' : 'No speaker paired'));
     if (g.peer && isNum(g.peer.rssi)) s.peer.appendChild(el('span', 'rssi', g.peer.rssi + ' dBm'));
@@ -57943,7 +57971,9 @@ function audStripUpdate(s, g) {
     s.peer.appendChild(el('b', '', [audOutRole(g) ? 'I2S amplifier' : '', audInRole(g) ? 'I2S microphone' : ''].filter(Boolean).join(' \u00b7 ') || 'Nothing wired'));
   }
   s.peer.appendChild(el('span', 'sp'));
-  var badge = !g.online ? ['crit', 'Offline'] : !audIsBt(g) ? ['ok', 'Wired'] : g.state === 'connecting' ? ['warn', 'Connecting'] : conn ? ['ok', 'Connected'] : ['mut', 'Not connected'];
+  var badge = !g.online ? ['crit', 'Offline']
+    : audIsPi(g) ? (!audPiBt(g) ? ['ok', 'Headphones'] : conn ? ['ok', 'Connected'] : g.bt_target ? ['warn', 'Not connected'] : ['mut', 'No speaker'])
+    : !audIsBt(g) ? ['ok', 'Wired'] : g.state === 'connecting' ? ['warn', 'Connecting'] : conn ? ['ok', 'Connected'] : ['mut', 'Not connected'];
   s.peer.appendChild(el('span', 'aud-b ' + badge[0], badge[1]));
   // the LCD
   var lines, cls = '';
@@ -57954,6 +57984,11 @@ function audStripUpdate(s, g) {
              'IN  ' + (isNum(c.level) ? Math.round(c.level) + ' dBFS' : '\u2014 dBFS') + '  16 kHz mono',
              (AUD.listen && AUD.listen.gw === g.id ? 'LISTENING HERE' : c.listening ? 'SOMEBODY LISTENS' : 'NOBODY LISTENS') + ' \u00b7 ' + (c.record ? 'RECORDING' : 'NOT RECORDING')];
     cls = 'p';
+  } else if (unheard) {
+    var why = g.last_error ? String(g.last_error) : audPiBt(g) && !audPiConn(g) ? 'the speaker is not connected' : 'the gateway does not play it';
+    lines = ['\u26a0 NOT PLAYING: ' + String(zp.title || '').toUpperCase(), why.toUpperCase().slice(0, 120),
+             audPiBt(g) && !audPiConn(g) ? 'IS IT ON AND IN RANGE?' : 'SEE THE GATEWAY\'S LOG'];
+    cls = 'w';
   } else if (playing) {
     var q = (g.queue || []).map(function (x) { return x.title; });
     lines = ['\u25b6 ' + String(playing.title || '').toUpperCase() + '  P' + (isNum(playing.priority) ? playing.priority : 1), null,

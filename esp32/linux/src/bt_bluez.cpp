@@ -148,16 +148,34 @@ const char* lbtLastError() {
 bool lbtInfo(const char* mac, LbtDev* d) {
   if (!validMac(mac)) return false;
   int rc;
-  std::string o = bt({"info", up(mac)}, 5, &rc);
+  // (1.15.1) 10 s: on the Zero, with Wi-Fi and the BLE modules busy on its one chip, bluetoothctl can take more than 5
+  std::string o = bt({"info", up(mac)}, 10, &rc);
   if (rc != 0 || o.find("Device ") == std::string::npos) return false;
   memset(d, 0, sizeof *d);
+  d->battery = -1;
   snprintf(d->mac, sizeof d->mac, "%s", up(mac).c_str());
   snprintf(d->name, sizeof d->name, "%s", field(o, "Name").c_str());
-  d->paired = field(o, "Paired") == "yes";
+  // (1.15.1) no Name: an Alias someone set (BlueZ's default Alias is the address with dashes, dropped below)
+  if (!d->name[0]) snprintf(d->name, sizeof d->name, "%s", field(o, "Alias").c_str());
+  // "Device AA:BB:CC:DD:EE:FF (random)": a changing LE address (phones, tags, watches), never a classic speaker
+  {
+    size_t e = o.find('\n');
+    d->randomAddr = o.substr(0, e).find("(random)") != std::string::npos;
+  }
+  d->trusted = field(o, "Trusted") == "yes";
+  d->paired = field(o, "Paired") == "yes" || field(o, "Bonded") == "yes";
   d->connected = field(o, "Connected") == "yes";
   d->cod = (uint32_t)strtoul(field(o, "Class").c_str(), nullptr, 16);
   // what it offers: Audio Sink 110b, A2DP 110d, Headset 1108, Handsfree 111e (bluetoothctl's "UUID: Audio Sink (0000110b-...)")
   std::string icon = field(o, "Icon");
+  snprintf(d->icon, sizeof d->icon, "%s", icon.c_str());
+  {
+    // "Battery Percentage: 0x5a (90)"
+    std::string b = field(o, "Battery Percentage");
+    size_t q = b.find('(');
+    if (!b.empty()) d->battery = atoi(q != std::string::npos ? b.c_str() + q + 1 : b.c_str());
+    if (d->battery < 0 || d->battery > 100) d->battery = -1;
+  }
   d->audioUuid = icon.compare(0, 6, "audio-") == 0 || o.find("0000110b-") != std::string::npos || o.find("0000110d-") != std::string::npos ||
                  o.find("00001108-") != std::string::npos || o.find("0000111e-") != std::string::npos;
   d->kindKnown = d->cod != 0 || !icon.empty() || o.find("UUID: ") != std::string::npos;
@@ -198,6 +216,11 @@ bool lbtScanStart(int seconds) {
           if (it != f.end() && it->second.name[0] && it->second.kindKnown) continue;   // known already
           LbtDev x;
           if (!lbtInfo(d.first.c_str(), &x)) continue;
+          // (1.15.1) BlueZ drops RSSI once the discovery ends: a device read again after it keeps what it was heard at
+          if (it != f.end()) {
+            if (!x.rssi) x.rssi = it->second.rssi;
+            if (!x.name[0]) snprintf(x.name, sizeof x.name, "%s", it->second.name);
+          }
           f[x.mac] = x;
         }
         std::lock_guard<std::mutex> g(g_mx);
@@ -237,8 +260,12 @@ static unsigned long g_pairedAt = 0;
 static bool g_pairedOk = false;
 static unsigned g_pairedGen = 0;   // (1.15.0, the third bug hunt) a look that began before a pair or a forget keeps nothing
 static void pairedStale() { std::lock_guard<std::mutex> g(g_mx); g_pairedOk = false; g_pairedGen++; }
-int lbtPaired(LbtDev* out, int max) {
+// (1.15.1) a "devices" list answered: its lines, or bluetoothctl's own words that there are none. A run that timed out
+// (the Zero's chip busy with Wi-Fi), was killed or did not start is not an answer
+static bool listAnswered(const std::string& o, int rc) { return rc == 0 || o.find("Device ") != std::string::npos; }
+int lbtPaired(LbtDev* out, int max, bool* stale) {
   unsigned gen;
+  if (stale) *stale = false;
   {
     std::lock_guard<std::mutex> g(g_mx);
     gen = g_pairedGen;
@@ -248,13 +275,52 @@ int lbtPaired(LbtDev* out, int max) {
       return n;
     }
   }
+  // the paired ones and the trusted ones (a speaker trusted when paired; BlueZ 5.65+ "devices Paired", before it
+  // "paired-devices"), each read once; 10 s each: the Zero's one chip does Wi-Fi and Bluetooth and can be slow
+  int rc1 = -1, rc2 = -1;
+  std::string o = bt({"devices", "Paired"}, 10, &rc1);
+  if (o.find("Device ") == std::string::npos && (o.find("nvalid") != std::string::npos || o.find("nknown") != std::string::npos))
+    o = bt({"paired-devices"}, 10, &rc1);   // BlueZ before 5.65
+  std::string t = listAnswered(o, rc1) ? bt({"devices", "Trusted"}, 10, &rc2) : std::string();
+  if (!listAnswered(o, rc1)) {
+    // no answer: the last good list (marked stale), never "nothing paired"
+    LOGW("audio", "Bluetooth: the paired list did not come (rc %d): the last one kept", rc1);
+    std::lock_guard<std::mutex> g(g_mx);
+    if (stale) *stale = true;
+    int n = 0;
+    for (auto& x : g_paired) { if (n >= max) break; out[n++] = x; }
+    return n;
+  }
+  std::vector<std::pair<std::string, std::string>> all = devices(o);
+  if (t.find("Invalid") == std::string::npos)
+    for (auto& d : devices(t)) {
+      bool have = false;
+      for (auto& a : all) have = have || a.first == d.first;
+      if (!have) all.push_back(d);
+    }
+  std::vector<LbtDev> before;
+  {
+    std::lock_guard<std::mutex> g(g_mx);
+    before = g_paired;
+  }
   std::vector<LbtDev> got;
-  std::string o = bt({"devices", "Paired"}, 5);
-  if (o.find("Device ") == std::string::npos) o = bt({"paired-devices"}, 5);   // BlueZ before 5.65
-  for (auto& d : devices(o)) {
+  for (auto& d : all) {
     if (got.size() >= 16) break;
     LbtDev x;
-    if (!lbtInfo(d.first.c_str(), &x)) { memset(&x, 0, sizeof x); snprintf(x.mac, sizeof x.mac, "%s", d.first.c_str()); snprintf(x.name, sizeof x.name, "%s", d.second.c_str()); x.paired = true; }
+    if (!lbtInfo(d.first.c_str(), &x)) {
+      // its info did not come: what was known of it, else its name from the list
+      bool had = false;
+      for (auto& b : before) if (!strcasecmp(b.mac, d.first.c_str())) { x = b; had = true; }
+      if (!had) {
+        memset(&x, 0, sizeof x);
+        x.battery = -1;
+        snprintf(x.mac, sizeof x.mac, "%s", d.first.c_str());
+        snprintf(x.name, sizeof x.name, "%s", d.second.c_str());
+        x.paired = true;
+      }
+    }
+    if (!x.name[0]) snprintf(x.name, sizeof x.name, "%s", d.second.c_str());
+    if (strlen(x.name) == 17 && x.name[2] == '-' && x.name[5] == '-') x.name[0] = 0;
     got.push_back(x);
   }
   int n = 0;
@@ -308,6 +374,13 @@ bool lbtForget(const char* mac) {
 bool lbtConnected(const char* mac) {
   LbtDev d;
   return lbtInfo(mac, &d) && d.connected;
+}
+// (1.15.1) the Audio page's Disconnect: the link let go, the pairing kept
+bool lbtDisconnect(const char* mac) {
+  if (!validMac(mac)) return false;
+  bt({"disconnect", up(mac)}, 10);
+  pairedStale();
+  return !lbtConnected(mac);
 }
 bool lbtConnect(const char* mac, int timeoutS) {
   if (!validMac(mac)) return false;

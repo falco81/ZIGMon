@@ -27082,12 +27082,16 @@ class AudioMixin(object):
         board = self._esp_board(row)
         return {'id': row['id'], 'name': row.get('name') or row['id'], 'board': board, 'board_name': esp_board_name(board),
                 'model': hello.get('model') or '', 'online': bool(rt.get('online')),
-                'caps': {k: caps.get(k) is True for k in ('bt_classic', 'a2dp_source', 'a2dp_sink', 'i2s_out', 'i2s_in')},
+                'caps': {k: caps.get(k) is True for k in ('bt_classic', 'a2dp_source', 'a2dp_sink', 'i2s_out', 'i2s_in', 'bluez')},
+                # (5.93.2) the Raspberry Pi's output (BlueZ): its Bluetooth speaker, the HAT's headphone DAC or both - not "I2S"
+                'output': s.get('output') if s.get('output') in ('bluetooth', 'dac', 'both', 'builtin') else None,
+                'bt_target': bool(s.get('bt_target')) if isinstance(s.get('bt_target'), str) else False,
                 'out': caps.get('a2dp_source') is True or caps.get('i2s_out') is True,
                 'in': caps.get('a2dp_sink') is True or caps.get('i2s_in') is True,
                 'role': esp_words(s.get('role'), 20), 'state': esp_words(s.get('state'), 20) or ('' if s else 'unknown'),
                 'peer': {'mac': esp_words((s.get('peer') or {}).get('mac'), 20), 'name': esp_words((s.get('peer') or {}).get('name'), 60),
-                         'rssi': (s.get('peer') or {}).get('rssi') if isinstance((s.get('peer') or {}).get('rssi'), int) else None}
+                         'rssi': (s.get('peer') or {}).get('rssi') if isinstance((s.get('peer') or {}).get('rssi'), int) else None,
+                         'connected': (s.get('peer') or {}).get('connected') is True}
                 if isinstance(s.get('peer'), dict) else None,
                 'volume': s.get('volume') if isinstance(s.get('volume'), int) else None,
                 'max_volume': s.get('max_volume') if isinstance(s.get('max_volume'), int) else None,

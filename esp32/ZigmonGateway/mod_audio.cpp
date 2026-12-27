@@ -344,7 +344,7 @@ class Audio : public Module {
  public:
   const char* id() const override { return MOD; }
   const char* name() const override { return "Audio"; }
-  const char* version() const override { return "1.1.2"; }
+  const char* version() const override { return "1.1.3"; }
   const char* icon() const override { return "speaker"; }
   const char* description() const override {
 #if GW_IS_LINUX
@@ -969,6 +969,8 @@ class Audio : public Module {
   volatile bool lxPeerUp_ = false, lxRefreshing_ = false, lxPairing_ = false;
   char lxPeerName_[64] = "";
   uint32_t lxScanAt_ = 0, lxRefreshMs_ = 0;
+  // (1.15.1) the Audio page's Connect now / Disconnect on a paired device: which one and what, while it runs (g_mx)
+  char lxBusyMac_[18] = "", lxBusyWhat_[12] = "", lxBusyErr_[96] = "", lxBusyErrMac_[18] = "";
  public:
   // the output's ALSA devices for the next sound; false (and why) when the Bluetooth speaker cannot be had
   bool lxRouteOut(char* why, size_t cap);
@@ -1079,6 +1081,19 @@ void Audio::statusOut(JsonObject o) {
     o["scanning"] = lbtScanning();
     o["bt_error"] = lbtLastError();   // (Pi) why Bluetooth does not work (blocked, no permission, not powered): the page shows it
     o["pairing"] = (bool)lxPairing_;
+    // (1.15.1) a Connect now / Disconnect running on a paired device, and how the last one ended if it failed
+    if (lxBusyMac_[0]) {
+      JsonObject b = o["bt_busy"].to<JsonObject>();
+      b["mac"] = lxBusyMac_;
+      b["what"] = lxBusyWhat_;
+    } else {
+      o["bt_busy"] = nullptr;
+    }
+    if (lxBusyErr_[0]) {
+      JsonObject e = o["bt_busy_error"].to<JsonObject>();
+      e["mac"] = lxBusyErrMac_;
+      e["error"] = lxBusyErr_;
+    }
   }
 #endif
 #if GW_IS_CORE2
@@ -1310,6 +1325,37 @@ int Audio::call(const char* nm, bool post, JsonObjectConst in, JsonObject out, S
     pairedOut(out["paired"].to<JsonArray>());
     return 200;
   }
+  // (1.15.1) the page's Connect now / Disconnect on a paired device, as on the Raspberry Pi: Connect makes it the
+  // speaker and connects at once (no back-off wait); Disconnect lets the link go (the speaker role then waits for Connect)
+  if (!strcmp(n, "bt_connect") || !strcmp(n, "bt_disconnect")) {
+    uint8_t mac[6];
+    if (!parseMac(in["mac"] | "", mac) || !macSet(mac)) { err = "mac: aa:bb:cc:dd:ee:ff"; return 400; }
+    bool conn = !strcmp(n, "bt_connect");
+    bool doConnect = false;
+    {
+      Lk l;
+      if (!btOk_) { err = "Bluetooth is not running"; return 409; }
+      if (conn) {
+        if (memcmp(set_.btTarget, mac, 6)) {
+          if (linkUp_ && set_.role == R_SPEAKER) esp_a2d_source_disconnect(peer_);
+          memcpy(set_.btTarget, mac, 6);
+        }
+        if (set_.role != R_SPEAKER) { set_.role = R_SPEAKER; roleChange_ = true; }
+        nextConnectMs_ = 0;
+        connectGapS_ = RECONNECT_MIN_S;
+        doConnect = !roleChange_ && !linkUp_;
+      } else if (linkUp_ && !memcmp(peer_, mac, 6)) {
+        if (set_.role == R_SPEAKER) esp_a2d_source_disconnect(peer_);
+        else esp_a2d_sink_disconnect(peer_);
+        nextConnectMs_ = millis() + RECONNECT_MAX_S * 1000UL;   // not straight back
+      }
+      dirty_ = true;
+    }
+    if (conn) save();
+    if (doConnect) btConnect();
+    out["ok"] = true;
+    return 202;
+  }
 #elif GW_IS_LINUX
   if (!strcmp(n, "bt_scan")) {
     if (post) {
@@ -1332,6 +1378,8 @@ int Audio::call(const char* nm, bool post, JsonObjectConst in, JsonObject out, S
       x["audio"] = ((f[i].cod >> 8) & 0x1F) == 4 || (f[i].cod & (0x40000u | 0x200000u)) != 0 || f[i].audioUuid;
       x["kind_known"] = f[i].kindKnown;   // (Pi) not yet: shown under "audio only" too, marked
       x["paired"] = f[i].paired;
+      x["random"] = f[i].randomAddr;      // (1.15.1) a changing LE address: never a speaker, off under "audio only"
+      x["icon"] = f[i].icon;
     }
     return 200;
   }
@@ -1361,6 +1409,11 @@ int Audio::call(const char* nm, bool post, JsonObjectConst in, JsonObject out, S
       lxPeerUp_ = okp && got && d.connected;
       if (got) copyStr(lxPeerName_, sizeof lxPeerName_, d.name);
       if (!okp) { copyStr(err_, sizeof err_, why); errAt_ = nowUnix(); }
+      // (1.15.1) remembered here too: listed on the page while it is off, even if BlueZ loses the pairing
+      if (okp || (got && d.paired)) {
+        uint8_t mb[6];
+        if (parseMac(sm.c_str(), mb)) rememberName(mb, got && d.name[0] ? d.name : sm.c_str());
+      }
       dirty_ = true;
     }).detach();
     out["ok"] = true;
@@ -1379,6 +1432,8 @@ int Audio::call(const char* nm, bool post, JsonObjectConst in, JsonObject out, S
         lxPeerUp_ = false;
         lxPeerName_[0] = 0;
       }
+      for (Named& x : names_)   // (1.15.1) off the page's list too
+        if (!memcmp(x.mac, mac, 6)) { memset(&x, 0, sizeof x); namesDirty_ = true; }
       dirty_ = true;
     }
     save();
@@ -1386,19 +1441,133 @@ int Audio::call(const char* nm, bool post, JsonObjectConst in, JsonObject out, S
     return 200;
   }
   if (!strcmp(n, "bt_paired")) {
+    // (1.15.1) every device paired here, on or off: BlueZ's paired and trusted ones, plus the ones this module paired
+    // (remembered, so one BlueZ lost - a bond not kept - still shows, as "pairing lost", to pair again or remove),
+    // plus the speaker it plays to
     LbtDev pd[16];
-    int np = lbtPaired(pd, 16);
+    bool stale = false;
+    int np = lbtPaired(pd, 16, &stale);
+    LbtDev sc[24];
+    int ns = lbtFound(sc, 24);   // the last scan: in range, its signal
     JsonArray a = out["paired"].to<JsonArray>();
+    out["stale"] = stale;        // BlueZ did not answer in time: the last list
     char tm[18];
-    macText(set_.btTarget, tm);
-    for (int i = 0; i < np; i++) {
+    Named rem[NAMES_MAX];
+    char pn[64];
+    {
+      Lk l;
+      macText(set_.btTarget, tm);
+      memcpy(rem, names_, sizeof rem);
+      copyStr(pn, sizeof pn, lxPeerName_);
+    }
+    for (char* c = tm; *c; c++) *c = (char)toupper((unsigned char)*c);   // BlueZ's form: AA:BB:...
+    bool tset = tm[0] && strcmp(tm, "00:00:00:00:00:00") != 0;
+    auto rssiOf = [&](const char* m) { for (int k = 0; k < ns; k++) if (!strcasecmp(sc[k].mac, m)) return sc[k].rssi; return 0; };
+    auto addOne = [&](const LbtDev* d, const char* mac, const char* name, bool bluez) {
       JsonObject x = a.add<JsonObject>();
-      x["mac"] = pd[i].mac;
-      x["name"] = pd[i].name;
-      x["target"] = macSet(set_.btTarget) && !strcasecmp(pd[i].mac, tm);
-      x["connected"] = pd[i].connected;
+      x["mac"] = mac;
+      x["name"] = name;
+      x["target"] = tset && !strcasecmp(mac, tm);
+      bool conn = d && d->connected;
+      x["connected"] = conn;
+      x["bluez"] = bluez;   // BlueZ holds the pairing (false: remembered here only, pair it again)
+      x["state"] = conn ? "connected" : bluez ? "paired" : "lost";
+      x["trusted"] = d && d->trusted;
+      x["cod"] = d ? d->cod : 0;
+      x["icon"] = d ? d->icon : "";
+      x["audio"] = d && (((d->cod >> 8) & 0x1F) == 4 || (d->cod & (0x40000u | 0x200000u)) != 0 || d->audioUuid);
+      if (d && d->battery >= 0) x["battery"] = d->battery;
+      else x["battery"] = nullptr;
+      int r = rssiOf(mac);
+      x["rssi"] = r ? r : -127;
+      x["in_range"] = r != 0;
+    };
+    for (int i = 0; i < np; i++) {
+      const char* nm = pd[i].name;
+      if (!nm[0]) {   // no name from BlueZ: the one remembered
+        uint8_t mb[6];
+        if (parseMac(pd[i].mac, mb)) for (const Named& r : rem) if (!memcmp(r.mac, mb, 6) && r.name[0]) nm = r.name;
+      }
+      addOne(&pd[i], pd[i].mac, nm, true);
+    }
+    auto listed = [&](const char* m) { for (int i = 0; i < np; i++) if (!strcasecmp(pd[i].mac, m)) return true; return false; };
+    for (const Named& r : rem) {
+      if (!macSet(r.mac)) continue;
+      char m[18];
+      macText(r.mac, m);
+      for (char* c = m; *c; c++) *c = (char)toupper((unsigned char)*c);
+      if (listed(m)) continue;
+      addOne(nullptr, m, strcasecmp(r.name, m) ? r.name : "", false);
+    }
+    if (tset && !listed(tm)) {
+      bool inRem = false;
+      for (const Named& r : rem) { char m[18]; macText(r.mac, m); inRem = inRem || (macSet(r.mac) && !strcasecmp(m, tm)); }
+      if (!inRem) addOne(nullptr, tm, pn, false);
     }
     return 200;
+  }
+  // (1.15.1) Connect now on a paired device (the speaker off and on again, BlueZ not reconnecting by itself), in the
+  // background: the status says which one is connecting and how it ended. A device BlueZ lost the pairing of is paired
+  // again (it must be in pairing mode).
+  if (!strcmp(n, "bt_connect") || !strcmp(n, "bt_disconnect")) {
+    uint8_t mac[6];
+    if (!parseMac(in["mac"] | "", mac) || !macSet(mac)) { err = "mac: aa:bb:cc:dd:ee:ff"; return 400; }
+    char m[18];
+    macText(mac, m);
+    for (char* c = m; *c; c++) *c = (char)toupper((unsigned char)*c);   // as BlueZ and the paired list write it
+    bool conn = !strcmp(n, "bt_connect");
+    bool saveTarget = false;
+    {
+      Lk l;
+      if (lxPairing_) { err = "a pairing runs: wait for it"; return 409; }
+      if (lxBusyMac_[0]) { err = "a connect runs: wait for it"; return 409; }
+      copyStr(lxBusyMac_, sizeof lxBusyMac_, m);
+      copyStr(lxBusyWhat_, sizeof lxBusyWhat_, conn ? "connect" : "disconnect");
+      // no speaker chosen yet (paired before, by a phone's app or bluetoothctl): the one connected is the one played to
+      if (conn && !macSet(set_.btTarget)) {
+        memcpy(set_.btTarget, mac, 6);
+        lxPeerUp_ = false;
+        lxPeerName_[0] = 0;
+        saveTarget = true;
+      }
+      lxBusyErr_[0] = 0;
+      lxBusyErrMac_[0] = 0;
+      dirty_ = true;
+    }
+    if (saveTarget) save();
+    std::string sm = m;
+    std::thread([this, sm, conn] {
+      char why[96] = "";
+      bool ok;
+      LbtDev d;
+      bool known = lbtInfo(sm.c_str(), &d);
+      if (conn) {
+        if (known && d.paired) {
+          ok = lbtConnect(sm.c_str(), 20);
+          if (!ok) snprintf(why, sizeof why, "it did not connect: is it on, in range, not connected to a phone?");
+        } else {
+          ok = lbtPair(sm.c_str(), why, sizeof why);   // the pairing was lost: paired again
+        }
+      } else {
+        ok = lbtDisconnect(sm.c_str());
+        if (!ok) snprintf(why, sizeof why, "it is still connected");
+      }
+      bool got = lbtInfo(sm.c_str(), &d);
+      LOGI(MOD, "Bluetooth: %s %s: %s", conn ? "connect" : "disconnect", sm.c_str(), ok ? "done" : why);
+      Lk l;
+      char tm[18];
+      macText(set_.btTarget, tm);
+      if (!strcasecmp(tm, sm.c_str())) {
+        if (got) lxPeerUp_ = d.connected;
+        if (got && d.name[0]) copyStr(lxPeerName_, sizeof lxPeerName_, d.name);
+      }
+      if (!ok) { copyStr(lxBusyErr_, sizeof lxBusyErr_, why); copyStr(lxBusyErrMac_, sizeof lxBusyErrMac_, sm.c_str()); }
+      lxBusyMac_[0] = 0;
+      lxBusyWhat_[0] = 0;
+      dirty_ = true;
+    }).detach();
+    out["ok"] = true;
+    return 202;
   }
 #else
   if (!strncmp(n, "bt_", 3)) { err = "this board has no Bluetooth Classic (I2S audio)"; return 404; }
@@ -2156,7 +2325,10 @@ void Audio::loop() {
       bool got = lbtInfo(sm.c_str(), &d);
       Lk l;
       bool was = lxPeerUp_;
-      lxPeerUp_ = got && d.connected;
+      // (1.15.1) only an answer changes it: a look that timed out (a busy chip) said nothing about the speaker - it
+      // used to read as "not connected" while the speaker played (the module's dot amber, ZIGMon's strip wrong)
+      if (got) lxPeerUp_ = d.connected;
+      else LOGD(MOD, "Bluetooth: the speaker's state did not come in time: kept (%s)", was ? "connected" : "not connected");
       if (got && d.name[0]) copyStr(lxPeerName_, sizeof lxPeerName_, d.name);
       if (was != lxPeerUp_) dirty_ = true;
       lxRefreshing_ = false;
@@ -2469,7 +2641,22 @@ void Audio::pairedOut(JsonArray a) {
     o["mac"] = m;
     o["name"] = nameOf(list[i]);
     o["target"] = !memcmp(list[i], set_.btTarget, 6);
-    o["connected"] = linkUp_ && !memcmp(list[i], peer_, 6);
+    bool conn = linkUp_ && !memcmp(list[i], peer_, 6);
+    o["connected"] = conn;
+    // (1.15.1) as the Raspberry Pi's list: its state, the bond kept here, its kind from the last scan
+    o["bluez"] = true;
+    o["state"] = conn ? "connected" : (linking_ && !memcmp(list[i], peer_, 6)) ? "connecting" : "paired";
+    o["battery"] = nullptr;
+    o["rssi"] = -127;
+    o["in_range"] = false;
+    o["cod"] = 0;
+    for (size_t k = 0; k < nFound_; k++)
+      if (!memcmp(found_[k].mac, list[i], 6)) {
+        o["rssi"] = found_[k].rssi;
+        o["in_range"] = true;
+        o["cod"] = found_[k].cod;
+        o["audio"] = ((found_[k].cod >> 8) & 0x1F) == 4 || (found_[k].cod & (0x40000u | 0x200000u)) != 0;
+      }
   }
 }
 

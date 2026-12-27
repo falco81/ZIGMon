@@ -20,13 +20,20 @@ struct LbtDev {
   bool paired, connected;
   bool audioUuid;    // it offers Audio Sink, A2DP, Headset or Handsfree (or its icon is audio-*)
   bool kindKnown;    // a class, UUIDs or an icon were heard (an unknown kind stays under "audio only")
+  bool randomAddr;   // (1.15.1) a random (LE) address: a phone's or a tag's changing one, never a classic speaker
+  bool trusted;      // (1.15.1) BlueZ trusts it (it may connect by itself)
+  char icon[24];     // (1.15.1) BlueZ's Icon: audio-card, audio-headphones, audio-headset, phone, computer, video-display...
+  int battery;       // (1.15.1) Battery Percentage, -1 = not known
 };
 bool lbtUp();                                          // bluetoothctl answers and a controller is there (powered, unblocked)
 const char* lbtLastError();   // the last Bluetooth problem in words ("" = none): the page shows it
 bool lbtScanStart(int seconds);                        // a scan in the background
 bool lbtScanning();
 int lbtFound(LbtDev* out, int max);                    // what the last scan heard (and the paired ones)
-int lbtPaired(LbtDev* out, int max);
+// (1.15.1) BlueZ's paired (and trusted) devices, whether on or not; a look that fails or times out (a busy chip) gives
+// the last good list (stale = true), never an empty one
+int lbtPaired(LbtDev* out, int max, bool* stale = nullptr);
+bool lbtDisconnect(const char* mac);
 bool lbtPair(const char* mac, char* why, size_t cap);  // pair, trust, connect (blocks up to ~30 s)
 bool lbtForget(const char* mac);
 bool lbtConnect(const char* mac, int timeoutS);
