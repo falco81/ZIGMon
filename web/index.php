@@ -7822,6 +7822,14 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .fl-spin{display:inline-flex;animation:fl-pulse 1.4s ease-in-out infinite}
   @keyframes fl-pulse{0%,100%{opacity:.45;transform:scale(.94)}50%{opacity:1;transform:scale(1)}}
   .fl-tips{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+  /* (5.93.2) USB plugged in and pulled out: the ports this browser was allowed before, or a wait for one */
+  .fl-plug{display:flex;flex-direction:column;gap:8px;margin:0 0 14px}
+  .fl-plug-wait{display:flex;gap:14px;align-items:center;padding:14px 16px;border-radius:14px;background:var(--panel2);border:1px dashed var(--line)}
+  .fl-plug-wait .esp-ic{color:var(--info)} .fl-plug-wait b{display:block;font-size:14px} .fl-plug-wait span{font-size:12.5px;color:var(--tx-dim);line-height:1.45}
+  .fl-plug-port{display:flex;gap:12px;align-items:center;padding:11px 14px;border-radius:12px;background:var(--panel);border:1px solid var(--line)}
+  .fl-plug-port.fresh{border-color:var(--info);box-shadow:0 0 0 1px var(--info) inset}
+  .fl-plug-port .esp-ic{color:var(--info)} .fl-plug-port div{flex:1;min-width:0} .fl-plug-port b{display:block;font-size:13.5px}
+  .fl-plug-port span{font-size:12px;color:var(--tx-dim)}
   .fl-tip{display:flex;gap:10px;align-items:flex-start;padding:12px 13px;border-radius:12px;background:var(--panel);border:1px solid var(--line)}
   .fl-tip > .esp-ic{color:var(--info);margin-top:1px}
   .fl-tip div{display:flex;flex-direction:column;gap:3px} .fl-tip b{font-size:13px} .fl-tip span{font-size:12.5px;color:var(--tx-dim);line-height:1.45}
@@ -55309,6 +55317,7 @@ function flShow(step, build, buttons) {
   }
   $('zmodal-title').textContent = (FL.title || 'Flash a new ESP') + ' · ' + step + ' of ' + (FL.steps || FL_STEPS).length;
   box.innerHTML = '';
+  FL.at = '';               // (5.93.2) each step says which it is: the Connect step redraws on a plug, the unplugged one waits for it
   box.appendChild(flStepper(step));
   var main = el('div', 'fl-main');
   box.appendChild(main);
@@ -55334,7 +55343,18 @@ function flShow(step, build, buttons) {
 }
 function flBusy(on) {
   if (!FL) return;
+  var was = FL.busy, mine = FL;
   FL.busy = !!on;
+  // (5.93.2) an operation that ended with its port pulled out: said as such (over whatever error it left), not as a failure
+  // (an ESP's own USB that went away for a reset and is back already is not unplugged: looked at first)
+  if (was && !on && mine.unplugged) setTimeout(function () {
+    if (FL !== mine || !mine.unplugged || mine.busy) return;
+    Promise.resolve(navigator.serial && navigator.serial.getPorts ? navigator.serial.getPorts() : []).then(function (ports) {
+      if (FL !== mine || !mine.unplugged || mine.busy) return;
+      if ((ports || []).some(function (p) { return p === mine.port || flPortMatch(p, mine.vid, mine.pid); })) { mine.unplugged = false; return; }
+      flUnpluggedStep(null);
+    }, function () {});
+  }, 0);
   ZM.hold = !!on;          // Escape and the X do not close it while the ESP is being written or read
   var x = $('zmodal-x'); if (x) x.disabled = !!on;
 }
@@ -55372,6 +55392,125 @@ function flClosed() {
   var x = $('zmodal-x'); if (x) x.disabled = false;
   FL = null;
   if (f) flRelease(f);
+}
+/* ---- (5.93.2) USB plugged in and pulled out ----
+   navigator.serial says when a port this browser may use is plugged in or pulled out: the Connect step redraws (the ports
+   allowed before, or "Plug in your ESP…"), a pulled-out ESP is said in words and offered again when it comes back, and its
+   own USB coming back under a new port after a reset is waited for. */
+function flPortInfo(p) { try { return p.getInfo() || {}; } catch (e) { return {}; } }
+function flPortMatch(p, vid, pid) {
+  var i = flPortInfo(p);
+  return vid != null && i.usbVendorId === vid && (pid == null || i.usbProductId === pid);
+}
+function flSerialWatch() {
+  if (flSerialWatch.on || typeof navigator === 'undefined' || !navigator.serial || !navigator.serial.addEventListener) return;
+  flSerialWatch.on = true;
+  navigator.serial.addEventListener('connect', function (ev) { flPlugged(ev.port || ev.target, true); });
+  navigator.serial.addEventListener('disconnect', function (ev) { flPlugged(ev.port || ev.target, false); });
+}
+function flPlugged(port, on) {
+  var mine = FL;
+  if (!mine || !port) return;
+  var i = flPortInfo(port), what = FL_VIDS[i.usbVendorId] || 'a USB serial port';
+  flLog((on ? 'plugged in: ' : 'pulled out: ') + what);
+  if (on) (mine.portWaiters || []).slice().forEach(function (f) { f(port); });
+  else if (port === mine.port) mine.unplugged = true;
+  if (mine.reenum) return;                                   // its own USB re-enumerating after a reset: waited for
+  if (mine.at === 'connect' && !mine.busy) { if (mine.mode === 'usb') flUsbConnect(); else flConnectStep(); return; }
+  if (on && mine.at === 'unplugged' && !mine.busy && flPortMatch(port, mine.vid, mine.pid)) { flUnpluggedStep(null, port); return; }
+  if (!on && port === mine.port && !mine.busy && mine.at !== 'unplugged' && mine.step < mine.steps.length) flUnpluggedStep(null);
+}
+function flWaitPort(mine, ms) {
+  mine.reenum = true;
+  return new Promise(function (res) {
+    var t0 = Date.now(), over = false;
+    var fin = function (p) {
+      if (over) return;
+      over = true;
+      mine.reenum = false;
+      mine.portWaiters = (mine.portWaiters || []).filter(function (f) { return f !== hear; });
+      res(p || null);
+    };
+    var fits = function (p) { return p && !p.readable && (p === mine.port || flPortMatch(p, mine.vid, mine.pid)); };
+    var hear = function (p) { if (fits(p)) fin(p); };
+    mine.portWaiters = (mine.portWaiters || []).concat([hear]);
+    var look = function () {
+      if (over) return;
+      navigator.serial.getPorts().then(function (ports) {
+        var p = ports.filter(function (x) { return x !== mine.port && fits(x); })[0];
+        if (p) { fin(p); return; }
+        if (Date.now() - t0 >= ms) { fin(null); return; }
+        setTimeout(look, 500);
+      }, function () { setTimeout(look, 500); });
+    };
+    look();
+  });
+}
+function flPlugPanel(main) {
+  var mine = FL;
+  mine.at = 'connect';
+  flSerialWatch();
+  var box = main.appendChild(el('div', 'fl-plug'));
+  var wait = function () {
+    var w = el('div', 'fl-plug-wait');
+    var ic = el('span', 'fl-spin'); ic.innerHTML = espSvg('usb', 26);
+    w.appendChild(ic);
+    var t = el('div', '');
+    t.appendChild(el('b', '', 'Plug in your ESP\u2026'));
+    t.appendChild(el('span', '', 'A port this browser was allowed before shows here the moment its cable goes in. A new one: plug it in and press Choose the USB port.'));
+    w.appendChild(t);
+    box.appendChild(w);
+  };
+  wait();
+  if (!navigator.serial || !navigator.serial.getPorts) return;
+  navigator.serial.getPorts().then(function (ports) {
+    if (FL !== mine || mine.at !== 'connect') return;
+    var known = ports.filter(function (p) { return FL_VIDS[flPortInfo(p).usbVendorId]; });
+    if (!known.length) return;
+    box.innerHTML = '';
+    known.forEach(function (p) {
+      var i = flPortInfo(p);
+      var row = el('div', 'fl-plug-port' + (known.length === 1 ? ' fresh' : ''));
+      row.appendChild(espIcon(i.usbVendorId === 0x303a ? 'chip' : 'usb', 20));
+      var t = el('div', '');
+      t.appendChild(el('b', '', FL_VIDS[i.usbVendorId]));
+      t.appendChild(el('span', '', 'plugged in \u00b7 allowed before \u00b7 ' + ('000' + (i.usbVendorId || 0).toString(16)).slice(-4) + ':'
+        + ('000' + (i.usbProductId || 0).toString(16)).slice(-4)));
+      row.appendChild(t);
+      var b = el('button', 'btn cmd primary');
+      b.type = 'button';
+      setButtonIcon(b, 'next', 'Use it');
+      b.onclick = function () {
+        mine.port = p; mine.vid = i.usbVendorId; mine.pid = i.usbProductId;
+        if (mine.mode === 'usb') flUsbRead(); else flTalk(b);
+      };
+      row.appendChild(b);
+      box.appendChild(row);
+    });
+  }, function () {});
+}
+function flUnpluggedStep(said, back) {
+  var mine = FL;
+  if (!mine) return;
+  mine.unplugged = false;
+  flRelease({reader: mine.reader, port: mine.port});
+  mine.reader = null;
+  flBusy(false);
+  flShow(1, function (main) {
+    mine.at = 'unplugged';
+    flSerialWatch();
+    main.appendChild(flHero('usb', back ? 'It is plugged in again' : 'The ESP was unplugged',
+      back ? 'Its USB port is back. Reconnect to carry on - from talking to it again; nothing on it was lost.'
+           : 'Its USB cable came out. Plug it back in: this notices by itself and offers to reconnect.',
+      '<span class="fl-art-usb' + (back ? '' : ' fl-spin') + '">' + espSvg('usb', 30) + '</span>'));
+    if (said) flSaid(main, 'What it was doing stopped: ' + ((said && said.message) || said)
+      + '. A write cut short leaves it waiting in its bootloader for the next try - nothing worse.', 'info');
+  }, [{words: 'Close', icon: 'close', close: true},
+      {spacer: true},
+      {words: back ? 'Reconnect' : 'Start again', icon: back ? 'usb' : 'refresh', cls: 'primary', id: 'fl-replug', go: function (b) {
+        if (back) { mine.port = back; if (mine.mode === 'usb') flUsbRead(); else flTalk(b); }
+        else if (mine.mode === 'usb') flUsbConnect(); else flConnectStep();
+      }}]);
 }
 function flRelease(f) {
   try { if (f.reader) f.reader.cancel().catch(function () {}); } catch (e) { /* gone */ }
@@ -55431,6 +55570,7 @@ function flConnectStep(err) {
       main.appendChild(n);
       return;
     }
+    flPlugPanel(main);
     var tips = el('div', 'fl-tips');
     [['usb', 'Two USB ports on the board?', 'Either works. The one marked UART or COM also shows the gateway’s console afterwards, for setting it up.'],
      ['button', 'Not found, or it does not answer?', 'Hold BOOT, press and let go of RESET (or plug it in), then let go of BOOT - it waits in its bootloader.'],
@@ -55456,6 +55596,7 @@ function flPick(b, all) {
   var filters = Object.keys(FL_VIDS).map(function (v) { return {usbVendorId: +v}; });
   navigator.serial.requestPort(all ? {} : {filters: filters}).then(function (port) {
     FL.port = port;
+    flSerialWatch();
     flTalk(b);
   }, function (e) {
     if (e && e.name === 'NotFoundError') return;              // the chooser closed with nothing chosen
@@ -56263,6 +56404,7 @@ function flOpenConsole() {
   var open = function (port) {
     return port.open({baudRate: 115200}).then(function () {
       mine.port = port;
+      mine.unplugged = false;     // (5.93.2) a re-enumeration on the way is not an unplug
       // both lines let go: a held RTS keeps an ESP behind a USB-serial chip in reset; a held DTR sends its next reset to the bootloader
       return Promise.resolve(port.setSignals ? port.setSignals({dataTerminalReady: false, requestToSend: false}) : null).catch(function () {});
     }).then(function () {
@@ -56291,10 +56433,11 @@ function flOpenConsole() {
     return open(mine.port).catch(function (e) {
       if (tries === 0) flLog('opening the port again: ' + ((e && e.message) || e));
       if (++tries < 8) return flDelay(800).then(again);
-      // the ESP's own USB comes back as a new port after the restart: one the browser was allowed before
-      return navigator.serial.getPorts().then(function (ports) {
-        var p = ports.filter(function (x) { return x !== mine.port && !x.readable; })[0];
-        if (!p) { var er = new Error('the port is gone'); er.port = true; throw er; }
+      // the ESP's own USB comes back as a new port after the restart: (5.93.2) waited for up to 10 s - a port this
+      // browser was allowed before with the same vendor and product - and opened; else the user picks it once
+      return flWaitPort(mine, 10000).then(function (p) {
+        if (!p) { var er = new Error('the port is gone and did not come back within 10 s'); er.port = true; throw er; }
+        if (p !== mine.port) flLog('its USB came back as a new port');
         return open(p);
       });
     });
@@ -56789,6 +56932,7 @@ function flUsbConnect(err) {
     if (why) {
       var n = el('div', 'fl-unsup'); n.innerHTML = espSvg('shieldalert', 22); n.appendChild(el('span', '', why)); main.appendChild(n); return;
     }
+    flPlugPanel(main);
     var tips = el('div', 'fl-tips');
     [['usb', 'Two USB ports on the board?', 'Its console is on the one marked UART or COM (on the SLZB-06Mg26U: its only USB-C).'],
      ['console', 'Nothing restarts it', 'Opening the port leaves the gateway running; only an update over USB restarts it.'],
@@ -56816,7 +56960,8 @@ function flUsbPick(all) {
   var filters = Object.keys(FL_VIDS).map(function (v) { return {usbVendorId: +v}; });
   navigator.serial.requestPort(all ? {} : {filters: filters}).then(function (port) {
     mine.port = port;
-    try { var info = port.getInfo() || {}; mine.vid = info.usbVendorId; } catch (e) { /* older browsers */ }
+    try { var info = port.getInfo() || {}; mine.vid = info.usbVendorId; mine.pid = info.usbProductId; } catch (e) { /* older browsers */ }
+    flSerialWatch();
     flUsbRead();
   }, function (e) { if (e && e.name !== 'NotFoundError') flUsbConnect(e); });
 }

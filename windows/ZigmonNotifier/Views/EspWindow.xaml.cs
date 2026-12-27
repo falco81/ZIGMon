@@ -51,6 +51,11 @@ public partial class EspWindow : Window
     private IReadOnlyList<WifiNetwork>? _nets;
     private string _pairedId = "";
 
+    // (1.13.0) ports plugged in and pulled out while the window is open
+    private PortWatcher? _watch;
+    private readonly HashSet<string> _fresh = new(StringComparer.OrdinalIgnoreCase);
+    private bool _unplugged;
+
     internal EspWindow(AppController app, Mode mode)
     {
         _app = app;
@@ -67,6 +72,20 @@ public partial class EspWindow : Window
             if (t.IsCompletedSuccessfully) _catalog = t.Result;
             else _catalogErr = t.Exception?.InnerException?.Message ?? "ZIGMon has nothing to flash";
         }, TaskScheduler.Default);
+        // (1.13.0) the port list follows the plugging by itself: Windows' device message, and a look once a second
+        _watch = new PortWatcher(WinSerialPort.List);
+        _watch.Changed += c => Dispatcher.BeginInvoke(() => OnPorts(c));
+        _watch.Start(1000);
+        SourceInitialized += (_, _) =>
+        {
+            if (System.Windows.Interop.HwndSource.FromHwnd(new System.Windows.Interop.WindowInteropHelper(this).Handle) is { } src)
+                src.AddHook((IntPtr h, int msg, IntPtr w, IntPtr l, ref bool handled) =>
+                {
+                    if (msg == 0x0219) Task.Run(() => _watch?.Poke());   // WM_DEVICECHANGE: a device arrived or left
+                    return IntPtr.Zero;
+                });
+        };
+        Closed += (_, _) => { _watch?.Dispose(); _watch = null; };
         Closing += (_, e) =>
         {
             if (_busy && MessageBox.Show(this, "It is still working. Stop and close? A write cut short leaves the ESP waiting in its bootloader for the next try - nothing worse.",
@@ -107,6 +126,7 @@ public partial class EspWindow : Window
     {
         Stepper(step);
         Body.Children.Clear();
+        Body.Tag = null;   // (1.13.0) each step says which it is (the port list redraws only the Connect step)
         body(Body);
         Foot.Children.Clear();
         foreach (var (words, kind, go) in buttons)
@@ -234,6 +254,10 @@ public partial class EspWindow : Window
         {
             string w = e is AggregateException ae ? ae.InnerException?.Message ?? ae.Message : e.Message;
             Log("! " + w);
+            // (1.13.0) the port gone from Windows' list: it was pulled out - said as such, and it carries on when it is back
+            if (!_unplugged && _portInfo != null)
+                try { _unplugged = PortPick.IsUnplugged(_portInfo.Name, WinSerialPort.List()); } catch (Exception) { }
+            if (_unplugged && !_cts.IsCancellationRequested) { _unplugged = false; UnpluggedStep(w); return false; }
             if (!_cts.IsCancellationRequested) failed(w);
             return false;
         }
@@ -259,18 +283,24 @@ public partial class EspWindow : Window
         _portInfo ??= ports.FirstOrDefault(p => p.IsEspLike);
         Show("Connect", b =>
         {
+            b.Tag = "connect";
             b.Children.Add(_mode == Mode.Flash
                 ? Hero("\uE88E", "Connect the ESP to this computer", "Over USB, with a cable that carries data. The signed firmware comes from ZIGMon; a backup and the passwords stay on this computer and the ESP.")
                 : Hero("\uE756", "Talk to a gateway over USB", "For an ESP that runs ZIGMon's gateway firmware: read what it says, fix its settings, pair it again, update it - over the cable, even when the network does not reach it."));
             if (err != null) b.Children.Add(Note(err, "CritBrush"));
             b.Children.Add(H("Port"));
-            if (ports.Count == 0) b.Children.Add(Note("No serial port on this computer now. Plug the ESP in (a cable that carries data) and press Look again. "
-                + "A CH340 or CP210x bridge may need its driver from the maker's site.", "InfoBrush", "\uE946"));
+            if (ports.Count == 0)
+            {
+                // (1.13.0) waiting for it: the list fills in by itself the moment it is plugged in
+                b.Children.Add(Hero("\uE88E", "Plug in your ESP\u2026", "Waiting for a serial port - it shows here the moment the cable goes in, nothing to press.", spin: true));
+                b.Children.Add(Note("A cable that carries data, not only power. A CH340 or CP210x bridge may need its driver from the maker's site.", "InfoBrush", "\uE946"));
+            }
             foreach (var p in ports)
             {
                 string words = (p.Description.Length > 0 ? p.Description : "Serial port") + (p.BridgeName.Length > 0 ? " · " + p.BridgeName : "");
+                string tag = _fresh.Contains(p.Name) ? (p.IsEspLike ? "just plugged in \u00b7 likely the ESP" : "just plugged in") : p.IsEspLike ? "likely the ESP" : "";
                 b.Children.Add(Choice(p.IsUsbJtag ? "\uE88E" : p.IsKnownBridge ? "\uE957" : "\uE8B1", p.Name, words,
-                    p.IsEspLike ? "likely the ESP" : "", _portInfo?.Name == p.Name, () => { _portInfo = p; ConnectStep(null); }));
+                    tag, _portInfo?.Name == p.Name, () => { _portInfo = p; ConnectStep(null); }));
             }
             b.Children.Add(H("Tips"));
             b.Children.Add(Note(_mode == Mode.Flash
@@ -654,17 +684,23 @@ public partial class EspWindow : Window
             {
                 _port = WinSerialPort.Open(name);
                 _con = new GatewayConsole(_port, Log);
+                _unplugged = false;   // a re-enumeration seen on the way is not an unplug
                 return;
             }
             catch (EspException) { Thread.Sleep(800); }
-            if (i >= 4 && before != null)
+            if (i >= 2)
             {
-                // the ESP's own USB came back as another port: the new one of Espressif's
-                var p = WinSerialPort.List().FirstOrDefault(x => !before.Contains(x.Name) && x.IsUsbJtag);
-                if (p != null) { _portInfo = p; name = p.Name; }
+                // (1.13.0) gone from the list (its own USB re-enumerating after the reset): waited for, up to 10 s - by its
+                // name, or as the same vendor and product under a new name - and taken again
+                var back = PortPick.WaitForReturn(WinSerialPort.List, _portInfo!, before, 10000, ct);
+                if (back == null) break;
+                if (!string.Equals(back.Name, name, StringComparison.OrdinalIgnoreCase)) Log("its USB came back as " + back.Name);
+                _portInfo = back;
+                name = back.Name;
+                _unplugged = false;
             }
         }
-        throw new EspException("the port is gone (" + name + ")");
+        throw new EspException("the port is gone (" + name + ") and did not come back within 10 s");
     }
 
     private KnownGateway? Known => _status is { } s && s.Id.Length > 0 ? _known.FirstOrDefault(k => k.Id == s.Id) : null;
@@ -1014,6 +1050,45 @@ public partial class EspWindow : Window
         }, ("Close", "left", Close), ("Back", "primary", () => ConnectStep(null))));
         if (!ok) return;
         CheckDraw();
+    }
+
+    // ---- (1.13.0) plugged in, pulled out --------------------------------------------------------------------------------
+
+    private void OnPorts(PortChange c)
+    {
+        foreach (var p in c.Added) { _fresh.Add(p.Name); Log("port plugged in: " + p.Name + (p.Description.Length > 0 ? " (" + p.Description + ")" : "")); }
+        foreach (var p in c.Removed) { _fresh.Remove(p.Name); Log("port pulled out: " + p.Name); }
+        bool mineGone = _portInfo != null && c.Removed.Any(p => string.Equals(p.Name, _portInfo.Name, StringComparison.OrdinalIgnoreCase));
+        if (mineGone && (_busy || _port != null)) _unplugged = true;
+        string tag = Body.Tag as string ?? "";
+        if (tag == "connect" && !_busy)
+        {
+            _portInfo = PortPick.After(c, _portInfo);
+            ConnectStep(null);
+        }
+        else if (tag == "unplugged" && !_busy && _portInfo != null && c.Added.FirstOrDefault(p => PortPick.SameDevice(p, _portInfo)) is { } back)
+        {
+            _portInfo = back;
+            ConnectStep(null);
+        }
+        else if (mineGone && !_busy && _port != null)
+        {
+            ClosePort();
+            UnpluggedStep(null);
+        }
+    }
+
+    private void UnpluggedStep(string? said)
+    {
+        ClosePort();
+        string name = _portInfo?.Name ?? "its port";
+        Show("Connect", b =>
+        {
+            b.Tag = "unplugged";
+            b.Children.Add(Hero("\uE7BA", "The ESP was unplugged", "Its port (" + name + ") went away. Plug it back in: this window notices by itself and takes you back to Connect with it chosen.", tone: "WarnBrush", spin: false));
+            if (!string.IsNullOrEmpty(said)) b.Children.Add(Note("What it was doing stopped: " + said + ". A write cut short leaves it waiting in its bootloader for the next try - nothing worse.", "WarnBrush"));
+        }, ("Close", "left", Close), ("Start again", "primary", () => ConnectStep(null)));
+        Body.Tag = "unplugged";
     }
 
     // ---- Done ---------------------------------------------------------------------------------------------------------

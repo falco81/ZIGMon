@@ -94,9 +94,19 @@ const FAKE_SERIAL = (cfg0) => {
     close: async () => { port.readable = port.writable = null; }
   };
   S.port = port;
-  Object.defineProperty(navigator, 'serial', {configurable: true, value: {
-    requestPort: async (o) => { S.requested++; S.filters = o && o.filters ? o.filters.map((f) => f.usbVendorId) : null; return port; },
-    getPorts: async () => [port]}});
+  // (5.93.2) the fake navigator.serial says when its port is plugged in or pulled out, as Chrome's does
+  const ser = new EventTarget();
+  ser.requestPort = async (o) => { S.requested++; S.filters = o && o.filters ? o.filters.map((f) => f.usbVendorId) : null; return port; };
+  ser.getPorts = async () => (S.plugged === false ? [] : [port]).concat(S.extraPorts || []);
+  window.__plug = (on, which) => {
+    const pt = which || port;
+    if (!which) S.plugged = on;
+    const ev = new Event(on ? 'connect' : 'disconnect');
+    ev.port = pt;
+    if (!on && pt.readable) { pt.readable = pt.writable = null; }
+    ser.dispatchEvent(ev);
+  };
+  Object.defineProperty(navigator, 'serial', {configurable: true, value: ser});
 };
 
 const FAKE_ESPTOOL = `
@@ -528,6 +538,52 @@ export class ESPLoader {
         await p.evaluate(() => { delete window.__fl.C.disk; });
       }
       await p.evaluate(() => closeZModal());
+      // ---- (5.93.2) USB plugged in and pulled out ----
+      if (desk) {
+        await p.evaluate(() => { window.__fl.plugged = false; flashNewEsp(); });
+        await p.waitForSelector('#zmodal .fl-plug-wait');
+        ok(/Plug in your ESP/.test(await p.textContent('#zmodal .fl-plug-wait')), W + 'hotplug: the wait for a port not shown');
+        await shot('hp-1-wait');
+        await p.evaluate(() => window.__plug(true));
+        await p.waitForSelector('#zmodal .fl-plug-port');
+        const hp = await p.evaluate(() => ({t: document.querySelector('#zmodal .fl-plug-port').textContent, fresh: document.querySelector('#zmodal .fl-plug-port').classList.contains('fresh')}));
+        ok(/CH340|CP210x|FTDI|own USB/.test(hp.t) && /allowed before/.test(hp.t) && hp.fresh, W + 'hotplug: the plugged-in port offered: ' + JSON.stringify(hp));
+        await shot('hp-2-plugged');
+        await p.click('#zmodal .fl-plug-port .btn');
+        await p.waitForFunction(() => FL && !FL.busy && FL.step >= 2, null, {timeout: 20000});
+        ok(true, W + 'hotplug: Use it talks to it');
+        await p.evaluate(() => window.__plug(false));
+        await p.waitForFunction(() => /The ESP was unplugged/.test((document.querySelector('#zmodal .fl-hero') || {}).textContent || ''), null, {timeout: 5000});
+        await shot('hp-3-unplugged');
+        await p.evaluate(() => window.__plug(true));
+        await p.waitForFunction(() => /plugged in again/.test((document.querySelector('#zmodal .fl-hero') || {}).textContent || '') && document.getElementById('fl-replug'), null, {timeout: 5000});
+        ok(/Reconnect/.test(await p.textContent('#fl-replug')), W + 'hotplug: reconnect offered when it is back');
+        await shot('hp-4-back');
+        await p.click('#fl-replug');
+        await p.waitForFunction(() => FL && !FL.busy && FL.step >= 2, null, {timeout: 20000});
+        ok(true, W + 'hotplug: reconnected');
+        // its own USB re-enumerating after a reset: another port object with the same vendor and product, waited for
+        const re = await p.evaluate(async () => {
+          const mine = FL, old = mine.port;
+          const twin = {getInfo: () => old.getInfo(), readable: null};
+          setTimeout(() => { window.__fl.extraPorts = [twin]; window.__plug(true, twin); }, 600);
+          window.__fl.plugged = false;
+          const t0 = Date.now();
+          const got = await flWaitPort(mine, 10000);
+          const other = await (async () => { window.__fl.extraPorts = []; return flWaitPort(Object.assign({}, mine, {port: {}, vid: 0x9999}), 1200); })();
+          window.__fl.plugged = true;
+          return {same: got === twin, ms: Date.now() - t0, other: other === null, reenum: !!mine.reenum};
+        });
+        ok(re.same && re.other && !re.reenum, W + 'hotplug: the re-enumerated port taken, another device not: ' + JSON.stringify(re));
+        await p.evaluate(() => { flBusy(false); closeZModal(); });
+        // Set up over USB: the same wait
+        await p.evaluate(() => { window.__fl.plugged = false; flUsbSetup(); });
+        await p.waitForSelector('#zmodal .fl-plug-wait');
+        await p.evaluate(() => window.__plug(true));
+        await p.waitForSelector('#zmodal .fl-plug-port');
+        ok(true, W + 'hotplug: Set up over USB follows the plugging');
+        await p.evaluate(() => closeZModal());
+      }
       // no browser serial: said, nothing asked
       await p.evaluate(() => { delete navigator.serial; try { delete Navigator.prototype.serial; } catch (e) { /* not there */ } flashNewEsp(); });
       await p.waitForSelector('#zmodal .fl-unsup');
