@@ -22,6 +22,7 @@
 
 #include <cstring>
 #include <map>
+#include <mutex>
 #include <string>
 
 namespace {
@@ -84,8 +85,13 @@ struct ClientState {
   bool tlsUp = false;
   bool handshaken = false;   // (1.15.0) the handshake done: verify() checks the peer now
 };
+// (1.15.0) one map for every client of every thread (the announce, audio, GitHub, tests, cloud calls run at once): its
+// lookups and changes under a lock. A client's own state is used by the one thread that owns the client; its address
+// stays put once made, so it is used outside the lock.
 static std::map<const WiFiClient*, ClientState*> g_cs;
+static std::mutex g_csMu;
 static ClientState& cs(const WiFiClient* c) {
+  std::lock_guard<std::mutex> g(g_csMu);
   auto& p = g_cs[c];
   if (!p) p = new ClientState();
   return *p;
@@ -94,8 +100,13 @@ static ClientState& cs(const WiFiClient* c) {
 WiFiClient::WiFiClient() { (void)cs(this); }
 WiFiClient::~WiFiClient() {
   stop();
-  auto it = g_cs.find(this);
-  if (it != g_cs.end()) { delete it->second; g_cs.erase(it); }
+  ClientState* gone = nullptr;
+  {
+    std::lock_guard<std::mutex> g(g_csMu);
+    auto it = g_cs.find(this);
+    if (it != g_cs.end()) { gone = it->second; g_cs.erase(it); }
+  }
+  delete gone;
 }
 int WiFiClient::connect(const char* host, uint16_t port, int32_t timeout_ms) {
   stop();

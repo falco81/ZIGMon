@@ -1,6 +1,9 @@
 # (Pi) The root helper: answers one request of the gateway (zigmon-gw-helper.py has the list), then ends.
 [Unit]
 Description=ZIGMon Gateway: the root helper
+# (1.15.0) every request is one start: systemd's default (5 starts in 10 s) stopped the path unit for good after a
+# busy moment (a System page load and a few SSH changes, or the starts of the modules at boot)
+StartLimitIntervalSec=0
 
 [Service]
 Type=oneshot

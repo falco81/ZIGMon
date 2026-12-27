@@ -230,20 +230,41 @@ int lbtFound(LbtDev* out, int max) {
   for (auto& kv : g_found) { if (n >= max) break; out[n++] = kv.second; }
   return n;
 }
+// (1.15.0) the Audio page asks every 5 s: the list is read from bluetoothctl at most every 10 s (a pair, a forget or a
+// connect reads it afresh), not a handful of bluetoothctl runs on every poll
+static std::vector<LbtDev> g_paired;
+static unsigned long g_pairedAt = 0;
+static bool g_pairedOk = false;
+static void pairedStale() { std::lock_guard<std::mutex> g(g_mx); g_pairedOk = false; }
 int lbtPaired(LbtDev* out, int max) {
+  {
+    std::lock_guard<std::mutex> g(g_mx);
+    if (g_pairedOk && millis() - g_pairedAt < 10000) {
+      int n = 0;
+      for (auto& x : g_paired) { if (n >= max) break; out[n++] = x; }
+      return n;
+    }
+  }
+  std::vector<LbtDev> got;
   std::string o = bt({"devices", "Paired"}, 5);
   if (o.find("Device ") == std::string::npos) o = bt({"paired-devices"}, 5);   // BlueZ before 5.65
-  int n = 0;
   for (auto& d : devices(o)) {
-    if (n >= max) break;
+    if (got.size() >= 16) break;
     LbtDev x;
     if (!lbtInfo(d.first.c_str(), &x)) { memset(&x, 0, sizeof x); snprintf(x.mac, sizeof x.mac, "%s", d.first.c_str()); snprintf(x.name, sizeof x.name, "%s", d.second.c_str()); x.paired = true; }
-    out[n++] = x;
+    got.push_back(x);
   }
+  int n = 0;
+  for (auto& x : got) { if (n >= max) break; out[n++] = x; }
+  std::lock_guard<std::mutex> g(g_mx);
+  g_paired = got;
+  g_pairedAt = millis();
+  g_pairedOk = true;
   return n;
 }
 bool lbtPair(const char* mac, char* why, size_t cap) {
   if (!validMac(mac)) { snprintf(why, cap, "not a Bluetooth address"); return false; }
+  pairedStale();
   lbtUp();
   std::string m = up(mac);
   LbtDev d;
@@ -271,6 +292,7 @@ bool lbtForget(const char* mac) {
   if (!validMac(mac)) return false;
   int rc;
   bt({"remove", up(mac)}, 10, &rc);
+  pairedStale();
   return rc == 0;
 }
 bool lbtConnected(const char* mac) {
@@ -281,5 +303,6 @@ bool lbtConnect(const char* mac, int timeoutS) {
   if (!validMac(mac)) return false;
   if (lbtConnected(mac)) return true;
   bt({"--timeout", std::to_string(timeoutS), "connect", up(mac)}, timeoutS + 5);
+  pairedStale();
   return lbtConnected(mac);
 }

@@ -246,9 +246,8 @@ def check(values, zone_exists=None):
                 ok[k] = values[k]
             else:
                 bad(k, '8-128 characters, no ":"')
-    if ok.get('ssh') and not ok.get('ssh_user') and not ok.get('ssh_root_login'):
-        bad('ssh', 'on needs ssh_user (or ssh_root_login = yes)')
-        ok.pop('ssh')
+    # (1.15.0) ssh = on alone: sshd on, keys only, root off - users and keys are added on the System page then (the
+    # desktop app's SD card dialog writes just that)
     if ok.get('ssh') and ok.get('ssh_user') and not ok.get('ssh_public_key') and not \
             (ok.get('ssh_password') and ok.get('ssh_password_login')):
         bad('ssh', 'the user could not log in: give ssh_public_key, or ssh_password with ssh_password_login = yes')

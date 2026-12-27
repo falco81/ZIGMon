@@ -27,6 +27,7 @@ import json
 import os
 import pwd
 import re
+import stat
 import subprocess
 import sys
 
@@ -43,18 +44,19 @@ END = '# --- end of ZIGMon Gateway: Pirate Audio ---'
 PIRATE = ['dtoverlay=spi0-2cs,no_miso', 'dtoverlay=hifiberry-dac', 'gpio=25=op,dh', 'dtoverlay=pwm,pin=13,func=4']
 
 
-def safe_write(path, data, mode=0o600, owner=None):
+def safe_write(path, data, mode=0o600, owner=None, dir_fd=None):
     """(1.15.0) a file written as root in a directory someone else may own (the gateway's helper folder): never through
     a link someone planted - the name unlinked first, then created with O_EXCL|O_NOFOLLOW (a link put back in between
-    makes it fail, not follow), its mode and owner set on the open descriptor, not on the path."""
+    makes it fail, not follow), its mode and owner set on the open descriptor, not on the path. With dir_fd (the folder
+    opened by open_helper_dir) path is a bare name in it: the folder itself cannot be swapped for a link meanwhile."""
     try:
-        st = os.lstat(path)
-        if os.path.isdir(path) and not os.path.islink(path):
+        st = os.lstat(path, dir_fd=dir_fd)
+        if stat.S_ISDIR(st.st_mode):
             raise OSError('%s is a directory' % path)
-        os.unlink(path)
+        os.unlink(path, dir_fd=dir_fd)
     except FileNotFoundError:
         pass
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0), mode)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0), mode, dir_fd=dir_fd)
     try:
         os.fchmod(fd, mode)
         if owner is not None:
@@ -62,6 +64,31 @@ def safe_write(path, data, mode=0o600, owner=None):
         os.write(fd, data.encode('utf-8') if isinstance(data, str) else data)
     finally:
         os.close(fd)
+
+
+def open_helper_dir(data=None, create=False):
+    """(1.15.0) the gateway's helper folder as a directory descriptor, never through a link: the data folder (root's
+    /var/lib holds it, so its name cannot be swapped) and then helper in it, both O_DIRECTORY|O_NOFOLLOW. The gateway
+    owns both, so it could put a link where helper was while root works in it; every name is then opened relative to
+    this descriptor. The folder must be a real directory owned by the gateway's user (or root)."""
+    data = data or DATA
+    flags = os.O_RDONLY | os.O_DIRECTORY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_CLOEXEC', 0)
+    top = os.open(data, flags)
+    try:
+        if create:
+            try:
+                os.mkdir('helper', 0o700, dir_fd=top)
+            except FileExistsError:
+                pass
+        fd = os.open('helper', flags, dir_fd=top)
+    finally:
+        os.close(top)
+    st = os.fstat(fd)
+    own = gw_owner()
+    if not stat.S_ISDIR(st.st_mode) or (os.geteuid() == 0 and st.st_uid not in (0, own[0] if own else 0)):
+        os.close(fd)
+        raise OSError('the helper folder is not the gateway\'s own')
+    return fd
 
 
 def gw_owner():
@@ -142,14 +169,16 @@ W1_BEGIN = '# --- ZIGMon Gateway: 1-Wire (zigmon-gw-helper keeps this block) ---
 W1_END = '# --- end of ZIGMon Gateway: 1-Wire ---'
 
 
-def mark_reboot(data=DATA):
+def mark_reboot(data=None):
     """config.txt changed: written down with this boot's id, so the gateway asks for a reboot until there was one."""
     try:
         with open('/proc/sys/kernel/random/boot_id', encoding='ascii') as f:
             bid = f.read().strip()
-        d = os.path.join(data, 'helper')
-        os.makedirs(d, exist_ok=True)
-        safe_write(os.path.join(d, 'reboot-pending'), bid + '\n', 0o644, gw_owner())
+        fd = open_helper_dir(data, create=True)
+        try:
+            safe_write('reboot-pending', bid + '\n', 0o644, gw_owner(), dir_fd=fd)
+        finally:
+            os.close(fd)
     except OSError:
         pass
 
@@ -540,29 +569,33 @@ def hosts_with(text, name):
 
 
 def main():
-    d = os.path.join(DATA, 'helper')
-    req_p, res_p = os.path.join(d, 'request.json'), os.path.join(d, 'result.json')
     try:
-        st = os.lstat(req_p)
-        if not os.path.isfile(req_p) or os.path.islink(req_p) or st.st_size > 32768:
-            os.remove(req_p)
+        dfd = open_helper_dir()
+    except OSError:
+        return 0
+    try:
+        try:
+            st = os.lstat('request.json', dir_fd=dfd)
+            if not stat.S_ISREG(st.st_mode) or st.st_size > 32768:
+                return 0
+            fd = os.open('request.json', os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0), dir_fd=dfd)
+            with os.fdopen(fd, encoding='utf-8') as f:
+                req = json.loads(f.read(32769))
+        except (OSError, ValueError):
             return 0
-        with open(req_p, encoding='utf-8') as f:
-            req = json.load(f)
-    except (OSError, ValueError):
+        finally:
+            try:
+                os.unlink('request.json', dir_fd=dfd)
+            except OSError:
+                pass
+        ans = handle(req if isinstance(req, dict) else {})
+        safe_write('result.json.tmp', json.dumps(ans), 0o600, gw_owner(), dir_fd=dfd)   # never through a planted link
+        os.replace('result.json.tmp', 'result.json', src_dir_fd=dfd, dst_dir_fd=dfd)
+        # never the arguments: a password or a key may be in them
+        print('zigmon-gw-helper: %s: %s' % (req.get('verb') if isinstance(req, dict) else '?', 'done' if ans['ok'] else ans['error']))
         return 0
     finally:
-        try:
-            os.remove(req_p)
-        except OSError:
-            pass
-    ans = handle(req if isinstance(req, dict) else {})
-    tmp = res_p + '.tmp'
-    safe_write(tmp, json.dumps(ans), 0o600, gw_owner())   # (1.15.0) never through a link planted in the folder
-    os.replace(tmp, res_p)
-    # never the arguments: a password or a key may be in them
-    print('zigmon-gw-helper: %s: %s' % (req.get('verb') if isinstance(req, dict) else '?', 'done' if ans['ok'] else ans['error']))
-    return 0
+        os.close(dfd)
 
 
 if __name__ == '__main__':

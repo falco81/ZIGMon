@@ -1318,7 +1318,7 @@ int Audio::call(const char* nm, bool post, JsonObjectConst in, JsonObject out, S
       Lk l;
       lxScanAt_ = nowUnix();
     }
-    static LbtDev f[24];
+    LbtDev f[24];   // (1.15.0) not static: two page polls run at once now the lock is let go
     int nf = lbtFound(f, 24);
     out["running"] = lbtScanning();
     out["at"] = lxScanAt_;
@@ -1386,7 +1386,7 @@ int Audio::call(const char* nm, bool post, JsonObjectConst in, JsonObject out, S
     return 200;
   }
   if (!strcmp(n, "bt_paired")) {
-    static LbtDev pd[16];
+    LbtDev pd[16];
     int np = lbtPaired(pd, 16);
     JsonArray a = out["paired"].to<JsonArray>();
     char tm[18];

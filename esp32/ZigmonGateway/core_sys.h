@@ -20,6 +20,21 @@ class Guard {
   Guard(const Guard&);
   Guard& operator=(const Guard&);
 };
+// (Pi, 1.15.0) Lets the lock go while this thread waits on another program (bluetoothctl, the root helper,
+// timedatectl), then takes it again as often as it held it: a System page or an Audio page must not stall every
+// plug and light behind a program that takes seconds. gwLinuxRun/gwLinuxHelper use it; whoever calls them keeps no
+// pointer into shared state across the call. On an ESP it does nothing (nothing there waits on a program).
+class Unguard {
+ public:
+  Unguard();
+  ~Unguard();
+
+ private:
+  int n_;
+  Unguard(const Unguard&);
+  Unguard& operator=(const Unguard&);
+};
+int lockDepth();   // (Pi) how often this thread holds the lock now; 0 on an ESP
 
 // ---- Clocks ----------------------------------------------------------------------------------
 uint32_t monoS();            // seconds since boot + 1 (never 0); for timeouts and sessions

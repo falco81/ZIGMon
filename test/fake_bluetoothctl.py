@@ -20,6 +20,9 @@ except (OSError, ValueError):
 while args and args[0] in ('--timeout', '--agent'):
     args = args[2:]
 cmd = args[0] if args else ''
+if os.environ.get('FAKE_BT_SLOW') and cmd in ('devices', 'paired-devices', 'info', 'show'):   # a slow BlueZ
+    import time
+    time.sleep(float(os.environ['FAKE_BT_SLOW']))
 mac = args[1].upper() if len(args) > 1 else ''
 
 

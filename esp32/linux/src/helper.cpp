@@ -13,6 +13,7 @@
 #include <string>
 
 #include "linux_platform.h"
+#include "core_sys.h"
 
 // (1.15.0) one request file, so one call at a time: two at once (a host name and a time zone from the same settings
 // save, the Wi-Fi watchdog, the Bluetooth unblock) overwrote each other's request or deleted each other's answer
@@ -20,6 +21,7 @@ static std::mutex g_helperMu;
 static std::atomic<unsigned> g_helperSeq{0};
 
 bool gwLinuxHelper(const char* verb, JsonObjectConst args, bool* reboot, char* why, size_t cap, int timeoutS, JsonDocument* data) {
+  gw::Unguard ug;   // (1.15.0) first: the gateway lock goes before the helper's, and comes back after it
   std::lock_guard<std::mutex> lk(g_helperMu);
   if (reboot) *reboot = false;
   std::string dir = std::string(gwLinuxDataDir()) + "/helper";

@@ -35,7 +35,38 @@ void lockInit() {
 // (1.3.0) The one lock is held for moments. Held two minutes means it will never come back (a task that ended
 // holding it froze an SLZB-06Mg26U: no web, no network, no watchdog): the gateway notes it and restarts itself,
 // and System shows "Last reset: the gateway froze ..." after the start (health::begin reads the note).
+#if GW_IS_LINUX
+static thread_local int t_depth = 0;
+#endif
+static void takeOrRestart();
 Guard::Guard() {
+  takeOrRestart();
+#if GW_IS_LINUX
+  t_depth++;
+#endif
+}
+Guard::~Guard() {
+#if GW_IS_LINUX
+  t_depth--;
+#endif
+  xSemaphoreGiveRecursive(g_lock);
+}
+#if GW_IS_LINUX
+int lockDepth() { return t_depth; }
+Unguard::Unguard() : n_(t_depth) {
+  for (int i = 0; i < n_; i++) xSemaphoreGiveRecursive(g_lock);
+  t_depth = 0;
+}
+Unguard::~Unguard() {
+  for (int i = 0; i < n_; i++) takeOrRestart();
+  t_depth = n_;
+}
+#else
+int lockDepth() { return 0; }
+Unguard::Unguard() : n_(0) {}
+Unguard::~Unguard() {}
+#endif
+static void takeOrRestart() {
   if (xSemaphoreTakeRecursive(g_lock, pdMS_TO_TICKS(GW_LOCK_STUCK_MS)) == pdTRUE) return;
   printf("\n[gw] the gateway lock was not free for %u s: restarting\n", (unsigned)(GW_LOCK_STUCK_MS / 1000));
   Preferences p;
@@ -45,7 +76,6 @@ Guard::Guard() {
   }
   esp_restart();
 }
-Guard::~Guard() { xSemaphoreGiveRecursive(g_lock); }
 
 #if GW_IS_LINUX
 // (Pi) the Pi's own uptime (CLOCK_BOOTTIME), not the program's: a web login or a timeout survives the service's restart

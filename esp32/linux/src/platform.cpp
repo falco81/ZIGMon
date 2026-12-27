@@ -17,6 +17,7 @@
 #include <string>
 
 #include "linux_platform.h"
+#include "core_sys.h"
 #include "linux_pihw.h"
 
 void setup();
@@ -149,6 +150,7 @@ std::string gwLinuxRun(const std::vector<std::string>& argv, int* rc, int timeou
 // (1.15.0) the same with text on the program's stdin (a secret never on its command line: /proc/*/cmdline is readable
 // by every local user)
 std::string gwLinuxRunIn(const std::vector<std::string>& argv, const char* input, int* rc, int timeoutS) {
+  gw::Unguard ug;   // (1.15.0) a program that takes seconds never holds every plug and light up
   if (rc) *rc = -1;
   int pfd[2], ifd[2] = {-1, -1};
   if (argv.empty() || pipe2(pfd, O_CLOEXEC) != 0) return "";
