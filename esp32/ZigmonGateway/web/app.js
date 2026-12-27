@@ -7102,7 +7102,7 @@ function qsTake(i) {
     const bright = h('div.card.pa-card',
       h('h2', icon('sun'), 'Brightness', h('span.right', modeBadge)),
       h('div.pa-bright', P.glow, h('div.pa-bright-sl',
-        keys.has('brightness') ? slider('brightness', 'In use', 'sun', 5, 100, ' %', 'brightness', 'Drag: the display follows as you move it; saved when you let go.') : null,
+        keys.has('brightness') ? slider('brightness', 'In use', 'sun', 1, 100, ' %', 'brightness', 'Drag: the display follows as you move it; saved when you let go. 1 % is barely lit, 100 % the backlight\'s full light; the steps follow the eye (gateway firmware 1.15.3).') : null,
         keys.has('dim_level') ? slider('dim_level', 'Dimmed', 'moon', 0, 50, ' %', 'level', '0 = dark (the first press only wakes it)') : null,
         keys.has('night_level') ? slider('night_level', 'At night', 'moon', 0, 50, ' %', 'level', '0 = dark at night (a press shows it for a while)') : null)));
     // orientation: four HATs, the buttons
@@ -11816,7 +11816,11 @@ function qsTake(i) {
     };
     const draw = (st) => {
       clear(box);
-      const [txt, kind] = words[st.state] || [st.state || '?', 'info'];
+      let [txt, kind] = words[st.state] || [st.state || '?', 'info'];
+      // (1.15.3) the helper is current and only this program came without a signed firmware.json (from a file, or an
+      // older ZIGMon): nothing is wrong and nothing is to do - the other system files come with the next update
+      const waitsNext = st.state === 'failed' && st.helper > 0 && st.helper >= st.bundled && /no signed firmware\.json/i.test(st.error || '');
+      if (waitsNext) [txt, kind] = ['Helper in place', 'ok'];
       const again = h('button', { type: 'button' }, icon('refresh'), 'Check again');
       again.addEventListener('click', () => withBusy(again, async () => {
         draw(await api('/system/helper', {}));
@@ -11829,7 +11833,8 @@ function qsTake(i) {
           ['Taken from', st.from || ''],
           ['Changed last time', (st.changed || []).join(', ')],
           ['Checked', st.at ? new Date(st.at * 1000).toLocaleString() : '']]),
-        st.error && st.state !== 'old' ? banner(kind === 'crit' ? 'crit' : 'warn', 'alert', st.error) : null,
+        waitsNext ? banner('info', 'info', h('b', 'Nothing to do. '), 'The helper is current; the other system files (its units, the first start reader, the Bluetooth policy) come with the next update from ZIGMon 5.93.2 or later - this program came without the signed list they are checked against (an update from a file, or from an older ZIGMon).')
+          : st.error && st.state !== 'old' ? banner(kind === 'crit' ? 'crit' : 'warn', 'alert', st.error) : null,
         h('div.help', 'An update over the air brings the helper, its systemd units, the first start reader and the Bluetooth policy too; root takes them only from a program whose firmware.json is signed by the ZIGMon release key.'),
         foot(again));
       add(box, card);

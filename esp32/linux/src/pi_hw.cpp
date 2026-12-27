@@ -134,20 +134,21 @@ std::string g_pwmWhy;   // why the hardware PWM is not used (for the module page
 std::thread g_soft;
 std::mutex g_softMx;
 std::condition_variable g_softCv;
-std::atomic<int> g_duty{100};
+std::atomic<int> g_duty{10000};   // (1.15.3) parts per 10000 (pihwDutyOf)
 std::atomic<bool> g_softStop{false};
 bool g_softOn = false;
 void softLoop() {
   const long periodUs = 4000;
   while (!g_softStop.load()) {
     int d = g_duty.load();
-    if (d <= 0 || d >= 100) {
-      setLine(g_bl, d >= 100);
+    if (d <= 0 || d >= 10000) {
+      setLine(g_bl, d >= 10000);
       std::unique_lock<std::mutex> lk(g_softMx);
-      g_softCv.wait_for(lk, std::chrono::milliseconds(500), [&] { return g_softStop.load() || (g_duty.load() > 0 && g_duty.load() < 100); });
+      g_softCv.wait_for(lk, std::chrono::milliseconds(500), [&] { return g_softStop.load() || (g_duty.load() > 0 && g_duty.load() < 10000); });
       continue;
     }
-    long on = periodUs * d / 100;
+    long on = periodUs * d / 10000;
+    if (on < 2) on = 2;   // the shortest pulse the thread can make
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC, &t);
     auto addUs = [](struct timespec& ts, long us) {
@@ -379,11 +380,11 @@ void pihwBacklightLevel(int pct) {
     return;
   }
   if (g_pwm) {
-    writeStr(g_pwmChip + "/pwm1/duty_cycle", std::to_string(pct * 10000));
+    writeStr(g_pwmChip + "/pwm1/duty_cycle", std::to_string(pihwDutyOf(pct) * 100));   // ns of the 1 ms period
     return;
   }
   if (g_softOn) {
-    g_duty = pct;
+    g_duty = (int)pihwDutyOf(pct);
     g_softCv.notify_all();
     return;
   }

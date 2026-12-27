@@ -2050,9 +2050,14 @@ void Audio::playTask() {
               return true;
             };
             bool alive = true;
-            if (got > at) alive = feed((const uint8_t*)hb + at, got - at);
+            // (1.15.3) the body counted against its Content-Length: all of it come is the end of the sound, whether
+            // the server then closes cleanly, late or without TLS's close_notify - that read used to fail and the
+            // whole sound, played to its end, was reported as "the stream from ZIGMon stalled"
+            uint64_t body = 0;
+            auto whole = [&]() { return clen >= 0 && !chunked && body >= (uint64_t)clen; };
+            if (got > at) { body += got - at; alive = feed((const uint8_t*)hb + at, got - at); }
             uint8_t rb[1536];
-            while (alive && o.alive()) {
+            while (alive && o.alive() && !whole()) {
               {
                 Lk l;
                 if (pl_.expired(millis())) { pl_.stop(it.id, millis()); break; }
@@ -2060,10 +2065,12 @@ void Audio::playTask() {
               int r = link.read(rb, sizeof rb, 10000);
               if (r == 0) break;   // the end of the sound
               if (r < 0) {
+                if (whole()) break;
                 ok = false;
                 snprintf(why, sizeof why, "the stream from ZIGMon stalled");
                 break;
               }
+              body += (uint64_t)r;
               alive = feed(rb, (size_t)r);
             }
           }
@@ -2082,8 +2089,12 @@ void Audio::playTask() {
       Lk l;
       lastSoundMs_ = millis();
       if (pl_.generation() == gen) {
-        if (ok) pl_.finished(millis());
-        else {
+        if (ok) {
+          pl_.finished(millis());
+          // (1.15.3) a sound from ZIGMon played to its end: an earlier problem with that is over (it stayed on the
+          // page as "Last problem" while everything worked)
+          if (it.url[0] && err_[0]) { err_[0] = 0; errAt_ = 0; }
+        } else {
           pl_.failed(millis());
           copyStr(err_, sizeof err_, why);
           errAt_ = nowUnix();

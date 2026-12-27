@@ -368,7 +368,7 @@ class Pirate : public Module {
       return 200;
     }
     // (1.15.1) the page's sliders: a value tried at once, not saved; back to the saved settings after a while untouched
-    // {"brightness": 5-100} or {"level": 0-100} the backlight at that level; {"rotation": 0|90|180|270} the picture
+    // {"brightness": 1-100} or {"level": 0-100} the backlight at that level; {"rotation": 0|90|180|270} the picture
     // turned so; {"end": true} back now. Saving the settings ends it too.
     if (!strcmp(nm, "preview") && post) {
       uint32_t now = millis();
@@ -436,7 +436,7 @@ class Pirate : public Module {
     bm["help"] = "Turn with the picture: each button does what the label on screen next to it says. As printed: A, B, X and Y do "
                  "their own thing whatever the rotation (if the labels and the buttons disagree on your panel)";
     JsonObject b = f.add<JsonObject>();
-    b["key"] = "brightness"; b["label"] = "Brightness"; b["type"] = "number"; b["min"] = 5; b["max"] = 100; b["unit"] = "%";
+    b["key"] = "brightness"; b["label"] = "Brightness"; b["type"] = "number"; b["min"] = 1; b["max"] = 100; b["unit"] = "%";
     b["help"] = "The backlight while the screen is in use";
     JsonObject d = f.add<JsonObject>();
     d["key"] = "dark_after_s"; d["label"] = "Dim after"; d["type"] = "number"; d["min"] = 0; d["max"] = 3600; d["unit"] = "s";
@@ -516,7 +516,7 @@ class Pirate : public Module {
       s.darkS = (uint16_t)n;
     }
     if (!in["brightness"].isNull()) {
-      if (!jsonLong(in["brightness"], &n) || n < 5 || n > 100) { err = "brightness: 5 to 100"; return false; }
+      if (!jsonLong(in["brightness"], &n) || n < 1 || n > 100) { err = "brightness: 1 to 100"; return false; }
       s.brightness = (uint8_t)n;
     }
     if (!in["dim_level"].isNull()) {

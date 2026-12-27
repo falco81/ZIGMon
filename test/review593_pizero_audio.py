@@ -186,6 +186,47 @@ try:
           (len(raw('default.raw')), status().get('last_error')))
     until(lambda: not status().get('playing'), 20)
 
+    print('(1.15.3) a server that keeps the connection open after the whole sound: no "stalled", the old problem cleared')
+    HOLD = PHP_PORT + 3
+
+    def hold_proxy():
+        ls = socket.socket()
+        ls.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        ls.bind(('127.0.0.1', HOLD))
+        ls.listen(4)
+        while True:
+            c, _ = ls.accept()
+
+            def one(c=c):
+                req = b''
+                while b'\r\n\r\n' not in req:
+                    x = c.recv(4096)
+                    if not x:
+                        return
+                    req += x
+                up = socket.create_connection(('127.0.0.1', PHP_PORT))
+                up.sendall(req)
+                while True:
+                    x = up.recv(65536)
+                    if not x:
+                        break
+                    c.sendall(x)
+                up.close()
+                time.sleep(25)                        # the body is all there; the connection stays open
+                c.close()
+            threading.Thread(target=one, daemon=True).start()
+    threading.Thread(target=hold_proxy, daemon=True).start()
+    time.sleep(0.3)
+    d.save_config_overrides({'audio_url': 'http://127.0.0.1:%d' % HOLD})
+    before = len(raw('default.raw'))
+    res = d.audio_play('b-ping', [GWID], origin='the test')
+    check((res.get('results') or {}).get(GWID) == 'ok', 'audio_play through the holding server: %r' % res)
+    t0 = time.time()
+    check(until(lambda: len(raw('default.raw')) > before and not status().get('playing'), 20) and time.time() - t0 < 9,
+          'the play ended with its sound, not at the timeout: %.1f s' % (time.time() - t0))
+    check(not status().get('last_error'), 'no problem after a whole sound: %r' % status().get('last_error'))
+    d.save_config_overrides({'audio_url': 'http://127.0.0.1:%d' % PHP_PORT})
+
     print('Bluetooth: scan, pair')
     acall('POST', 'bt/scan', {})
     found = until(lambda: (lambda x: x if not x.get('running') and x.get('found') else None)(

@@ -181,6 +181,11 @@ try:
     r = fresh_root('no-manifest')
     put_slot(r, blob)
     check('no signed firmware.json' in refused(r, 'no manifest'), 'its words')
+    # (1.15.3) the page: a current helper whose program merely came without the signed list is "Helper in place",
+    # a calm note that the other files come with the next update - not a warning
+    appjs = (HERE / 'esp32' / 'ZigmonGateway' / 'web' / 'app.js').read_text()
+    check("'Helper in place', 'ok'" in appjs and 'st.helper >= st.bundled' in appjs and 'no signed firmware' in appjs
+          and "banner('info', 'info', h('b', 'Nothing to do. ')" in appjs, 'the page calms a current helper without the signed list')
     r = fresh_root('tampered')
     i = blob.find(H.BUNDLE_MAGIC) + len(H.BUNDLE_MAGIC) + 36 + 100
     t = bytearray(blob)

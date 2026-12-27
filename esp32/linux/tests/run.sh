@@ -30,4 +30,7 @@ g++ -std=gnu++17 -O1 -g -pthread ${SAN:--fsanitize=address} $DEFS -I"$here/inclu
   "$here/../ZigmonGateway/core_wifisniff.cpp" "$here/../ZigmonGateway/ble_adv.cpp" "$here/../ZigmonGateway/blepresence_logic.cpp" \
   "$here/../ZigmonGateway/blesense_parse.cpp" "$here/../ZigmonGateway/core_aesccm.cpp" -o "$out/bt_vendor"
 "$out/bt_vendor"
+# (1.15.3) the backlight's perceptual curve
+g++ -std=gnu++17 -O1 -g ${SAN:--fsanitize=address} -I"$here/include" "$here/tests/pihw_duty.cpp" -o "$out/pihw_duty"
+"$out/pihw_duty"
 echo "linux host tests ok"
