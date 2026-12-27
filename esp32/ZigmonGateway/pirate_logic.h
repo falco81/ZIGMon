@@ -99,9 +99,9 @@ class Buttons {
 };
 
 // ---- the pages -------------------------------------------------------------------------------------------------
-enum PageKind : uint8_t { P_HOME = 0, P_NOW, P_DECK, P_GATEWAY, P_CLOCK, P_NETWORK, P_SYSTEM, P_KINDS };
+enum PageKind : uint8_t { P_HOME = 0, P_NOW, P_DECK, P_GATEWAY, P_CLOCK, P_NETWORK, P_SYSTEM, P_ZIGMON, P_KINDS };
 inline const char* pageKindName(int k) {
-  static const char* const N[P_KINDS] = {"home", "now", "deck", "gateway", "clock", "network", "system"};
+  static const char* const N[P_KINDS] = {"home", "now", "deck", "gateway", "clock", "network", "system", "zigmon"};
   return k >= 0 && k < P_KINDS ? N[k] : "";
 }
 inline int pageKindOf(const char* s, size_t n) {
@@ -143,29 +143,33 @@ inline void screensText(const ScreenList& l, char* out, size_t cap) {
 }
 inline ScreenList defaultScreens() {
   ScreenList l;
-  const uint8_t k[] = {P_HOME, P_NOW, P_DECK, P_CLOCK, P_NETWORK, P_SYSTEM, P_GATEWAY};
+  const uint8_t k[] = {P_HOME, P_NOW, P_DECK, P_ZIGMON, P_CLOCK, P_NETWORK, P_SYSTEM, P_GATEWAY};
   l.n = sizeof k;
   for (int i = 0; i < l.n; i++) l.kind[i] = k[i];
   return l;
 }
 struct PageRef {
   PageKind kind;
-  int deck;    // P_DECK: which deck page
+  int deck;    // P_DECK: which deck page; P_ZIGMON: which of ZIGMon's screens that show now
 };
-// the pages of a screen list: "now" only with the audio module on, "deck" as many as the deck has (none: left out)
-inline int pageCount(const ScreenList& l, bool audio, int deckPages) {
+// the pages of a screen list: "now" only with the audio module on, "deck" as many as the deck has, "zigmon" as many
+// of ZIGMon's screens as show now (none: left out)
+inline int kindPages(uint8_t kind, bool audio, int deckPages, int zPages) {
+  return kind == P_NOW ? (audio ? 1 : 0) : kind == P_DECK ? (deckPages > 0 ? deckPages : 0)
+         : kind == P_ZIGMON ? (zPages > 0 ? zPages : 0) : 1;
+}
+inline int pageCount(const ScreenList& l, bool audio, int deckPages, int zPages = 0) {
   int n = 0;
-  for (int i = 0; i < l.n; i++)
-    n += l.kind[i] == P_NOW ? (audio ? 1 : 0) : l.kind[i] == P_DECK ? (deckPages > 0 ? deckPages : 0) : 1;
+  for (int i = 0; i < l.n; i++) n += kindPages(l.kind[i], audio, deckPages, zPages);
   return n;
 }
-inline PageRef pageAt(const ScreenList& l, int i, bool audio, int deckPages) {
-  int n = pageCount(l, audio, deckPages);
+inline PageRef pageAt(const ScreenList& l, int i, bool audio, int deckPages, int zPages = 0) {
+  int n = pageCount(l, audio, deckPages, zPages);
   if (n <= 0) return PageRef{P_HOME, 0};
   i = ((i % n) + n) % n;
   for (int k = 0; k < l.n; k++) {
-    int c = l.kind[k] == P_NOW ? (audio ? 1 : 0) : l.kind[k] == P_DECK ? (deckPages > 0 ? deckPages : 0) : 1;
-    if (i < c) return PageRef{(PageKind)l.kind[k], l.kind[k] == P_DECK ? i : 0};
+    int c = kindPages(l.kind[k], audio, deckPages, zPages);
+    if (i < c) return PageRef{(PageKind)l.kind[k], (l.kind[k] == P_DECK || l.kind[k] == P_ZIGMON) ? i : 0};
     i -= c;
   }
   return PageRef{P_HOME, 0};
@@ -188,7 +192,7 @@ inline bool nightNow(int hour, int from, int to) {
 
 enum Action : uint8_t {
   A_NONE = 0, A_PAGE_PREV, A_PAGE_NEXT, A_TILE_NEXT, A_TILE_RUN, A_TILE_HOLD, A_VOL_UP, A_VOL_DOWN, A_STOP_ALL, A_IDENTIFY,
-  A_WAKE
+  A_WAKE, A_SCREEN_X, A_SCREEN_Y
 };
 inline const char* actionName(Action a) {
   switch (a) {
@@ -202,6 +206,8 @@ inline const char* actionName(Action a) {
     case A_STOP_ALL: return "stop_all";
     case A_IDENTIFY: return "identify";
     case A_WAKE: return "wake";
+    case A_SCREEN_X: return "screen_x";
+    case A_SCREEN_Y: return "screen_y";
     default: return "none";
   }
 }
@@ -212,13 +218,18 @@ inline Action actionFor(const Ev& e, PageKind page, bool dark, bool tileHold) {
   if (e.kind == EV_COMBO) return A_IDENTIFY;
   if (dark) return e.kind == EV_PRESS || e.kind == EV_HOLD ? A_WAKE : A_NONE;
   if (e.kind == EV_LONG) return e.btn == BY ? A_STOP_ALL : A_NONE;
-  if (e.kind == EV_HOLD) return (page == P_DECK && e.btn == BY && tileHold) ? A_TILE_HOLD : A_NONE;
+  if (e.kind == EV_HOLD) {
+    if (page == P_DECK && e.btn == BY && tileHold) return A_TILE_HOLD;
+    if (page == P_ZIGMON && e.btn == BY && tileHold) return A_SCREEN_Y;   // tileHold: the screen's Y wants a hold
+    return A_NONE;
+  }
   // EV_PRESS
   switch (e.btn) {
     case BA: return A_PAGE_PREV;
     case BB: return A_PAGE_NEXT;
-    case BX: return page == P_DECK ? A_TILE_NEXT : page == P_NOW ? A_VOL_UP : A_NONE;
-    case BY: return page == P_DECK ? (tileHold ? A_NONE : A_TILE_RUN) : page == P_NOW ? A_VOL_DOWN : A_NONE;
+    case BX: return page == P_DECK ? A_TILE_NEXT : page == P_NOW ? A_VOL_UP : page == P_ZIGMON ? A_SCREEN_X : A_NONE;
+    case BY: return page == P_DECK ? (tileHold ? A_NONE : A_TILE_RUN) : page == P_NOW ? A_VOL_DOWN
+                    : page == P_ZIGMON ? (tileHold ? A_NONE : A_SCREEN_Y) : A_NONE;
   }
   return A_NONE;
 }

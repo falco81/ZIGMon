@@ -272,6 +272,8 @@ class FakeGateway(object):
         # (ZIGMon 5.92, esp32 PROTOCOL.md 25) an M5Stack Core2's deck: what ZIGMon pushed
         self.deck_layouts = []           # every POST m/deck/layout: its body
         self.deck_states = []            # every POST m/deck/state: its body
+        self.ps_screens = []             # (PROTOCOL.md 26) every POST m/pirateaudio/screens: its body (a Pi)
+        self.ps_values = []              # ... every POST m/pirateaudio/values
         self.fw = fw or ('1.1.0' if ir or rf433 else FW if led else '1.0.0')
         self.booted_at = None             # set by a restart of its own: hello's uptime counts from it
         # (firmware 1.0.3) the OTA writer, the offer, a request; what the tests turn
@@ -1018,6 +1020,16 @@ class FakeGateway(object):
                     last = self.deck_layouts[-1] if self.deck_layouts else None
                     return self.answer(h, 200, {'on': True, 'have': last is not None, 'rev': (last or {}).get('rev', 0),
                                                 'pages': len((last or {}).get('pages') or []), 'presses': 0}, nonce)
+            return self.answer(h, 404, {'ok': False, 'error': 'not found'}, nonce)
+        if what.startswith('m/pirateaudio/') and self.board == 'rpi-zero2w':
+            call = what[len('m/pirateaudio/'):]
+            with self.lock:
+                if call == 'screens' and method == 'POST':
+                    self.ps_screens.append(json.loads(json.dumps(body)))
+                    return self.answer(h, 200, {'ok': True, 'rev': body.get('rev')}, nonce)
+                if call == 'values' and method == 'POST':
+                    self.ps_values.append(json.loads(json.dumps(body)))
+                    return self.answer(h, 200, {'ok': True, 'updated': len(body.get('widgets') or [])}, nonce)
             return self.answer(h, 404, {'ok': False, 'error': 'not found'}, nonce)
         if what.startswith('m/audio/') and self.audio:
             code, out = self.audio_handle(method, what[len('m/audio/'):], url, body)

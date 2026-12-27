@@ -126,6 +126,14 @@ static void testScreens() {
   CHECK(pageCount(d, true, 2) == 8 && pageCount(d, false, 0) == 5);
   CHECK(pageAt(d, 1, true, 2).kind == P_NOW && pageAt(d, 2, true, 2).kind == P_DECK && pageAt(d, 3, true, 2).deck == 1);
   CHECK(pageAt(d, 4, true, 2).kind == P_CLOCK && pageAt(d, 1, false, 0).kind == P_CLOCK && pageAt(d, -1, false, 0).kind == P_GATEWAY);
+  // (PROTOCOL.md 26) ZIGMon's screens: as many pages as show now, X / Y their own
+  ScreenList z;
+  CHECK(screensParse("home,zigmon,gateway", &z) && pageCount(z, false, 0, 3) == 5 && pageCount(z, false, 0, 0) == 2);
+  CHECK(pageAt(z, 1, false, 0, 3).kind == P_ZIGMON && pageAt(z, 3, false, 0, 3).deck == 2 && pageAt(z, 4, false, 0, 3).kind == P_GATEWAY);
+  CHECK(pageAt(z, 1, false, 0, 0).kind == P_GATEWAY);
+  CHECK(actionFor(Ev{EV_PRESS, BX}, P_ZIGMON, false, false) == A_SCREEN_X && actionFor(Ev{EV_PRESS, BY}, P_ZIGMON, false, false) == A_SCREEN_Y);
+  CHECK(actionFor(Ev{EV_PRESS, BY}, P_ZIGMON, false, true) == A_NONE && actionFor(Ev{EV_HOLD, BY}, P_ZIGMON, false, true) == A_SCREEN_Y);
+  CHECK(defaultScreens().kind[3] == P_ZIGMON);
   CHECK(nightNow(23, 22, 7) && nightNow(3, 22, 7) && !nightNow(12, 22, 7) && nightNow(10, 9, 17) && !nightNow(17, 9, 17) && !nightNow(5, 6, 6));
 }
 

@@ -47,6 +47,7 @@
 #include "linux_pihw.h"
 #include "linux_platform.h"
 #include "mod_deck.h"
+#include "pirate_screens.h"
 #include "pirate_logic.h"
 
 namespace gw {
@@ -93,7 +94,7 @@ class Pirate : public Module {
  public:
   const char* id() const override { return MOD; }
   const char* name() const override { return "Pirate Audio"; }
-  const char* version() const override { return "1.1.0"; }
+  const char* version() const override { return "1.2.0"; }
   const char* icon() const override { return "monitor"; }
   const char* description() const override {
     return "The Pimoroni Pirate Audio HAT: its 240x240 display shows the clock, what plays, the deck's tiles and the "
@@ -224,6 +225,7 @@ class Pirate : public Module {
     }
     uint32_t dc = deck::changes();
     if (dc != deckSeen_) { deckSeen_ = dc; dirty_ = true; }
+    if (layChanges_ != laySeen_) { laySeen_ = layChanges_; dirty_ = true; }
     if (snap_.idLeft) dirty_ = true;
     // a hold tile's ring fills while Y is held
     if (btns_.down(BY) && curKind() == P_DECK) dirty_ = true;
@@ -277,8 +279,54 @@ class Pirate : public Module {
     out["reboot_needed"] = rebootNeeded();
   }
 
+  // (PROTOCOL.md 26) ZIGMon's screens: POST screens, POST values, GET status
+  int zigmonCall(const char* call, bool post, JsonObjectConst in, JsonObject out, String& err) override {
+    if (!strcmp(call, "status")) {
+      std::lock_guard<std::mutex> g(lmx_);
+      out["have"] = layHave_;
+      out["rev"] = layHave_ ? lay_->rev : 0;
+      out["screens"] = layHave_ ? lay_->n : 0;
+      uint8_t v[pscr::MAX_SCREENS];
+      out["showing"] = layHave_ ? pscr::visibleList(*lay_, hour_ * 60 + min_, v) : 0;
+      out["presses"] = zPresses_;
+      if (layHave_) pscr::summary(*lay_, out["list"].to<JsonArray>());
+      return 200;
+    }
+    if (!post) { err = "POST"; return 405; }
+    if (!strcmp(call, "screens")) {
+      pscr::Layout* l = new (std::nothrow) pscr::Layout();
+      if (!l) { err = "no memory"; return 503; }
+      if (!pscr::parseLayout(in, l, err)) { delete l; return 400; }
+      {
+        std::lock_guard<std::mutex> g(lmx_);
+        delete lay_;
+        lay_ = l;
+        layHave_ = true;
+        layChanges_++;
+      }
+      LOGI(MOD, "screens from ZIGMon: %u (rev %lu)", (unsigned)l->n, (unsigned long)l->rev);
+      out["ok"] = true;
+      out["rev"] = l->rev;
+      return 200;
+    }
+    if (!strcmp(call, "values")) {
+      if (in["widgets"].isNull() || !in["widgets"].is<JsonArrayConst>()) { err = "widgets: a list"; return 400; }
+      std::lock_guard<std::mutex> g(lmx_);
+      if (!layHave_) { err = "no screens yet: send them first"; return 409; }
+      out["ok"] = true;
+      out["updated"] = pscr::applyValues(in, lay_);
+      layChanges_++;
+      return 200;
+    }
+    err = "not found";
+    return 404;
+  }
+
   // the module page's status (GET /api/m/pirateaudio/x/status) and its backlight test (POST .../x/backlight)
-  int webCall(const char* nm, bool post, JsonObjectConst, JsonObject out, String& err) override {
+  int webCall(const char* nm, bool post, JsonObjectConst in, JsonObject out, String& err) override {
+    // (PROTOCOL.md 26) the screens as ZIGMon sends them, also from the gateway's own admin (a layout tried by hand)
+    if (!strcmp(nm, "screens") || !strcmp(nm, "values")) return zigmonCall(nm, post, in, out, err);
+    if (!strcmp(nm, "screens_status")) return zigmonCall("status", false, in, out, err);
     if (!strcmp(nm, "status")) {
       out["detected"] = pihwDacCard();
       out["configured"] = pihwConfigured();
@@ -346,8 +394,8 @@ class Pirate : public Module {
     dl["help"] = "0 = dark (then the first press only wakes it)";
     JsonObject sc = f.add<JsonObject>();
     sc["key"] = "screens"; sc["label"] = "Screens"; sc["type"] = "text"; sc["max_len"] = 90;
-    sc["help"] = "Which screens, in their order, by name: home, now (what plays), deck (all its pages), clock, network, "
-                 "system, gateway. Example: home,now,deck,clock,network,system,gateway";
+    sc["help"] = "Which screens, in their order, by name: home, now (what plays), deck (all its pages), zigmon (the screens "
+                 "laid out in ZIGMon), clock, network, system, gateway. Example: home,now,deck,zigmon,clock,network,system,gateway";
     JsonObject rs = f.add<JsonObject>();
     rs["key"] = "rotate_s"; rs["label"] = "Next screen by itself"; rs["type"] = "number"; rs["min"] = 0; rs["max"] = 60; rs["unit"] = "s";
     rs["help"] = "Untouched this long, the next screen shows (0 = never; 5 to 60 s)";
@@ -420,7 +468,7 @@ class Pirate : public Module {
     if (!in["screens"].isNull()) {
       ScreenList l;
       if (!in["screens"].is<const char*>() || !screensParse(in["screens"].as<const char*>(), &l)) {
-        err = "screens: names from home, now, deck, clock, network, system, gateway, each once (comma between)";
+        err = "screens: names from home, now, deck, zigmon, clock, network, system, gateway, each once (comma between)";
         return false;
       }
       s.screens = l;
@@ -526,14 +574,18 @@ class Pirate : public Module {
   }
 
   // ---- what a press does ----------------------------------------------------------------------------------
-  int nPages() const { return pageCount(set_.screens, snap_.audio, deck::pages()); }
-  PageKind curKind() const { return pageAt(set_.screens, page_, snap_.audio, deck::pages()).kind; }
+  int nPages() const { return pageCount(set_.screens, snap_.audio, deck::pages(), zPages()); }
+  PageKind curKind() const { return pageAt(set_.screens, page_, snap_.audio, deck::pages(), zPages()).kind; }
   const char* pageName() const {
-    PageRef r = pageAt(set_.screens, page_, snap_.audio, deck::pages());
+    PageRef r = pageAt(set_.screens, page_, snap_.audio, deck::pages(), zPages());
     return r.kind == P_NOW ? "now playing" : pageKindName(r.kind);
   }
   bool tileHoldNow() {
-    PageRef r = pageAt(set_.screens, page_, snap_.audio, deck::pages());
+    PageRef r = pageAt(set_.screens, page_, snap_.audio, deck::pages(), zPages());
+    if (r.kind == P_ZIGMON) {
+      pscr::Act x, y;
+      return screenActs(r.deck, &x, &y) && y.hold;
+    }
     if (r.kind != P_DECK) return false;
     core2::Page p;
     if (!deck::pageCopy(r.deck, &p)) return false;
@@ -548,7 +600,7 @@ class Pirate : public Module {
     if (a == A_NONE) return;
     touchedAt_ = now;
     dirty_ = true;
-    PageRef r = pageAt(set_.screens, page_, snap_.audio, deck::pages());
+    PageRef r = pageAt(set_.screens, page_, snap_.audio, deck::pages(), zPages());
     switch (a) {
       case A_WAKE: break;
       case A_PAGE_PREV: page_ = (page_ - 1 + nPages()) % nPages(); cursor_ = 0; break;
@@ -562,6 +614,10 @@ class Pirate : public Module {
       case A_TILE_HOLD:
         if (cursor_ >= 0) deck::press(r.deck, cursor_);
         flashAt_ = now;
+        break;
+      case A_SCREEN_X:
+      case A_SCREEN_Y:
+        if (screenPress(r.deck, a == A_SCREEN_X ? 'x' : 'y')) flashAt_ = now;
         break;
       case A_VOL_UP:
       case A_VOL_DOWN: audioCmd("audio.volume", "set", volumeStep(snap_.volume, a == A_VOL_UP ? 1 : -1, 100)); break;
@@ -729,13 +785,14 @@ class Pirate : public Module {
   void draw() {
     if (snap_.idLeft && ((millis() / 250) & 1)) { cv_.fill(gfx::WHITE); return; }
     cv_.fill(gfx::BG);
-    PageRef r = pageAt(set_.screens, page_, snap_.audio, deck::pages());
+    PageRef r = pageAt(set_.screens, page_, snap_.audio, deck::pages(), zPages());
     if (r.kind == P_HOME) home();
     else if (r.kind == P_NOW) now();
     else if (r.kind == P_DECK) { if (set_.deckStyle == 1) deckList(r.deck); else if (set_.deckStyle == 2) deckBig(r.deck); else deckPage(r.deck); }
     else if (r.kind == P_CLOCK) clockPage();
     else if (r.kind == P_NETWORK) networkPage();
     else if (r.kind == P_SYSTEM) systemPage();
+    else if (r.kind == P_ZIGMON) zigmonPage(r.deck);
     else gatewayPage();
     dots();
     if (toast_[0] && millis() - toastAt_ < 1500) {
@@ -946,6 +1003,65 @@ class Pirate : public Module {
     cv_.text(120, 172, tl.label, 15, gfx::DIM, gfx::CENTER, false, 190);
   }
 
+  // ---- (PROTOCOL.md 26) ZIGMon's screens --------------------------------------------------------------------------------
+  int zPages() const {
+    std::lock_guard<std::mutex> g(lmx_);
+    if (!layHave_) return 0;
+    uint8_t v[pscr::MAX_SCREENS];
+    return pscr::visibleList(*lay_, hour_ < 0 ? 0 : hour_ * 60 + min_, v);
+  }
+  // which screen the k-th showing one is (-1: none)
+  int screenIndex(int k) const {
+    if (!layHave_) return -1;
+    uint8_t v[pscr::MAX_SCREENS];
+    int n = pscr::visibleList(*lay_, hour_ < 0 ? 0 : hour_ * 60 + min_, v);
+    return k >= 0 && k < n ? v[k] : -1;
+  }
+  bool screenActs(int k, pscr::Act* x, pscr::Act* y) {
+    std::lock_guard<std::mutex> g(lmx_);
+    int i = screenIndex(k);
+    if (i < 0) return false;
+    *x = lay_->screens[i].x;
+    *y = lay_->screens[i].y;
+    return true;
+  }
+  bool screenPress(int k, char which) {
+    char json[160];
+    {
+      std::lock_guard<std::mutex> g(lmx_);
+      int i = screenIndex(k);
+      if (i < 0) return false;
+      const pscr::Screen& s = lay_->screens[i];
+      const pscr::Act& a = which == 'x' ? s.x : s.y;
+      if (!a.run[0]) return false;
+      snprintf(json, sizeof json, "{\"screen\":\"%s\",\"button\":\"%c\",\"run\":\"%s\",\"rev\":%lu}", s.id, which, a.run,
+               (unsigned long)lay_->rev);
+    }
+    Guard g;
+    zPresses_++;
+    events::emitGateway("pirate_press", json);
+    return true;
+  }
+  void zigmonPage(int k) {
+    pscr::Screen* s = new (std::nothrow) pscr::Screen();
+    if (!s) return;
+    bool have = false;
+    {
+      std::lock_guard<std::mutex> g(lmx_);
+      int i = screenIndex(k);
+      if (i >= 0) { *s = lay_->screens[i]; have = true; }
+    }
+    if (have) {
+      pscr::draw(cv_, *s, nowUnix(), hour_ < 0 ? 0 : hour_ * 60 + min_, sec_);
+      if (s->x.run[0]) hint(2, s->x.label);
+      if (s->y.run[0]) hint(3, s->y.hold ? (std::string("hold: ") + s->y.label).c_str() : s->y.label);
+      for (int w = 0; w < s->nWidgets; w++)
+        if (s->widgets[w].kind == pscr::K_COUNTDOWN || s->widgets[w].kind == pscr::K_CLOCK) dirty_ = true;
+      if (millis() - flashAt_ < 300) cv_.roundLine(2, 2, 236, 236, 14, gfx::INFO);
+    }
+    delete s;
+  }
+
   void gatewayPage() {
     char t[64], a[24], b[24];
     cv_.text(120, 26, "Gateway", 15, gfx::TEXT, gfx::CENTER, true);
@@ -984,6 +1100,10 @@ class Pirate : public Module {
   std::thread th_;
   std::atomic<bool> stopThread_{false};
   std::mutex qmx_;
+  mutable std::mutex lmx_;          // ZIGMon's screens: the HTTPS thread writes, the drawing thread reads
+  pscr::Layout* lay_ = nullptr;
+  bool layHave_ = false;
+  uint32_t layChanges_ = 0, laySeen_ = 0, zPresses_ = 0;
   std::deque<Edge> q_;
   uint32_t lastTick_ = 0, lastSnap_ = 0, touchedAt_ = 0, deckSeen_ = 0, flashAt_ = 0, toastAt_ = 0, presses_ = 0;
   bool dirty_ = true, lit_ = false, blSet_ = false, reboot_ = false;

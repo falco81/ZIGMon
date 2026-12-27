@@ -250,6 +250,56 @@ try:
     code, v = web('/m/pirateaudio')
     sv = v.get('settings') or {}
     check(sv.get('screens') == 'system,clock,network' and sv.get('rotate_s') == 5 and sv.get('deck_style') == 'tiles', 'the settings read back: %r' % sv)
+
+    print('ZIGMon\'s screens (PROTOCOL.md 26)')
+
+    def colours(buf, rgb):   # how many pixels are close to an RGB565 colour
+        r, g, b = rgb
+        want = ((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3)
+        n = 0
+        for i in range(0, len(buf), 2):
+            c = (buf[i] << 8) | buf[i + 1]
+            if abs(((c >> 11) & 31) - (want >> 11)) <= 1 and abs(((c >> 5) & 63) - ((want >> 5) & 63)) <= 2 and abs((c & 31) - (want & 31)) <= 1:
+                n += 1
+        return n
+    WARN, CRIT = (0xD2, 0x99, 0x22), (0xF8, 0x51, 0x49)
+    web('/m/pirateaudio/settings', {'screens': 'zigmon,gateway', 'rotate_s': 0})
+    lay = {'rev': 7, 'screens': [
+        {'id': 'energy', 'name': 'Energy', 'refresh_s': 10, 'y': {'run': 'plug:kitchen', 'label': 'toggle'},
+         'widgets': [{'id': 'pw', 'kind': 'big', 'at': [0, 0, 6, 3], 'label': 'Power', 'value': '1.84', 'unit': 'kW', 'color': 'warn'},
+                     {'id': 'g', 'kind': 'gauge', 'at': [0, 3, 3, 3], 'num': 40, 'value': '40', 'unit': '%'},
+                     {'id': 'sp', 'kind': 'spark', 'at': [3, 3, 3, 3], 'values': [1, 3, 2, 5]}]},
+        {'id': 'alarm', 'name': 'Alarm', 'when': {'widget': 'door', 'alert': True},
+         'widgets': [{'id': 'door', 'kind': 'list', 'at': [0, 0, 6, 6], 'items': [{'label': 'Front door', 'value': 'closed', 'color': 'ok'}]}]},
+        {'id': 'night', 'name': 'Night', 'when': {'from': '00:00', 'to': '00:00'},
+         'widgets': [{'id': 'q', 'kind': 'qr', 'at': [0, 0, 6, 6], 'modules': 21, 'bits': 'f' * 112}]}]}
+    code, r = web('/m/pirateaudio/x/screens', lay)
+    check(code == 200 and r.get('rev') == 7, 'the screens taken: %s %r' % (code, r))
+    code, st = web('/m/pirateaudio/x/screens_status')
+    check(st.get('screens') == 3 and st.get('showing') == 2, 'three screens, two showing (the alarm hidden until its door alerts): %r' % st)
+    check(until(lambda: page() == 'zigmon', 5), 'the first page is ZIGMon\'s: %r' % page())
+    f1 = until(lambda: (lambda b: b if colours(b, WARN) > 400 else None)(frame()), 5)
+    check(f1, 'the big value drawn in warn')
+    code, r = web('/m/pirateaudio/x/values', {'widgets': [{'id': 'pw', 'value': '3.20', 'color': 'crit'}]})
+    check(code == 200 and r.get('updated') == 1, 'a value: %s %r' % (code, r))
+    check(until(lambda: colours(frame(), CRIT) > 400, 5), 'the new value drawn in crit')
+    web('/m/pirateaudio/x/values', {'widgets': [{'id': 'door', 'items': [{'label': 'Front door', 'value': 'open', 'color': 'crit'}]}]})
+    check(until(lambda: web('/m/pirateaudio/x/screens_status')[1].get('showing') == 3, 5), 'the alarm shows once its door alerts')
+    # Y on the Energy screen runs its item: a gateway event for ZIGMon
+    p0 = web('/m/pirateaudio/x/screens_status')[1].get('presses', 0)
+    press('y 1', 'y 0')
+    check(until(lambda: web('/m/pirateaudio/x/screens_status')[1].get('presses', 0) == p0 + 1, 5),
+          'Y ran the screen\'s item: %r' % web('/m/pirateaudio/x/screens_status')[1])
+    for bad_lay in ({'rev': 1, 'screens': [{'id': 'a', 'widgets': [{'id': 'w', 'kind': 'pie', 'at': [0, 0, 1, 1]}]}]},
+                    {'rev': 1, 'screens': [{'id': 'a', 'widgets': [{'id': 'w', 'kind': 'big', 'at': [4, 0, 3, 1]}]}]},
+                    {'rev': 1, 'screens': [{'id': 'a'}, {'id': 'a'}]},
+                    {'rev': 1, 'screens': [{'id': 'a', 'when': {'from': '25:00', 'to': '01:00'}}]},
+                    {'rev': 1, 'screens': [{'id': 'a', 'widgets': [{'id': 'q', 'kind': 'qr', 'at': [0, 0, 2, 2], 'modules': 22, 'bits': '00'}]}]},
+                    {'rev': 1, 'screens': [{'id': 'a', 'x': {'run': 'a b'}}]},
+                    {'screens': []}):
+        code, r = web('/m/pirateaudio/x/screens', bad_lay)
+        check(code == 400 and r.get('error'), 'a bad layout taken: %r -> %s %r' % (bad_lay, code, r))
+    check(web('/m/pirateaudio/x/screens_status')[1].get('rev') == 7, 'a bad layout changed nothing')
 finally:
     proc.terminate()
     try:

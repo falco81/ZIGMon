@@ -9,7 +9,7 @@ bool parseJsonObject(JsonDocument& doc, const char* data, size_t len, String& er
   if (len > GW_MAX_BODY_BIG) { err = "body too large"; return false; }
   if (len == 0) { err = "empty body"; return false; }
   DeserializationError e =
-      deserializeJson(doc, data, len, DeserializationOption::NestingLimit(6));
+      deserializeJson(doc, data, len, DeserializationOption::NestingLimit(GW_JSON_NESTING));
   if (e) { err = String("bad JSON: ") + e.c_str(); return false; }
   if (!doc.is<JsonObject>()) { err = "a JSON object is expected"; return false; }
   return true;

@@ -15368,6 +15368,7 @@ class EspGateways(object):
                     self._esp_zbnames_push_safe(row, rt)   # (PROTOCOL.md 21) the Zigbee names, for its router's map
                     self._esp_fallback_safe(row, rt)       # (PROTOCOL.md 20) fallback rules, opt-in per gateway
                     self._esp_deck_push_safe(row, rt)      # (PROTOCOL.md 25) an M5Stack Core2's deck
+                    self._esp_ps_push_safe(row, rt)        # (PROTOCOL.md 26) a Raspberry Pi's Pirate Audio screens
                 if not self._esp_current(gwid, gen):
                     return
                 wait_s = self.ESP_WAIT_S
@@ -15428,6 +15429,9 @@ class EspGateways(object):
                     elif isinstance(one, dict) and one.get('what') == 'deck_press':
                         # (5.92, PROTOCOL.md 25) a tile pressed on an M5Stack Core2's screen
                         self._esp_deck_press(row, one)
+                    elif isinstance(one, dict) and one.get('what') == 'pirate_press':
+                        # (5.93, PROTOCOL.md 26) X or Y on a screen ZIGMon laid out for a Raspberry Pi's display
+                        self._esp_ps_press(row, one)
                     elif isinstance(one, dict) and one.get('what') == 'localrule_fired':
                         # (5.62, PROTOCOL.md 16.5) a rule that ran on the gateway itself: said in the events
                         self._esp_localrule_event(row, one)
@@ -16262,6 +16266,328 @@ class EspGateways(object):
         threading.Thread(target=self._esp_deck_push_safe, args=(row, self._esp_rt_of(row['id'])), daemon=True).start()
         return st, ans
 
+    # ---- (5.93, PROTOCOL.md 26) screens for a Raspberry Pi's Pirate Audio display --------------------------------------
+    # Laid out in the gateway's sheet from the deck's catalogue (the same items, the same grants as its deck) and a few
+    # sources of ZIGMon's own; pushed after each hello, their values every screen's refresh; X / Y run an item.
+    ESP_PS_SCREENS, ESP_PS_WIDGETS, ESP_PS_ITEMS = 24, 8, 8
+    ESP_PS_TYPES = {   # ZIGMon's widget -> the gateway's kind
+        'value': 'big', 'gauge': 'gauge', 'spark': 'spark', 'bar': 'bar', 'status': 'list', 'tiles': 'grid',
+        'gateways': 'list', 'alerts': 'list', 'text': 'text', 'qr': 'qr', 'clock': 'clock', 'countdown': 'countdown'}
+    ESP_PS_ONE = ('value', 'gauge', 'spark', 'bar')          # one item
+    ESP_PS_MANY = ('status', 'tiles')                        # up to 8 items
+    ESP_PS_ID = re.compile(r'^[A-Za-z0-9:._-]{1,23}$')
+    ESP_PS_HHMM = re.compile(r'^([01][0-9]|2[0-3]):[0-5][0-9]$')
+    ESP_PS_TICK_S = 2.0
+
+    @staticmethod
+    def esp_ps_board(row, rt=None):
+        """Whether a gateway has the Pirate Audio display: a Raspberry Pi Zero 2 W (its hello's board, else the row's)."""
+        hello = (rt or {}).get('hello') or {}
+        return (hello.get('board') or row.get('board')) == 'rpi-zero2w'
+
+    def _esp_ps_num(self, item):
+        st = (item or {}).get('state') or {}
+        v = st.get('value')
+        if isinstance(v, bool) or not isinstance(v, (int, float)):
+            return None
+        return float(v)
+
+    def _esp_ps_item(self, caps, item):
+        """An item as a widget's row: its name, its value's text, its colour by its state."""
+        t = self._esp_deck_tile(caps, item)
+        col = {'on': 'ok', 'off': 'dim', 'alert': 'crit'}.get(t['state'], 'dim')
+        return {'label': t['label'], 'value': t['value'] or {'on': 'on', 'off': 'off', 'alert': 'alert'}.get(t['state'], ''),
+                'color': col}
+
+    def esp_ps_clean(self, screens):
+        """The screens as the sheet sends them, checked - or ValueError, in words."""
+        if not isinstance(screens, list) or len(screens) > self.ESP_PS_SCREENS:
+            raise ValueError('screens: a list of at most %d' % self.ESP_PS_SCREENS)
+        known = {it['id'] for it in self.deck_items()}
+        out, ids = [], set()
+        for i, s in enumerate(screens):
+            where = 'screen %d' % (i + 1)
+            if not isinstance(s, dict):
+                raise ValueError(where + ': an object')
+            sid = str(s.get('id') or '')
+            if not self.ESP_PS_ID.match(sid) or sid in ids:
+                raise ValueError(where + ': an id of letters, digits and :._- (1-23), each once')
+            ids.add(sid)
+            rf = s.get('refresh_s', 30)
+            if not isinstance(rf, int) or isinstance(rf, bool) or not 2 <= rf <= 3600:
+                raise ValueError(where + ': refresh 2-3600 s')
+            one = {'id': sid, 'name': esp_words(str(s.get('name') or ''), 23), 'refresh_s': rf, 'widgets': []}
+            wh = s.get('when')
+            if isinstance(wh, dict) and wh:
+                w2 = {}
+                if wh.get('from') or wh.get('to'):
+                    if not (self.ESP_PS_HHMM.match(str(wh.get('from') or '')) and self.ESP_PS_HHMM.match(str(wh.get('to') or ''))):
+                        raise ValueError(where + ': shown from / to as HH:MM')
+                    w2['from'], w2['to'] = wh['from'], wh['to']
+                if wh.get('widget'):
+                    op = wh.get('op')
+                    if op not in ('above', 'below', 'equals', 'alert'):
+                        raise ValueError(where + ': a condition above, below, equals or alert')
+                    w2['widget'], w2['op'] = str(wh['widget'])[:23], op
+                    if op != 'alert':
+                        n = wh.get('n')
+                        if isinstance(n, bool) or not isinstance(n, (int, float)):
+                            raise ValueError(where + ': the condition needs a number')
+                        w2['n'] = n
+                if w2:
+                    one['when'] = w2
+            for b in ('x', 'y'):
+                a = s.get(b)
+                if isinstance(a, dict) and a.get('run'):
+                    if a['run'] not in known or len(a['run']) > 47:
+                        raise ValueError('%s: button %s runs %s, not in the catalogue' % (where, b.upper(), esp_words(str(a['run']), 40)))
+                    one[b] = {'run': a['run'], 'label': esp_words(str(a.get('label') or 'run'), 15), 'hold': bool(a.get('hold'))}
+            ws = s.get('widgets') or []
+            if not isinstance(ws, list) or len(ws) > self.ESP_PS_WIDGETS:
+                raise ValueError(where + ': at most %d widgets' % self.ESP_PS_WIDGETS)
+            wids = set()
+            for j, w in enumerate(ws):
+                ww = '%s, widget %d' % (where, j + 1)
+                if not isinstance(w, dict):
+                    raise ValueError(ww + ': an object')
+                wid = str(w.get('id') or '')
+                if not self.ESP_PS_ID.match(wid) or wid in wids:
+                    raise ValueError(ww + ': an id, each once on a screen')
+                wids.add(wid)
+                ty = w.get('type')
+                if ty not in self.ESP_PS_TYPES:
+                    raise ValueError(ww + ': no widget %s' % esp_words(str(ty), 20))
+                at = w.get('at')
+                if not (isinstance(at, list) and len(at) == 4 and all(isinstance(v, int) and not isinstance(v, bool) for v in at)
+                        and at[0] >= 0 and at[1] >= 0 and at[2] >= 1 and at[3] >= 1 and at[0] + at[2] <= 6 and at[1] + at[3] <= 6):
+                    raise ValueError(ww + ': a place inside the 6 x 6 grid')
+                c = {'id': wid, 'type': ty, 'at': at, 'label': esp_words(str(w.get('label') or ''), 31)}
+                if w.get('unit'):
+                    c['unit'] = esp_words(str(w['unit']), 7)
+                for k in ('min', 'max'):
+                    if w.get(k) is not None:
+                        if isinstance(w[k], bool) or not isinstance(w[k], (int, float)):
+                            raise ValueError(ww + ': %s a number' % k)
+                        c[k] = w[k]
+                if 'min' in c and 'max' in c and c['max'] <= c['min']:
+                    raise ValueError(ww + ': max above min')
+                if ty in self.ESP_PS_ONE:
+                    if w.get('item') not in known:
+                        raise ValueError(ww + ': choose its item')
+                    c['item'] = w['item']
+                if ty in self.ESP_PS_MANY:
+                    its = w.get('items') or []
+                    if not isinstance(its, list) or not its or len(its) > self.ESP_PS_ITEMS or any(x not in known for x in its):
+                        raise ValueError(ww + ': 1-%d items from the catalogue' % self.ESP_PS_ITEMS)
+                    c['items'] = list(its)
+                if ty == 'text':
+                    c['text'] = esp_words(str(w.get('text') or ''), 119)
+                if ty == 'qr':
+                    n, bits = w.get('modules'), str(w.get('bits') or '')
+                    if not (isinstance(n, int) and 21 <= n <= 57 and (n - 17) % 4 == 0 and re.match(r'^[0-9a-f]*$', bits)
+                            and len(bits) == ((n * n + 7) // 8) * 2):
+                        raise ValueError(ww + ': a QR code (made by the sheet)')
+                    c['modules'], c['bits'], c['text'] = n, bits, esp_words(str(w.get('text') or ''), 119)
+                if ty == 'clock' and w.get('tz_min') is not None:
+                    tz = w['tz_min']
+                    if not isinstance(tz, int) or isinstance(tz, bool) or not -720 <= tz <= 840:
+                        raise ValueError(ww + ': a time zone')
+                    c['tz_min'] = tz
+                if ty == 'countdown':
+                    u = w.get('until')
+                    if isinstance(u, bool) or not isinstance(u, (int, float)) or u <= 0:
+                        raise ValueError(ww + ': when it counts down to')
+                    c['until'] = int(u)
+                if w.get('color') in ('text', 'dim', 'ok', 'warn', 'crit', 'info'):
+                    c['color'] = w['color']
+                one['widgets'].append(c)
+            out.append(one)
+        return out
+
+    def _esp_ps_data(self, row, rt, w, items, caps):
+        """A widget's data now (PROTOCOL.md 26.1 DATA): what its items, the gateways or the alerts say."""
+        ty = w['type']
+        d = {}
+        if ty in self.ESP_PS_ONE:
+            it = items.get(w.get('item'))
+            if it is None or not self.deck_visible(caps, it):
+                return {'value': '-', 'color': 'dim', 'num': 0}
+            t = self._esp_deck_tile(caps, it)
+            num = self._esp_ps_num(it)
+            d['value'] = t['value'] or {'on': 'on', 'off': 'off', 'alert': 'alert'}.get(t['state'], '-')
+            if num is not None:
+                d['num'] = num
+            d['color'] = w.get('color') or {'on': 'ok', 'alert': 'crit', 'off': 'dim'}.get(t['state'], 'text')
+            if ty == 'spark':
+                hist = rt.setdefault('ps_hist', {}).setdefault(w['id'], [])
+                if num is not None and (not hist or rt.get('ps_hist_at', {}).get(w['id'], 0) + 1 <= time.time()):
+                    hist.append(num)
+                    del hist[:-48]
+                    rt.setdefault('ps_hist_at', {})[w['id']] = time.time()
+                d['values'] = list(hist)
+        elif ty in self.ESP_PS_MANY:
+            d['items'] = [self._esp_ps_item(caps, items[i]) for i in w.get('items') or []
+                          if i in items and self.deck_visible(caps, items[i])][:self.ESP_PS_ITEMS]
+        elif ty == 'gateways':
+            rows = []
+            for r in self.esp_rows()[:self.ESP_PS_ITEMS]:
+                on = bool(self._esp_rt_of(r['id']).get('online'))
+                rows.append({'label': esp_words(r.get('name') or r['id'], 23), 'value': 'online' if on else 'offline',
+                             'color': 'ok' if on else ('dim' if r.get('enabled', True) is False else 'crit')})
+            d['items'] = rows
+        elif ty == 'alerts':
+            al = self.active_alerts()[-self.ESP_PS_ITEMS:]
+            d['items'] = [{'label': esp_words(a.get('text') or '', 23), 'value': '', 'color': 'crit'} for a in reversed(al)] \
+                or [{'label': 'No alerts', 'value': '', 'color': 'ok'}]
+        return d
+
+    def esp_ps_layout(self, row, rt=None):
+        """The screens as the gateway takes them (PROTOCOL.md 26.1), with their data now."""
+        rt = rt if rt is not None else self._esp_rt_of(row['id'])
+        caps = self._esp_deck_inst(row)['caps']
+        items = {it['id']: it for it in self.deck_items()}
+        out = []
+        for s in row.get('pscreens') or []:
+            one = {'id': s['id'], 'name': s.get('name') or '', 'refresh_s': s.get('refresh_s', 30), 'widgets': []}
+            wh = s.get('when') or {}
+            if wh:
+                w2 = {}
+                if wh.get('from'):
+                    w2['from'], w2['to'] = wh['from'], wh['to']
+                if wh.get('widget'):
+                    w2['widget'] = wh['widget']
+                    if wh['op'] == 'alert':
+                        w2['alert'] = True
+                    else:
+                        w2[wh['op']] = wh['n']
+                one['when'] = w2
+            for b in ('x', 'y'):
+                a = s.get(b)
+                if a and a.get('run') in items and self.deck_visible(caps, items[a['run']]):
+                    one[b] = {'run': a['run'], 'label': a.get('label') or 'run', 'hold': bool(a.get('hold'))}
+            for w in s.get('widgets') or []:
+                g = {'id': w['id'], 'kind': self.ESP_PS_TYPES[w['type']], 'at': w['at'], 'label': w.get('label') or ''}
+                for k in ('unit', 'min', 'max', 'text', 'modules', 'bits', 'tz_min', 'until', 'color'):
+                    if w.get(k) is not None:
+                        g[k] = w[k]
+                if w['type'] == 'qr':
+                    g.pop('text', None)
+                g.update(self._esp_ps_data(row, rt, w, items, caps))
+                one['widgets'].append(g)
+            out.append(one)
+        return {'rev': int(row.get('pscreens_rev') or 0), 'screens': out}
+
+    def esp_ps_view(self, gwid):
+        row = self.esp_row(gwid)
+        if row is None:
+            raise ValueError('no such gateway')
+        rt = self._esp_rt_of(gwid)
+        inst = self._esp_deck_inst(row)
+        caps = inst['caps']
+        cat = [{'id': it['id'], 'name': it['name'], 'room': it.get('room'), 'kind': it.get('kind'),
+                'icon': it.get('icon'), 'cap': it.get('cap'), 'visible': self.deck_visible(caps, it),
+                'value': self._esp_deck_tile(caps, it)['value'], 'num': self._esp_ps_num(it)}
+               for it in self.deck_items()]
+        return {'ok': True, 'board': self.esp_ps_board(row, rt), 'screens': row.get('pscreens') or [],
+                'preview': self.esp_ps_layout(row, rt), 'caps': caps, 'catalog': cat, 'rev': int(row.get('pscreens_rev') or 0),
+                'sent': rt.get('ps_sent'), 'error': rt.get('ps_error') or '', 'types': sorted(self.ESP_PS_TYPES)}
+
+    def esp_ps_set(self, gwid, screens, caps, by):
+        row = self.esp_row(gwid)
+        if row is None:
+            raise ValueError('no such gateway')
+        clean = self.esp_ps_clean(screens)
+        fields = {'pscreens': clean, 'pscreens_rev': int(row.get('pscreens_rev') or 0) + 1}
+        if caps is not None:
+            fields['deck_caps'] = self._deck_clean_caps(caps, row.get('deck_caps'))
+        row = self._esp_change(gwid, **fields)
+        self.store.add_event('config', 'ESP32 gateway %s: its display screens - %d (%s)' % (
+            row.get('name'), len(clean), by or 'the dashboard'), 'info')
+        threading.Thread(target=self._esp_ps_push_safe, args=(row, self._esp_rt_of(gwid), True), daemon=True).start()
+        return {'ok': True, 'rev': fields['pscreens_rev']}
+
+    def _esp_ps_ticker(self):
+        while not self._stop.is_set():
+            try:
+                for r in self.esp_rows():
+                    if r.get('enabled', True) is False or not r.get('pscreens'):
+                        continue
+                    rt = self._esp_rt_of(r['id'])
+                    if rt.get('online') and self.esp_ps_board(r, rt) and rt.get('ps_sent') is not None:
+                        self._esp_ps_push_safe(r, rt)
+            except Exception as e:                       # noqa: BLE001
+                log('the gateways\' display screens: %s%s' % (type(e).__name__, fault_where(e)), 'debug')
+            self._stop.wait(self.ESP_PS_TICK_S)
+
+    def _esp_ps_push_safe(self, row, rt, force=False):
+        if self.esp_ps_board(row, rt) and not self.__dict__.get('_esp_ps_tick'):
+            t = self.__dict__['_esp_ps_tick'] = threading.Thread(target=self._esp_ps_ticker, daemon=True, name='esp-ps')
+            t.start()
+        try:
+            self._esp_ps_push(row, rt, force)
+        except EspError as e:
+            rt['ps_error'] = e.words
+            log('ESP32 gateway %s: its display screens: %s' % (row.get('name'), e.words), 'debug')
+        except Exception as e:                           # noqa: BLE001
+            rt['ps_error'] = type(e).__name__
+            log('ESP32 gateway %s: its display screens: %s%s' % (row.get('name'), type(e).__name__, fault_where(e)), 'debug')
+
+    def _esp_ps_push(self, row, rt, force=False):
+        """The screens when they changed (or the gateway restarted), else each screen's values when its refresh is due."""
+        row = self.esp_row(row['id']) or row
+        if not self.esp_ps_board(row, rt) or not row.get('pscreens_rev'):
+            return
+        lay = self.esp_ps_layout(row, rt)
+        boot = (rt.get('hello') or {}).get('boot')
+        now = time.time()
+        if force or rt.get('ps_sent') != lay['rev'] or rt.get('ps_boot') != boot:
+            self._esp_call(row, 'POST', '/m/pirateaudio/screens', lay)
+            rt['ps_sent'], rt['ps_boot'], rt['ps_error'] = lay['rev'], boot, ''
+            rt['ps_due'] = {s['id']: now + s['refresh_s'] for s in lay['screens']}
+            return
+        due = rt.setdefault('ps_due', {})
+        vals = []
+        for s in lay['screens']:
+            if due.get(s['id'], 0) > now:
+                continue
+            due[s['id']] = now + s['refresh_s']
+            for w in s['widgets']:
+                if w['kind'] in ('text', 'qr', 'clock', 'countdown'):
+                    continue
+                v = {'id': w['id']}
+                for k in ('value', 'num', 'values', 'items', 'color'):
+                    if k in w:
+                        v[k] = w[k]
+                vals.append(v)
+        if vals:
+            self._esp_call(row, 'POST', '/m/pirateaudio/values', {'widgets': vals[:192]})
+
+    def _esp_ps_press(self, row, one):
+        """X or Y on one of its screens (the event "pirate_press"): the item run as the deck runs a tile, with the
+        deck's grants for this gateway; the screen's values go back at once."""
+        sid, btn, run = str(one.get('screen') or '')[:23], one.get('button'), str(one.get('run') or '')[:47]
+        scr = next((s for s in row.get('pscreens') or [] if s.get('id') == sid), None)
+        act = (scr or {}).get(btn) if btn in ('x', 'y') else None
+        if not act or act.get('run') != run:
+            log('ESP32 gateway %s: a press on screen %s that it does not have' % (row.get('name'), esp_words(sid, 30)), 'info')
+            return 404, {'ok': False}
+        inst = self._esp_deck_inst(row)
+        item = next((it for it in self.deck_items() if it['id'] == run), None)
+        if item is None or not self.deck_visible(inst['caps'], item):
+            log('ESP32 gateway %s: screen %s runs %s, not granted' % (row.get('name'), sid, esp_words(run, 40)), 'info')
+            return 403, {'ok': False}
+        acts = list(item.get('actions') or [])
+        action = next((a for a in ('toggle', 'press', 'run', 'on') if a in acts), acts[0] if acts else 'toggle')
+        body = {'deck': inst['decks'][0]['id'], 'id': run, 'action': action, 'held_ms': self.DECK_HOLD_MS}
+        st, ans = self.deck_do(inst, body)
+        if st != 200:
+            log('ESP32 gateway %s: screen %s, %s refused: %s' % (row.get('name'), sid, esp_words(run, 40),
+                                                                  esp_words(ans.get('error') or st, 80)), 'info')
+        rt = self._esp_rt_of(row['id'])
+        rt.setdefault('ps_due', {})[sid] = 0
+        threading.Thread(target=self._esp_ps_push_safe, args=(row, rt), daemon=True).start()
+        return st, ans
+
     def esp_fallback_view(self, row, rt):
         """For the gateway's sheet: the switch, whether its firmware takes them, what was sent and when, which rules
         were translated and which not, and why."""
@@ -16634,6 +16960,10 @@ class EspGateways(object):
             return self.esp_deck_view(gwid)                                                         # (PROTOCOL.md 25)
         if act == 'deck_set':
             return self.esp_deck_set(gwid, body.get('pages'), body.get('caps'), by)
+        if act == 'ps_get':
+            return self.esp_ps_view(gwid)                                                           # (PROTOCOL.md 26)
+        if act == 'ps_set':
+            return self.esp_ps_set(gwid, body.get('screens'), body.get('caps'), by)
         if act == 'reconnect':
             self._esp_rt_of(gwid)['online'] = None
             self.esp_restart(gwid)

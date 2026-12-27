@@ -111,8 +111,15 @@
 #endif
 
 // ---- Limits (contract section 2) -------------------------------------------------------
+#if GW_IS_LINUX   // (Pi) memory enough: the Pirate Audio screens ZIGMon lays out (PROTOCOL.md 26) are larger
+#define GW_MAX_BODY              65536
+#define GW_MAX_BODY_BIG          131072
+#define GW_JSON_NESTING          8        // screens > widgets > items
+#else
 #define GW_MAX_BODY              8192     // bytes, any request body
 #define GW_MAX_BODY_BIG          16384    // (1.0.3) POST /firmware/offer (PROTOCOL.md 10.4.10)
+#define GW_JSON_NESTING          6
+#endif
 #define GW_KNOWN_BODY            65536    // POST /zigmon/v1/known: what ZIGMon already has (PROTOCOL.md 11.11)
 #define GW_KNOWN_MAX_NO_PSRAM    64       // ... its entries kept on a board without PSRAM (512 with)
 #define GW_MAX_TS_SKEW_S         120      // signed request clock skew while the clock is set

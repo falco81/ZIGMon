@@ -2844,3 +2844,52 @@ a capability's hold is the tile's `hold`), then sends the tile's new state with 
 
 `deck.presses` (sensor, the presses since boot).
 
+
+## 26. Screens laid out in ZIGMon for the Raspberry Pi's Pirate Audio display (module `pirateaudio`, firmware 1.14.0 on the Pi, ZIGMon 5.93, additive)
+
+The Pirate Audio HAT's 240 x 240 display shows the gateway's own screens (home, now playing, the deck's pages, clock,
+network, system, gateway, chosen and ordered in the module's settings) and, where its list says `zigmon`, the screens
+that ZIGMon lays out: each a name over a 6 x 6 grid of widgets, with X and Y able to run a ZIGMon item each. The gateway
+keeps no layout across a restart: ZIGMon sends it after each hello, then each screen's values every `refresh_s`. Only a
+gateway whose hello says `board: rpi-zero2w` is sent one. The gateway's own admin may push the same JSON
+(`POST /api/m/pirateaudio/x/screens`, `.../x/values`, `GET .../x/screens_status`), to try a layout by hand.
+
+### 26.1 The calls (signed as every ZIGMon call; `POST|GET /zigmon/v1/m/pirateaudio/<call>`)
+
+| Call | Body / answer |
+|---|---|
+| `POST screens` | `{"rev":N,"screens":[SCREEN...]}` (24 screens at most) -> `{"ok":true,"rev":N}`; 400 with `error` on anything wrong (nothing changes then) |
+| `POST values` | `{"widgets":[{"id", DATA...}]}`: every widget with that id on any screen (a bad value leaves that widget as it was) -> `{"ok":true,"updated":n}`; 409 before any screens |
+| `GET status` | `{"have","rev","screens","showing","presses","list":[{"id","name","widgets"}]}` |
+
+SCREEN: `{"id"` (`[A-Za-z0-9:._-]`, 1-23, unique), `"name"` (23 bytes), `"refresh_s"` (2-3600, default 30: how often ZIGMon
+sends its values), `"when"` (optional: `{"from":"HH:MM","to":"HH:MM"}` - shown only between, across midnight too, equal
+= always - and/or `{"widget":"<id>", "above"|"below"|"equals": n}` or `{"widget":"<id>","alert":true}` - shown only while
+that widget's number is above / below / equal, or it or one of its items is `warn` / `crit`), `"x"`, `"y"` (optional:
+`{"run":"<ZIGMon item id>","label":"<hint, 15 bytes>","hold":bool}`), `"widgets":[WIDGET...]` (8 at most)`}`.
+
+WIDGET: `{"id"` (1-23), `"kind"`, `"at":[x,y,w,h]` (cells of the 6 x 6 grid, inside it), DATA`}`; DATA (all optional):
+`"label"` (31 bytes), `"value"` (text, 23 bytes, or a number), `"num"` (the number for gauge / bar / a condition), `"unit"`,
+`"color"` (`text`, `dim`, `ok`, `warn`, `crit`, `info`), `"min"`, `"max"` (default 0 and 100), `"values"` (48 numbers at most,
+oldest first), `"items":[{"label","value","color"}]` (8 at most), `"text"` (119 bytes), `"until"` (Unix time), `"tz_min"`
+(-720..840; absent: the gateway's own time zone), `"modules"` + `"bits"` (a QR code: 21-57 modules a side, the modules
+row by row, 1 = dark, as hex).
+
+| kind | draws |
+|---|---|
+| `big` | the label above, the value (and unit) as large as the cell allows, in its colour |
+| `gauge` | a 270 degree ring of `num` between min and max, the value inside, the label below |
+| `spark` | a line of `values`, the label and the value above it |
+| `bar` | the label and value, a bar of `num` between min and max |
+| `list` | `items` as rows: a dot in the item's colour, its label, its value |
+| `grid` | `items` as tiles: the value large, the label below, a stripe in the item's colour |
+| `text` | `text`, wrapped, under the label |
+| `qr` | the QR code given (ZIGMon encodes it) |
+| `clock` | HH:MM in `tz_min` or the gateway's zone, the label above |
+| `countdown` | the time left to `until` (days, hours, minutes; the seconds in the last day) |
+
+### 26.2 A press: the gateway event `pirate_press`
+
+`{"what":"pirate_press","screen":"<id>","button":"x"|"y","run":"<item id>","rev":N}` (an event of the gateway, no entity).
+ZIGMon runs the item as the deck runs a tile (PROTOCOL.md 25.2): with the deck's grants for this gateway; the item's
+new state comes with the screen's next values.
