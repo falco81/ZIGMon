@@ -2,83 +2,51 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Raspberry Pi SD card &#x2013; ZIGMon Notifier"
-        Width="600" SizeToContent="Height" ResizeMode="CanMinimize"
+        Width="860" Height="720" MinWidth="700" MinHeight="540" ResizeMode="CanResize"
         WindowStartupLocation="CenterScreen"
         Background="{StaticResource BgBrush}"
         FontFamily="{StaticResource UiFont}" Foreground="{StaticResource TextBrush}" FontSize="13.5"
         UseLayoutRounding="True" SnapsToDevicePixels="True">
-    <!-- (Pi) the SD card writer: an image (ZIGMon's newest or a file), a microSD card in a USB reader put in now, the
-         gateway's first-start settings, the card written by the elevated helper; or the card backed up into a file.
-         CLAUDE.md "Disk writer": only ever a microSD card in a USB card reader, never one of this PC's disks. -->
-    <StackPanel Margin="30,26,30,24">
-        <TextBlock Style="{StaticResource Title}" Text="Raspberry Pi SD card" />
-        <TextBlock Style="{StaticResource Lede}" Margin="0,4,0,0" TextWrapping="Wrap"
-                   Text="Writes the ZIGMon Gateway for Raspberry Pi onto a microSD card in a USB card reader - never onto this computer's own disks. Put the card in only when step 2 asks for it." />
+    <!-- (Pi) the SD card writer; (1.13.0) as a wizard: the image (ZIGMon's newest, a file of your own, or a backup of a
+         card), the card (a microSD card in a USB reader, listed the moment it is plugged in or pulled out), the gateway's
+         first start (zigmon-gw.txt, onto the card only), and the write by the elevated helper, which checks every guard
+         again. CLAUDE.md "Disk writer": only ever a microSD card in a USB card reader, never one of this PC's disks. -->
+    <Grid>
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="220" />
+            <ColumnDefinition Width="*" />
+        </Grid.ColumnDefinitions>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
 
-        <!-- 1 the image -->
-        <TextBlock Style="{StaticResource Label}" Margin="0,22,0,6" Text="1  What goes on the card" />
-        <RadioButton x:Name="FromZigmon" GroupName="src" IsChecked="True" Foreground="{StaticResource TextBrush}" Checked="OnSourceChanged">
-            <TextBlock x:Name="FromZigmonWords" Text="The newest image ZIGMon names (asking...)" TextWrapping="Wrap" />
-        </RadioButton>
-        <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
-            <RadioButton x:Name="FromFile" GroupName="src" Foreground="{StaticResource TextBrush}" Checked="OnSourceChanged" VerticalAlignment="Center"
-                         Content="A file on this computer (.img, .img.gz, .zip) - also a backup to restore" />
-        </StackPanel>
-        <StackPanel Orientation="Horizontal" Margin="24,6,0,0">
-            <Button Style="{StaticResource GhostButton}" Content="Choose a file..." Click="OnBrowse" Padding="10,5" />
-            <TextBlock x:Name="FileWords" Margin="10,0,0,0" VerticalAlignment="Center" Foreground="{StaticResource TextDimBrush}"
-                       TextTrimming="CharacterEllipsis" MaxWidth="380" />
-        </StackPanel>
-        <RadioButton x:Name="DoBackup" GroupName="src" Margin="0,8,0,0" Foreground="{StaticResource TextBrush}" Checked="OnSourceChanged"
-                     Content="Back the card up into a file (nothing is written to the card)" />
+        <!-- the steps -->
+        <Border Grid.RowSpan="2" Background="{StaticResource PanelBrush}" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,1,0">
+            <DockPanel Margin="22,26,16,20" LastChildFill="False">
+                <StackPanel DockPanel.Dock="Top">
+                    <Border Width="44" Height="44" CornerRadius="12" Background="{StaticResource InfoSoftBrush}" HorizontalAlignment="Left" Margin="0,0,0,14">
+                        <TextBlock Style="{StaticResource Glyph}" FontSize="22" Text="&#xE88E;" Foreground="{StaticResource InfoBrush}"
+                                   HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Border>
+                    <TextBlock Style="{StaticResource Title}" FontSize="18" Text="Raspberry Pi SD card" TextWrapping="Wrap" />
+                    <TextBlock Margin="0,6,0,22" FontSize="12" TextWrapping="Wrap" Foreground="{StaticResource TextMutedBrush}"
+                               Text="The ZIGMon Gateway for Raspberry Pi onto a microSD card in a USB card reader - never onto this computer's own disks." />
+                    <StackPanel x:Name="Steps" KeyboardNavigation.TabNavigation="Local" />
+                </StackPanel>
+                <TextBlock DockPanel.Dock="Bottom" FontSize="11.5" TextWrapping="Wrap" Foreground="{StaticResource TextMutedBrush}"
+                           Text="Only a card put in while this window is open can be written. The PC's own disks are never listed." />
+            </DockPanel>
+        </Border>
 
-        <!-- 2 the card -->
-        <TextBlock Style="{StaticResource Label}" Margin="0,22,0,6" Text="2  The card" />
-        <TextBlock x:Name="CardAsk" TextWrapping="Wrap" Foreground="{StaticResource TextDimBrush}"
-                   Text="Put the microSD card in its USB reader now. Only a card put in while this window is open can be chosen." />
-        <StackPanel x:Name="CardList" Margin="0,8,0,0" />
+        <!-- what the step shows -->
+        <ScrollViewer Grid.Column="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+            <StackPanel x:Name="Body" Margin="32,28,32,18" />
+        </ScrollViewer>
 
-        <!-- 3 the gateway's first start -->
-        <StackPanel x:Name="SettingsPanel">
-            <TextBlock Style="{StaticResource Label}" Margin="0,22,0,6" Text="3  Its first start (zigmon-gw.txt on the card)" />
-            <TextBlock TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource TextMutedBrush}"
-                       Text="Written onto the card only - never sent anywhere. Leave the Wi-Fi empty to fill zigmon-gw.txt on the card yourself." />
-            <Grid Margin="0,8,0,0">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="150" />
-                    <ColumnDefinition Width="*" />
-                </Grid.ColumnDefinitions>
-                <Grid.RowDefinitions>
-                    <RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="Auto" />
-                    <RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="Auto" />
-                </Grid.RowDefinitions>
-                <TextBlock Grid.Row="0" Text="Wi-Fi network" VerticalAlignment="Center" />
-                <TextBox Grid.Row="0" Grid.Column="1" x:Name="Ssid" Style="{StaticResource Field}" MaxLength="32" Margin="0,3" />
-                <TextBlock Grid.Row="1" Text="Wi-Fi password" VerticalAlignment="Center" />
-                <PasswordBox Grid.Row="1" Grid.Column="1" x:Name="WifiPw" Style="{StaticResource SecretField}" MaxLength="63" Margin="0,3" />
-                <TextBlock Grid.Row="2" Text="Country" VerticalAlignment="Center" />
-                <TextBox Grid.Row="2" Grid.Column="1" x:Name="Country" Style="{StaticResource Field}" MaxLength="2" Margin="0,3" Text="CZ" />
-                <TextBlock Grid.Row="3" Text="Gateway name" VerticalAlignment="Center" />
-                <TextBox Grid.Row="3" Grid.Column="1" x:Name="GwName" Style="{StaticResource Field}" MaxLength="40" Margin="0,3" />
-                <TextBlock Grid.Row="4" Text="Host name" VerticalAlignment="Center" />
-                <TextBox Grid.Row="4" Grid.Column="1" x:Name="Host" Style="{StaticResource Field}" MaxLength="63" Margin="0,3" />
-                <TextBlock Grid.Row="5" Text="Admin password" VerticalAlignment="Center" />
-                <PasswordBox Grid.Row="5" Grid.Column="1" x:Name="AdminPw" Style="{StaticResource SecretField}" MaxLength="128" Margin="0,3" />
-            </Grid>
-            <CheckBox x:Name="Ssh" Margin="150,8,0,0" Foreground="{StaticResource TextBrush}" Content="SSH on (a user and a key can be added on the gateway's System page)" />
-        </StackPanel>
-
-        <!-- 4 go -->
-        <TextBlock Style="{StaticResource Label}" Margin="0,22,0,6" Text="4  Go" />
-        <TextBlock x:Name="ConfirmAsk" TextWrapping="Wrap" Foreground="{StaticResource TextDimBrush}" Text="Choose a card first." />
-        <TextBox x:Name="Confirm" Style="{StaticResource Field}" Margin="0,8,0,0" MaxLength="16" TextChanged="OnConfirmChanged" />
-        <ProgressBar x:Name="Bar" Height="6" Margin="0,14,0,0" Minimum="0" Maximum="1000" Visibility="Collapsed" />
-        <TextBlock x:Name="Status" Margin="0,8,0,0" TextWrapping="Wrap" FontSize="12.5" Foreground="{StaticResource TextDimBrush}" />
-        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,18,0,0">
-            <Button Style="{StaticResource GhostButton}" Content="Close" IsCancel="True" Click="OnClose" />
-            <Button x:Name="GoButton" Style="{StaticResource PrimaryButton}" Margin="10,0,0,0" Click="OnGo" IsEnabled="False">
-                <TextBlock x:Name="GoWords" Text="Write the card" />
-            </Button>
-        </StackPanel>
-    </StackPanel>
+        <!-- the buttons of the step -->
+        <Border Grid.Column="1" Grid.Row="1" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,1,0,0" Padding="32,12,32,14">
+            <DockPanel x:Name="Foot" LastChildFill="False" />
+        </Border>
+    </Grid>
 </Window>
