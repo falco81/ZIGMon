@@ -2155,3 +2155,45 @@ button.ident.on svg{color:#ffd866;animation:identPulse .25s steps(2,end) infinit
 .pa-hr-r::-moz-range-track { background: transparent; }
 .pa-sil { align-items: center; }
 .pa-sil > .switch { flex: 0 0 auto; }
+
+/* (1.15.3) a new password typed twice (pwPair): the eye inside the first field, the live hint under the pair */
+.pw-pair { display: flex; flex-direction: column; gap: var(--s2); }
+.pw-pair .field { margin: 0; }
+.pw-wrap { position: relative; display: block; }
+.pw-wrap input { width: 100%; padding-right: 46px; }
+.pw-wrap .pw-eye { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); width: 36px; min-height: 32px; height: 32px; border: 0; background: transparent; color: var(--dim); }
+.pw-wrap .pw-eye[aria-pressed="true"] { color: var(--info); }
+.pw-wrap .pw-eye svg { width: 18px; height: 18px; }
+.pw-hint { min-height: 1.3em; margin: 0; }
+.pw-hint.ok { color: var(--ok); }
+.pw-hint.warn { color: var(--warn); }
+.pw-hint.crit { color: var(--crit); }
+input.bad { border-color: var(--crit); }
+
+/* (1.15.3, Pi) the users: one compact row each, edited in a sheet */
+.pu-search { display: flex; align-items: center; gap: 8px; margin-bottom: var(--s3); }
+.pu-search svg { width: 16px; height: 16px; color: var(--dim); flex: none; }
+.pu-search .qs { flex: 1; }
+.pu-list { display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: var(--r); overflow: hidden; }
+.pu-row { display: flex; align-items: center; gap: 12px; padding: 10px 12px; background: var(--panel2); }
+.pu-row + .pu-row { border-top: 1px solid var(--line); }
+.pu-row:hover { background: rgba(88, 166, 255, .06); }
+.pu-av { width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; flex: none; font-weight: 700;
+  background: linear-gradient(135deg, rgba(88, 166, 255, .35), rgba(163, 113, 247, .35)); color: var(--text); }
+.pu-who { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.pu-who b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pu-badges { display: flex; gap: 6px; flex-wrap: wrap; }
+.pu-acts { display: flex; gap: 6px; flex: none; }
+.pu-acts button { min-height: 34px; }
+.pu-empty { padding: 14px; margin: 0; }
+.pu-keys { display: flex; flex-direction: column; gap: 6px; margin-bottom: var(--s3); }
+.pu-key { display: flex; align-items: center; gap: 10px; padding: 6px 8px; border: 1px solid var(--line); border-radius: var(--r); background: var(--panel2); }
+.pu-kc { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pu-fp { flex: none; font-size: 12px; }
+.pu-key button.icon { width: 32px; min-height: 32px; height: 32px; }
+.pu-line { display: flex; justify-content: flex-end; gap: 8px; margin: var(--s2) 0 var(--s4); }
+@media (max-width: 560px) {
+  .pu-fp { display: none; }
+  .pu-acts button.small:not(.danger) { padding: 0 10px; }
+}
+.pu-sub { margin: var(--s4) 0 var(--s2); font-size: 12px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--dim); }

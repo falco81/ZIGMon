@@ -251,6 +251,7 @@
     mic: 'M12 3a3 3 0 0 1 3 3v6a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3zM5 11a7 7 0 0 0 14 0M12 18v3M8 21h8',
     stop: 'M6 6h12v12H6z',
     wave2: 'M3 12h2M7 8v8M11 5v14M15 9v6M19 7v10',
+    eye: 'M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12zM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6',
   };
   function icon(name) {
     const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -1290,8 +1291,9 @@ function qsTake(i) {
         meter.style.background = ['var(--crit)', 'var(--crit)', 'var(--warn)', 'var(--info)', 'var(--ok)'][s];
       });
       const btn = h('button.primary', { type: 'submit' }, 'Set the password');
-      const form = h('form', h('label.field', h('span', 'Admin password'), pw), h('div.meter', meter),
-        h('label.field', h('span', 'Repeat it'), pw2), btn);
+      const pair = pwPair({ a: pw, b: pw2, label: 'Admin password', label2: 'Repeat it' });   // (1.15.3) the shared pair
+      pair.bind(btn);
+      const form = h('form', pair.el, h('div.meter', meter), btn);
       form.addEventListener('submit', (e) => {
         e.preventDefault();
         if (pw.value.length < 8) return toast('At least 8 characters, please', 'crit');
@@ -1766,6 +1768,59 @@ function qsTake(i) {
     return h('input', Object.assign({ value: value || '', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false' }, attrs || {}));
   }
   function fld(label, input, help) { return h('label.field', h('span', label), input, help ? h('div.help', help) : null); }
+  // (1.15.3) A new password typed twice: the pair, a show/hide eye, a live hint (too short, differs, matches) and the
+  // buttons bound to it kept disabled until both agree and the length is right. o.a / o.b: inputs already on the page
+  // (else made here); o.min, o.max; o.noColon (chpasswd takes no ":"). Every field on this web that SETS a password uses it.
+  function pwPair(o) {
+    o = o || {};
+    const min = o.min || 8, max = o.max || 128;
+    const a = o.a || h('input', { type: 'password', autocomplete: 'new-password', maxlength: max, placeholder: o.placeholder || (min + '-' + max + ' characters') });
+    const b = o.b || h('input', { type: 'password', autocomplete: 'new-password', maxlength: max, placeholder: 'The same again' });
+    a.setAttribute('aria-label', a.getAttribute('aria-label') || o.label || 'New password');
+    b.setAttribute('aria-label', b.getAttribute('aria-label') || 'Repeat the password');
+    a.classList.add('pw-a');
+    b.classList.add('pw-b');
+    const hint = h('div.help.pw-hint', { 'aria-live': 'polite' });
+    const eye = h('button.icon.pw-eye', { type: 'button', title: 'Show the password', 'aria-label': 'Show the password', 'aria-pressed': 'false' }, icon('eye'));
+    eye.addEventListener('click', () => {
+      const show = a.type === 'password';
+      a.type = b.type = show ? 'text' : 'password';
+      eye.setAttribute('aria-pressed', String(show));
+      eye.title = show ? 'Hide the password' : 'Show the password';
+    });
+    const btns = [];
+    const check = () => {
+      const v = a.value, w = b.value;
+      if (!v && !w) return { ok: false, msg: '', kind: '' };
+      if (v.length < min) return { ok: false, msg: 'At least ' + min + ' characters', kind: 'warn' };
+      if (v.length > max) return { ok: false, msg: 'At most ' + max + ' characters', kind: 'warn' };
+      if (o.noColon && v.includes(':')) return { ok: false, msg: 'No ":" in it', kind: 'warn' };
+      if (!w) return { ok: false, msg: 'Type it once more below', kind: '' };
+      if (v !== w) return { ok: false, msg: 'The two passwords differ', kind: 'crit' };
+      return { ok: true, msg: 'The two match', kind: 'ok' };
+    };
+    const upd = () => {
+      const c = check();
+      hint.textContent = c.msg;
+      hint.className = 'help pw-hint' + (c.kind ? ' ' + c.kind : '');
+      b.classList.toggle('bad', c.kind === 'crit');
+      for (const x of btns) if (!x.classList.contains('busy')) x.disabled = !c.ok;
+    };
+    a.addEventListener('input', upd);
+    b.addEventListener('input', upd);
+    const el = h('div.pw-pair',
+      h('label.field', h('span', o.label || 'New password'), h('div.pw-wrap', a, eye)),
+      h('label.field', h('span', o.label2 || 'Repeat the password'), b), hint);
+    const me = {
+      a, b, el, hint,
+      ok: () => check().ok,
+      value: () => a.value,
+      clear: () => { a.value = b.value = ''; upd(); },
+      bind: (btn) => { btns.push(btn); upd(); return btn; },
+    };
+    upd();
+    return me;
+  }
   function switchFld(input, label, help) { return h('label.field.switch', input, h('div', h('span', label), help ? h('div.help', { style: 'margin-top:2px' }, help) : null)); }
 
   async function networkPage(page, token) {
@@ -2315,12 +2370,14 @@ function qsTake(i) {
     const nw = h('input', { type: 'password', autocomplete: 'new-password', placeholder: '8+ characters' });
     const nw2 = h('input', { type: 'password', autocomplete: 'new-password' });
     const savePw = h('button.primary', { type: 'submit' }, 'Change password');
+    const nwPair = pwPair({ a: nw, b: nw2, label: 'New password', label2: 'Repeat' });   // (1.15.3) the shared pair
+    nwPair.bind(savePw);
     const pwForm = h('form.card', h('h2', icon('key'), 'Admin password'), h('label.field', h('span', 'Current password'), cur),
-      h('div.inline', h('label.field', h('span', 'New password'), nw), h('label.field', h('span', 'Repeat'), nw2)), foot(savePw));
+      nwPair.el, foot(savePw));
     pwForm.addEventListener('submit', (e) => {
       e.preventDefault();
       if (nw.value !== nw2.value) return toast('The new passwords differ', 'crit');
-      withBusy(savePw, async () => { const r = await api('/system/password', { current: cur.value, new: nw.value }); S.csrf = r.csrf; cur.value = nw.value = nw2.value = ''; toast('Password changed; other sessions were logged out', 'ok'); });
+      withBusy(savePw, async () => { const r = await api('/system/password', { current: cur.value, new: nw.value }); S.csrf = r.csrf; cur.value = ''; nwPair.clear(); toast('Password changed; other sessions were logged out', 'ok'); });
     });
 
     const lvl = h('select', ['error', 'warn', 'info', 'debug'].map((l) => { const o = h('option', { value: l }, l); if (l === s.log_level) o.selected = true; return o; }));
@@ -11736,7 +11793,7 @@ function qsTake(i) {
     return h('div.card', h('h2', icon('disk'), 'Backup and restore'),
       h('div.help', 'Every setting of the gateway and its modules: locks, sensors, tags, learned IR and 433 MHz codes, lamps, rules, pins. The TLS key is never in it (new hardware makes its own).'),
       h('div.gap'), switchFld(sec, 'Include the secrets', 'Wi-Fi passwords, the admin password, the ZIGMon pairing, the lock keys - sealed with a passphrase (AES-256-GCM).'),
-      h('div.inline', fld('Passphrase', pass), fld('Repeat', pass2)),
+      pwPair({ a: pass, b: pass2, label: 'Passphrase', label2: 'Repeat the passphrase' }).el,   // (1.15.3) the shared pair
       kv([['Settings', String(info.entries || '-')], ['Config hash', info.config_hash ? h('span.mono', info.config_hash.slice(0, 16) + '…') : '']]),
       h('div.card-foot', file, rs, px, dl));
   }
@@ -11864,12 +11921,16 @@ function qsTake(i) {
         setTimeout(() => pw.focus(), 0);
       });
     });
+    // true when it was done (the admin password given and the helper took it)
     const act = async (action, args, title, warn, btn) => {
       const pw = await askPw(title, warn);
-      if (pw === null) return;
-      const run = async () => { st = await api('/system/ssh', { action, args, password: pw }); toast('Done', 'ok'); draw(); };
+      if (pw === null) return false;
+      let done = false;
+      const run = async () => { st = await api('/system/ssh', { action, args, password: pw }); toast('Done', 'ok'); done = true; draw(); };
       if (btn) await withBusy(btn, run); else await run().catch(fail);
+      return done;
     };
+    let qText = '';
     const draw = () => {
       clear(box);
       if (st.error) { add(box, banner('crit', 'alert', h('b', 'SSH and users: '), st.error)); return; }
@@ -11885,47 +11946,109 @@ function qsTake(i) {
       const root = h('select', [['no', 'No'], ['prohibit-password', 'With an SSH key only'], ['yes', 'Yes, with the password too']].map(([v, l]) => { const o = h('option', { value: v }, l); if (v === st.root_login) o.selected = true; return o; }));
       root.addEventListener('change', () => act('sshd-config', { password_auth: st.password_auth, root_login: root.value }, 'Root login: ' + root.selectedOptions[0].textContent + '?',
         root.value === 'yes' ? 'root with a password over SSH is the first thing attackers try: use it only on a network you trust, with a long password.' : '').then(draw));
-      const rootPw = h('input', { type: 'password', autocomplete: 'new-password', placeholder: '8-128 characters' });
-      const rootGo = h('button', { type: 'button', onclick: (e) => { const v = rootPw.value; if (v.length < 8) { toast('At least 8 characters', 'crit'); return; } act('root-password', { password: v }, 'Set root\'s password?', 'root can then log in with it where root login allows a password (and on the USB console).', e.currentTarget).then(() => { rootPw.value = ''; }); } }, 'Set');
+      // (1.15.3) root's password typed twice
+      const rootPw = pwPair({ label: 'Root password' + (st.root_password ? ' (set: type a new one to replace it)' : ' (none: root cannot use a password)'), noColon: true });
+      const rootGo = rootPw.bind(h('button', { type: 'button', 'data-act': 'root-password', onclick: (e) => {
+        if (!rootPw.ok()) return;
+        act('root-password', { password: rootPw.value() }, 'Set root\'s password?', 'root can then log in with it where root login allows a password (and on the USB console).', e.currentTarget).then((ok) => { if (ok) rootPw.clear(); });
+      } }, 'Set'));
       add(box, h('div.grid.g2',
         h('div.card', h('h2', icon('shield'), 'SSH', h('span.right', badge(st.enabled ? 'On' : 'Off', st.enabled ? 'ok' : 'plain'))),
           switchFld(sshSw, 'SSH server', 'Logging in over the network (port 22).'),
           switchFld(pwSw, 'Password login', 'Off: only SSH keys (safer).'),
           fld('Root login', root, 'Who may log in as root over SSH.'),
-          h('div.field', h('span.lbl', 'Root password' + (st.root_password ? ' (set)' : ' (none: root cannot use a password)')), h('div.row', { style: 'gap:6px' }, rootPw, rootGo)),
+          rootPw.el, h('div.card-foot', rootGo),
           (st.root_keys || []).length ? h('div.help', 'root\'s own keys: ' + st.root_keys.map((k) => k.type + ' ' + k.fp).join(', ')) : null),
-        addUserCard()));
-      for (const u of users) add(box, userCard(u, users));
+        usersCard(users)));
     };
-    const addUserCard = () => {
-      const name = h('input', { maxlength: 31, placeholder: 'e.g. jan', autocapitalize: 'off', spellcheck: 'false' });
-      const pw = h('input', { type: 'password', autocomplete: 'new-password', placeholder: '8-128 characters' });
-      const sudo = h('input', { type: 'checkbox', checked: true });
-      const go = h('button.primary', { type: 'button', onclick: (e) => act('user-add', { name: name.value.trim().toLowerCase(), password: pw.value, sudo: sudo.checked },
-        'Add the user ' + name.value.trim().toLowerCase() + '?', sudo.checked ? 'With sudo the user can do anything on the Pi.' : '', e.currentTarget) }, icon('plus'), 'Add user');
-      return h('div.card', h('h2', icon('user'), 'Add a user'), fld('User name', name, 'a-z, 0-9, _ and -'), fld('Password', pw), switchFld(sudo, 'sudo', 'May run commands as root (administer the Pi).'), h('div.card-foot', go));
+    // (1.15.3) the users as one list - one compact row each, edited in a sheet - not a card each (ten users were ten cards)
+    const USERS_QS = (rows) => ({ rows,
+      text: (u) => [u.name, u.sudo ? 'sudo' : '', (u.keys || []).map((k) => k.comment || '').join(' ')].join(' '),
+      fields: [
+        { k: 'name', label: 'Name', ex: 'jan, eva', get: (u) => u.name },
+        { k: 'sudo', label: 'sudo', ex: 'yes, no', get: (u) => (u.sudo ? 'yes' : 'no') },
+        { k: 'keys', label: 'SSH keys', also: ['key'], ex: '0, 1, 2', get: (u) => String((u.keys || []).length) },
+        { k: 'comment', label: 'Key comment', ex: 'jan@laptop', get: (u) => (u.keys || []).map((k) => k.comment || '').join(' '), suggest: false }] });
+    const lastSudoOf = (u, users) => u.sudo && users.filter((x) => x.sudo).length === 1;
+    const usersCard = (users) => {
+      const addBtn = h('button.primary', { type: 'button', 'data-act': 'user-new', onclick: () => editUser(null) }, icon('plus'), 'Add a user');
+      const list = h('div.pu-list', { role: 'list' });
+      let filter = null;
+      const paint = () => {
+        clear(list);
+        const m = filter ? qsCompile(filter.value, USERS_QS(() => users)) : null;
+        const shown = m ? users.filter(m) : users;
+        for (const u of shown) list.appendChild(userRow(u, users));
+        if (!users.length) list.appendChild(h('div.help.pu-empty', 'No user of your own yet: add one to log in over SSH.'));
+        else if (!shown.length) list.appendChild(h('div.help.pu-empty', 'No user matches the filter.'));
+      };
+      if (users.length > 6) {
+        filter = h('input', { type: 'search', placeholder: 'Filter: name, sudo:yes, keys:0', 'aria-label': 'Filter the users', autocomplete: 'off', spellcheck: 'false', value: qText });
+        filter.addEventListener('input', () => { qText = filter.value; paint(); });
+      }
+      paint();
+      return h('div.card.pu-card', h('h2', icon('user'), 'Users', h('span.right', badge(users.length + ' user' + (users.length === 1 ? '' : 's'), 'plain'))),
+        filter ? h('label.ws-search.pu-search', icon('search'), qsAttach(filter, USERS_QS(() => users))) : null,
+        list, h('div.card-foot', addBtn));
     };
-    const userCard = (u, users) => {
-      const lastSudo = u.sudo && users.filter((x) => x.sudo).length === 1;
-      const sudoSw = h('input.toggle', { type: 'checkbox', checked: !!u.sudo, disabled: lastSudo });
-      sudoSw.addEventListener('change', () => act('user-sudo', { name: u.name, on: sudoSw.checked }, (sudoSw.checked ? 'Give ' : 'Take ') + u.name + ' sudo?', '').then(draw));
-      const key = h('textarea', { rows: 2, placeholder: 'ssh-ed25519 AAAA... you@pc', spellcheck: 'false' });
-      const addKey = h('button', { type: 'button', onclick: (e) => act('key-add', { name: u.name, key: key.value.trim() }, 'Add this key for ' + u.name + '?', '', e.currentTarget) }, icon('key'), 'Add key');
-      const pw = h('input', { type: 'password', autocomplete: 'new-password', placeholder: 'a new password' });
-      const setPw = h('button', { type: 'button', onclick: (e) => act('user-password', { name: u.name, password: pw.value }, 'Set ' + u.name + '\'s password?', '', e.currentTarget) }, 'Set');
-      const del = h('button.danger', { type: 'button', disabled: lastSudo, title: lastSudo ? 'The last user with sudo stays' : '', onclick: (e) => act('user-del', { name: u.name }, 'Delete the user ' + u.name + '?', 'Their home folder goes too. This cannot be undone.', e.currentTarget) }, icon('trash'), 'Delete user');
-      const keys = (u.keys || []).map((k) => h('div.item', h('span.mono', k.type.replace('ssh-', '') + ' ' + k.fp), h('span.dim', ' ' + (k.comment || '')),
-        h('button.icon', { type: 'button', title: 'Remove this key', onclick: (e) => act('key-del', { name: u.name, fp: k.fp }, 'Remove this key from ' + u.name + '?', '', e.currentTarget) }, icon('trash'))));
-      return h('div.card', h('h2', icon('user'), u.name, h('span.right', u.sudo ? badge('sudo', 'info') : null, badge((u.keys || []).length + ' key' + ((u.keys || []).length === 1 ? '' : 's'), 'plain'))),
-        switchFld(sudoSw, 'sudo', lastSudo ? 'The last user with sudo keeps it.' : 'May administer the Pi.'),
-        h('div.sub', 'SSH keys'), keys.length ? h('div.list', keys) : h('div.help', 'No key: this user logs in with the password (where allowed).'),
-        h('div.field', key), h('div.row', { style: 'gap:6px;flex-wrap:wrap' }, addKey),
-        h('div.field', h('span.lbl', 'Password'), h('div.row', { style: 'gap:6px' }, pw, setPw)),
-        h('div.card-foot', del));
+    const userRow = (u, users) => {
+      const nk = (u.keys || []).length, last = lastSudoOf(u, users);
+      const edit = h('button.small', { type: 'button', 'data-act': 'user-edit', onclick: () => editUser(u.name) }, icon('edit'), 'Edit');
+      const del = h('button.small.danger', { type: 'button', 'data-act': 'user-del', disabled: last, title: last ? 'The last user with sudo stays' : 'Delete ' + u.name,
+        'aria-label': 'Delete ' + u.name, onclick: (e) => act('user-del', { name: u.name }, 'Delete the user ' + u.name + '?', 'Their home folder goes too. This cannot be undone.', e.currentTarget) }, icon('trash'));
+      return h('div.pu-row', { role: 'listitem', 'data-user': u.name },
+        h('span.pu-av', u.name.slice(0, 1).toUpperCase()),
+        h('div.pu-who', h('b', u.name),
+          h('div.pu-badges', u.sudo ? badge('sudo', 'info') : null, badge(nk + ' key' + (nk === 1 ? '' : 's'), nk ? 'ok' : 'plain'),
+            last ? badge('the last sudo user', 'warn') : null)),
+        h('div.pu-acts', edit, del));
+    };
+    // the sheet: a new user (name, password twice, sudo) or one user's sudo, keys and password
+    const editUser = (name) => {
+      const users = st.users || [];
+      const u = name ? users.find((x) => x.name === name) : null;
+      if (name && !u) return;
+      const again = () => { if (name && (st.users || []).some((x) => x.name === name)) editUser(name); };
+      openSheet((p, close) => {
+        const run = async (action, args, title, warn) => { close(); const ok = await act(action, args, title, warn); if (action !== 'user-del') again(); return ok; };
+        if (!u) {
+          const nm = h('input', { maxlength: 31, placeholder: 'e.g. jan', autocapitalize: 'off', spellcheck: 'false', 'aria-label': 'User name' });
+          const pw = pwPair({ label: 'Password', noColon: true });
+          const sudo = h('input.toggle', { type: 'checkbox', checked: true });
+          const go = pw.bind(h('button.primary', { type: 'button', 'data-act': 'user-add' }, icon('plus'), 'Add user'));
+          go.addEventListener('click', () => {
+            const n = nm.value.trim().toLowerCase();
+            if (!/^[a-z_][a-z0-9_-]{0,30}$/.test(n)) { toast('A name: a-z, 0-9, _ and -', 'crit'); return; }
+            if (!pw.ok()) return;
+            close();
+            act('user-add', { name: n, password: pw.value(), sudo: sudo.checked }, 'Add the user ' + n + '?', sudo.checked ? 'With sudo the user can do anything on the Pi.' : '');
+          });
+          add(p, [h('h2', icon('user'), 'Add a user'), fld('User name', nm, 'a-z, 0-9, _ and -'), pw.el,
+            switchFld(sudo, 'sudo', 'May run commands as root (administer the Pi).'),
+            h('div.actions', h('button', { type: 'button', onclick: close }, 'Cancel'), go)]);
+          return;
+        }
+        const last = lastSudoOf(u, users);
+        const sudoSw = h('input.toggle', { type: 'checkbox', checked: !!u.sudo, disabled: last });
+        sudoSw.addEventListener('change', () => run('user-sudo', { name: u.name, on: sudoSw.checked }, (sudoSw.checked ? 'Give ' : 'Take ') + u.name + ' sudo?', ''));
+        const keys = (u.keys || []).map((k) => h('div.pu-key',
+          h('span.badge.plain.mono', String(k.type || '').replace('ssh-', '')),
+          h('span.pu-kc', k.comment || '(no comment)'), h('span.mono.dim.pu-fp', String(k.fp || '').replace(/^SHA256:/, '').slice(0, 12) + '…'),
+          h('button.icon', { type: 'button', title: 'Remove this key', 'aria-label': 'Remove the key ' + (k.comment || k.fp), onclick: () => run('key-del', { name: u.name, fp: k.fp }, 'Remove this key from ' + u.name + '?', '') }, icon('x'))));
+        const key = h('textarea', { rows: 2, placeholder: 'ssh-ed25519 AAAA... you@pc', spellcheck: 'false', 'aria-label': 'A new SSH key' });
+        const addKey = h('button', { type: 'button', 'data-act': 'key-add', onclick: () => { const v = key.value.trim(); if (!v) return; run('key-add', { name: u.name, key: v }, 'Add this key for ' + u.name + '?', ''); } }, icon('key'), 'Add key');
+        const pw = pwPair({ label: 'New password', noColon: true });
+        const setPw = pw.bind(h('button', { type: 'button', 'data-act': 'user-password', onclick: () => { if (pw.ok()) run('user-password', { name: u.name, password: pw.value() }, 'Set ' + u.name + '\'s password?', ''); } }, 'Set password'));
+        add(p, [h('h2', icon('user'), u.name, h('span.right', u.sudo ? badge('sudo', 'info') : null)),
+          switchFld(sudoSw, 'sudo', last ? 'The last user with sudo keeps it.' : 'May administer the Pi.'),
+          h('div.pu-sub', 'SSH keys'), keys.length ? h('div.pu-keys', keys) : h('div.help', 'No key: this user logs in with the password (where allowed).'),
+          h('div.field', key), h('div.pu-line', addKey),
+          h('div.pu-sub', 'Password'), pw.el, h('div.pu-line', setPw),
+          h('div.actions', h('button', { type: 'button', onclick: close }, 'Close'))]);
+      });
     };
     draw();
   }
-
 
   window.addEventListener('hashchange', () => { if (!$('#app').hidden) render(); });
   boot();

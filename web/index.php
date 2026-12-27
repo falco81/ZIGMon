@@ -6272,6 +6272,8 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .ot .note.reason{color:var(--tx-dim)}
   .ot .says{font-size:12px;color:var(--tx-mut);margin-top:2px}
   .ot .said{font-size:13px;min-height:1em;margin-top:6px} .ot .said.bad{color:var(--crit)}
+  .ot .said.good{color:var(--ok)}   /* (5.93.3) a new password's two boxes agree (zPwPair) */
+  .ot .sbk-dlg input + input{margin-top:8px}
   .ot .set-item{margin-bottom:10px}
   .ot .muted{color:var(--tx-mut)} .ot .dim{opacity:.55}
   .ot .drop{cursor:pointer;text-align:center}
@@ -24592,10 +24594,11 @@ function passwordChange(forced) {
       ? 'This account was given its password by somebody else (or by the installation). Choose one of your own to go on - eight characters or more. Every other sign-in of the account ends.'
       : 'Eight characters or more. Every other sign-in of this account ends; this one stays.'));
     f.old = zSecret('the password you have now'); f.old.autocomplete = 'current-password';
-    f.new1 = zSecret('the new one'); f.new2 = zSecret('the new one again');
+    f.pair = zPwPair({placeholder: 'the new one'}); f.new1 = f.pair.a; f.new2 = f.pair.b;   // (5.93.3) the shared pair
     body.appendChild(zField('Now', f.old));
     body.appendChild(zField('New', f.new1));
     body.appendChild(zField('Again', f.new2));
+    body.appendChild(f.pair.hint);
     f.said = el('div', 'said', '');
     body.appendChild(f.said);
   }, (forced ? [{words: 'Sign out', icon: 'door', go: function () { closeZModal(); lockNow(); }}] : [{words: 'Cancel', close: true}]).concat([
@@ -24608,6 +24611,7 @@ function passwordChange(forced) {
         signedInAs(r.who || LOCK.who);
       }, function (e) { f.said.className = 'said bad'; f.said.textContent = e.message; }).then(function () { zbusy(b, false); });
     }}]), 'narrow');
+  zPwBind(f.pair);
   if (forced) $('zmodal-x').hidden = true;
   ZM.onClose = function () { $('zmodal-x').hidden = false; };
 }
@@ -32396,25 +32400,30 @@ function accountPassword(a) {
   var f = {};
   zmodal('A new password for ' + a.name, function (body) {
     body.appendChild(el('p', 'note', 'Every sign-in of ' + a.name + ' ends. Tell them the password by another road than this page.'));
-    f.pw = zSecret('eight characters or more'); f.pw.autocomplete = 'new-password';
+    f.pair = zPwPair(); f.pw = f.pair.a;
     body.appendChild(zField('Password', f.pw));
+    body.appendChild(zField('Again', f.pair.b));
+    body.appendChild(f.pair.hint);
     f.must = zSwitch(true);
     body.appendChild(zRow('Changed at the next sign-in', 'They choose their own before they can do anything else.', f.must));
     var gen = el('a', 'fgo', 'Make one up'); gen.href = '#';
     gen.onclick = function (e) {
       e.preventDefault();
       var words = new Uint8Array(12); crypto.getRandomValues(words);
-      f.pw.type = 'text';
-      f.pw.value = Array.prototype.map.call(words, function (n) { return 'abcdefghjkmnpqrstuvwxyz23456789'[n % 31]; }).join('');
+      f.pw.type = 'text'; f.pair.b.type = 'text';
+      f.pw.value = f.pair.b.value = Array.prototype.map.call(words, function (n) { return 'abcdefghjkmnpqrstuvwxyz23456789'[n % 31]; }).join('');
+      f.pair.update();
     };
     body.appendChild(gen);
   }, [{words: 'Cancel', close: true},
       {words: 'Set it', cls: 'primary', icon: 'key', go: function (b) {
+        if (!f.pair.ok()) { f.pair.update(); return; }
         zbusy(b, true);
         post('accounts-do', {action: 'password', name: a.name, password: f.pw.value, must_change: f.must._get()}).then(function (y) {
           closeZModal(); toast(y.message, true); drawAccounts(y);
-        }, zoops).then(function () { zbusy(b, false); });
+        }, zoops).then(function () { zbusy(b, false); f.pair.update(); });
       }}], 'narrow');
+  zPwBind(f.pair);
 }
 // A PIN account (5.19.1): no name to type, only the PIN - the page asks for
 // it with the boxes it always had. 4 to 12 digits or letters, one per account.
@@ -32442,7 +32451,7 @@ $('account-add').onclick = function () {
   zmodal('A new account', function (body) {
     var kindItem = zField('Signs in with', zSeg([['password', 'A name and a password'], ['pin', 'A PIN']], 'password', function (k) {
       f.kind = k;
-      [[pwItem, k !== 'pin'], [mustItem, k !== 'pin'], [pinItem, k === 'pin']].forEach(function (x) {
+      [[pwItem, k !== 'pin'], [pw2Item, k !== 'pin'], [mustItem, k !== 'pin'], [pinItem, k === 'pin']].forEach(function (x) {
         x[0].hidden = !x[1]; x[0].style.display = x[1] ? '' : 'none';
       });
       nameItem.querySelector('.says').textContent = k === 'pin'
@@ -32459,9 +32468,12 @@ $('account-add').onclick = function () {
     var sayRole = function () { var x = roles.filter(function (y) { return y.role === f.role.value; })[0]; says.textContent = x ? x.words : ''; };
     f.role.onchange = sayRole;
     var item = zField('Role', f.role); item.appendChild(says); body.appendChild(item); sayRole();
-    f.pw = zSecret('eight characters or more'); f.pw.autocomplete = 'new-password';
+    f.pair = zPwPair(); f.pw = f.pair.a;
     var pwItem = zField('Password', f.pw);
+    var pw2Item = zField('Again', f.pair.b);
+    pw2Item.appendChild(f.pair.hint);
     body.appendChild(pwItem);
+    body.appendChild(pw2Item);
     f.pin = pinField();
     var pinItem = zField('PIN', f.pin, 'Typed into the boxes when somebody unlocks editing; it must differ from every other PIN.');
     pinItem.hidden = true; pinItem.style.display = 'none';
@@ -32473,6 +32485,7 @@ $('account-add').onclick = function () {
     body.appendChild(zField('Note', f.note));
   }, [{words: 'Cancel', close: true},
       {words: 'Make it', cls: 'primary', icon: 'add', go: function (b) {
+        if (f.kind !== 'pin' && !f.pair.ok()) { f.pair.update(); if (!f.pair.hint.textContent) f.pair.hint.textContent = 'type the password twice'; f.pair.hint.className = 'said pw-said bad'; return; }   // (5.93.3) twice, the same
         zbusy(b, true);
         var send = {action: 'add', kind: f.kind, name: f.name.value.trim(), role: f.role.value, note: f.note.value};
         if (f.kind === 'pin') send.pin = f.pin.value;
@@ -38631,6 +38644,40 @@ function zSecret(placeholder) {
   if (placeholder) i.placeholder = placeholder;
   return i;
 }
+// (5.93.3) A new password typed twice, everywhere ZIGMon sets one: the second box, a live hint (too short, differs,
+// the two match) and the popup's main button kept disabled until they agree (zPwBind). o.min (8), o.optional (both
+// empty is fine: a backup's passphrase), o.placeholder, o.a: the first box when it is made elsewhere.
+function zPwPair(o) {
+  o = o || {};
+  var min = o.min || 8;
+  var p = {a: o.a || zSecret(o.placeholder || 'eight characters or more'), b: zSecret('the same again'), btns: []};
+  p.a.classList.add('pw-a'); p.b.classList.add('pw-b');
+  p.b.setAttribute('aria-label', 'Repeat the password');
+  p.hint = el('div', 'said pw-said', '');
+  p.hint.setAttribute('aria-live', 'polite');
+  p.check = function () {
+    var v = p.a.value, w = p.b.value;
+    if (!v && !w) return o.optional ? {ok: true, msg: ''} : {ok: false, msg: ''};
+    if (v.length < min) return {ok: false, msg: 'at least ' + min + ' characters', bad: true};
+    if (!w) return {ok: false, msg: 'type it once more'};
+    if (v !== w) return {ok: false, msg: 'the two differ', bad: true};
+    return {ok: true, msg: 'the two match', good: true};
+  };
+  p.ok = function () { return p.check().ok; };
+  p.value = function () { return p.a.value; };
+  p.update = function () {
+    var c = p.check();
+    p.hint.textContent = c.msg;
+    p.hint.className = 'said pw-said' + (c.bad ? ' bad' : c.good ? ' good' : '');
+    p.btns.forEach(function (x) { if (!x.classList.contains('busy')) x.disabled = !c.ok; });
+  };
+  p.bind = function (btn) { if (btn) { p.btns.push(btn); p.update(); } return btn; };
+  p.a.addEventListener('input', p.update);
+  p.b.addEventListener('input', p.update);
+  return p;
+}
+// the open popup's main button bound to the pair (called right after zmodal)
+function zPwBind(p) { var b = $('zmodal-foot') && $('zmodal-foot').querySelector('.btn.primary'); p.bind(b); p.update(); }
 function zSelect(pairs, value) {
   var s = el('select');
   pairs.forEach(function (p) { var o = el('option', '', p[1]); o.value = p[0]; s.appendChild(o); });
@@ -45333,12 +45380,18 @@ function sbkReplaceAsk(x, b) {
 function sbkDownloadAsk(x, b) {
   if (!b) return;
   if (x.kind === 'esp32') {
+    var sbkPair = null;
     zmodal('Download the backup of ' + x.label + '?', function (body) {
       body.classList.add('sbk-dlg');
       body.appendChild(el('p', 'note', 'Without a passphrase the file holds every setting but no secret. With one, the secrets are sealed with it '
         + '(AES-256-GCM): the gateway’s own page restores the file with that passphrase. The download is written into the events, by your name.'));
       var pw = el('input'); pw.type = 'password'; pw.id = 'sbk-dl-pass'; pw.placeholder = 'passphrase (optional, 8+ characters)'; pw.autocomplete = 'new-password';
+      var pair = zPwPair({a: pw, optional: true});   // (5.93.3) a passphrase typed twice (none: both empty)
+      pair.b.id = 'sbk-dl-pass2'; pair.b.placeholder = 'the passphrase again';
       body.appendChild(pw);
+      body.appendChild(pair.b);
+      body.appendChild(pair.hint);
+      sbkPair = pair;
       // (5.78.1) every secret unencrypted and in words: Wi-Fi passwords, the pairing key, the locks' keys
       var px = el('details', 'sbk-plain');
       px.appendChild(el('summary', '', 'Or: download in plain text (every secret unencrypted)'));
@@ -45357,8 +45410,10 @@ function sbkDownloadAsk(x, b) {
             post('shellybackup-do', {action: 'download', id: b.id, plain: true, confirm: cf}).then(sbkSave).catch(zoops);
             return;
           }
+          if (sbkPair && !sbkPair.ok()) { toast('The two passphrases differ', false); return; }
           post('shellybackup-do', {action: 'download', id: b.id, passphrase: pw}).then(sbkSave).catch(zoops);
         }}], 'narrow');
+    if (sbkPair) zPwBind(sbkPair);
     return;
   }
   zconfirm('Download the backup of ' + x.label + '?', 'The archive holds the device’s Wi-Fi password and its cloud token: keep it as you would a password. '
