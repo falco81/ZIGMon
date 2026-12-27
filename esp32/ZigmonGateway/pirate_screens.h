@@ -15,7 +15,12 @@ namespace gw {
 namespace pscr {
 
 constexpr int MAX_SCREENS = 24, MAX_WIDGETS = 8, MAX_ITEMS = 8, MAX_VALUES = 48, QR_MAX = 57;
-enum Kind : uint8_t { K_BIG = 0, K_GAUGE, K_SPARK, K_BAR, K_LIST, K_GRID, K_TEXT, K_QR, K_CLOCK, K_COUNTDOWN, K_KINDS };
+// (1.15.2) ring (a whole ring that fills), state (a lamp, the name and its state), trend (the value, an arrow, a line
+// and a small second line): ZIGMon sends them only to a gateway that has them (an older one gets gauge / big / spark)
+enum Kind : uint8_t { K_BIG = 0, K_GAUGE, K_SPARK, K_BAR, K_LIST, K_GRID, K_TEXT, K_QR, K_CLOCK, K_COUNTDOWN,
+                      K_RING, K_STATE, K_TREND, K_KINDS };
+// (1.15.2) how a widget looks, the Stream Deck plugin's looks by name; one not known draws as classic
+enum Style : uint8_t { S_CLASSIC = 0, S_MINIMAL, S_FILL, S_NEON, S_SPLIT, S_GLASS, S_LABEL, S_DOT, S_LIGHT, S_CONTRAST, S_STYLES };
 enum Col : uint8_t { C_TEXT = 0, C_DIM, C_OK, C_WARN, C_CRIT, C_INFO, C_COLS };
 enum Op : uint8_t { OP_NONE = 0, OP_ABOVE, OP_BELOW, OP_EQUALS, OP_ALERT };
 
@@ -39,6 +44,10 @@ struct Widget {
   int16_t tzMin;          // clock: minutes from UTC (-720..840); 0x7FFF: the gateway's own zone
   uint8_t qrN;            // qr: modules per side (21..57), 0 none
   uint8_t qr[(QR_MAX * QR_MAX + 7) / 8];
+  uint8_t style;          // (1.15.2) Style
+  bool haveAccent;
+  uint16_t accent;        // (1.15.2) "#rrggbb": the colour of its ring, line, bar or outline (else its state's)
+  char sub[24];           // (1.15.2) a small second line (energy today, the room)
 };
 struct Act {
   char run[48];           // a ZIGMon item id; "" none
@@ -66,6 +75,8 @@ struct Layout {
 const char* kindName(int k);
 int kindOf(const char* s);
 const char* colName(int c);
+const char* styleName(int s);
+int styleOf(const char* s);   // S_CLASSIC for one not known
 uint16_t colRgb(int c);
 
 // ZIGMon's layout into `out` (nothing kept on an error: err says why)

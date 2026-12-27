@@ -201,6 +201,44 @@ try:
     check(d.esp_deck_board({'board': 'rpi-zero2w'}) and d.esp_deck_board({'board': 'm5stack-core2'}) and
           not d.esp_deck_board({'board': 'generic'}), 'the Pi gets the deck\'s tiles too')
 
+    print('(5.93.2) the looks, the new widgets, a screen of X / Y only, an older gateway')
+    for wrong, words in (([{'id': 'e', 'widgets': [dict(W1, style='sparkly')]}], 'a look of'),
+                           ([{'id': 'e', 'widgets': [dict(W1, accent='orange')]}], '#rrggbb'),
+                           ([{'id': 'e', 'widgets': [dict(W1, decimals=5)]}], 'decimals 0-3')):
+        code, out = call('/api/esp', {'action': 'ps_set', 'id': GW1, 'screens': wrong}, S)
+        check(code == 400 and words in (out.get('error') or ''), 'refused (%s): %s %r' % (words, code, out))
+    styled = [{'id': 'look', 'name': 'Looks', 'widgets': [
+                  {'id': 'r', 'type': 'ring', 'at': [0, 0, 3, 3], 'item': lid, 'style': 'neon', 'accent': '#FFB020', 'min': 0, 'max': 1},
+                  {'id': 'l', 'type': 'state', 'at': [3, 0, 3, 3], 'item': lid, 'style': 'glass'},
+                  {'id': 'tr', 'type': 'trend', 'at': [0, 3, 6, 3], 'item': lid, 'style': 'split', 'decimals': 1}]},
+              {'id': 'xy', 'name': 'Buttons', 'x': {'run': lid, 'label': 'LED'}}]
+    code, out = call('/api/esp', {'action': 'ps_set', 'id': GW1, 'screens': styled, 'caps': caps}, S)
+    check(code == 200, 'looks kept: %s %r' % (code, out))
+    kept = d.esp_row(GW1).get('pscreens') or [{}]
+    check(kept[0]['widgets'][0].get('style') == 'neon' and kept[0]['widgets'][0].get('accent') == '#ffb020'
+          and kept[0]['widgets'][2].get('decimals') == 1, 'the look, accent and decimals kept: %r' % kept[0].get('widgets'))
+    rt1 = d._esp_rt_of(GW1)
+    row1 = d.esp_row(GW1)
+    old_fw = (rt1.get('hello') or {}).get('fw')
+    lay_old = d.esp_ps_layout(row1, rt1)
+    kinds_old = [w['kind'] for w in lay_old['screens'][0]['widgets']]
+    check(old_fw == '1.14.0' and kinds_old == ['gauge', 'big', 'spark'] and not any('style' in w for w in lay_old['screens'][0]['widgets']),
+          'firmware %s gets the nearest kinds it has, no looks: %r' % (old_fw, lay_old['screens'][0]['widgets']))
+    rt1['hello']['fw'] = '1.15.2'
+    lay_new = d.esp_ps_layout(row1, rt1)
+    ws_new = lay_new['screens'][0]['widgets']
+    check([w['kind'] for w in ws_new] == ['ring', 'state', 'trend'] and ws_new[0].get('style') == 'neon'
+          and ws_new[0].get('accent') == '#ffb020', 'firmware 1.15.2 gets ring, state, trend with their looks: %r' % ws_new)
+    auto = lay_new['screens'][1]['widgets']
+    check(len(auto) == 1 and auto[0]['id'] == '_x' and auto[0]['kind'] == 'state' and auto[0]['at'] == [0, 0, 6, 6]
+          and auto[0].get('value') in ('on', 'off', '-'), 'a screen of X / Y only gets a lamp for its item: %r' % auto)
+    check(d.esp_ps_view(GW1).get('styled') is True and 'neon' in d.esp_ps_view(GW1).get('styles'), 'the sheet hears the gateway draws looks')
+    rt1['hello']['fw'] = old_fw
+    code, out = call('/api/esp', {'action': 'ps_set', 'id': GW1, 'screens': screens, 'caps': caps}, S)
+    rv = out.get('rev')
+    check(code == 200, 'the first screens back: %s %r' % (code, out))
+    check('Nothing on this screen yet' not in (HERE / 'web' / 'index.php').read_text(), 'the sheet never previews "Nothing on this screen yet"')
+
     node_path = subprocess.run(['npm', 'root', '-g'], capture_output=True, text=True).stdout.strip()
     if not node_path or not (Path(node_path) / 'playwright').exists() or not shutil.which('php'):
         print('(the page left out: no playwright or php)')
@@ -233,6 +271,10 @@ try:
             print('  %d page checks; screenshots in %s' % (res.get('checked', 0), shots))
             lay2 = until(lambda: pi.ps_screens and pi.ps_screens[-1].get('rev') == (rv or 1) + 1 and pi.ps_screens[-1], 10)
             check(lay2 and any(w.get('text') == 'Feed the cat' for w in lay2['screens'][1]['widgets']), 'the page\'s edit pushed: %r' % (lay2 or {}).get('screens'))
+            kept2 = d.esp_row(GW1).get('pscreens') or []
+            ring = [w for sc in kept2 for w in sc.get('widgets') or [] if w.get('type') == 'ring']
+            check(ring and ring[0].get('style') == 'neon' and ring[0].get('accent'), 'the page\'s ring with its look kept: %r' % ring)
+            check(len(kept2) == 3 and len(kept2[2].get('widgets') or []) >= 2, 'the screen from a template kept: %r' % kept2[2:])
         finally:
             php.terminate()
 finally:

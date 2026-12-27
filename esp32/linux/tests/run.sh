@@ -19,4 +19,9 @@ g++ -std=gnu++17 -O1 -g -pthread ${SAN:--fsanitize=address} $DEFS -I"$here/inclu
 g++ -std=gnu++17 -O1 -g -pthread ${SAN:--fsanitize=address} $DEFS -I"$here/include" -I"$MB/include" -I"$AJ" -I"$here/../ZigmonGateway" \
   -x c++ -include Arduino.h "$here/tests/wifi_ssid.cpp" "$here/src/wifi.cpp" "$here/src/arduino.cpp" -o "$out/wifi_ssid"
 "$out/wifi_ssid"
+# (1.15.2) the Pirate Audio display's screens from ZIGMon drawn: the new kinds and looks (PSCR_DUMP=dir writes the images)
+g++ -std=gnu++17 -O1 -g -pthread ${SAN:--fsanitize=address} $DEFS -I"$here/include" -I"$MB/include" -I"$AJ" -I"$here/../ZigmonGateway" \
+  -x c++ -include Arduino.h "$here/tests/pirate_screens_draw.cpp" "$here/../ZigmonGateway/pirate_screens.cpp" \
+  "$here/src/pi_gfx.cpp" "$here/src/arduino.cpp" -o "$out/pirate_screens_draw"
+"$out/pirate_screens_draw"
 echo "linux host tests ok"

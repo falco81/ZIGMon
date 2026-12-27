@@ -2887,6 +2887,17 @@ row by row, 1 = dark, as hex).
 | `qr` | the QR code given (ZIGMon encodes it) |
 | `clock` | HH:MM in `tz_min` or the gateway's zone, the label above |
 | `countdown` | the time left to `until` (days, hours, minutes; the seconds in the last day) |
+| `ring` | (1.15.2) a whole ring that fills with `num` between min and max (all of it when no number and `ok`), the value and `sub` inside, the label under it |
+| `state` | (1.15.2) a lamp lit in the colour (the accent if given) unless `dim`, the label (else the value) and the value; tall: the lamp above |
+| `trend` | (1.15.2) the value large with an arrow (last of `values` against the first, 1 % of them counts), `sub` under it, the line of `values` below |
+
+(1.15.2) Also in DATA: `"style"` - the widget's look, the Stream Deck plugin's names: `classic` (the default), `minimal`,
+`fill`, `neon`, `split` (two-tone), `glass`, `label` (bold label), `dot` (status dot), `light`, `contrast` (high contrast);
+a look not known draws as `classic`; `"accent"` (`"#rrggbb"`: the ring, line, bar, lamp or outline in it, else the state's
+colour); `"sub"` (a small second line, 23 bytes: the kWh used today, the room). A gateway before 1.15.2 refuses the kinds
+`ring`, `state` and `trend` (an unknown kind refuses the layout) and ignores the other three: ZIGMon sends such a gateway
+`gauge`, `big` and `spark` instead and leaves the looks out. A screen of X / Y items only is sent by ZIGMon with a `state`
+widget of each item (ids `_x`, `_y`).
 
 ### 26.2 A press: the gateway event `pirate_press`
 

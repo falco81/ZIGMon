@@ -7432,20 +7432,123 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .esp-fb-note.warn{border-color:rgba(210,153,34,.4);background:var(--warn-bg)} .esp-fb-note.warn b{color:var(--warn)}
   /* (5.92) the deck of an M5Stack Core2 (the gateway's sheet) */
   .pisd-notifier{display:flex;flex-direction:column;gap:6px;align-items:flex-start;border:1px solid var(--line);border-radius:12px;padding:12px 14px;margin:6px 0 14px}
-  .esp-ps-scr{border:1px solid var(--line);border-radius:12px;padding:12px;margin:12px 0;display:grid;grid-template-columns:minmax(0,1fr) 260px;gap:14px}
-  @media (max-width:760px){.esp-ps-scr{grid-template-columns:1fr}}
-  .esp-ps-head{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px}
-  .esp-ps-head input[type=text]{flex:1;min-width:120px}
-  .esp-ps-row{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin:6px 0;font-size:13px}
-  .esp-ps-row label{color:var(--dim);font-size:12px}
-  .esp-ps-row input[type=number]{width:70px}
-  .esp-ps-w{border:1px solid var(--line);border-radius:10px;padding:8px 10px;margin:8px 0;background:var(--panel,transparent)}
-  .esp-ps-w .esp-ps-row{margin:4px 0}
-  .esp-ps-item{display:inline-flex;gap:6px;align-items:center;border:1px solid var(--line);border-radius:999px;padding:2px 4px 2px 10px;font-size:12px}
-  .esp-ps-item button{border:0;background:none;color:var(--dim);cursor:pointer;font-size:14px}
-  .esp-ps-prev{position:sticky;top:8px;align-self:start}
-  .esp-ps-prev canvas{width:240px;height:240px;border-radius:14px;background:#0D1117;box-shadow:0 0 0 6px #1b212b, 0 6px 18px rgba(0,0,0,.35)}
-  .esp-ps-prev .dim{font-size:11px;margin-top:8px;text-align:center}
+  /* (5.93.2) the Pirate Audio display's designer: the screens along the top, the library, the screen, what is chosen */
+  .esp-ps .esp-ps-in,.esp-ps input.esp-ps-in,.esp-ps textarea.esp-ps-in{font:inherit;font-size:13px;background:var(--panel2);color:var(--tx);
+    border:1px solid var(--line);border-radius:9px;padding:8px 11px;width:100%;min-width:0;box-sizing:border-box}
+  .esp-ps .esp-ps-in:focus{outline:none;border-color:var(--info);box-shadow:0 0 0 3px rgba(88,166,255,.16)}
+  .esp-ps .esp-ps-in::placeholder{color:var(--tx-mut)}
+  .esp-ps .esp-ps-ta{resize:vertical;min-height:62px;line-height:1.45}
+  .esp-ps select{width:100%;min-height:36px}
+  .esp-ps-old{margin:10px 0}
+  .esp-ps-strip{display:flex;gap:10px;overflow-x:auto;padding:12px 2px 10px;margin:4px 0 6px;scroll-snap-type:x proximity}
+  .esp-ps-thumb{flex:0 0 auto;width:132px;display:flex;flex-direction:column;gap:6px;align-items:stretch;padding:8px;border-radius:14px;
+    background:var(--panel2);border:1px solid var(--line);color:var(--tx);cursor:pointer;text-align:left;scroll-snap-align:start;
+    transition:border-color .15s,transform .15s,box-shadow .15s}
+  .esp-ps-thumb:hover{border-color:var(--line2,#33405a);transform:translateY(-1px)}
+  .esp-ps-thumb.on{border-color:var(--info);box-shadow:0 0 0 3px rgba(88,166,255,.18)}
+  .esp-ps-thumb.drop{border-style:dashed;border-color:var(--info)}
+  .esp-ps-thumb canvas{width:114px;height:114px;border-radius:10px;background:#0D1117;display:block}
+  .esp-ps-tn{display:flex;flex-direction:column;min-width:0}
+  .esp-ps-tn b{font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .esp-ps-tn span{font-size:11px;color:var(--tx-dim)}
+  .esp-ps-add{align-items:center;justify-content:center;border-style:dashed;background:transparent}
+  .esp-ps-add .plus{width:114px;height:114px;border-radius:10px;display:flex;align-items:center;justify-content:center;font-size:34px;
+    color:var(--info);background:rgba(88,166,255,.07)}
+  .esp-ps-add .esp-ps-tn{align-items:center;text-align:center}
+  .esp-ps-none{display:flex;flex-direction:column;gap:8px;align-items:flex-start;padding:18px}
+  .esp-ps-design{display:grid;grid-template-columns:210px minmax(0,1fr) 320px;gap:16px;align-items:start;margin:8px 0 4px}
+  @media (max-width:1280px){.esp-ps-design{grid-template-columns:190px minmax(0,1fr)}.esp-ps-insp{grid-column:1 / -1}}
+  @media (max-width:760px){.esp-ps-design{grid-template-columns:1fr}.esp-ps-lib{order:2}.esp-ps-insp{order:3}}
+  .esp-ps-lib{display:flex;flex-direction:column;gap:4px;max-height:640px;overflow:auto;padding-right:2px}
+  @media (max-width:760px){.esp-ps-lib{flex-direction:row;flex-wrap:wrap;max-height:none}.esp-ps-lib .esp-ps-g{width:100%}.esp-ps-libi{flex:1 1 150px}}
+  .esp-ps-h{font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--tx-dim);margin:0 0 4px}
+  .esp-ps-g{font-size:10.5px;letter-spacing:.06em;text-transform:uppercase;color:var(--tx-mut);margin:8px 0 2px}
+  .esp-ps-libi{display:flex;gap:9px;align-items:center;padding:7px 9px;border-radius:10px;background:var(--panel2);border:1px solid var(--line);
+    color:var(--tx);cursor:grab;text-align:left;position:relative}
+  .esp-ps-libi:hover:not(:disabled){border-color:var(--info)}
+  .esp-ps-libi:disabled{opacity:.45;cursor:not-allowed}
+  .esp-ps-libi .ic,.esp-ps-ih .ic{flex:0 0 30px;height:30px;border-radius:8px;display:flex;align-items:center;justify-content:center;
+    color:var(--info);background:rgba(88,166,255,.1)}
+  .esp-ps-libi .tx{display:flex;flex-direction:column;min-width:0}
+  .esp-ps-libi .tx b{font-size:12.5px}
+  .esp-ps-libi .tx span{font-size:10.5px;color:var(--tx-dim);line-height:1.3}
+  .esp-ps-newb{position:absolute;top:4px;right:6px;font-size:9px;color:var(--warn);border:1px solid rgba(210,153,34,.4);border-radius:6px;padding:0 4px}
+  .esp-ps-mid{display:flex;flex-direction:column;align-items:center;gap:10px;min-width:0}
+  .esp-ps-stage{position:relative;width:min(100%,420px);aspect-ratio:1;border-radius:22px;padding:14px;box-sizing:border-box;
+    background:linear-gradient(160deg,#232a35,#11151b);box-shadow:0 18px 40px rgba(0,0,0,.45),inset 0 1px 0 rgba(255,255,255,.06)}
+  .esp-ps-stage canvas{width:100%;height:100%;display:block;border-radius:6px;background:#0D1117}
+  .esp-ps-ov{position:absolute;inset:14px;border-radius:6px;touch-action:none}
+  .esp-ps-ov.drop{outline:2px dashed var(--info);outline-offset:3px}
+  .esp-ps-box{position:absolute;box-sizing:border-box;border:1.5px solid transparent;border-radius:9px;cursor:move;transition:border-color .12s,background .12s}
+  .esp-ps-box:hover{border-color:rgba(88,166,255,.55);background:rgba(88,166,255,.05)}
+  .esp-ps-box.on{border-color:var(--info);background:rgba(88,166,255,.07);box-shadow:0 0 0 3px rgba(88,166,255,.18)}
+  .esp-ps-box.auto{cursor:pointer;border-style:dashed;border-color:rgba(139,148,163,.35)}
+  .esp-ps-boxn{position:absolute;left:4px;top:-9px;font-size:9.5px;line-height:15px;padding:0 6px;border-radius:7px;background:var(--info);color:#0d1117;
+    font-weight:600;opacity:0;transition:opacity .12s;pointer-events:none;white-space:nowrap}
+  .esp-ps-box:hover .esp-ps-boxn,.esp-ps-box.on .esp-ps-boxn{opacity:1}
+  .esp-ps-box.auto .esp-ps-boxn{background:var(--tx-dim)}
+  .esp-ps-rz{position:absolute;right:-6px;bottom:-6px;width:14px;height:14px;border-radius:50%;background:var(--info);border:2px solid #0d1117;
+    cursor:nwse-resize;opacity:0;transition:opacity .12s}
+  .esp-ps-box:hover .esp-ps-rz,.esp-ps-box.on .esp-ps-rz{opacity:1}
+  .esp-ps-xy{position:absolute;right:1.5%;max-width:46%;font-size:10.5px;padding:3px 9px;border-radius:999px;z-index:2;
+    border:1px dashed var(--line2,#33405a);background:var(--panel2);color:var(--tx-dim);cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .esp-ps-xy.x{top:1.5%}.esp-ps-xy.y{bottom:1.5%}
+  .esp-ps-xy:not(.set){opacity:.55}.esp-ps-stage:hover .esp-ps-xy{opacity:1}
+  .esp-ps-xy.set{border-style:solid;color:var(--tx);background:rgba(27,33,43,.92)}
+  .esp-ps-xy:hover{border-color:var(--info);color:var(--info)}
+  .esp-ps-cap{display:flex;gap:8px;align-items:center;font-size:11.5px;color:var(--tx-dim);text-align:center;flex-wrap:wrap;justify-content:center}
+  .esp-ps-live{font-size:10px;text-transform:uppercase;letter-spacing:.08em;color:var(--ok);display:inline-flex;align-items:center;gap:5px}
+  .esp-ps-live::before{content:"";width:7px;height:7px;border-radius:50%;background:var(--ok);box-shadow:0 0 0 0 rgba(63,185,80,.6);animation:esp-ps-pulse 2s infinite}
+  @keyframes esp-ps-pulse{0%{box-shadow:0 0 0 0 rgba(63,185,80,.55)}70%{box-shadow:0 0 0 7px rgba(63,185,80,0)}100%{box-shadow:0 0 0 0 rgba(63,185,80,0)}}
+  .esp-ps-insp{display:flex;flex-direction:column;gap:12px;background:var(--panel2);border:1px solid var(--line);border-radius:14px;padding:14px}
+  .esp-ps-ih{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+  .esp-ps-ih b{font-size:14px;margin-right:auto}
+  .esp-ps-f{display:flex;flex-direction:column;gap:5px;min-width:0;flex:1}
+  .esp-ps-f > span{font-size:11px;letter-spacing:.04em;text-transform:uppercase;color:var(--tx-dim)}
+  .esp-ps-two{display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap}
+  .esp-ps-two > .esp-ps-f{flex:1 1 110px}
+  .esp-ps-range{display:flex;gap:10px;align-items:center}
+  .esp-ps-rng{flex:1;accent-color:var(--info);height:24px}
+  .esp-ps-rv{font-variant-numeric:tabular-nums;font-size:12.5px;min-width:46px;text-align:right}
+  .esp-ps-seg{display:flex;flex-wrap:wrap;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:3px;gap:3px}
+  .esp-ps-seg button{flex:1;font:inherit;font-size:12px;border:0;border-radius:7px;padding:6px 8px;background:transparent;color:var(--tx-dim);cursor:pointer;white-space:nowrap}
+  .esp-ps-seg button.on{background:var(--info-bg);color:var(--info)}
+  .esp-ps-seg button:hover:not(.on){color:var(--tx)}
+  .esp-ps-act{display:flex;gap:10px;align-items:flex-start;padding:10px;border:1px solid var(--line);border-radius:11px;background:var(--panel)}
+  .esp-ps-key{flex:0 0 28px;height:28px;border-radius:8px;display:flex;align-items:center;justify-content:center;font-weight:700;
+    background:#2b3240;color:var(--tx);font-size:13px}
+  .esp-ps-actc{display:flex;flex-direction:column;gap:8px;flex:1;min-width:0}
+  .esp-ps-chk{display:flex;gap:8px;align-items:center;font-size:12.5px;color:var(--tx-dim);padding-bottom:6px}
+  .esp-ps-item{display:inline-flex;gap:6px;align-items:center;max-width:100%;border:1px solid var(--line);border-radius:999px;padding:3px 4px 3px 4px;
+    font-size:12.5px;background:var(--panel)}
+  .esp-ps-item-n{font:inherit;border:0;background:none;color:var(--tx);cursor:pointer;padding:2px 6px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .esp-ps-item-n:hover{color:var(--info)}
+  .esp-ps-item-v{color:var(--tx-dim);font-variant-numeric:tabular-nums;white-space:nowrap}
+  .esp-ps-item-x{border:0;background:none;color:var(--tx-dim);cursor:pointer;font-size:15px;width:22px;height:22px;border-radius:50%}
+  .esp-ps-item-x:hover{background:rgba(248,81,73,.15);color:var(--crit)}
+  .esp-ps-items{display:flex;flex-wrap:wrap;gap:6px}
+  .esp-ps-looks{display:grid;grid-template-columns:repeat(auto-fill,minmax(84px,1fr));gap:7px}
+  .esp-ps-look{display:flex;flex-direction:column;gap:4px;align-items:center;padding:5px;border-radius:10px;border:1px solid var(--line);
+    background:var(--panel);color:var(--tx-dim);cursor:pointer;font-size:11px}
+  .esp-ps-look canvas{width:100%;aspect-ratio:7/5;border-radius:7px;display:block}
+  .esp-ps-look:hover{border-color:var(--line2,#33405a);color:var(--tx)}
+  .esp-ps-look.on{border-color:var(--info);color:var(--info);box-shadow:0 0 0 2px rgba(88,166,255,.2)}
+  .esp-ps-accents{display:flex;flex-wrap:wrap;gap:7px;align-items:center}
+  .esp-ps-sw{width:26px;height:26px;border-radius:50%;border:2px solid transparent;cursor:pointer;box-shadow:inset 0 0 0 1px rgba(255,255,255,.12)}
+  .esp-ps-sw.on{border-color:var(--tx);box-shadow:0 0 0 2px var(--info)}
+  .esp-ps-sw.auto{width:auto;border-radius:999px;padding:0 10px;font-size:11.5px;background:var(--panel);color:var(--tx-dim);border:1px solid var(--line)}
+  .esp-ps-sw.auto.on{color:var(--info);border-color:var(--info);box-shadow:none}
+  .esp-ps-color{width:30px;height:28px;padding:0;border:1px solid var(--line);border-radius:8px;background:var(--panel);cursor:pointer}
+  .esp-ps-pos{font-size:11.5px;color:var(--tx-dim);font-variant-numeric:tabular-nums}
+  .esp-ps-hint{font-size:12px;color:var(--tx-dim);margin:0;line-height:1.5}
+  .esp-ps-bar{margin-top:14px;align-items:center}
+  .esp-ps-tpls{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:12px}
+  .esp-ps-tpl{display:flex;flex-direction:column;gap:6px;padding:10px;border-radius:14px;border:1px solid var(--line);background:var(--panel2);
+    color:var(--tx);cursor:pointer;text-align:left}
+  .esp-ps-tpl:hover{border-color:var(--info);transform:translateY(-1px)}
+  .esp-ps-tpl canvas{width:100%;aspect-ratio:1;border-radius:10px;background:#0D1117}
+  .esp-ps-tpl b{font-size:13.5px}
+  .esp-ps-tpl span{font-size:11.5px;color:var(--tx-dim)}
   .esp-deck-page{border:1px solid var(--line);border-radius:12px;padding:12px;margin:12px 0;background:var(--panel,transparent)}
   .esp-deck-ph{display:flex;gap:8px;align-items:center;margin-bottom:10px}
   .esp-deck-name{flex:1;min-width:0}
@@ -51572,36 +51675,79 @@ function espDeckPick(host, g, pg, slot) {
 /* (5.93, esp32 PROTOCOL.md 26) The Raspberry Pi's Pirate Audio display: screens laid out here - a name over a 6 x 6
    grid of widgets fed by the deck's catalogue (the same items, the same grants as a deck) and by ZIGMon itself (the
    gateways, the alerts), plus text, QR codes, clocks and countdowns. Each shows when you say (always, between two times,
-   or while a widget's number is above / below a value or alerts); X and Y can run an item. The preview draws as the
-   gateway does; ZIGMon pushes the screens after each hello and their values at each screen's refresh. */
-var ESP_PS = {gw: null, d: null, screens: null, dirty: false};
+   or while a widget's number is above / below a value or alerts); X and Y can run an item. ZIGMon pushes the screens
+   after each hello and their values at each screen's refresh.
+   (5.93.2) A designer like the Stream Deck's: the screens as live thumbnails along the top (drag to reorder, a new one
+   from a template), the screen drawn as the display draws it with the values now and refreshed while it is open,
+   widgets dragged from the library onto it, moved and resized on the 6 x 6 grid, and each one's look picked from a
+   gallery of the Stream Deck plugin's looks (Neon, Glass, Two-tone, Light, High contrast...) with an accent colour.
+   A screen with X / Y items and no widgets shows a lamp for each (as the display does). */
+var ESP_PS = {gw: null, d: null, screens: null, dirty: false, sel: 0, wsel: null, timer: null};
 var ESP_PS_TYPES = [
-  ['value', 'Big value', 'one item\u2019s value, as large as it fits'], ['gauge', 'Gauge', 'one item\u2019s number on a ring'],
-  ['spark', 'Sparkline', 'one item\u2019s number over time'], ['bar', 'Bar', 'one item\u2019s number between min and max'],
-  ['status', 'Status list', 'up to 8 items as rows: plugs, lights, doors, presence'], ['tiles', 'Tiles', 'up to 8 items as tiles: rooms, heating'],
-  ['gateways', 'Gateways', 'your gateways, online or not'], ['alerts', 'Alerts', 'the alerts standing in ZIGMon'],
-  ['text', 'Text', 'a note'], ['qr', 'QR code', 'a link or the Wi-Fi for a phone'], ['clock', 'Clock', 'the time here or in another zone'],
-  ['countdown', 'Countdown', 'the time left to a date']];
-var ESP_PS_ONE = ['value', 'gauge', 'spark', 'bar'], ESP_PS_MANY = ['status', 'tiles'];
+  ['value', 'Big value', 'one item\u2019s value, as large as it fits', 'Values'],
+  ['trend', 'Value + trend', 'the value, an arrow up or down and its line', 'Values'],
+  ['energy', 'Energy', 'power now, its line and the kWh used today', 'Values'],
+  ['spark', 'Sparkline', 'one item\u2019s number over time', 'Values'],
+  ['ring', 'Ring gauge', 'a whole ring that fills with the number', 'Gauges'],
+  ['gauge', 'Gauge', 'one item\u2019s number on an open dial', 'Gauges'],
+  ['bar', 'Bar', 'one item\u2019s number between min and max', 'Gauges'],
+  ['state', 'Lamp + state', 'a lamp lit when on, the name and its state', 'Things'],
+  ['status', 'Status list', 'up to 8 items as rows: plugs, lights, doors, presence', 'Things'],
+  ['tiles', 'Tiles', 'up to 8 items as tiles: rooms, heating', 'Things'],
+  ['gateways', 'Gateways', 'your gateways, online or not', 'ZIGMon'],
+  ['alerts', 'Alerts', 'the alerts standing in ZIGMon', 'ZIGMon'],
+  ['clock', 'Clock', 'the time here or in another zone', 'Other'],
+  ['countdown', 'Countdown', 'the time left to a date', 'Other'],
+  ['text', 'Text', 'a note', 'Other'],
+  ['qr', 'QR code', 'a link or the Wi-Fi for a phone', 'Other']];
+var ESP_PS_ONE = ['value', 'gauge', 'spark', 'bar', 'ring', 'state', 'trend', 'energy'], ESP_PS_MANY = ['status', 'tiles'];
+var ESP_PS_NEW = ['ring', 'state', 'trend', 'energy'];
+var ESP_PS_SIZE = {value: [3, 2], trend: [6, 3], energy: [6, 3], spark: [6, 2], ring: [3, 3], gauge: [3, 3], bar: [6, 1],
+  state: [3, 2], status: [6, 3], tiles: [6, 3], gateways: [6, 3], alerts: [6, 2], clock: [3, 2], countdown: [6, 2], text: [6, 2], qr: [3, 3]};
 var ESP_PS_COLS = {text: '#E6E9EF', dim: '#8B94A3', ok: '#3FB950', warn: '#D29922', crit: '#F85149', info: '#58A6FF'};
+// the Stream Deck plugin's looks (streamdeck/src/core/themes.ts), the ones the display draws
+var ESP_PS_LOOKS = [['classic', 'Classic', 'the dashboard\u2019s card'], ['minimal', 'Minimal', 'no card, just the value'],
+  ['fill', 'Solid fill', 'the card lights up'], ['neon', 'Neon', 'a glowing outline'], ['split', 'Two-tone', 'a coloured band over a dark one'],
+  ['glass', 'Glass', 'a frosted pane with a glow'], ['label', 'Bold label', 'the name, big'], ['dot', 'Status dot', 'a lamp in the corner'],
+  ['light', 'Light', 'bright paper, dark ink'], ['contrast', 'High contrast', 'black and white, thick lines']];
+var ESP_PS_ACCENTS = ['#58a6ff', '#3fb950', '#d29922', '#f85149', '#ffb020', '#a371f7', '#39c5cf', '#ff7eb6', '#e6e9ef'];
+var ESP_PS_P = {BG: '#0D1117', PANEL: '#161B22', PANEL2: '#1B212B', LINE: '#262C37', LINE2: '#33405A', TEXT: '#E6E9EF',
+  DIM: '#8B94A3', PAPER: '#E9EDF2', INK: '#14181F', INKDIM: '#5B6370', PAPERLINE: '#C9D0DA', NB: '#05070A', WHITE: '#FFFFFF'};
+var ESP_PS_GLYPH = {
+  value: '<path d="M5 17V7l4 6 4-6v10"/><path d="M16 9h4M18 7v4"/>', trend: '<path d="M4 17l5-5 3 3 6-7"/><path d="M14 8h4v4"/>',
+  energy: '<path d="M13 3L6 13h5l-1 8 7-10h-5z"/>', spark: '<path d="M3 15l4-4 3 3 4-6 3 3 4-4"/>',
+  ring: '<circle cx="12" cy="12" r="7.5"/><path d="M12 4.5a7.5 7.5 0 0 1 7.5 7.5"/>', gauge: '<path d="M5 17a8 8 0 1 1 14 0"/><path d="M12 13l3-4"/>',
+  bar: '<rect x="3.5" y="10" width="17" height="4" rx="2"/><path d="M5 12h8"/>', state: '<circle cx="8" cy="12" r="3.5"/><path d="M14 10h6M14 14h4"/>',
+  status: '<circle cx="5" cy="7" r="1.5"/><circle cx="5" cy="12" r="1.5"/><circle cx="5" cy="17" r="1.5"/><path d="M9 7h11M9 12h11M9 17h11"/>',
+  tiles: '<rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/>',
+  gateways: '<rect x="4" y="6" width="16" height="12" rx="2"/><path d="M8 10h8M8 14h5"/>', alerts: '<path d="M6 16V11a6 6 0 0 1 12 0v5l2 2H4z"/>',
+  clock: '<circle cx="12" cy="12" r="8"/><path d="M12 7v5l3 2"/>', countdown: '<path d="M7 3h10M7 21h10M8 3c0 5 8 5 8 9s-8 4-8 9M16 3c0 5-8 5-8 9"/>',
+  text: '<path d="M5 6h14M12 6v13"/>', qr: '<rect x="4" y="4" width="6" height="6"/><rect x="14" y="4" width="6" height="6"/><rect x="4" y="14" width="6" height="6"/><path d="M14 14h2v2h-2zM18 18h2v2h-2z"/>'};
+function espPsGlyph(t, n) {
+  return '<svg viewBox="0 0 24 24" width="' + (n || 18) + '" height="' + (n || 18) + '" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">' + (ESP_PS_GLYPH[t] || '') + '</svg>';
+}
+function espPsType(t) { return ESP_PS_TYPES.filter(function (x) { return x[0] === t; })[0] || [t, t, '', 'Other']; }
+
 function espShScreens(sec, g) {
   espShHead(sec, 'Screens on its display', 'The Pirate Audio HAT\u2019s screen shows these where its module\u2019s list of screens says '
-    + '"zigmon" (by default after the deck). Each is a name over a 6 \u00d7 6 grid of widgets; X and Y can run an item. Items come '
-    + 'from the Stream Deck\u2019s catalogue and show only with the deck\u2019s grants for this gateway.');
+    + '"zigmon" (by default after the deck). Drag widgets from the library onto the screen, move and resize them on its 6 \u00d7 6 grid, '
+    + 'and pick each one\u2019s look; X and Y can run an item. Items come from the Stream Deck\u2019s catalogue and show only with the '
+    + 'deck\u2019s grants for this gateway. The screen below is drawn as the display draws it, with the values now.');
   var host = el('div', 'esp-ps');
   sec.appendChild(host);
   if (ESP_PS.gw !== g.id || !ESP_PS.d) {
     host.appendChild(el('div', 'dim', 'Loading\u2026'));
     ESP_PS.gw = g.id;
     espAsk({action: 'ps_get', id: g.id}, null).then(function (d) {
-      ESP_PS.d = d; ESP_PS.screens = JSON.parse(JSON.stringify(d.screens || [])); ESP_PS.dirty = false; espPsDraw(host, g);
+      ESP_PS.d = d; ESP_PS.screens = JSON.parse(JSON.stringify(d.screens || [])); ESP_PS.dirty = false; ESP_PS.sel = 0; ESP_PS.wsel = null;
+      espPsDraw(host, g);
     }, function (x) { host.textContent = ''; host.appendChild(el('div', 'esp-fb-note warn', String((x && x.message) || x))); });
     return;
   }
   espPsDraw(host, g);
 }
 function espPsItem(id) { return ((ESP_PS.d || {}).catalog || []).filter(function (it) { return it.id === id; })[0]; }
-function espPsDirty(host) { ESP_PS.dirty = true; var b = host.querySelector('.esp-ps-save'); if (b) b.disabled = false; }
+function espPsDirty(host) { ESP_PS.dirty = true; var b = espPsHost(host).querySelector('.esp-ps-save'); if (b) b.disabled = false; }
 function espPsNewId(list, p) { for (var i = 1; ; i++) if (!list.some(function (x) { return x.id === p + i; })) return p + i; }
 function espPsSel(opts, cur, onch) {
   var s = el('select');
@@ -51610,14 +51756,20 @@ function espPsSel(opts, cur, onch) {
   return s;
 }
 function espPsInput(type, val, onin, ph, max) {
-  var i = el('input'); i.type = type; if (val !== undefined && val !== null) i.value = val; if (ph) i.placeholder = ph; if (max) i.maxLength = max;
+  var i = el('input', 'esp-ps-in'); i.type = type; if (val !== undefined && val !== null) i.value = val; if (ph) i.placeholder = ph; if (max) i.maxLength = max;
   i.oninput = function () { onin(i.value); };
   return i;
+}
+function espPsField(label, ctl, wide) {
+  var f = el('label', 'esp-ps-f' + (wide ? ' wide' : ''));
+  f.appendChild(el('span', '', label));
+  f.appendChild(ctl);
+  return f;
 }
 // a picker of catalogue items (the shared query search)
 function espPsPick(title, done) {
   var box = el('div', 'esp-deck-pick');
-  var q = el('input', 'esp-deck-q'); q.type = 'search'; q.placeholder = 'Find an item';
+  var q = el('input', 'esp-deck-q'); q.type = 'search'; q.placeholder = 'Find an item - name, room, kind';
   ESP_DECK_QS.all = (ESP_PS.d.catalog || []).slice();
   box.appendChild(qsAttach(q, ESP_DECK_QS));
   var list = el('div', 'esp-deck-list');
@@ -51637,93 +51789,139 @@ function espPsPick(title, done) {
   zmodal(title, box);
   setTimeout(function () { try { q.focus(); } catch (e) {} }, 30);
 }
-function espPsItemChip(id, onx) {
+function espPsItemChip(id, onx, onpick) {
   var it = espPsItem(id), c = el('span', 'esp-ps-item');
-  c.appendChild(el('span', '', it ? it.name : id + ' (gone)'));
-  var x = el('button', '', '\u00d7'); x.type = 'button'; x.title = 'Take it off'; x.onclick = onx;
+  var nb = el('button', 'esp-ps-item-n', it ? it.name : id + ' (gone)'); nb.type = 'button'; nb.title = 'Choose another';
+  if (onpick) nb.onclick = onpick;
+  c.appendChild(nb);
+  if (it && it.value) c.appendChild(el('span', 'esp-ps-item-v', it.value));
+  var x = el('button', 'esp-ps-item-x', '\u00d7'); x.type = 'button'; x.title = 'Take it off'; x.onclick = onx;
   c.appendChild(x);
   return c;
 }
+// the widgets a screen shows: its own, or a lamp for each X / Y item (as ZIGMon sends it, esp_ps_auto)
+function espPsShown(s) {
+  if ((s.widgets || []).length) return s.widgets;
+  var acts = ['x', 'y'].filter(function (b) { return s[b] && s[b].run; });
+  return acts.map(function (b, k) { return {id: '_' + b, type: 'state', item: s[b].run, label: '', auto: true,
+    at: acts.length > 1 ? [0, k * 3, 6, 3] : [0, 0, 6, 6]}; });
+}
+function espPsFree(s, w, h) {
+  var ws = s.widgets || [];
+  var clash = function (x, y) { return ws.some(function (o) { return x < o.at[0] + o.at[2] && o.at[0] < x + w && y < o.at[1] + o.at[3] && o.at[1] < y + h; }); };
+  for (var y = 0; y + h <= 6; y++) for (var x = 0; x + w <= 6; x++) if (!clash(x, y)) return [x, y, w, h];
+  return null;
+}
+function espPsAdd(s, type, at) {
+  var sz = ESP_PS_SIZE[type] || [3, 2];
+  var place = at || espPsFree(s, sz[0], sz[1]) || espPsFree(s, Math.min(sz[0], 3), Math.min(sz[1], 2)) || espPsFree(s, 1, 1) || [0, 0, sz[0], sz[1]];
+  if (at) place = [Math.max(0, Math.min(at[0], 6 - sz[0])), Math.max(0, Math.min(at[1], 6 - sz[1])), sz[0], sz[1]];
+  var w = {id: espPsNewId(s.widgets, 'w'), type: type, at: place, label: ''};
+  if (type === 'energy') { var e = espPsItem('house:energy') || espPsItem('house:power'); if (e) { w.item = e.id; w.label = e.name; } w.style = 'glass'; w.accent = '#ffb020'; w.unit = ''; }
+  if (type === 'ring' || type === 'gauge' || type === 'bar') { w.min = 0; w.max = 100; }
+  if (type === 'clock') w.label = '';
+  s.widgets.push(w);
+  return w;
+}
+// templates for a new screen: chosen from what the catalogue has
+function espPsTemplates() {
+  var cat = ((ESP_PS.d || {}).catalog || []).filter(function (it) { return it.visible !== false; });
+  var temps = cat.filter(function (it) { return /\u00b0|temp/i.test((it.value || '') + ' ' + (it.kind || '')); });
+  var sw = cat.filter(function (it) { return it.cap === 'switch' || /light|socket|plug|switch/i.test(it.kind || ''); });
+  var nums = cat.filter(function (it) { return typeof it.num === 'number' && !/^house:/.test(it.id); });
+  var power = espPsItem('house:energy') || espPsItem('house:power');
+  var W = function (id, type, at, o) { var w = {id: id, type: type, at: at, label: ''}; for (var k in o || {}) w[k] = o[k]; return w; };
+  var out = [];
+  var ov = [W('w1', 'clock', [0, 0, 3, 2], {style: 'minimal'}), W('w2', 'alerts', [3, 0, 3, 2], {style: 'dot'})];
+  if (power) ov.push(W('w3', 'energy', [0, 2, 6, 2], {item: power.id, label: power.name, style: 'glass', accent: '#ffb020'}));
+  if (sw.length) ov.push(W('w4', 'status', [0, 4, 6, 2], {items: sw.slice(0, 3).map(function (it) { return it.id; }), label: 'Switches'}));
+  out.push({key: 'overview', name: 'Overview', hint: 'the time, alerts, power and a few switches', widgets: ov});
+  if (power) {
+    var pw = [W('w1', 'energy', [0, 0, 6, 3], {item: power.id, label: power.name, style: 'glass', accent: '#ffb020'})];
+    if (nums[0]) pw.push(W('w2', 'ring', [0, 3, 3, 3], {item: nums[0].id, label: nums[0].name, min: 0, max: 100, style: 'neon', accent: '#ffb020'}));
+    pw.push(W('w3', 'trend', [nums[0] ? 3 : 0, 3, nums[0] ? 3 : 6, 3], {item: power.id, label: 'Now', style: 'split', accent: '#d29922'}));
+    out.push({key: 'power', name: 'Power', hint: 'power now, used today and its trend', widgets: pw});
+  }
+  if (temps.length) out.push({key: 'climate', name: 'Climate', hint: 'temperatures with their trend', widgets: temps.slice(0, 4).map(function (it, k) {
+    return W('w' + (k + 1), 'trend', temps.length === 1 ? [0, 0, 6, 6] : [(k % 2) * 3, Math.floor(k / 2) * 3, 3, temps.length <= 2 ? 6 : 3],
+      {item: it.id, label: it.name, style: 'split', accent: ['#58a6ff', '#39c5cf', '#a371f7', '#3fb950'][k]}); })});
+  if (sw.length) out.push({key: 'lights', name: 'Lights', hint: 'a lamp for each light and socket', widgets: sw.slice(0, 6).map(function (it, k) {
+    return W('w' + (k + 1), 'state', [(k % 2) * 3, Math.floor(k / 2) * 2, 3, 2], {item: it.id, label: it.name, style: 'dot'}); })});
+  out.push({key: 'blank', name: 'Blank', hint: 'an empty grid to fill yourself', widgets: []});
+  return out;
+}
+
+// the section's box now: the sheet draws its sections again from time to time, so a box held by a click handler may be gone
+function espPsHost(host) { return host && host.isConnected ? host : (document.querySelector('#esp-sheet .esp-ps') || host); }
 function espPsDraw(host, g) {
+  host = espPsHost(host);
   host.textContent = '';
   var d = ESP_PS.d, screens = ESP_PS.screens;
+  if (ESP_PS.sel >= screens.length) ESP_PS.sel = Math.max(0, screens.length - 1);
   host.appendChild(espShFacts([
     ['Screens', screens.length + ' of 24'],
     ['On the gateway', d.sent === d.rev && d.rev ? 'rev ' + d.rev + ', in sync' : d.rev ? 'waiting to send rev ' + d.rev : 'nothing sent yet', d.sent === d.rev && d.rev ? 'ok' : ''],
     ['Last error', d.error || 'none', d.error ? 'warn' : '']]));
+  if (d.styled === false) {
+    var old = el('div', 'esp-fb-note warn esp-ps-old');
+    old.appendChild(el('b', '', 'This gateway\u2019s firmware draws every widget classic.'));
+    old.appendChild(el('span', '', ' The looks, rings, lamps and trends come with firmware 1.15.2 - until it is updated (Firmware) it shows '
+      + 'a gauge for a ring, a big value for a lamp and a sparkline for a trend.'));
+    host.appendChild(old);
+  }
+  // the screens: live thumbnails, dragged to reorder
+  var strip = el('div', 'esp-ps-strip');
   screens.forEach(function (s, si) {
-    var card = el('div', 'esp-ps-scr'), left = el('div');
-    var cv = el('canvas'); cv.width = 480; cv.height = 480;   // the preview, made first: the editors below redraw it
-    var redraw = function () { espPsDirty(host); espPsDraw(host, g); };
-    var head = el('div', 'esp-ps-head');
-    head.appendChild(espPsInput('text', s.name, function (v) { s.name = v; espPsDirty(host); espPsPreview(cv, s); }, 'Screen ' + (si + 1), 23));
-    var up = el('button', 'btn ghost', '\u2191'); up.type = 'button'; up.disabled = si === 0; up.title = 'Move it up';
-    up.onclick = function () { screens.splice(si - 1, 0, screens.splice(si, 1)[0]); redraw(); };
-    var del = el('button', 'btn ghost', 'Remove'); del.type = 'button';
-    del.onclick = function () { screens.splice(si, 1); redraw(); };
-    head.appendChild(up); head.appendChild(del);
-    left.appendChild(head);
-    // refresh, when it shows
-    var r1 = el('div', 'esp-ps-row');
-    r1.appendChild(el('label', '', 'Values every'));
-    r1.appendChild(espPsInput('number', s.refresh_s || 30, function (v) { s.refresh_s = Math.max(2, Math.min(3600, parseInt(v, 10) || 30)); espPsDirty(host); }));
-    r1.appendChild(el('label', '', 's \u00b7 Shown'));
-    var wh = s.when || {}, mode = wh.widget ? 'cond' : wh.from ? 'time' : 'always';
-    r1.appendChild(espPsSel([['always', 'always'], ['time', 'between two times'], ['cond', 'while a widget\u2026']], mode, function (v) {
-      s.when = v === 'time' ? {from: '07:00', to: '22:00'} : v === 'cond' ? {widget: (s.widgets[0] || {}).id || '', op: 'above', n: 0} : undefined; redraw(); }));
-    if (mode === 'time') {
-      r1.appendChild(espPsInput('time', wh.from, function (v) { wh.from = v; espPsDirty(host); }));
-      r1.appendChild(el('label', '', 'to'));
-      r1.appendChild(espPsInput('time', wh.to, function (v) { wh.to = v; espPsDirty(host); }));
-    } else if (mode === 'cond') {
-      r1.appendChild(espPsSel(s.widgets.map(function (w) { return [w.id, w.label || w.id]; }), wh.widget, function (v) { wh.widget = v; espPsDirty(host); }));
-      r1.appendChild(espPsSel([['above', 'is above'], ['below', 'is below'], ['equals', 'equals'], ['alert', 'alerts']], wh.op, function (v) { wh.op = v; redraw(); }));
-      if (wh.op !== 'alert') r1.appendChild(espPsInput('number', wh.n, function (v) { wh.n = parseFloat(v) || 0; espPsDirty(host); }));
-    }
-    left.appendChild(r1);
-    // X / Y
-    ['x', 'y'].forEach(function (b) {
-      var r = el('div', 'esp-ps-row');
-      r.appendChild(el('label', '', b.toUpperCase() + ' runs'));
-      var a = s[b];
-      if (a && a.run) {
-        r.appendChild(espPsItemChip(a.run, function () { delete s[b]; redraw(); }));
-        r.appendChild(el('label', '', 'hint'));
-        r.appendChild(espPsInput('text', a.label || 'run', function (v) { a.label = v; espPsDirty(host); espPsPreview(cv, s); }, 'run', 15));
-        var hl = el('label', '');
-        var hc = el('input'); hc.type = 'checkbox'; hc.checked = !!a.hold; hc.onchange = function () { a.hold = hc.checked; espPsDirty(host); };
-        hl.appendChild(hc); hl.appendChild(document.createTextNode(' held'));
-        r.appendChild(hl);
-      } else {
-        var pick = el('button', 'btn ghost', 'Choose an item'); pick.type = 'button';
-        pick.onclick = function () { espPsPick(b.toUpperCase() + ' on ' + (s.name || 'this screen'), function (id) { s[b] = {run: id, label: 'run'}; redraw(); }); };
-        r.appendChild(pick);
-      }
-      left.appendChild(r);
-    });
-    // the widgets
-    s.widgets.forEach(function (w, wi) { left.appendChild(espPsWidget(host, g, s, w, wi, cv)); });
-    var addw = el('button', 'btn ghost', '+ Add a widget'); addw.type = 'button'; addw.disabled = s.widgets.length >= 8;
-    addw.onclick = function () { s.widgets.push({id: espPsNewId(s.widgets, 'w'), type: 'value', at: [0, 0, 6, 2], label: ''}); redraw(); };
-    left.appendChild(addw);
-    card.appendChild(left);
-    var prev = el('div', 'esp-ps-prev');
-    prev.appendChild(cv);
-    prev.appendChild(el('div', 'dim', 'As the display draws it, with the values now'));
-    card.appendChild(prev);
-    host.appendChild(card);
-    espPsPreview(cv, s);
+    var t = el('button', 'esp-ps-thumb' + (si === ESP_PS.sel ? ' on' : '')); t.type = 'button'; t.draggable = true;
+    t.dataset.i = si;
+    var cv = el('canvas'); cv.width = 240; cv.height = 240;
+    t.appendChild(cv);
+    var nm = el('span', 'esp-ps-tn');
+    nm.appendChild(el('b', '', s.name || 'Screen ' + (si + 1)));
+    nm.appendChild(el('span', '', espPsShown(s).length + ' widget' + (espPsShown(s).length === 1 ? '' : 's') + (s.when ? ' \u00b7 sometimes' : '')));
+    t.appendChild(nm);
+    t.onclick = function () { ESP_PS.sel = si; ESP_PS.wsel = null; espPsDraw(host, g); };
+    t.ondragstart = function (e) { e.dataTransfer.setData('text/x-ps-screen', String(si)); e.dataTransfer.effectAllowed = 'move'; };
+    t.ondragover = function (e) { if (e.dataTransfer.types.indexOf('text/x-ps-screen') >= 0) { e.preventDefault(); t.classList.add('drop'); } };
+    t.ondragleave = function () { t.classList.remove('drop'); };
+    t.ondrop = function (e) {
+      e.preventDefault(); t.classList.remove('drop');
+      var from = parseInt(e.dataTransfer.getData('text/x-ps-screen'), 10);
+      if (isNaN(from) || from === si) return;
+      var cur = screens[ESP_PS.sel];
+      screens.splice(si, 0, screens.splice(from, 1)[0]);
+      ESP_PS.sel = screens.indexOf(cur);
+      espPsDirty(host); espPsDraw(host, g);
+    };
+    strip.appendChild(t);
+    espPsPreview(cv, s, 1);
   });
-  var bar = el('div', 'esp-deck-bar');
-  var add = el('button', 'btn ghost', '+ Add a screen'); add.type = 'button'; add.disabled = screens.length >= 24;
-  add.onclick = function () { screens.push({id: espPsNewId(screens, 's'), name: '', refresh_s: 30, widgets: []}); espPsDirty(host); espPsDraw(host, g); };
-  bar.appendChild(add);
+  var add = el('button', 'esp-ps-thumb esp-ps-add'); add.type = 'button'; add.disabled = screens.length >= 24;
+  add.innerHTML = '<span class="plus">+</span><span class="esp-ps-tn"><b>New screen</b><span>from a template</span></span>';
+  add.onclick = function () { espPsTemplatePick(host, g); };
+  strip.appendChild(add);
+  host.appendChild(strip);
+
+  if (!screens.length) {
+    var none = el('div', 'esp-sh-empty esp-ps-none');
+    none.appendChild(el('b', '', 'No screens yet'));
+    none.appendChild(el('span', '', 'Start one from a template - Overview, Power, Climate, Lights - and change anything on it.'));
+    var go = el('button', 'btn primary', 'New screen'); go.type = 'button'; go.onclick = function () { espPsTemplatePick(host, g); };
+    none.appendChild(go);
+    host.appendChild(none);
+  } else {
+    host.appendChild(espPsDesigner(host, g, screens[ESP_PS.sel]));
+  }
+
+  var bar = el('div', 'esp-deck-bar esp-ps-bar');
+  bar.appendChild(el('span', 'dim', ESP_PS.dirty ? 'Changed - not sent yet' : 'Saved'));
   bar.appendChild(el('span', 'esp-gap'));
   var save = el('button', 'btn primary esp-ps-save', 'Save and send'); save.type = 'button'; save.disabled = !ESP_PS.dirty;
   save.onclick = function () {
     save.disabled = true;
     var clean = JSON.parse(JSON.stringify(screens));
     clean.forEach(function (s) { (s.widgets || []).forEach(function (w) {
+      delete w.auto;
       if (w.type === 'qr') { var m = qrMatrix(w.text || ''); if (m) { var n = m.length, hex = '', byte = 0, k = 0;
         for (var r = 0; r < n; r++) for (var c = 0; c < n; c++) { byte = (byte << 1) | (m[r][c] ? 1 : 0); if (++k % 8 === 0) { hex += ('0' + byte.toString(16)).slice(-2); byte = 0; } }
         if (k % 8) hex += ('0' + (byte << (8 - k % 8)).toString(16)).slice(-2);
@@ -51731,129 +51929,594 @@ function espPsDraw(host, g) {
     }); });
     espAsk({action: 'ps_set', id: g.id, screens: clean}, null).then(function (r) {
       toast('The screens are sent to ' + g.name + ' (rev ' + r.rev + ')', true);
-      espAsk({action: 'ps_get', id: g.id}, null).then(function (d) {
-        ESP_PS.d = d; ESP_PS.screens = JSON.parse(JSON.stringify(d.screens || [])); ESP_PS.dirty = false; espPsDraw(host, g);
+      espAsk({action: 'ps_get', id: g.id}, null).then(function (d2) {
+        ESP_PS.d = d2; ESP_PS.screens = JSON.parse(JSON.stringify(d2.screens || [])); ESP_PS.dirty = false; espPsDraw(host, g);
       }, zoops);
     }, function (x) { save.disabled = false; zoops(x); });
   };
   bar.appendChild(save);
   host.appendChild(bar);
+  espPsLive(host, g);
 }
-function espPsWidget(host, g, s, w, wi, cv) {
-  var box = el('div', 'esp-ps-w');
+// the values kept fresh while the section is open: the catalogue again every 5 s, the drawings redrawn (not the boxes)
+function espPsLive(host, g) {
+  clearTimeout(ESP_PS.timer);
+  ESP_PS.timer = setTimeout(function tick() {
+    host = espPsHost(host);
+    if (!host.isConnected || ESP_PS.gw !== g.id) return;
+    if (document.hidden) { ESP_PS.timer = setTimeout(tick, 5000); return; }
+    espAsk({action: 'ps_get', id: g.id}, null).then(function (d) {
+      host = espPsHost(host);
+      if (!host.isConnected || ESP_PS.gw !== g.id) return;
+      ESP_PS.d.catalog = d.catalog; ESP_PS.d.history = d.history; ESP_PS.d.sent = d.sent; ESP_PS.d.rev = d.rev; ESP_PS.d.error = d.error;
+      espPsRedrawAll(host);
+      ESP_PS.timer = setTimeout(tick, 5000);
+    }, function () { ESP_PS.timer = setTimeout(tick, 15000); });
+  }, 5000);
+}
+function espPsRedrawAll(host) {
+  host = espPsHost(host);
+  Array.prototype.forEach.call(host.querySelectorAll('.esp-ps-thumb canvas'), function (cv, i) { if (ESP_PS.screens[i]) espPsPreview(cv, ESP_PS.screens[i], 1); });
+  var st = host.querySelector('.esp-ps-stage canvas');
+  if (st && ESP_PS.screens[ESP_PS.sel]) espPsPreview(st, ESP_PS.screens[ESP_PS.sel], 4);
+}
+function espPsTemplatePick(host, g) {
+  var box = el('div', 'esp-ps-tpls');
+  espPsTemplates().forEach(function (tp) {
+    var b = el('button', 'esp-ps-tpl'); b.type = 'button'; b.dataset.k = tp.key;
+    var cv = el('canvas'); cv.width = 240; cv.height = 240;
+    b.appendChild(cv);
+    b.appendChild(el('b', '', tp.name));
+    b.appendChild(el('span', '', tp.hint));
+    var scr = {id: 'tpl', name: tp.name, refresh_s: 30, widgets: tp.widgets};
+    b.onclick = function () {
+      closeZModal();
+      var s = JSON.parse(JSON.stringify(scr));
+      s.id = espPsNewId(ESP_PS.screens, 's'); s.name = tp.key === 'blank' ? '' : tp.name;
+      ESP_PS.screens.push(s); ESP_PS.sel = ESP_PS.screens.length - 1; ESP_PS.wsel = null;
+      espPsDirty(host); espPsDraw(host, g);
+    };
+    box.appendChild(b);
+    setTimeout(function () { espPsPreview(cv, scr, 1); }, 0);
+  });
+  zmodal('A new screen', box, null, 'wide');
+}
+
+// the designer of one screen: the library, the screen itself (move, resize, drop), what is chosen
+function espPsDesigner(host, g, s) {
+  var wrap = el('div', 'esp-ps-design');
   var redraw = function () { espPsDirty(host); espPsDraw(host, g); };
-  var live = function () { espPsDirty(host); espPsPreview(cv, s); };
-  var r = el('div', 'esp-ps-row');
-  r.appendChild(espPsSel(ESP_PS_TYPES.map(function (t) { return [t[0], t[1]]; }), w.type, function (v) { w.type = v; redraw(); }));
-  r.appendChild(el('label', '', 'at'));
-  var cells = [0, 1, 2, 3, 4, 5].map(function (n) { return [n, n + 1]; }), sizes = [1, 2, 3, 4, 5, 6].map(function (n) { return [n, n]; });
-  r.appendChild(espPsSel(cells.map(function (c) { return [c[0], 'col ' + c[1]]; }), w.at[0], function (v) { w.at[0] = +v; w.at[2] = Math.min(w.at[2], 6 - w.at[0]); live(); }));
-  r.appendChild(espPsSel(cells.map(function (c) { return [c[0], 'row ' + c[1]]; }), w.at[1], function (v) { w.at[1] = +v; w.at[3] = Math.min(w.at[3], 6 - w.at[1]); live(); }));
-  r.appendChild(espPsSel(sizes.map(function (c) { return [c[0], c[0] + ' wide']; }), w.at[2], function (v) { w.at[2] = Math.min(+v, 6 - w.at[0]); live(); }));
-  r.appendChild(espPsSel(sizes.map(function (c) { return [c[0], c[0] + ' high']; }), w.at[3], function (v) { w.at[3] = Math.min(+v, 6 - w.at[1]); live(); }));
-  var del = el('button', 'btn ghost', 'Remove'); del.type = 'button'; del.onclick = function () { s.widgets.splice(wi, 1); redraw(); };
-  r.appendChild(del);
-  box.appendChild(r);
-  var r2 = el('div', 'esp-ps-row');
-  if (w.type !== 'qr') { r2.appendChild(el('label', '', 'Label')); r2.appendChild(espPsInput('text', w.label, function (v) { w.label = v; live(); }, '', 31)); }
-  if (ESP_PS_ONE.indexOf(w.type) >= 0) {
-    r2.appendChild(el('label', '', 'Item'));
-    if (w.item) r2.appendChild(espPsItemChip(w.item, function () { delete w.item; redraw(); }));
-    else { var p = el('button', 'btn ghost', 'Choose'); p.type = 'button'; p.onclick = function () { espPsPick('The widget\u2019s item', function (id) { w.item = id; if (!w.label) w.label = (espPsItem(id) || {}).name || ''; redraw(); }); }; r2.appendChild(p); }
-    r2.appendChild(el('label', '', 'Unit')); r2.appendChild(espPsInput('text', w.unit, function (v) { w.unit = v; live(); }, 'kW', 7));
-    if (w.type === 'gauge' || w.type === 'bar') {
-      r2.appendChild(el('label', '', 'min')); r2.appendChild(espPsInput('number', w.min !== undefined ? w.min : 0, function (v) { w.min = parseFloat(v) || 0; live(); }));
-      r2.appendChild(el('label', '', 'max')); r2.appendChild(espPsInput('number', w.max !== undefined ? w.max : 100, function (v) { w.max = parseFloat(v) || 100; live(); }));
+  // the library
+  var lib = el('div', 'esp-ps-lib');
+  lib.appendChild(el('div', 'esp-ps-h', 'Widgets'));
+  var group = '';
+  ESP_PS_TYPES.forEach(function (t) {
+    if (t[3] !== group) { group = t[3]; lib.appendChild(el('div', 'esp-ps-g', group)); }
+    var b = el('button', 'esp-ps-libi'); b.type = 'button'; b.draggable = true; b.dataset.t = t[0];
+    b.title = t[2] + ' - click to add, or drag onto the screen';
+    var ic = el('span', 'ic'); ic.innerHTML = espPsGlyph(t[0], 18); b.appendChild(ic);
+    var tx = el('span', 'tx'); tx.appendChild(el('b', '', t[1])); tx.appendChild(el('span', '', t[2])); b.appendChild(tx);
+    if (d_styledOff() && ESP_PS_NEW.indexOf(t[0]) >= 0) b.appendChild(el('span', 'esp-ps-newb', '1.15.2'));
+    b.disabled = s.widgets.length >= 8;
+    b.onclick = function () { var w = espPsAdd(s, t[0]); ESP_PS.wsel = w.id; redraw(); };
+    b.ondragstart = function (e) { e.dataTransfer.setData('text/x-ps-type', t[0]); e.dataTransfer.effectAllowed = 'copy'; };
+    lib.appendChild(b);
+  });
+  wrap.appendChild(lib);
+  // the screen
+  var mid = el('div', 'esp-ps-mid');
+  var stage = el('div', 'esp-ps-stage');
+  var cv = el('canvas'); cv.width = 960; cv.height = 960;
+  stage.appendChild(cv);
+  var ov = el('div', 'esp-ps-ov');
+  stage.appendChild(ov);
+  var shown = espPsShown(s);
+  var pct = function (v) { return (v / 240 * 100) + '%'; };
+  var place = function (box, at) {
+    box.style.left = pct(6 + at[0] * 38); box.style.top = pct(30 + at[1] * 32);
+    box.style.width = pct(at[2] * 38); box.style.height = pct(at[3] * 32);
+  };
+  var paint = function () { espPsPreview(cv, s, 4); };
+  shown.forEach(function (w) {
+    var box = el('div', 'esp-ps-box' + (w.id === ESP_PS.wsel ? ' on' : '') + (w.auto ? ' auto' : ''));
+    box.dataset.id = w.id; box.title = w.auto ? 'Shown while the screen has no widgets: the item ' + w.id.slice(1).toUpperCase() + ' runs' : (w.label || espPsType(w.type)[1]);
+    place(box, w.at);
+    box.appendChild(el('span', 'esp-ps-boxn', w.auto ? w.id.slice(1).toUpperCase() + ' runs it' : espPsType(w.type)[1]));
+    if (!w.auto) {
+      var rz = el('span', 'esp-ps-rz'); rz.title = 'Drag to resize';
+      box.appendChild(rz);
+      var drag = function (e, mode) {
+        e.preventDefault(); e.stopPropagation();
+        ESP_PS.wsel = w.id;
+        Array.prototype.forEach.call(ov.querySelectorAll('.esp-ps-box'), function (b2) { b2.classList.toggle('on', b2 === box); });
+        var r = ov.getBoundingClientRect(), cw = r.width * 38 / 240, ch = r.height * 32 / 240;
+        var x0 = e.clientX, y0 = e.clientY, at0 = w.at.slice(), moved = false;
+        var move = function (ev) {
+          var dx = Math.round((ev.clientX - x0) / cw), dy = Math.round((ev.clientY - y0) / ch), at = at0.slice();
+          if (mode === 'move') { at[0] = Math.max(0, Math.min(6 - at[2], at0[0] + dx)); at[1] = Math.max(0, Math.min(6 - at[3], at0[1] + dy)); }
+          else { at[2] = Math.max(1, Math.min(6 - at[0], at0[2] + dx)); at[3] = Math.max(1, Math.min(6 - at[1], at0[3] + dy)); }
+          if (at.join() !== w.at.join()) { w.at = at; moved = true; place(box, at); paint(); }
+        };
+        var up = function () {
+          window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up);
+          if (moved) redraw(); else { espPsDraw(host, g); }
+        };
+        window.addEventListener('pointermove', move); window.addEventListener('pointerup', up);
+      };
+      box.onpointerdown = function (e) { if (e.button === 0) drag(e, e.target === rz ? 'size' : 'move'); };
+    } else {
+      box.onclick = function () { ESP_PS.wsel = null; espPsDraw(host, g); };
     }
+    ov.appendChild(box);
+  });
+  // X and Y, where the display shows their hints
+  ['x', 'y'].forEach(function (b, k) {
+    var a = s[b];
+    var chip = el('button', 'esp-ps-xy' + (a && a.run ? ' set' : '') + (k ? ' y' : ' x')); chip.type = 'button';
+    chip.textContent = b.toUpperCase() + (a && a.run ? ': ' + ((espPsItem(a.run) || {}).name || a.run) : ': choose what it runs');
+    chip.onclick = function (e) { e.stopPropagation(); espPsPick(b.toUpperCase() + ' on ' + (s.name || 'this screen'), function (id) {
+      s[b] = {run: id, label: (s[b] && s[b].label) || 'run', hold: !!(s[b] && s[b].hold)}; ESP_PS.wsel = null; redraw(); }); };
+    ov.appendChild(chip);
+  });
+  ov.onpointerdown = function (e) { if (e.target === ov) { ESP_PS.wsel = null; espPsDraw(host, g); } };
+  ov.ondragover = function (e) { if (e.dataTransfer.types.indexOf('text/x-ps-type') >= 0) { e.preventDefault(); ov.classList.add('drop'); } };
+  ov.ondragleave = function () { ov.classList.remove('drop'); };
+  ov.ondrop = function (e) {
+    e.preventDefault(); ov.classList.remove('drop');
+    var t = e.dataTransfer.getData('text/x-ps-type');
+    if (!t || s.widgets.length >= 8) return;
+    var r = ov.getBoundingClientRect();
+    var cx = Math.floor(((e.clientX - r.left) / r.width * 240 - 6) / 38), cy = Math.floor(((e.clientY - r.top) / r.height * 240 - 30) / 32);
+    var w = espPsAdd(s, t, [Math.max(0, Math.min(5, cx)), Math.max(0, Math.min(5, cy))]);
+    ESP_PS.wsel = w.id; redraw();
+  };
+  mid.appendChild(stage);
+  var cap = el('div', 'esp-ps-cap');
+  cap.appendChild(el('span', 'esp-ps-live', 'live'));
+  cap.appendChild(el('span', '', 'As the display draws it, with the values now \u00b7 drag to move, the corner to resize'));
+  mid.appendChild(cap);
+  wrap.appendChild(mid);
+  paint();
+  // what is chosen
+  var w = (s.widgets || []).filter(function (x) { return x.id === ESP_PS.wsel; })[0];
+  wrap.appendChild(w ? espPsWidgetPanel(host, g, s, w) : espPsScreenPanel(host, g, s));
+  return wrap;
+}
+function d_styledOff() { return ESP_PS.d && ESP_PS.d.styled === false; }
+
+function espPsScreenPanel(host, g, s) {
+  var p = el('div', 'esp-ps-insp');
+  var si = ESP_PS.screens.indexOf(s);
+  var redraw = function () { espPsDirty(host); espPsDraw(host, g); };
+  var head = el('div', 'esp-ps-ih');
+  head.appendChild(el('b', '', 'Screen'));
+  var up = el('button', 'btn ghost small', '\u2190'); up.type = 'button'; up.disabled = si === 0; up.title = 'Earlier in the list';
+  up.onclick = function () { ESP_PS.screens.splice(si - 1, 0, ESP_PS.screens.splice(si, 1)[0]); ESP_PS.sel = si - 1; redraw(); };
+  var dn = el('button', 'btn ghost small', '\u2192'); dn.type = 'button'; dn.disabled = si >= ESP_PS.screens.length - 1; dn.title = 'Later in the list';
+  dn.onclick = function () { ESP_PS.screens.splice(si + 1, 0, ESP_PS.screens.splice(si, 1)[0]); ESP_PS.sel = si + 1; redraw(); };
+  var dup = el('button', 'btn ghost small', 'Duplicate'); dup.type = 'button'; dup.disabled = ESP_PS.screens.length >= 24;
+  dup.onclick = function () { var c = JSON.parse(JSON.stringify(s)); c.id = espPsNewId(ESP_PS.screens, 's'); c.name = (s.name || 'Screen') + ' 2'; ESP_PS.screens.splice(si + 1, 0, c); ESP_PS.sel = si + 1; redraw(); };
+  var del = el('button', 'btn ghost small danger esp-ps-delscr', 'Remove'); del.type = 'button';
+  del.onclick = function () { ESP_PS.screens.splice(si, 1); ESP_PS.wsel = null; redraw(); };
+  [up, dn, dup, del].forEach(function (b) { head.appendChild(b); });
+  p.appendChild(head);
+  var name = espPsInput('text', s.name, function (v) { s.name = v; espPsDirty(host); espPsRedrawAll(host); var t = host.querySelectorAll('.esp-ps-thumb .esp-ps-tn b')[si]; if (t) t.textContent = v || 'Screen ' + (si + 1); }, 'Screen ' + (si + 1), 23);
+  name.classList.add('esp-ps-name');
+  p.appendChild(espPsField('Name', name, true));
+  // values every: a slider
+  var rf = el('div', 'esp-ps-range');
+  var rng = el('input', 'esp-ps-rng'); rng.type = 'range'; rng.min = 2; rng.max = 300; rng.step = 1; rng.value = Math.min(300, s.refresh_s || 30);
+  var rv = el('span', 'esp-ps-rv', (s.refresh_s || 30) + ' s');
+  rng.oninput = function () { s.refresh_s = parseInt(rng.value, 10); rv.textContent = s.refresh_s + ' s'; espPsDirty(host); };
+  rf.appendChild(rng); rf.appendChild(rv);
+  p.appendChild(espPsField('Values every', rf, true));
+  // shown when
+  var wh = s.when || {}, mode = wh.widget ? 'cond' : wh.from ? 'time' : 'always';
+  var seg = el('div', 'esp-ps-seg');
+  [['always', 'Always'], ['time', 'Between times'], ['cond', 'While a widget\u2026']].forEach(function (o) {
+    var b = el('button', o[0] === mode ? 'on' : '', o[1]); b.type = 'button';
+    b.onclick = function () { s.when = o[0] === 'time' ? {from: '07:00', to: '22:00'} : o[0] === 'cond' ? {widget: (s.widgets[0] || {}).id || '', op: 'above', n: 0} : undefined; redraw(); };
+    seg.appendChild(b);
+  });
+  p.appendChild(espPsField('Shown', seg, true));
+  if (mode === 'time') {
+    var tr = el('div', 'esp-ps-two');
+    tr.appendChild(espPsField('From', espPsInput('time', wh.from, function (v) { wh.from = v; espPsDirty(host); })));
+    tr.appendChild(espPsField('To', espPsInput('time', wh.to, function (v) { wh.to = v; espPsDirty(host); })));
+    p.appendChild(tr);
+  } else if (mode === 'cond') {
+    var cr = el('div', 'esp-ps-two');
+    cr.appendChild(espPsField('Widget', espPsSel(s.widgets.map(function (x) { return [x.id, x.label || espPsType(x.type)[1]]; }), wh.widget, function (v) { wh.widget = v; espPsDirty(host); })));
+    cr.appendChild(espPsField('Is', espPsSel([['above', 'above'], ['below', 'below'], ['equals', 'equal to'], ['alert', 'alerting']], wh.op, function (v) { wh.op = v; redraw(); })));
+    if (wh.op !== 'alert') cr.appendChild(espPsField('Number', espPsInput('number', wh.n, function (v) { wh.n = parseFloat(v) || 0; espPsDirty(host); })));
+    p.appendChild(cr);
+  }
+  // X / Y
+  ['x', 'y'].forEach(function (b) {
+    var box = el('div', 'esp-ps-act');
+    box.appendChild(el('span', 'esp-ps-key', b.toUpperCase()));
+    var a = s[b];
+    if (a && a.run) {
+      var col = el('div', 'esp-ps-actc');
+      col.appendChild(espPsItemChip(a.run, function () { delete s[b]; redraw(); },
+        function () { espPsPick(b.toUpperCase() + ' on ' + (s.name || 'this screen'), function (id) { a.run = id; redraw(); }); }));
+      var row = el('div', 'esp-ps-two');
+      row.appendChild(espPsField('Hint on screen', espPsInput('text', a.label || 'run', function (v) { a.label = v; espPsDirty(host); espPsRedrawAll(host); }, 'run', 15)));
+      var hl = el('label', 'esp-ps-chk');
+      var sw = makeSwitch(!!a.hold, function (on) { a.hold = on; espPsDirty(host); espPsRedrawAll(host); }, {title: 'Held 0.7 s to run'});
+      hl.appendChild(sw); hl.appendChild(el('span', '', 'Held to run'));
+      row.appendChild(hl);
+      col.appendChild(row);
+      box.appendChild(col);
+    } else {
+      var pick = el('button', 'btn ghost', 'Choose what ' + b.toUpperCase() + ' runs'); pick.type = 'button';
+      pick.onclick = function () { espPsPick(b.toUpperCase() + ' on ' + (s.name || 'this screen'), function (id) { s[b] = {run: id, label: 'run'}; redraw(); }); };
+      box.appendChild(pick);
+    }
+    p.appendChild(box);
+  });
+  p.appendChild(el('p', 'esp-ps-hint', s.widgets.length ? 'Click a widget on the screen to change it, or drag one in from the library.'
+    : 'No widgets yet: drag one in from the library' + (espPsShown(s).length ? ' - until then the display shows a lamp for each item X and Y run.' : '.')));
+  return p;
+}
+
+function espPsWidgetPanel(host, g, s, w) {
+  var p = el('div', 'esp-ps-insp esp-ps-w');
+  var redraw = function () { espPsDirty(host); espPsDraw(host, g); };
+  var live = function () { espPsDirty(host); espPsRedrawAll(host); drawLooks(); };
+  var head = el('div', 'esp-ps-ih');
+  var ic = el('span', 'ic'); ic.innerHTML = espPsGlyph(w.type, 18); head.appendChild(ic);
+  head.appendChild(el('b', '', espPsType(w.type)[1]));
+  var back = el('button', 'btn ghost small', 'Screen'); back.type = 'button'; back.title = 'The screen\u2019s own settings';
+  back.onclick = function () { ESP_PS.wsel = null; espPsDraw(host, g); };
+  var dup = el('button', 'btn ghost small', 'Duplicate'); dup.type = 'button'; dup.disabled = s.widgets.length >= 8;
+  dup.onclick = function () { var c = JSON.parse(JSON.stringify(w)); c.id = espPsNewId(s.widgets, 'w'); c.at = espPsFree(s, w.at[2], w.at[3]) || w.at.slice(); s.widgets.push(c); ESP_PS.wsel = c.id; redraw(); };
+  var del = el('button', 'btn ghost small danger esp-ps-delw', 'Remove'); del.type = 'button';
+  del.onclick = function () { s.widgets.splice(s.widgets.indexOf(w), 1); ESP_PS.wsel = null; redraw(); };
+  [back, dup, del].forEach(function (b) { head.appendChild(b); });
+  p.appendChild(head);
+  p.appendChild(espPsField('Widget', espPsSel(ESP_PS_TYPES.map(function (t) { return [t[0], t[1]]; }), w.type, function (v) {
+    w.type = v; if ((v === 'ring' || v === 'gauge' || v === 'bar') && w.max === undefined) { w.min = 0; w.max = 100; } redraw(); }), true));
+  if (ESP_PS_ONE.indexOf(w.type) >= 0) {
+    var ib = el('div', 'esp-ps-itemrow');
+    if (w.item) ib.appendChild(espPsItemChip(w.item, function () { delete w.item; redraw(); },
+      function () { espPsPick('The widget\u2019s item', function (id) { w.item = id; redraw(); }); }));
+    else { var pk = el('button', 'btn primary', 'Choose an item'); pk.type = 'button';
+      pk.onclick = function () { espPsPick('The widget\u2019s item', function (id) { w.item = id; if (!w.label) w.label = (espPsItem(id) || {}).name || ''; redraw(); }); }; ib.appendChild(pk); }
+    p.appendChild(espPsField('Shows', ib, true));
   }
   if (ESP_PS_MANY.indexOf(w.type) >= 0) {
-    r2.appendChild(el('label', '', 'Items'));
-    (w.items || []).forEach(function (id, k) { r2.appendChild(espPsItemChip(id, function () { w.items.splice(k, 1); redraw(); })); });
-    if ((w.items || []).length < 8) { var p2 = el('button', 'btn ghost', '+ item'); p2.type = 'button';
-      p2.onclick = function () { espPsPick('An item for ' + (w.label || 'the list'), function (id) { (w.items = w.items || []).push(id); redraw(); }); }; r2.appendChild(p2); }
+    var ir = el('div', 'esp-ps-items');
+    (w.items || []).forEach(function (id, k) { ir.appendChild(espPsItemChip(id, function () { w.items.splice(k, 1); redraw(); })); });
+    if ((w.items || []).length < 8) { var p2 = el('button', 'btn ghost small', '+ item'); p2.type = 'button';
+      p2.onclick = function () { espPsPick('An item for ' + (w.label || 'the list'), function (id) { (w.items = w.items || []).push(id); redraw(); }); }; ir.appendChild(p2); }
+    p.appendChild(espPsField('Items', ir, true));
   }
-  if (w.type === 'text' || w.type === 'qr') { r2.appendChild(el('label', '', w.type === 'qr' ? 'Link or text' : 'Text'));
-    var ta = espPsInput('text', w.text, function (v) { w.text = v; live(); }, w.type === 'qr' ? 'https://\u2026' : '', 119); ta.style.flex = '1'; r2.appendChild(ta); }
-  if (w.type === 'clock') { r2.appendChild(el('label', '', 'Zone'));
-    var zs = [['', 'the gateway\u2019s']]; for (var h = -12; h <= 14; h++) zs.push([h * 60, 'UTC' + (h >= 0 ? '+' : '') + h]);
-    r2.appendChild(espPsSel(zs, w.tz_min === undefined ? '' : w.tz_min, function (v) { if (v === '') delete w.tz_min; else w.tz_min = +v; live(); })); }
-  if (w.type === 'countdown') { r2.appendChild(el('label', '', 'Until'));
+  if (w.type !== 'qr') p.appendChild(espPsField('Label', espPsInput('text', w.label, function (v) { w.label = v; live(); }, espPsType(w.type)[1], 31), true));
+  if (ESP_PS_ONE.indexOf(w.type) >= 0 && w.type !== 'state') {
+    var two = el('div', 'esp-ps-two');
+    two.appendChild(espPsField('Unit', espPsInput('text', w.unit, function (v) { w.unit = v; live(); }, 'kW', 7)));
+    var dsel = el('div', 'esp-ps-seg small');
+    [['', 'Auto'], [0, '0'], [1, '0.0'], [2, '0.00']].forEach(function (o) {
+      var b = el('button', String(w.decimals === undefined ? '' : w.decimals) === String(o[0]) ? 'on' : '', o[1]); b.type = 'button';
+      b.onclick = function () { if (o[0] === '') delete w.decimals; else w.decimals = o[0]; redraw(); };
+      dsel.appendChild(b);
+    });
+    p.appendChild(two);
+    p.appendChild(espPsField('Decimals', dsel, true));
+  }
+  if (w.type === 'gauge' || w.type === 'bar' || w.type === 'ring') {
+    var mm = el('div', 'esp-ps-two');
+    mm.appendChild(espPsField('From', espPsInput('number', w.min !== undefined ? w.min : 0, function (v) { w.min = parseFloat(v) || 0; live(); })));
+    mm.appendChild(espPsField('To', espPsInput('number', w.max !== undefined ? w.max : 100, function (v) { w.max = parseFloat(v) || 100; live(); })));
+    p.appendChild(mm);
+  }
+  if (w.type === 'text' || w.type === 'qr') {
+    var ta = el('textarea', 'esp-ps-in esp-ps-ta'); ta.value = w.text || ''; ta.maxLength = 119; ta.rows = 3; ta.placeholder = w.type === 'qr' ? 'https://\u2026' : 'A note for the screen';
+    ta.oninput = function () { w.text = ta.value; live(); };
+    p.appendChild(espPsField(w.type === 'qr' ? 'Link or text' : 'Text', ta, true));
+  }
+  if (w.type === 'clock') {
+    var zs = [['', 'The gateway\u2019s']]; for (var h = -12; h <= 14; h++) zs.push([h * 60, 'UTC' + (h >= 0 ? '+' : '') + h]);
+    p.appendChild(espPsField('Time zone', espPsSel(zs, w.tz_min === undefined ? '' : w.tz_min, function (v) { if (v === '') delete w.tz_min; else w.tz_min = +v; live(); }), true));
+  }
+  if (w.type === 'countdown') {
     var dt = new Date((w.until || (Date.now() / 1000 + 86400)) * 1000), loc = new Date(dt.getTime() - dt.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
     if (!w.until) w.until = Math.floor(dt.getTime() / 1000);
-    r2.appendChild(espPsInput('datetime-local', loc, function (v) { var t = new Date(v).getTime(); if (t) { w.until = Math.floor(t / 1000); live(); } })); }
-  if (w.type !== 'qr') { r2.appendChild(el('label', '', 'Colour'));
-    r2.appendChild(espPsSel([['', 'by state'], ['text', 'white'], ['info', 'blue'], ['ok', 'green'], ['warn', 'amber'], ['crit', 'red'], ['dim', 'grey']], w.color || '', function (v) { if (v) w.color = v; else delete w.color; live(); })); }
-  box.appendChild(r2);
-  box.appendChild(el('div', 'dim', (ESP_PS_TYPES.filter(function (t) { return t[0] === w.type; })[0] || [])[2] || ''));
-  return box;
+    p.appendChild(espPsField('Until', espPsInput('datetime-local', loc, function (v) { var t = new Date(v).getTime(); if (t) { w.until = Math.floor(t / 1000); live(); } }), true));
+  }
+  // the look: the gallery, each drawn with this widget
+  var looks = el('div', 'esp-ps-looks');
+  var drawLooks = function () {
+    Array.prototype.forEach.call(looks.querySelectorAll('canvas'), function (c) {
+      var one = JSON.parse(JSON.stringify(w)); one.style = c.dataset.look;
+      espPsWidgetThumb(c, one);
+    });
+  };
+  ESP_PS_LOOKS.forEach(function (lk) {
+    var b = el('button', 'esp-ps-look' + ((w.style || 'classic') === lk[0] ? ' on' : '')); b.type = 'button'; b.dataset.look = lk[0]; b.title = lk[2];
+    var c = el('canvas'); c.width = 168; c.height = 120; c.dataset.look = lk[0];
+    b.appendChild(c);
+    b.appendChild(el('span', '', lk[1]));
+    b.onclick = function () { if (lk[0] === 'classic') delete w.style; else w.style = lk[0]; redraw(); };
+    looks.appendChild(b);
+  });
+  p.appendChild(espPsField('Look' + (d_styledOff() ? ' (with firmware 1.15.2)' : ''), looks, true));
+  // the accent
+  var acc = el('div', 'esp-ps-accents');
+  var sw0 = el('button', 'esp-ps-sw auto' + (!w.accent ? ' on' : '')); sw0.type = 'button'; sw0.title = 'By its state: green when on, red when alerting'; sw0.textContent = 'State';
+  sw0.onclick = function () { delete w.accent; redraw(); };
+  acc.appendChild(sw0);
+  ESP_PS_ACCENTS.forEach(function (hx) {
+    var b = el('button', 'esp-ps-sw' + (w.accent === hx ? ' on' : '')); b.type = 'button'; b.style.background = hx; b.title = hx;
+    b.onclick = function () { w.accent = hx; redraw(); };
+    acc.appendChild(b);
+  });
+  var pc = el('input', 'esp-ps-color'); pc.type = 'color'; pc.value = w.accent || '#58a6ff'; pc.title = 'Any colour';
+  pc.oninput = function () { w.accent = pc.value.toLowerCase(); live(); };
+  pc.onchange = function () { redraw(); };
+  acc.appendChild(pc);
+  p.appendChild(espPsField('Accent', acc, true));
+  if (w.type !== 'qr') p.appendChild(espPsField('Value colour', espPsSel([['', 'By state'], ['text', 'White'], ['info', 'Blue'], ['ok', 'Green'], ['warn', 'Amber'], ['crit', 'Red'], ['dim', 'Grey']],
+    w.color || '', function (v) { if (v) w.color = v; else delete w.color; live(); }), true));
+  var pos = el('div', 'esp-ps-pos', 'Column ' + (w.at[0] + 1) + ', row ' + (w.at[1] + 1) + ' \u00b7 ' + w.at[2] + ' \u00d7 ' + w.at[3] + ' cells');
+  p.appendChild(pos);
+  p.appendChild(el('p', 'esp-ps-hint', espPsType(w.type)[2] + (ESP_PS_NEW.indexOf(w.type) >= 0 && d_styledOff() ? ' - drawn as the nearest older widget until the gateway has firmware 1.15.2.' : '.')));
+  setTimeout(drawLooks, 0);
+  return p;
 }
-// the preview: a 240 x 240 screen drawn as the gateway draws it (pirate_screens.cpp), at twice the pixels
-function espPsPreview(cv, s) {
-  var c = cv.getContext('2d'), F = '"DejaVu Sans", Verdana, sans-serif';
-  c.setTransform(2, 0, 0, 2, 0, 0);
-  c.fillStyle = '#0D1117'; c.fillRect(0, 0, 240, 240);
-  var txt = function (x, y, t, sz, col, al, bold, maxW) {
+// one widget alone in a small canvas, in its proportions (the look gallery)
+function espPsWidgetThumb(cv, w) {
+  var c = cv.getContext('2d');
+  var ww = w.at[2] * 38 - 4, hh = w.at[3] * 32 - 4, sc = Math.min((cv.width - 8) / ww, (cv.height - 8) / hh);
+  c.setTransform(1, 0, 0, 1, 0, 0);
+  c.fillStyle = ESP_PS_P.BG; c.fillRect(0, 0, cv.width, cv.height);
+  c.setTransform(sc, 0, 0, sc, (cv.width - ww * sc) / 2, (cv.height - hh * sc) / 2);
+  espPsDrawWidget(c, w, 0, 0, ww, hh, espPsById());
+}
+function espPsById() { var by = {}; ((ESP_PS.d || {}).catalog || []).forEach(function (it) { by[it.id] = it; }); return by; }
+
+// -- drawing: a 240 x 240 screen as the gateway draws it (pirate_screens.cpp), at `scale` x the pixels --
+function espPsMix(a, b, t) {   // t 0..255 of b over a
+  var pa = parseInt(a.slice(1), 16), pb = parseInt(b.slice(1), 16), o = '#';
+  [16, 8, 0].forEach(function (sh) { var x = (pa >> sh) & 255, y = (pb >> sh) & 255; o += ('0' + Math.round(x + (y - x) * t / 255).toString(16)).slice(-2); });
+  return o;
+}
+function espPsCtx(c) {
+  var F = '"DejaVu Sans", Verdana, sans-serif';
+  var X = {c: c};
+  X.txt = function (x, y, t, sz, col, al, bold, maxW) {
     c.font = (bold ? 'bold ' : '') + sz + 'px ' + F; c.fillStyle = col; c.textAlign = al || 'left'; c.textBaseline = 'alphabetic';
-    t = String(t || '');
+    t = String(t === undefined || t === null ? '' : t);
     if (maxW) while (t.length > 1 && c.measureText(t).width > maxW) t = t.slice(0, -2) + '\u2026';
     c.fillText(t, x, y);
+    return c.measureText(t).width;
   };
-  var fit = function (t, big, w, bold) { var sz = big; c.font = (bold ? 'bold ' : '') + sz + 'px ' + F; while (sz > 9 && c.measureText(t).width > w) { sz--; c.font = (bold ? 'bold ' : '') + sz + 'px ' + F; } return sz; };
-  var round = function (x, y, w, h, r, col) { c.fillStyle = col; c.beginPath(); c.roundRect(x, y, w, h, r); c.fill(); };
-  txt(120, 22, s.name || '', 14, '#E6E9EF', 'center', true, 150);
-  var cat = ((ESP_PS.d || {}).catalog || []), byId = {};
-  cat.forEach(function (it) { byId[it.id] = it; });
-  (s.widgets || []).forEach(function (w) {
-    var x = 6 + w.at[0] * 38 + 2, y = 30 + w.at[1] * 32 + 2, ww = w.at[2] * 38 - 4, hh = w.at[3] * 32 - 4;
-    var it = w.item ? byId[w.item] : null, val = it ? (it.value || '-') : '\u2013', num = it && it.num !== null && it.num !== undefined ? it.num : 50;
-    var col = ESP_PS_COLS[w.color || 'text'], mn = w.min !== undefined ? w.min : 0, mx = w.max !== undefined ? w.max : 100, f = Math.max(0, Math.min(1, (num - mn) / ((mx - mn) || 1)));
-    round(x, y, ww, hh, 8, '#161B22');
-    var t = val + (w.unit ? ' ' + w.unit : ''), top = w.label ? 14 : 0, sz;
-    var rows = w.type === 'gateways' ? [{l: 'This gateway', v: 'online', c: 'ok'}] : w.type === 'alerts' ? [{l: 'No alerts', v: '', c: 'ok'}]
-      : (w.items || []).map(function (id) { var i = byId[id] || {}; return {l: i.name || id, v: i.value || '', c: i.visible === false ? 'dim' : 'ok'}; });
-    if (w.type === 'value') { if (w.label) txt(x + 6, y + 13, w.label, 10.5, '#8B94A3', 'left', false, ww - 12);
-      sz = fit(t, (hh - top) * 0.62, ww - 10, true); txt(x + ww / 2, y + top + (hh - top) / 2 + sz * 0.36, t, sz, col, 'center', true); }
-    else if (w.type === 'gauge') { var r = Math.min(ww, hh - 12) / 2 - 4, cx = x + ww / 2, cy = y + 4 + r + 2;
-      c.lineWidth = r > 30 ? 7 : 5; c.lineCap = 'round'; c.strokeStyle = '#262C37'; c.beginPath(); c.arc(cx, cy, r - c.lineWidth / 2, 0.75 * Math.PI, 2.25 * Math.PI); c.stroke();
-      if (f > 0) { c.strokeStyle = ESP_PS_COLS[w.color || 'ok']; c.beginPath(); c.arc(cx, cy, r - c.lineWidth / 2, 0.75 * Math.PI, (0.75 + 1.5 * f) * Math.PI); c.stroke(); }
-      sz = fit(val + (w.unit || ''), r * 0.6, r * 1.5, true); txt(cx, cy + sz * 0.36, val + (w.unit || ''), sz, '#E6E9EF', 'center', true);
-      if (w.label) txt(x + ww / 2, y + hh - 4, w.label, 10, '#8B94A3', 'center', false, ww - 6); }
-    else if (w.type === 'spark') { txt(x + 6, y + 12, w.label, 10.5, '#8B94A3', 'left', false, ww / 2); txt(x + ww - 6, y + 12, val + (w.unit || ''), 11, ESP_PS_COLS[w.color || 'info'], 'right', true);
-      c.strokeStyle = ESP_PS_COLS[w.color || 'info']; c.lineWidth = 2.2; c.beginPath();
-      for (var i = 0; i < 12; i++) { var px = x + 5 + (ww - 10) * i / 11, py = y + 15 + (hh - 19) * (0.5 - 0.4 * Math.sin(i / 1.8)); if (i) c.lineTo(px, py); else c.moveTo(px, py); } c.stroke(); }
-    else if (w.type === 'bar') { txt(x + 6, y + 13, w.label, 10.5, '#8B94A3', 'left', false, ww - 60); txt(x + ww - 6, y + 13, val + (w.unit || ''), 11, '#E6E9EF', 'right', true);
-      var bh = Math.max(4, Math.min(12, hh - 22)); round(x + 6, y + hh - bh - 5, ww - 12, bh, bh / 2, '#262C37'); if (f > 0) round(x + 6, y + hh - bh - 5, Math.max(bh, (ww - 12) * f), bh, bh / 2, ESP_PS_COLS[w.color || 'ok']); }
-    else if (w.type === 'status' || w.type === 'gateways' || w.type === 'alerts') { if (w.label) txt(x + 6, y + 12, w.label, 10.5, '#8B94A3', 'left', false, ww - 12);
-      var rh = rows.length ? Math.min(24, (hh - top - 2) / rows.length) : 0;
+  X.fit = function (t, big, w, bold) { var sz = big; c.font = (bold ? 'bold ' : '') + sz + 'px ' + F; while (sz > 9 && c.measureText(t).width > w) { sz--; c.font = (bold ? 'bold ' : '') + sz + 'px ' + F; } return sz; };
+  X.round = function (x, y, w, h, r, col) { c.fillStyle = col; c.beginPath(); if (c.roundRect) c.roundRect(x, y, w, h, Math.min(r, w / 2, h / 2)); else c.rect(x, y, w, h); c.fill(); };
+  X.line = function (x, y, w, h, r, col, lw) { c.strokeStyle = col; c.lineWidth = lw || 1.5; c.beginPath(); if (c.roundRect) c.roundRect(x, y, w, h, Math.min(r, w / 2, h / 2)); else c.rect(x, y, w, h); c.stroke(); };
+  X.disc = function (x, y, r, col) { c.fillStyle = col; c.beginPath(); c.arc(x, y, Math.max(0.5, r), 0, 7); c.fill(); };
+  // degrees from the top, clockwise
+  X.arc = function (cx, cy, r, th, a0, a1, col) { c.strokeStyle = col; c.lineWidth = th; c.lineCap = 'butt'; c.beginPath();
+    c.arc(cx, cy, r - th / 2, (a0 - 90) * Math.PI / 180, (a1 - 90) * Math.PI / 180); c.stroke(); };
+  return X;
+}
+// a widget's data as the gateway would have it now: its item's value, number, colour, line and second line
+function espPsData(w, byId) {
+  var it = w.item ? byId[w.item] : null;
+  var d = {value: it ? (it.value || {on: 'on', off: 'off', alert: 'alert'}[it.state] || '-') : (ESP_PS_ONE.indexOf(w.type) >= 0 ? '\u2013' : ''),
+    num: it && typeof it.num === 'number' ? it.num : null, sub: ''};
+  if (it && d.num !== null && w.decimals !== undefined) d.value = d.num.toFixed(w.decimals);
+  if (!it && ESP_PS_ONE.indexOf(w.type) >= 0) d.num = null;
+  d.col = w.color || (it ? ({on: 'ok', alert: 'crit', off: 'dim'}[it.state] || 'text') : 'text');
+  if (it && it.kwh !== null && it.kwh !== undefined && /^(energy|trend|ring|value)$/.test(w.type)) d.sub = Number(it.kwh).toFixed(1) + ' kWh today';
+  else if (it && w.type === 'state' && it.room) d.sub = it.room;
+  var h = ((ESP_PS.d || {}).history || {})[w.id];
+  if (h && h.length >= 2) d.vals = h;
+  else if (d.num !== null || !it) {   // no history yet: a gentle line ending at the value now, to show the shape
+    var n0 = d.num !== null ? d.num : 50, v = [];
+    for (var i = 0; i < 16; i++) v.push(n0 * (0.86 + 0.14 * (i / 15)) + Math.sin(i * 1.3) * Math.abs(n0) * 0.03);
+    v[15] = n0; d.vals = v;
+  }
+  return d;
+}
+function espPsCard(X, w, x, y, ww, hh, d) {
+  var P = ESP_PS_P, st = ESP_PS_COLS[d.col] || P.TEXT, lit = d.col !== 'dim';
+  var acc = w.accent || (d.col === 'text' ? ESP_PS_COLS.info : st);
+  var p = {fg: P.TEXT, dim: P.DIM, track: P.LINE, tile: P.PANEL2, val: st, acc: w.accent || st};
+  switch (w.style || 'classic') {
+    case 'minimal': break;
+    case 'fill':
+      X.round(x, y, ww, hh, 8, lit ? espPsMix(P.PANEL, acc, 200) : P.PANEL2);
+      p.fg = P.WHITE; p.dim = espPsMix(P.WHITE, acc, 60); p.val = P.WHITE; p.acc = P.WHITE; p.track = espPsMix(acc, P.BG, 110); p.tile = espPsMix(acc, P.BG, 70);
+      break;
+    case 'neon':
+      var edge = lit ? acc : espPsMix(P.NB, acc, 90);
+      X.round(x, y, ww, hh, 9, espPsMix(P.NB, edge, 40)); X.round(x + 2, y + 2, ww - 4, hh - 4, 7, P.NB); X.line(x + 1.5, y + 1.5, ww - 3, hh - 3, 8, edge);
+      p.val = edge; p.acc = edge; p.track = espPsMix(P.NB, edge, 55); p.tile = espPsMix(P.NB, edge, 30);
+      break;
+    case 'split':
+      var band = Math.min(22, hh / 3 < 16 ? (hh < 20 ? hh / 2 : 16) : hh / 3);
+      X.round(x, y, ww, hh, 8, P.PANEL); X.round(x, y, ww, band + 8, 8, lit ? espPsMix(P.PANEL, acc, 190) : P.LINE);
+      X.c.fillStyle = P.PANEL; X.c.fillRect(x, y + band, ww, 8);
+      p.dim = P.WHITE;
+      break;
+    case 'glass':
+      X.round(x, y, ww, hh, 8, espPsMix(P.PANEL2, acc, lit ? 40 : 10));
+      X.c.fillStyle = 'rgba(255,255,255,0.055)'; X.c.fillRect(x + 3, y + 2, ww - 6, hh * 2 / 5 - 2);
+      X.line(x + 0.75, y + 0.75, ww - 1.5, hh - 1.5, 8, espPsMix(P.LINE2, P.WHITE, 70), 1.5);
+      break;
+    case 'light':
+      X.round(x, y, ww, hh, 8, P.PAPER); p.fg = P.INK; p.dim = P.INKDIM; p.track = P.PAPERLINE; p.tile = espPsMix(P.PAPER, P.INK, 20);
+      if (d.col === 'text' || d.col === 'dim') p.val = P.INK;
+      break;
+    case 'contrast':
+      X.round(x, y, ww, hh, 6, P.WHITE); X.round(x + 2, y + 2, ww - 4, hh - 4, 5, '#000000');
+      p.fg = P.WHITE; p.dim = P.WHITE; p.val = P.WHITE; p.acc = P.WHITE; p.track = '#404040'; p.tile = '#202020';
+      break;
+    case 'dot':
+      X.round(x, y, ww, hh, 8, P.PANEL); X.disc(x + ww - 9, y + 9, 3.5, lit ? acc : P.LINE2);
+      break;
+    default:
+      X.round(x, y, ww, hh, 8, P.PANEL);
+  }
+  return p;
+}
+function espPsSpark(X, vals, x, y, ww, hh, col) {
+  if (!vals || vals.length < 2 || hh < 3) return;
+  var lo = Math.min.apply(null, vals), hi = Math.max.apply(null, vals);
+  if (hi - lo < 1e-6) { hi += 1; lo -= 1; }
+  var c = X.c; c.strokeStyle = col; c.lineWidth = 2.2; c.lineJoin = 'round'; c.beginPath();
+  var px = 0, py = 0;
+  vals.forEach(function (v, i) { px = x + ww * i / (vals.length - 1); py = y + hh * (1 - (v - lo) / (hi - lo)); if (i) c.lineTo(px, py); else c.moveTo(px, py); });
+  c.stroke(); X.disc(px, py, 2.5, col);
+}
+function espPsTrend(vals) {
+  if (!vals || vals.length < 2) return 0;
+  var a = vals[0], b = vals[vals.length - 1], span = Math.max(Math.abs(a), Math.abs(b)) || 1;
+  return b - a > span * 0.01 ? 1 : a - b > span * 0.01 ? -1 : 0;
+}
+function espPsDrawWidget(c, w, x, y, ww, hh, byId) {
+  var X = espPsCtx(c), P = ESP_PS_P, d = espPsData(w, byId), pal = espPsCard(X, w, x, y, ww, hh, d);
+  var col = pal.val, big = w.style === 'label', t, sz, top;
+  var mn = w.min !== undefined ? w.min : 0, mx = w.max !== undefined ? w.max : 100;
+  var f = d.num !== null ? Math.max(0, Math.min(1, (d.num - mn) / ((mx - mn) || 1))) : (w.type === 'ring' && d.col === 'ok' ? 1 : 0);
+  var fc = w.accent || w.style ? pal.acc : col;
+  var rows = w.type === 'gateways' ? [{l: 'This gateway', v: 'online', c: 'ok'}]
+    : w.type === 'alerts' ? [{l: 'No alerts', v: '', c: 'ok'}]
+    : (w.items || []).map(function (id) { var i = byId[id] || {}; return {l: i.name || id, v: i.value || '', c: i.visible === false ? 'dim' : ({on: 'ok', alert: 'crit', off: 'dim'}[i.state] || 'text')}; });
+  switch (w.type) {
+    case 'value':
+      top = w.label ? (big ? 20 : 14) : 0; var bot = d.sub && hh >= 44 ? 12 : 0;
+      if (w.label) X.txt(x + 6, y + (big ? 17 : 13), w.label, big ? 14.5 : 10.5, big ? pal.fg : pal.dim, 'left', big, ww - 12);
+      t = d.value + (w.unit ? ' ' + w.unit : ''); sz = X.fit(t, (hh - top - bot) * 0.62, ww - 10, true);
+      X.txt(x + ww / 2, y + top + (hh - top - bot) / 2 + sz * 0.36, t, sz, col, 'center', true);
+      if (bot) X.txt(x + ww / 2, y + hh - 4, d.sub, 9.5, pal.dim, 'center', false, ww - 8);
+      break;
+    case 'gauge':
+      var r = Math.min(ww, hh - 12) / 2 - 4, cx = x + ww / 2, cy = y + 4 + r + 2, th = r > 30 ? 7 : 5;
+      X.arc(cx, cy, r, th, -135, 135, pal.track); if (f > 0) X.arc(cx, cy, r, th, -135, -135 + 270 * f, fc);
+      t = d.value + (w.unit || ''); sz = X.fit(t, r * 0.6, r * 1.5, true); X.txt(cx, cy + sz * 0.36, t, sz, pal.fg, 'center', true);
+      if (w.label) X.txt(x + ww / 2, y + hh - 4, w.label, 10, pal.dim, 'center', false, ww - 6);
+      break;
+    case 'ring':
+      var lab = w.label && hh >= 52 ? 13 : 0, rr = Math.min(ww, hh - lab) / 2 - 4, rcx = x + ww / 2, rcy = y + 3 + rr + 1, rth = rr > 30 ? 7 : rr > 18 ? 5 : 3.5;
+      X.arc(rcx, rcy, rr, rth, 0, 360, pal.track); if (f > 0) X.arc(rcx, rcy, rr, rth, 0, 360 * f, pal.acc);
+      t = d.value + (w.unit || ''); sz = X.fit(t, rr * 0.62, rr * 1.45, true);
+      var sh = d.sub && rr > 26 ? 5 : 0;
+      X.txt(rcx, rcy + sz * 0.36 - sh, t, sz, pal.fg, 'center', true);
+      if (sh) X.txt(rcx, rcy + sz * 0.36 + 9, d.sub, 9, pal.dim, 'center', false, rr * 1.4);
+      if (lab) X.txt(x + ww / 2, y + hh - 3, w.label, 10, pal.dim, 'center', false, ww - 6);
+      break;
+    case 'state':
+      var lamp = d.col === 'dim' ? pal.track : (w.accent || ESP_PS_COLS[d.col === 'text' ? 'info' : d.col]);
+      if (w.style === 'contrast' || w.style === 'fill') lamp = d.col === 'dim' ? pal.track : P.WHITE;
+      var name = w.label || (w.item && byId[w.item] ? byId[w.item].name : d.value);
+      var vcol = d.col === 'dim' ? pal.dim : (w.style === 'light' ? pal.fg : lamp);
+      if (hh >= 56 && ww >= 56) {
+        var lr = Math.min((hh - 34) / 2, ww / 4, 17), lcx = x + ww / 2, lcy = y + (hh - 34) / 2 + 4;
+        if (d.col !== 'dim') X.disc(lcx, lcy, lr + 4, espPsMix(pal.tile, lamp, 70));
+        X.disc(lcx, lcy, lr, lamp);
+        X.txt(x + ww / 2, y + hh - 18, name, 12, pal.fg, 'center', true, ww - 8);
+        X.txt(x + ww / 2, y + hh - 5, d.value, 10, vcol, 'center', false, ww - 8);
+      } else {
+        var sr = Math.min(9, hh / 4), scx = x + 8 + sr, scy = y + hh / 2, tx = scx + sr + 7, ss = hh >= 26 ? 12 : 10.5;
+        if (d.col !== 'dim') X.disc(scx, scy, sr + 3, espPsMix(pal.tile, lamp, 70));
+        X.disc(scx, scy, sr, lamp);
+        X.c.font = ss + 'px "DejaVu Sans", Verdana, sans-serif';
+        var vw = d.value ? Math.min(ww / 2, X.c.measureText(d.value).width + 8) : 0;
+        X.txt(tx, y + hh / 2 + ss * 0.36, name, ss, pal.fg, 'left', true, x + ww - 6 - vw - tx);
+        if (vw) X.txt(x + ww - 6, y + hh / 2 + ss * 0.36, d.value, ss, vcol, 'right', false, vw);
+      }
+      break;
+    case 'trend': case 'energy':
+      var dir = espPsTrend(d.vals);
+      if (w.label) X.txt(x + 6, y + 12, w.label, 10.5, pal.dim, 'left', false, ww - 12);
+      top = w.label ? 14 : 2;
+      t = d.value + (w.unit ? ' ' + w.unit : '');
+      var lineH = hh >= 60 ? (hh - top) / 3 : 0, subH = d.sub && hh - top - lineH >= 34 ? 12 : 0, vh = hh - top - lineH - subH;
+      sz = X.fit(t, vh * 0.7, ww - 26, true);
+      var base = y + top + vh / 2 + sz * 0.36, tw = X.txt(x + 6, base, t, sz, col, 'left', true, ww - 26);
+      var ac = dir > 0 ? ESP_PS_COLS.warn : dir < 0 ? ESP_PS_COLS.info : pal.dim;
+      if (w.style === 'contrast' || w.style === 'fill') ac = pal.fg;
+      var az = Math.min(12, sz * 0.45), ax = x + 6 + tw + 9, ay = base - sz * 0.36;
+      X.c.fillStyle = ac; X.c.beginPath();
+      if (!dir) X.c.rect(ax - az / 2, ay - 1, az, 3);
+      else if (dir > 0) { X.c.moveTo(ax, ay - az / 2); X.c.lineTo(ax + az * 0.6, ay + az / 2); X.c.lineTo(ax - az * 0.6, ay + az / 2); }
+      else { X.c.moveTo(ax, ay + az / 2); X.c.lineTo(ax + az * 0.6, ay - az / 2); X.c.lineTo(ax - az * 0.6, ay - az / 2); }
+      X.c.fill();
+      if (subH) X.txt(x + 6, y + top + vh + 9, d.sub, 9.5, pal.dim, 'left', false, ww - 12);
+      if (lineH) espPsSpark(X, d.vals, x + 6, y + hh - lineH, ww - 12, lineH - 6, pal.acc);
+      break;
+    case 'spark':
+      X.txt(x + 6, y + 12, w.label, 10.5, pal.dim, 'left', false, ww / 2);
+      if (d.value) X.txt(x + ww - 6, y + 12, d.value + (w.unit || ''), 11, col, 'right', true);
+      espPsSpark(X, d.vals, x + 5, y + 15, ww - 10, hh - 19, fc);
+      break;
+    case 'bar':
+      X.txt(x + 6, y + 13, w.label, 10.5, pal.dim, 'left', false, ww - 60); X.txt(x + ww - 6, y + 13, d.value + (w.unit || ''), 11, pal.fg, 'right', true);
+      var bh = Math.max(4, Math.min(12, hh - 22)); X.round(x + 6, y + hh - bh - 5, ww - 12, bh, bh / 2, pal.track);
+      if (f > 0) X.round(x + 6, y + hh - bh - 5, Math.max(bh, (ww - 12) * f), bh, bh / 2, fc);
+      break;
+    case 'status': case 'gateways': case 'alerts':
+      top = 0; if (w.label) { X.txt(x + 6, y + 12, w.label, 10.5, pal.dim, 'left', false, ww - 12); top = 14; }
+      var rh = rows.length ? Math.min(24, Math.floor((hh - top - 2) / rows.length)) : 0;
       rows.forEach(function (o, k) { if (rh < 10) return; var ry = y + top + 2 + k * rh, s2 = rh >= 18 ? 12 : rh - 5;
-        c.fillStyle = ESP_PS_COLS[o.c]; c.beginPath(); c.arc(x + 9, ry + rh / 2, 3.5, 0, 7); c.fill();
-        txt(x + 18, ry + rh / 2 + s2 * 0.36, o.l, s2, '#E6E9EF', 'left', false, o.v ? ww - 80 : ww - 24);
-        if (o.v) txt(x + ww - 6, ry + rh / 2 + s2 * 0.36, o.v, s2, ESP_PS_COLS[o.c], 'right'); }); }
-    else if (w.type === 'tiles') { var n = rows.length, cols = n <= 1 ? 1 : n <= 4 ? 2 : n <= 6 ? 3 : 4, rr = Math.ceil(n / cols) || 1, cw = (ww - 4) / cols, ch = (hh - 4) / rr;
-      rows.forEach(function (o, k) { var tx = x + 2 + (k % cols) * cw, ty = y + 2 + Math.floor(k / cols) * ch;
-        round(tx + 1, ty + 1, cw - 2, ch - 2, 6, '#1B212B'); round(tx + 1, ty + 1, 4, ch - 2, 2, ESP_PS_COLS[o.c]);
-        var vs = fit(o.v, ch * 0.42, cw - 10, true); if (o.v) txt(tx + cw / 2 + 2, ty + ch / 2 + vs * 0.2, o.v, vs, '#E6E9EF', 'center', true);
-        txt(tx + cw / 2 + 2, ty + ch - 4, o.l, ch > 40 ? 10 : 8.5, '#8B94A3', 'center', false, cw - 8); }); }
-    else if (w.type === 'text') { if (w.label) txt(x + 6, y + 13, w.label, 10.5, '#8B94A3', 'left', false, ww - 12);
-      var words = String(w.text || '').split(/\s+/), line = '', yy = y + (w.label ? 16 : 2) + 13, ts = w.at[3] >= 2 ? 13 : 11.5; c.font = ts + 'px ' + F;
-      words.forEach(function (wd) { var tr = line ? line + ' ' + wd : wd; if (line && c.measureText(tr).width > ww - 12) { if (yy <= y + hh) txt(x + 6, yy, line, ts, col); yy += ts * 1.25; line = wd; } else line = tr; });
-      if (line && yy <= y + hh) txt(x + 6, yy, line, ts, col); }
-    else if (w.type === 'qr') { var m = qrMatrix(w.text || ' ');
+        X.disc(x + 9, ry + rh / 2, 3.5, ESP_PS_COLS[o.c]);
+        X.txt(x + 18, ry + rh / 2 + s2 * 0.36, o.l, s2, pal.fg, 'left', false, o.v ? ww - 80 : ww - 24);
+        if (o.v) X.txt(x + ww - 6, ry + rh / 2 + s2 * 0.36, o.v, s2, o.c === 'text' ? pal.dim : ESP_PS_COLS[o.c], 'right'); });
+      break;
+    case 'tiles':
+      var n = rows.length, cols = n <= 1 ? 1 : n <= 4 ? 2 : n <= 6 ? 3 : 4, rr2 = Math.ceil(n / cols) || 1, cw = (ww - 4) / cols, ch = (hh - 4) / rr2;
+      rows.forEach(function (o, k) { var tx2 = x + 2 + (k % cols) * cw, ty = y + 2 + Math.floor(k / cols) * ch;
+        X.round(tx2 + 1, ty + 1, cw - 2, ch - 2, 6, pal.tile); X.round(tx2 + 1, ty + 1, 4, ch - 2, 2, ESP_PS_COLS[o.c]);
+        var vs = X.fit(o.v, ch * 0.42, cw - 10, true); if (o.v) X.txt(tx2 + cw / 2 + 2, ty + ch / 2 + vs * 0.2, o.v, vs, pal.fg, 'center', true);
+        X.txt(tx2 + cw / 2 + 2, ty + ch - 4, o.l, ch > 40 ? 10 : 8.5, pal.dim, 'center', false, cw - 8); });
+      break;
+    case 'text':
+      if (w.label) X.txt(x + 6, y + 13, w.label, 10.5, pal.dim, 'left', false, ww - 12);
+      var words = String(w.text || '').split(/\s+/), line = '', yy = y + (w.label ? 16 : 2) + 13, ts = w.at[3] >= 2 ? 13 : 11.5, tcol = d.col === 'text' ? pal.fg : col;
+      X.c.font = ts + 'px "DejaVu Sans", Verdana, sans-serif';
+      words.forEach(function (wd) { var tr = line ? line + ' ' + wd : wd; if (line && X.c.measureText(tr).width > ww - 12) { if (yy <= y + hh) X.txt(x + 6, yy, line, ts, tcol); yy += ts * 1.25; line = wd; } else line = tr; });
+      if (line && yy <= y + hh) X.txt(x + 6, yy, line, ts, tcol);
+      break;
+    case 'qr':
+      var m = qrMatrix(w.text || ' ');
       if (m) { var nn = m.length + 4, mod = Math.max(1, Math.floor((Math.min(ww, hh) - 4) / nn)), sx = x + (ww - mod * nn) / 2, sy = y + (hh - mod * nn) / 2;
         c.fillStyle = '#fff'; c.fillRect(sx, sy, mod * nn, mod * nn); c.fillStyle = '#000';
-        for (var a = 0; a < m.length; a++) for (var b = 0; b < m.length; b++) if (m[a][b]) c.fillRect(sx + (b + 2) * mod, sy + (a + 2) * mod, mod, mod); } }
-    else if (w.type === 'clock') { var dn = new Date(), mins = w.tz_min === undefined ? dn.getHours() * 60 + dn.getMinutes() : ((Math.floor(dn.getTime() / 60000) + w.tz_min) % 1440 + 1440) % 1440;
+        for (var a = 0; a < m.length; a++) for (var b = 0; b < m.length; b++) if (m[a][b]) c.fillRect(sx + (b + 2) * mod, sy + (a + 2) * mod, mod, mod); }
+      break;
+    case 'clock':
+      var dn = new Date(), mins = w.tz_min === undefined ? dn.getHours() * 60 + dn.getMinutes() : ((Math.floor(dn.getTime() / 60000) + w.tz_min) % 1440 + 1440) % 1440;
       var ct = ('0' + Math.floor(mins / 60)).slice(-2) + ':' + ('0' + mins % 60).slice(-2);
-      if (w.label) txt(x + ww / 2, y + 13, w.label, 10.5, '#8B94A3', 'center', false, ww - 8);
-      sz = fit(ct, (hh - top) * 0.6, ww - 10, true); txt(x + ww / 2, y + top + (hh - top) / 2 + sz * 0.36, ct, sz, col, 'center', true); }
-    else if (w.type === 'countdown') { var left = Math.max(0, (w.until || 0) - Math.floor(Date.now() / 1000)), dd = Math.floor(left / 86400), hh2 = Math.floor(left / 3600) % 24, mi = Math.floor(left / 60) % 60;
-      var tt = dd ? dd + 'd ' + ('0' + hh2).slice(-2) + ':' + ('0' + mi).slice(-2) : ('0' + hh2).slice(-2) + ':' + ('0' + mi).slice(-2) + ':' + ('0' + left % 60).slice(-2);
-      if (w.label) txt(x + ww / 2, y + 13, w.label, 10.5, '#8B94A3', 'center', false, ww - 8);
-      sz = fit(tt, (hh - top) * 0.55, ww - 10, true); txt(x + ww / 2, y + top + (hh - top) / 2 + sz * 0.36, tt, sz, ESP_PS_COLS[w.color || 'info'], 'center', true); }
-  });
-  if (!(s.widgets || []).length) txt(120, 126, 'Nothing on this screen yet', 13, '#8B94A3', 'center');
+      top = w.label ? 14 : 0;
+      if (w.label) X.txt(x + ww / 2, y + 13, w.label, 10.5, pal.dim, 'center', false, ww - 8);
+      sz = X.fit(ct, (hh - top) * 0.6, ww - 10, true); X.txt(x + ww / 2, y + top + (hh - top) / 2 + sz * 0.36, ct, sz, d.col === 'text' ? pal.fg : col, 'center', true);
+      break;
+    case 'countdown':
+      var left = Math.max(0, (w.until || 0) - Math.floor(Date.now() / 1000)), dd = Math.floor(left / 86400), h2 = Math.floor(left / 3600) % 24, mi = Math.floor(left / 60) % 60;
+      var tt = dd ? dd + 'd ' + ('0' + h2).slice(-2) + ':' + ('0' + mi).slice(-2) : ('0' + h2).slice(-2) + ':' + ('0' + mi).slice(-2) + ':' + ('0' + left % 60).slice(-2);
+      top = w.label ? 14 : 0;
+      if (w.label) X.txt(x + ww / 2, y + 13, w.label, 10.5, pal.dim, 'center', false, ww - 8);
+      sz = X.fit(tt, (hh - top) * 0.55, ww - 10, true); X.txt(x + ww / 2, y + top + (hh - top) / 2 + sz * 0.36, tt, sz, left ? col : ESP_PS_COLS.ok, 'center', true);
+      break;
+  }
+}
+function espPsPreview(cv, s, scale) {
+  var c = cv.getContext('2d'), sc = scale || cv.width / 240;
+  c.setTransform(sc, 0, 0, sc, 0, 0);
+  c.fillStyle = ESP_PS_P.BG; c.fillRect(0, 0, 240, 240);
+  var X = espPsCtx(c), byId = espPsById();
+  X.txt(120, 22, s.name || '', 14, ESP_PS_P.TEXT, 'center', true, 150);
+  var shown = espPsShown(s);
+  shown.forEach(function (w) { espPsDrawWidget(c, w, 6 + w.at[0] * 38 + 2, 30 + w.at[1] * 32 + 2, w.at[2] * 38 - 4, w.at[3] * 32 - 4, byId); });
+  if (!shown.length) {
+    X.txt(120, 120, 'An empty screen', 13, ESP_PS_P.DIM, 'center');
+    X.txt(120, 140, 'drag a widget onto it', 11, '#5B6370', 'center');
+  }
   ['x', 'y'].forEach(function (b, k) { if (!s[b]) return; var lab = (s[b].hold ? 'hold: ' : '') + (s[b].label || 'run');
-    c.font = '11px ' + F; var wv = c.measureText(lab).width + 12; round(240 - wv - 4, k ? 214 : 4, wv, 20, 10, '#1B212B'); txt(240 - wv / 2 - 4, k ? 228 : 18, lab, 11, '#8B94A3', 'center'); });
+    c.font = '11px "DejaVu Sans", Verdana, sans-serif'; var wv = c.measureText(lab).width + 12;
+    X.round(240 - wv - 4, k ? 214 : 4, wv, 20, 10, '#1B212B'); X.txt(240 - wv / 2 - 4, k ? 228 : 18, lab, 11, ESP_PS_P.DIM, 'center'); });
 }
 /* (esp32 PROTOCOL.md 20) Fallback rules from ZIGMon: the basics on the gateway itself while ZIGMon is down. Off by
    default per gateway; on, ZIGMon translates its own rules and buttons that the gateway can run by itself and keeps
