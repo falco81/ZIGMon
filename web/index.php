@@ -29611,7 +29611,7 @@ var SETTINGS_LAYOUT = [
   // (5.90) the Audio tab: drawn on Diagnostics
   ['The Audio tab', [
     ['audio', 'The Audio tab',
-     'A tab after MQTT for the gateways with the audio module (an ESP32-S3 / C5 with an I2S amplifier and microphone): each as a channel strip with its volume, what plays and what it '
+     'A tab after MQTT for the gateways with the audio module (a Raspberry Pi Zero 2 W with a Bluetooth speaker or the Pirate Audio HAT, an M5Stack Core2, an ESP32-S3 / C5 with an I2S amplifier and microphone): each as a channel strip with its volume, what plays and what it '
      + 'hears; a library of sounds (six made here - sirens, an alarm, a doorbell, a ping, a countdown - and your own files); '
      + 'playing on several at once; the siren; recordings, which stay on this server only; listening live in the browser. '
      + 'Rules, buttons and schedules get "play a sound", "record" and "stop the sound". For administrators only. A gateway '
