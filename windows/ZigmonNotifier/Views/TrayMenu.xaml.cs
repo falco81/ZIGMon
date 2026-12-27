@@ -375,6 +375,7 @@ public partial class TrayMenu : Window
         WindowsWhy.Visibility = why is null ? Visibility.Collapsed : Visibility.Visible;
     }
     private void OnTest(object sender, RoutedEventArgs e) => Then(_app.TestAlert);
+    private void OnSdCard(object sender, RoutedEventArgs e) => Then(() => _app.ShowSdCard());   // (Pi)
     private void OnOpen(object sender, RoutedEventArgs e) => Then(_app.OpenDashboard);
     private void OnExit(object sender, RoutedEventArgs e) => Then(_app.RequestExit);
 

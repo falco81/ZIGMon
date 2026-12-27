@@ -30730,6 +30730,51 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
         app = self.notifier_app()
         return None if app is None else {'version': app['version'], 'size': app['size'], 'sha256': app['sha256']}
 
+    PI_IMAGE_RE = re.compile(r'^zigmon-gw-pi-(\d+)\.(\d+)\.(\d+)\.img\.gz$')
+    PI_IMAGE_CACHE_S = 600
+
+    def notifier_pi_image(self):
+        """(5.93) The Raspberry Pi gateway's newest SD card image, for the Notifier's writer: the .img.gz attached to the
+        newest GitHub release that has one (the pi-image workflow attaches it), its size and its SHA-256 (from the .sha256
+        next to it). The app downloads it from GitHub itself and checks the hash. Kept 10 minutes."""
+        now = time.time()
+        had = self.__dict__.get('_pi_image')
+        if had and now - had[0] < self.PI_IMAGE_CACHE_S:
+            return had[1]
+        m = re.match(r'^https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)', str(CONFIG.get('upgrade_url') or ''))
+        owner, repo = (m.group(1), m.group(2)) if m else ('falco81', 'ZIGMon')
+        out = {'ok': False, 'error': 'no release has a Raspberry Pi image yet'}
+        try:
+            data, _ct, _f = _online_get('https://api.github.com/repos/%s/%s/releases?per_page=15' % (owner, repo),
+                                        accept='application/vnd.github+json')
+            rels = json.loads(data.decode('utf-8'))
+            for rel in rels if isinstance(rels, list) else []:
+                if not isinstance(rel, dict) or rel.get('draft'):
+                    continue
+                assets = {str(a.get('name') or ''): a for a in rel.get('assets') or [] if isinstance(a, dict)}
+                img = next((a for n, a in assets.items() if self.PI_IMAGE_RE.match(n)), None)
+                if not img or not str(img.get('browser_download_url') or '').startswith('https://github.com/'):
+                    continue
+                sha = assets.get(img['name'] + '.sha256')
+                digest = ''
+                if sha and str(sha.get('browser_download_url') or '').startswith('https://github.com/'):
+                    txt, _c, _f2 = _online_get(sha['browser_download_url'], limit=4096)
+                    digest = (txt.decode('ascii', 'replace').split() or [''])[0].lower()
+                if not re.match(r'^[0-9a-f]{64}$', digest):
+                    out = {'ok': False, 'error': 'the image of %s has no SHA-256 next to it' % (rel.get('tag_name') or 'the release')}
+                    break
+                v = self.PI_IMAGE_RE.match(img['name'])
+                out = {'ok': True, 'version': '%s.%s.%s' % v.groups(), 'name': img['name'], 'url': img['browser_download_url'],
+                       'size': img.get('size') if isinstance(img.get('size'), int) else None, 'sha256': digest,
+                       'release': str(rel.get('tag_name') or '')[:40]}
+                break
+        except Exception as e:                           # noqa: BLE001 - said to the app, asked again later
+            out = {'ok': False, 'error': 'GitHub did not answer: %s' % esp_words(str(getattr(e, 'reason', None) or e), 120)}
+            self.__dict__['_pi_image'] = (now - self.PI_IMAGE_CACHE_S + 60, out)   # a failure: asked again in a minute
+            return out
+        self.__dict__['_pi_image'] = (now, out)
+        return out
+
     def notifier_update(self):
         app = self.notifier_app()
         if app is None:
@@ -74360,7 +74405,7 @@ class ApiHandler(BaseHTTPRequestHandler):
         who = self._caller()
         if which not in ('hello', 'sensors', 'wait', 'update', 'download', 'sms', 'contacts', 'sms/send',
                          'contacts/export', 'tv', 'tv/do', 'topic/ack', 'topic/switch', 'topic/hush', 'rotate',
-                         'audio', 'audio/do', 'audio/live') \
+                         'audio', 'audio/do', 'audio/live', 'pi-image') \
                 and not re.match(r'^topic/[a-z]{1,20}$', which):
             return self._error(400, 'hello, sensors, wait, update, download, sms, contacts, contacts/export, sms/send, '
                                     'tv, tv/do, topic/<name>, topic/ack, topic/switch, topic/hush, topic/detail or topic/rename')
@@ -74400,6 +74445,8 @@ class ApiHandler(BaseHTTPRequestHandler):
             return self._send(200, d.notifier_sensors_for(key))
         if which == 'update':
             return self._send(200, d.notifier_update())
+        if which == 'pi-image':
+            return self._send(200, d.notifier_pi_image())                 # (5.93) the Raspberry Pi's SD card image
         if which == 'download':
             return self._send_notifier_app(d)
         if which == 'contacts/export' or (which == 'contacts' and method == 'POST'):

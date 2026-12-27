@@ -86,6 +86,9 @@ presence, a Yeelock and a Tuya lock against `test/fake_gatt.py`, the proxy's raw
 
 ## The SD card: installer, first start settings, image (`pi/`)
 
+On Windows, ZIGMon Notifier writes the card itself (its menu: Raspberry Pi SD card; windows/README.md): the newest
+image from the release (the CI's `.img.gz` asset) or a file, only to a microSD card in a USB reader, with zigmon-gw.txt.
+
 | | |
 |---|---|
 | `pi/install.sh` | installs it on Raspberry Pi OS Lite (Bookworm, 64-bit): on the Pi itself (`sudo ./install.sh`) or into a mounted image (`--root`, `--boot`) |

@@ -136,6 +136,14 @@ public sealed partial class ZigmonClient : INotifierApi, IUpdateSource, IDisposa
     }
 
     /// <summary>/update: what the server offers (not verified here - see <see cref="UpdateVerifier"/>).</summary>
+    /// <summary>(Pi) GET /api/notifier/pi-image: the newest Raspberry Pi SD card image ZIGMon names, or why none.</summary>
+    public async Task<(SdCard.PiImageInfo? Info, string Why)> PiImageAsync(CancellationToken cancellationToken)
+    {
+        using var doc = await GetAsync(Address.Endpoint("pi-image"), RequestTimeout, cancellationToken).ConfigureAwait(false);
+        var info = SdCard.ImageSource.ParseInfo(doc.RootElement, out string why);
+        return (info, why);
+    }
+
     public async Task<UpdateOffer> UpdateAsync(CancellationToken cancellationToken)
     {
         using var doc = await GetAsync(Address.Endpoint("update"), RequestTimeout, cancellationToken).ConfigureAwait(false);

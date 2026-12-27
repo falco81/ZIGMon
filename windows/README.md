@@ -641,6 +641,30 @@ rows of the tray menu do.
   changed from the desktop app '<key>' (1 added)" into its events, and the app
   logs only that something was tried and how it ended.
 
+## Raspberry Pi SD card (the gateway for the Pi Zero 2 W)
+
+The tray menu's **Raspberry Pi SD card** (or ZIGMon's Devices page: Raspberry Pi SD card -> Open it in ZIGMon Notifier,
+`zigmon-notifier://sdcard`, where the app's link is set up) writes the ZIGMon Gateway for Raspberry Pi onto a microSD
+card in a USB card reader - **never onto one of this PC's own disks** (CLAUDE.md "Disk writer"):
+
+1. **What goes on the card**: the newest image ZIGMon names (`GET /api/notifier/pi-image`: the `.img.gz` attached to the
+   newest GitHub release, downloaded from GitHub and checked against its SHA-256 before anything is written), or a file
+   on this computer (`.img`, `.img.gz`, a `.zip` with one `.img`; `.xz` is not read - take the `.img.gz` beside it). A
+   backup to restore is such a file too. Or **back the card up** into a file.
+2. **The card**: only a disk put in *while the window is open* is offered, and only when it passes every rule: USB, SD
+   or MMC with removable media, 1-512 GB, not disk 0, no Windows, boot, EFI or recovery partition, no page or
+   hibernation file, no BitLocker, dynamic or Storage Spaces volume, every volume lockable. Other new disks are listed
+   with the reason they are not offered.
+3. **Its first start**: the Wi-Fi, country, name, host name, admin password and SSH, written as `zigmon-gw.txt` onto the
+   card's boot partition after the write - never sent anywhere, the passwords cleared from the window afterwards.
+4. **Go**: type the card's size (as shown) or ERASE. Windows asks for administrator rights for the **helper** (this exe
+   with `--sd-helper <folder>`, the folder in `%LOCALAPPDATA%\ZIGMonNotifier\sd`), which finds the disk again by
+   itself, checks every rule once more (the same disk by number, serial, instance path and size), locks and dismounts
+   its volumes, writes in 4 MB blocks and reads everything back to compare. No secret is in its request.
+
+The rules are `ZigmonNotifier.Core/SdCard/DiskGuard.cs` (pure, tested refusal by refusal: SdCardGuardTests,
+SdWriterTests, SdHelperTests, SdImageSourceTests); Windows' side is `ZigmonNotifier/SdCard/WindowsDisks.cs`.
+
 ## Security
 
 * **The key is read-only.** It can list the sensors it was given and receive

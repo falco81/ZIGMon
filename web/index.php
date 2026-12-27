@@ -7431,6 +7431,7 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .esp-fb-note{padding:10px 14px;border-radius:12px;border:1px solid var(--line);background:var(--panel2);font-size:13px;color:var(--tx-dim);line-height:1.5}
   .esp-fb-note.warn{border-color:rgba(210,153,34,.4);background:var(--warn-bg)} .esp-fb-note.warn b{color:var(--warn)}
   /* (5.92) the deck of an M5Stack Core2 (the gateway's sheet) */
+  .pisd-notifier{display:flex;flex-direction:column;gap:6px;align-items:flex-start;border:1px solid var(--line);border-radius:12px;padding:12px 14px;margin:6px 0 14px}
   .esp-ps-scr{border:1px solid var(--line);border-radius:12px;padding:12px;margin:12px 0;display:grid;grid-template-columns:minmax(0,1fr) 260px;gap:14px}
   @media (max-width:760px){.esp-ps-scr{grid-template-columns:1fr}}
   .esp-ps-head{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px}
@@ -56719,6 +56720,19 @@ function piSdCard() {
      'Put the card in the Pi and power it: in about two minutes it joins the Wi-Fi; then Add gateway here.'
     ].forEach(function (x) { ol.appendChild(el('li', '', x)); });
     body.appendChild(ol);
+    // (5.93) or all of it in ZIGMon Notifier, the desktop app: the newest image from the release, the card in a USB reader
+    // (never one of the PC's disks), these settings onto the card - a backup and a restore too
+    var nt = el('div', 'pisd-notifier');
+    nt.appendChild(el('b', '', 'Or let the desktop app do it all'));
+    nt.appendChild(el('span', 'says', 'ZIGMon Notifier for Windows writes the newest image straight to a microSD card in a USB card reader '
+      + '(never to the PC\u2019s own disks), puts these settings on it, and backs a card up or restores it. In the app: its menu \u2192 '
+      + 'Raspberry Pi SD card.'));
+    var open = el('a', 'btn cmd', 'Open it in ZIGMon Notifier');
+    open.href = 'zigmon-notifier://sdcard';
+    open.title = 'Starts the writer in the desktop app (where the app is installed and its link is set up); else open it from its menu';
+    nt.appendChild(open);
+    body.appendChild(nt);
+
     var wifi = el('section', 'fl-sec');
     wifi.appendChild(flSecH('wifi', 'Wi-Fi', 'required'));
     var g = el('div', 'fl-grid2');

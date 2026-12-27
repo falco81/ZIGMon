@@ -13,15 +13,33 @@ public partial class App : Application
 {
     private const string MutexName = @"Local\ZIGMonNotifier.SingleInstance.v1";
     private const string ShowEventName = @"Local\ZIGMonNotifier.Show.v1";
+    private const string SdEventName = @"Local\ZIGMonNotifier.SdCard.v1";   // (Pi) zigmon-notifier://sdcard
 
     private Mutex? _mutex;
     private EventWaitHandle? _showEvent;
     private RegisteredWaitHandle? _showWait;
+    private EventWaitHandle? _sdEvent;
+    private RegisteredWaitHandle? _sdWait;
     private AppController? _controller;
 
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
+
+        // (Pi) the SD card writer's elevated helper: started by the window with "runas", it only writes or backs up the card
+        // its request names (in the app's own folder), after checking every guard itself, and exits
+        string? helperDir = ArgAfter(e.Args, "--sd-helper");
+        if (helperDir is not null)
+        {
+            string mine = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ZIGMonNotifier", "sd");
+            string full = System.IO.Path.GetFullPath(helperDir);
+            int code = full.StartsWith(mine + System.IO.Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
+                ? Core.SdCard.SdHelper.Run(new SdCard.WindowsDisks(), full) : 2;
+            Shutdown(code);
+            return;
+        }
+        // (Pi) ZIGMon's Devices page: "Write it with the desktop app" - zigmon-notifier://sdcard, exactly that
+        bool sdLink = e.Args.Any(a => string.Equals(a.TrimEnd('/'), "zigmon-notifier://sdcard", StringComparison.OrdinalIgnoreCase));
 
         // started by the old version after it put this one in place: it is exiting now
         string? updatedFrom = ArgAfter(e.Args, "--updated");
@@ -42,7 +60,7 @@ public partial class App : Application
         // (1.4.7) started by Windows for a Stream Deck key: zigmon-notifier://toggle/... - read strictly, nothing else used
         bool fromDeck = e.Args.Any(a => string.Equals(a, "--deck", StringComparison.OrdinalIgnoreCase));
         DeckRequest? deck = fromDeck ? DeckUri.FromArgs(e.Args) : null;
-        if (!first && fromDeck)
+        if (!first && fromDeck && !sdLink)
         {
             // the running copy is asked through its named event; an address that is none of the known ones does nothing
             // (plugin 1.3.7) the running copy may be starting still (its events not made yet): asked again for a few seconds
@@ -57,7 +75,7 @@ public partial class App : Application
         {
             try
             {
-                using var ev = EventWaitHandle.OpenExisting(ShowEventName);
+                using var ev = EventWaitHandle.OpenExisting(sdLink ? SdEventName : ShowEventName);
                 ev.Set();
             }
             catch (Exception)
@@ -82,6 +100,10 @@ public partial class App : Application
         _showEvent = new EventWaitHandle(false, EventResetMode.AutoReset, ShowEventName);
         _showWait = ThreadPool.RegisterWaitForSingleObject(_showEvent,
             (_, _) => Dispatcher.BeginInvoke(() => _controller?.ShowMain()), null, Timeout.Infinite, false);
+        _sdEvent = new EventWaitHandle(false, EventResetMode.AutoReset, SdEventName);
+        _sdWait = ThreadPool.RegisterWaitForSingleObject(_sdEvent,
+            (_, _) => Dispatcher.BeginInvoke(() => _controller?.ShowSdCard()), null, Timeout.Infinite, false);
+        if (sdLink) _controller.ShowSdCard();
 
         if (!_controller.Settings.HasConnection && !autostart && !fromDeck)
             _controller.ShowConnection();
@@ -143,6 +165,8 @@ public partial class App : Application
     {
         _showWait?.Unregister(null);
         _showEvent?.Dispose();
+        _sdWait?.Unregister(null);
+        _sdEvent?.Dispose();
         _controller?.Dispose();
         if (_mutex is not null)
         {

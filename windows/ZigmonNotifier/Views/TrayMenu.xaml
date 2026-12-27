@@ -270,6 +270,13 @@
                     <Button Style="{StaticResource MenuRow}" Padding="10,6" Click="OnPause60" Content="For 1 hour" />
                     <Button Style="{StaticResource MenuRow}" Padding="10,6" Click="OnPauseForever" Content="Until I resume them" />
                 </StackPanel>
+                <!-- (Pi) the Raspberry Pi SD card writer: a microSD card in a USB reader only -->
+                <Button Style="{StaticResource MenuRow}" Click="OnSdCard">
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock Style="{StaticResource RowGlyph}" Text="&#xE88E;" />
+                        <TextBlock Text="Raspberry Pi SD card" VerticalAlignment="Center" />
+                    </StackPanel>
+                </Button>
                 <Button Style="{StaticResource MenuRow}" Click="OnTest">
                     <StackPanel Orientation="Horizontal">
                         <TextBlock Style="{StaticResource RowGlyph}" Text="&#xEA8F;" />

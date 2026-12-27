@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Threading;
@@ -1256,6 +1257,28 @@ internal sealed partial class AppController : IDisposable
 
     /// <summary>(1.4.4) The Alert settings window is the Alerts section of Settings: whatever opened it lands there.</summary>
     public void ShowAlertSettings() => ShowSettings(SettingsSections.For(TrayAction.AlertSettings));
+
+    // (Pi) the Raspberry Pi SD card writer
+    private SdCardWindow? _sdWindow;
+    public void ShowSdCard()
+    {
+        if (_sdWindow is null)
+        {
+            _sdWindow = new SdCardWindow(this);
+            _sdWindow.Closed += (_, _) => _sdWindow = null;
+            _sdWindow.Show();
+        }
+        Bring(_sdWindow);
+    }
+    internal async Task<(Core.SdCard.PiImageInfo? Info, string Why)> PiImageAsync(CancellationToken ct)
+    {
+        var c = _client;
+        if (c is null) return (null, "not connected to ZIGMon");
+        try { return await c.PiImageAsync(ct); }
+        catch (ZigmonException e) { return (null, e.Message); }
+        catch (HttpRequestException e) { return (null, e.Message); }
+        catch (TaskCanceledException) { return (null, "ZIGMon did not answer"); }
+    }
 
     public void ShowConnection()
     {

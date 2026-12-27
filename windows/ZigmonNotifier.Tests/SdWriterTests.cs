@@ -91,3 +91,66 @@ public class SdWriterTests {
     Assert.Empty(f2.Calls);
   }
 }
+
+public class SdHelperTests {
+  sealed class OneCard : IDiskSystem {
+    public DiskInfo Card;
+    public MemoryStream Data = new(new byte[16 << 20]);
+    public bool Wrote;
+    public OneCard(DiskInfo c) { Card = c; }
+    public IReadOnlyList<DiskInfo> List() => new[] { Card };
+    public bool LockVolumes(int d) => true;
+    public Stream OpenRaw(int d, bool write) { if (write) Wrote = true; Data.Position = 0; return new Keep(Data); }
+    public void Release(int d) { }
+    sealed class Keep : Stream {
+      readonly MemoryStream s; public Keep(MemoryStream m) => s = m;
+      public override bool CanRead => true; public override bool CanSeek => true; public override bool CanWrite => true;
+      public override long Length => s.Length; public override long Position { get => s.Position; set => s.Position = value; }
+      public override void Flush() { } public override int Read(byte[] b, int o, int c) => s.Read(b, o, c);
+      public override long Seek(long o, SeekOrigin r) => s.Seek(o, r); public override void SetLength(long v) => s.SetLength(v);
+      public override void Write(byte[] b, int o, int c) => s.Write(b, o, c);
+    }
+  }
+  static readonly VolumeInfo Vol = new("E:", "bootfs", false, false, false, false, false, true);
+  static DiskInfo Card(BusType bus = BusType.Usb) => new(3, bus, true, 31_914_983_424, "Generic", "S1", "USBSTOR\\X", false, false, new[] { Vol });
+
+  static string Dir(SdRequest r) {
+    var d = Directory.CreateTempSubdirectory().FullName;
+    File.WriteAllText(Path.Combine(d, SdHelper.RequestFile), System.Text.Json.JsonSerializer.Serialize(r));
+    return d;
+  }
+  static SdResult Result(string d) => System.Text.Json.JsonSerializer.Deserialize<SdResult>(File.ReadAllText(Path.Combine(d, SdHelper.ResultFile)))!;
+
+  [Fact] public void TheHelperWritesAfterItsOwnChecks() {
+    var img = Path.GetTempFileName() + ".img";
+    File.WriteAllBytes(img, Enumerable.Range(0, 1 << 20).Select(i => (byte)i).ToArray());
+    var sys = new OneCard(Card());
+    var d = Dir(new SdRequest { Op = "write", Disk = 3, Serial = "S1", Instance = "USBSTOR\\X", Size = 31_914_983_424, NewDisks = new() { 3 }, Typed = "ERASE", Image = img });
+    Assert.Equal(0, SdHelper.Run(sys, d));
+    Assert.True(Result(d).Ok);
+    Assert.True(sys.Wrote);
+    Assert.True(File.Exists(Path.Combine(d, SdHelper.ProgressFile)));
+  }
+  [Fact] public void TheHelperRefusesAPcDiskOnItsOwn() {
+    var img = Path.GetTempFileName() + ".img";
+    File.WriteAllBytes(img, new byte[4096]);
+    var sys = new OneCard(Card(BusType.Nvme));   // the request says nothing of the bus: the helper looks itself
+    var d = Dir(new SdRequest { Op = "write", Disk = 3, Serial = "S1", Instance = "USBSTOR\\X", Size = 31_914_983_424, NewDisks = new() { 3 }, Typed = "ERASE", Image = img });
+    Assert.Equal(1, SdHelper.Run(sys, d));
+    Assert.Contains("not on USB", Result(d).Message);
+    Assert.False(sys.Wrote);
+  }
+  [Fact] public void TheHelperRefusesAnotherCard() {
+    var sys = new OneCard(Card());
+    var d = Dir(new SdRequest { Op = "write", Disk = 3, Serial = "OTHER", Instance = "USBSTOR\\X", Size = 31_914_983_424, NewDisks = new() { 3 }, Typed = "ERASE", Image = "x.img" });
+    Assert.Equal(1, SdHelper.Run(sys, d));
+    Assert.Contains("not the same card", Result(d).Message);
+    Assert.False(sys.Wrote);
+  }
+  [Fact] public void ABadRequestIsSaid() {
+    var d = Directory.CreateTempSubdirectory().FullName;
+    File.WriteAllText(Path.Combine(d, SdHelper.RequestFile), "{nope");
+    Assert.Equal(1, SdHelper.Run(new OneCard(Card()), d));
+    Assert.False(Result(d).Ok);
+  }
+}
