@@ -106,6 +106,7 @@ aktuální, červená chyba) a slovy pod řádkem.
    a ostatní; každý druh s vlastním vypínačem a zvukem, ve výchozím stavu
    vypnuté jako ostatní druhy. Okno Security ukáže u výstrahy „Bluetooth sniffer“.
 
+   **(1.12.0) Raspberry Pi SD card** (ZIGMon 5.93): v nabídce nový řádek, který zapíše obraz brány pro Raspberry Pi Zero 2 W na microSD kartu ve čtečce USB (nebo kartu zazálohuje do souboru) a rovnou na ni uloží nastavení `zigmon-gw.txt`. Nabídne jen kartu vloženou až při otevřeném okně a nikdy disk počítače; zápis potvrdíš napsáním velikosti nebo ERASE.
    **(1.11.0) Audio** (ZIGMon 5.90): v nabídce v oznamovací oblasti nový řádek
    Audio – siréna na všech výstupech, zastavení zvuku, přehrání zvuku z knihovny
    ZIGMonu a Listen live (živý poslech brány, třeba mikrofonu nebo zvuku z TV).
