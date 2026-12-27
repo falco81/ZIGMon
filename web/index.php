@@ -3555,6 +3555,49 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .hcy-chip:hover,.hcy-chip:focus-visible{border-style:solid;border-color:var(--info);color:var(--tx);background:rgba(88,166,255,.08);outline:none}
   .hcy-none{padding:2px 0 4px;color:var(--tx-mut);font-size:12px}
   @media (prefers-reduced-motion: reduce){.hcy-row.moved,.hcy-x.nudge{animation:none}}
+  /* (5.93.3) what an audio rule plays: one coloured line, a popover with the library as pads */
+  .apk-btn{min-width:200px;max-width:340px}
+  .apk-btn .apk-ico{display:inline-grid;place-items:center;flex:0 0 auto}
+  .apk-btn.rd{border-color:#7a2a2a;color:#ffb1ab}.apk-btn.rd .apk-ico{color:#ff7b72}
+  .apk-btn.or{border-color:#7a4a1d;color:#ffd0a6}.apk-btn.or .apk-ico{color:#ffa657}
+  .apk-btn.ye{border-color:#6b5418;color:#f2d98a}.apk-btn.ye .apk-ico{color:#e3b341}
+  .apk-btn.bl{border-color:#24507f;color:#b6dbff}.apk-btn.bl .apk-ico{color:#79c0ff}
+  .apk-btn.gr{border-color:#23602f;color:#a8eeb0}.apk-btn.gr .apk-ico{color:#56d364}
+  .apk-pop{width:min(420px,calc(100vw - 16px));max-width:min(420px,calc(100vw - 16px));max-height:calc(100vh - 16px);overflow:auto}
+  .apk-pads{display:grid;grid-template-columns:repeat(auto-fill,minmax(92px,1fr));gap:6px;padding:2px 6px 8px}
+  .apk-pad{appearance:none;display:flex;flex-direction:column;align-items:flex-start;gap:3px;min-height:0;height:auto;margin:0;padding:7px 8px;border-radius:9px;
+    border:1px solid;font:inherit;text-align:left;cursor:pointer;color:inherit;transition:transform .08s,box-shadow .15s}
+  .apk-pad:hover{transform:translateY(-1px)}
+  .apk-pad:focus-visible{outline:2px solid #58a6ff;outline-offset:1px}
+  .apk-pad.on{box-shadow:0 0 0 2px #58a6ff,0 0 14px rgba(88,166,255,.3)}
+  .apk-pad.rd{background:linear-gradient(160deg,#3a1517,#11151c);border-color:#7a2a2a;color:#ff7b72}
+  .apk-pad.or{background:linear-gradient(160deg,#3a2210,#11151c);border-color:#7a4a1d;color:#ffa657}
+  .apk-pad.ye{background:linear-gradient(160deg,#33280d,#11151c);border-color:#6b5418;color:#e3b341}
+  .apk-pad.bl{background:linear-gradient(160deg,#0f2540,#11151c);border-color:#24507f;color:#79c0ff}
+  .apk-pad.gr{background:linear-gradient(160deg,#0f2c18,#11151c);border-color:#23602f;color:#56d364}
+  .apk-pad.up{background:linear-gradient(160deg,#1c2230,#11151c);border-color:#2f3a4d;color:#c9d1d9}
+  .apk-pt{display:flex;align-items:center;width:100%}
+  .apk-pl{margin-left:auto;display:inline-grid;place-items:center;width:20px;height:18px;border-radius:5px;background:rgba(255,255,255,.08);cursor:pointer}
+  .apk-pl:hover,.apk-pl.on{background:rgba(255,255,255,.2)}
+  .apk-pad b{font-size:12px;line-height:1.2;color:var(--tx);overflow-wrap:break-word;hyphens:auto;max-width:100%}
+  .apk-pad small{font-size:10.5px;opacity:.8;font-variant-numeric:tabular-nums}
+  .apk-seg{display:flex;flex-wrap:wrap;gap:5px;padding:4px 9px 8px}
+  .apk-sb{display:inline-flex;flex-direction:column;align-items:center;gap:1px;flex:1 1 0;min-width:58px;height:auto;min-height:0;margin:0;padding:5px 8px;border-radius:8px;
+    border:1px solid #39424f;background:#202732;color:var(--tx-dim);font:inherit;font-size:12px;cursor:pointer;transition:border-color .12s,background .12s,color .12s}
+  .apk-sb small{font-size:10.5px;color:var(--tx-mut)}
+  .apk-sb:hover,.apk-sb:focus-visible{border-color:var(--info);outline:none;color:var(--tx)}
+  .apk-sb[aria-checked="true"]{border-color:var(--info);background:rgba(88,166,255,.16);color:var(--tx)}
+  .apk-sb.bl[aria-checked="true"]{border-color:#58a6ff;background:rgba(88,166,255,.18)}
+  .apk-sb.gr[aria-checked="true"]{border-color:#3fb950;background:rgba(63,185,80,.16)}
+  .apk-sb.or[aria-checked="true"]{border-color:#f0883e;background:rgba(240,136,62,.16)}
+  .apk-sb.rd[aria-checked="true"]{border-color:#f85149;background:rgba(248,81,73,.16)}
+  .apk-vrow{display:flex;align-items:center;gap:10px;padding:4px 9px 4px}
+  .apk-own{flex:0 0 auto;min-width:0}
+  .apk-range{flex:1 1 auto;min-width:0;accent-color:var(--info)}
+  .apk-range:disabled{opacity:.35}
+  .apk-vv{flex:0 0 46px;text-align:right;font-variant-numeric:tabular-nums}
+  .apk-hint{padding:2px 9px 6px;color:var(--tx-mut);font-size:11.5px}
+  .apk-done{font-weight:600}
   .bind-row .ms .boxdd .boxdd-names{flex:1 1 auto}
   .bind-row .ms .boxdd .boxdd-cnt{color:var(--info);font-size:11.5px;flex:0 0 auto}
   @media (prefers-reduced-motion: reduce){.boxdd-pop{animation:none}.boxdd-opt.nudge .boxdd-cb{animation:none}.boxdd-cb,.boxdd-cb svg{transition:none}}
@@ -16594,6 +16637,7 @@ function setValueBox(st, get, put) {
     }
     if (audIsTarget(target) && audKeepsOwn(current)) {        // (5.90) which sound, its priority, how long, the volume
       box.classList.add('show');
+      if (!/^record:/.test(String(current))) box.classList.add('boxed');   // (5.93.3) one line that opens the popover
       input = null;
       box.appendChild(audPicker(st, target, current, put));
       return;
@@ -59772,33 +59816,194 @@ function audPicker(st, target, current, put) {
     wrap.appendChild(el('span', 'muted', 's'));
     return wrap;
   }
+  return audPlayPicker(st, target, current, put);
+}
+/* (5.93.3) what a rule plays, as the heating presets picker shows its loop: one coloured line in the row ("Alarm beep ·
+   P1 · once · 40 %") that opens a popover - the library as small pads (the Audio tab's colours, a preview each), the
+   priority, how long, the volume (of the gateway's own volume). The saved action is the same sound:... text. */
+var AUD_PICK_REPS = {once: [['once', 'once']], n: [['n2', '2\u00d7'], ['n3', '3\u00d7'], ['n5', '5\u00d7']],
+                     s: [['s10', '10 s'], ['s30', '30 s'], ['s60', '1 min'], ['s300', '5 min'], ['s900', '15 min']], loop: [['loop', 'until stopped']]};
+var AUD_PICK_PRIO = ['bl', 'gr', 'or', 'rd'];
+function audRepeatKind(r) { return r === 'loop' ? 'loop' : /^n\d+$/.test(r || '') ? 'n' : /^s\d+$/.test(r || '') ? 's' : 'once'; }
+function audPlayPicker(st, target, current, put) {
   var p = audDoParts(current) || {sound: 'b-ping', volume: null, priority: 1, repeat: 'once'};
   var sounds = audTargetSounds(st, target);
-  var save = function () { put(audDoBuild(p)); };
-  var ss = el('select'); ss.setAttribute('aria-label', 'Which sound');
-  fillSelect(ss, sounds.map(function (s) { return [s.id, (s.builtin ? '' : '\ud83d\udcc1 ') + s.name + ' (' + audMs(s.len_ms) + ')']; })
-    .concat(sounds.some(function (s) { return s.id === p.sound; }) ? [] : [[p.sound, p.sound + ' (gone)']]), p.sound);
-  ss.onchange = function () { p.sound = ss.value; save(); };
-  wrap.appendChild(ss);
-  var pr = el('select'); pr.setAttribute('aria-label', 'Priority');
-  fillSelect(pr, AUD_PRIOS.map(function (x) { return [x[0], 'P' + x[0] + ' ' + x[1].toLowerCase()]; }), String(p.priority));
-  pr.onchange = function () { p.priority = +pr.value; save(); };
-  wrap.appendChild(pr);
-  var rp = el('select'); rp.setAttribute('aria-label', 'How long');
-  var reps = [['once', 'once'], ['n2', '2 times'], ['n3', '3 times'], ['n5', '5 times'], ['s10', 'for 10 s'], ['s30', 'for 30 s'], ['s60', 'for 60 s'],
-              ['s300', 'for 5 min'], ['s900', 'for 15 min'], ['loop', 'until stopped']];
-  if (!reps.some(function (x) { return x[0] === p.repeat; })) reps.push([p.repeat, audRepeatWords(p.repeat)]);
-  fillSelect(rp, reps, p.repeat);
-  rp.onchange = function () { p.repeat = rp.value; save(); };
-  wrap.appendChild(rp);
-  var vo = el('input'); vo.type = 'number'; vo.min = 0; vo.max = 100; vo.step = 5; vo.className = 'wnum'; vo.placeholder = 'vol';
-  vo.value = isNum(p.volume) ? p.volume : '';
-  vo.title = 'Volume 0-100 %; empty: as the gateway is set';
-  vo.setAttribute('aria-label', 'Volume, empty for the gateway\u2019s own');
-  vo.oninput = function () { var v = parseInt(vo.value, 10); p.volume = vo.value === '' || !(v >= 0 && v <= 100) ? null : v; save(); };
-  wrap.appendChild(vo);
-  wrap.appendChild(el('span', 'muted', '%'));
-  if (!audDoParts(current)) save();
+  if (!audDoParts(current)) put(audDoBuild(p));
+  function snd() { return sounds.filter(function (x) { return x.id === p.sound; })[0] || null; }
+  function look(x) { return AUD_PAD[(x || {}).kind] || AUD_PAD.file; }
+  var wrap = el('span', 'boxdd apk');
+  var btn = el('button', 'boxdd-btn apk-btn');
+  btn.type = 'button';
+  btn.setAttribute('aria-haspopup', 'true');
+  btn.setAttribute('aria-expanded', 'false');
+  var ico = el('span', 'apk-ico'), names = el('span', 'boxdd-names'), cnt = el('span', 'boxdd-cnt apk-vol');
+  btn.appendChild(ico); btn.appendChild(names); btn.appendChild(cnt);
+  wrap.appendChild(btn);
+  var prev = null;
+  function stopPrev() { if (prev) { try { prev.a.pause(); } catch (e) {} if (prev.b) prev.b.classList.remove('on'); prev = null; } }
+  function paint() {
+    var x = snd(), lk = look(x);
+    btn.className = 'boxdd-btn apk-btn ' + lk[0];
+    ico.innerHTML = audSvg(lk[1], 15);
+    names.textContent = (x ? x.name : p.sound + ' (gone)') + ' \u00b7 P' + p.priority + ' \u00b7 ' + audRepeatWords(p.repeat);
+    cnt.textContent = isNum(p.volume) ? p.volume + ' %' : 'gw vol';
+    btn.title = (x ? x.name : p.sound) + ', priority ' + p.priority + ' (' + ((AUD_PRIOS[p.priority] || [])[1] || '') + '), ' + audRepeatWords(p.repeat)
+      + ', volume ' + (isNum(p.volume) ? p.volume + ' % of the gateway\u2019s' : 'as the gateway is set') + '\nClick to change';
+  }
+  function save() { put(audDoBuild(p)); paint(); }
+  paint();
+  function open() {
+    boxDdClose(false);
+    var pop = el('div', 'boxdd-pop apk-pop');
+    pop.setAttribute('role', 'dialog');
+    pop.setAttribute('aria-label', 'What it plays');
+    pop.appendChild(el('div', 'boxdd-head', 'What it plays'));
+    var grid = el('div', 'apk-pads');
+    pop.appendChild(grid);
+    function seg(title, opts, cur, fn, cls) {
+      pop.appendChild(el('div', 'hcy-sec', title));
+      var row = el('div', 'apk-seg' + (cls ? ' ' + cls : ''));
+      row.setAttribute('role', 'radiogroup');
+      row.setAttribute('aria-label', title);
+      opts.forEach(function (o) {
+        var b = el('button', 'apk-sb' + (o[2] ? ' ' + o[2] : ''));
+        b.type = 'button';
+        b.setAttribute('role', 'radio');
+        b.setAttribute('aria-checked', String(o[0] === cur));
+        if (o[3]) b.title = o[3];
+        b.appendChild(el('b', '', o[1]));
+        if (o[4]) b.appendChild(el('small', '', o[4]));
+        b.onclick = function (e) { e.preventDefault(); fn(o[0]); };
+        row.appendChild(b);
+      });
+      pop.appendChild(row);
+      return row;
+    }
+    function render(focusSel) {
+      grid.textContent = '';
+      var list = sounds.slice();
+      if (!snd()) list.push({id: p.sound, name: p.sound + ' (gone)', len_ms: 0, kind: 'file', gone: true});
+      list.forEach(function (x) {
+        var lk = look(x);
+        var pad = el('button', 'apk-pad ' + lk[0] + (x.id === p.sound ? ' on' : ''));
+        pad.type = 'button';
+        pad.dataset.sound = x.id;
+        pad.setAttribute('aria-pressed', String(x.id === p.sound));
+        pad.title = x.name + (x.len_ms ? ' \u00b7 ' + audMs(x.len_ms) : '');
+        var top = el('span', 'apk-pt');
+        top.innerHTML = audSvg(lk[1], 14);
+        if (!x.gone) {
+          var pl = el('span', 'apk-pl');
+          pl.innerHTML = audSvg('play', 10);
+          pl.title = 'Hear ' + x.name + ' here';
+          pl.setAttribute('role', 'button');
+          pl.setAttribute('aria-label', 'Hear ' + x.name + ' in the browser');
+          pl.onclick = function (e) {
+            e.preventDefault(); e.stopPropagation();
+            var was = prev && prev.id === x.id;
+            stopPrev();
+            if (was) return;
+            var a = new Audio('?api=audio-sound&id=' + encodeURIComponent(x.id));
+            prev = {id: x.id, a: a, b: pl};
+            pl.classList.add('on');
+            a.onended = stopPrev;
+            a.onerror = function () { toast('The browser could not play ' + x.name, false); stopPrev(); };
+            a.play().catch(stopPrev);
+          };
+          top.appendChild(pl);
+        }
+        pad.appendChild(top);
+        pad.appendChild(el('b', '', x.name));
+        pad.appendChild(el('small', '', x.len_ms ? audMs(x.len_ms) : '\u2014'));
+        pad.onclick = function (e) { e.preventDefault(); p.sound = x.id; save(); render('.apk-pad[data-sound="' + x.id + '"]'); };
+        grid.appendChild(pad);
+      });
+      Array.prototype.slice.call(pop.querySelectorAll('.hcy-sec,.apk-seg,.apk-vrow,.apk-hint')).forEach(function (n) { n.parentNode.removeChild(n); });
+      seg('Priority', AUD_PRIOS.map(function (x, i) {
+        return [String(i), 'P' + i, AUD_PICK_PRIO[i], ['music and background: anything more important cuts it short', 'an ordinary sound',
+          'important: music waits (ducked) while it plays', 'a siren: interrupts everything, the faders do not turn it down'][i], x[1]];
+      }), String(p.priority), function (v) { p.priority = +v; save(); render('.apk-seg.pr [aria-checked="true"]'); }, 'pr');
+      var kind = audRepeatKind(p.repeat);
+      seg('How long', [['once', 'Once'], ['n', 'Times'], ['s', 'For'], ['loop', 'Until stopped']], kind, function (k) {
+        if (k !== audRepeatKind(p.repeat)) { p.repeat = AUD_PICK_REPS[k][k === 's' ? 1 : 0][0]; save(); }
+        render('.apk-seg.rp [aria-checked="true"]');
+      }, 'rp');
+      if (kind === 'n' || kind === 's') {
+        var opts = AUD_PICK_REPS[kind].slice();
+        if (!opts.some(function (o) { return o[0] === p.repeat; })) opts.push([p.repeat, audRepeatWords(p.repeat)]);
+        seg(kind === 'n' ? 'How many times' : 'For how long', opts, p.repeat, function (v) { p.repeat = v; save(); render('.apk-seg.rn [aria-checked="true"]'); }, 'rn');
+      }
+      pop.appendChild(el('div', 'hcy-sec', 'Volume'));
+      var vr = el('div', 'apk-vrow');
+      var own = el('button', 'apk-sb apk-own');
+      own.type = 'button';
+      own.setAttribute('role', 'switch');
+      own.setAttribute('aria-checked', String(!isNum(p.volume)));
+      own.appendChild(el('b', '', 'Gateway\u2019s'));
+      own.title = 'Play at the gateway\u2019s own volume (its fader in the Audio tab)';
+      own.onclick = function (e) { e.preventDefault(); p.volume = isNum(p.volume) ? null : 80; save(); render('.apk-own'); };
+      var rg = el('input', 'apk-range');
+      rg.type = 'range'; rg.min = 0; rg.max = 100; rg.step = 5;
+      rg.value = isNum(p.volume) ? p.volume : 100;
+      rg.disabled = !isNum(p.volume);
+      rg.setAttribute('aria-label', 'Volume, % of the gateway\u2019s own volume');
+      var vv = el('b', 'apk-vv', isNum(p.volume) ? p.volume + ' %' : '\u2014');
+      rg.oninput = function () { p.volume = +rg.value; vv.textContent = p.volume + ' %'; rg.style.setProperty('--v', p.volume + '%'); save(); };
+      rg.style.setProperty('--v', (isNum(p.volume) ? p.volume : 100) + '%');
+      vr.appendChild(own); vr.appendChild(rg); vr.appendChild(vv);
+      pop.appendChild(vr);
+      pop.appendChild(el('div', 'apk-hint', isNum(p.volume)
+        ? p.volume + ' % of the gateway\u2019s own volume (its fader and the Master; gateway firmware 1.15.3+). A siren (P3) keeps its own level.'
+        : 'As loud as the gateway is set. A siren (P3) plays as loud as allowed.'));
+      pop.appendChild(foot);
+      if (focusSel) { var f = pop.querySelector(focusSel); if (f) f.focus({preventScroll: true}); }
+    }
+    var foot = el('div', 'boxdd-foot');
+    var done = el('button', 'boxdd-all apk-done', 'Done');
+    done.type = 'button';
+    done.onclick = function (e) { e.preventDefault(); boxDdClose(true); };
+    foot.appendChild(el('span', 'boxdd-how', sounds.length + ' sound' + (sounds.length === 1 ? '' : 's') + ' in the library'));
+    foot.appendChild(done);
+    function items() { return Array.prototype.slice.call(pop.querySelectorAll('button,input')).filter(function (b) { return !b.disabled; }); }
+    document.body.appendChild(pop);
+    render(null);
+    var up = null;
+    function place() {
+      var rb = btn.getBoundingClientRect(), ph = pop.offsetHeight, pw = pop.offsetWidth;
+      var vw = document.documentElement.clientWidth, vh = window.innerHeight;
+      if (!btn.isConnected || rb.bottom < 0 || rb.top > vh) return false;
+      if (up === null) up = rb.bottom + 6 + ph > vh - 8 && rb.top - 6 - ph > 8;
+      pop.style.left = Math.max(8, Math.min(rb.left, vw - pw - 8)) + 'px';
+      pop.style.top = Math.max(8, up ? rb.top - 6 - ph : Math.min(rb.bottom + 6, vh - ph - 8)) + 'px';
+      return true;
+    }
+    place();
+    if (up) pop.setAttribute('data-up', '');
+    btn.setAttribute('aria-expanded', 'true');
+    var o = {pop: pop, btn: btn};
+    o.away = function (e) { if (!pop.contains(e.target) && !btn.contains(e.target)) { stopPrev(); boxDdClose(false); } };
+    o.shut = function () { stopPrev(); boxDdClose(false); };
+    o.scroll = function (e) { if (!pop.contains(e.target) && !place()) { stopPrev(); boxDdClose(false); } };
+    o.key = function (e) {
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); stopPrev(); boxDdClose(true); return; }
+      if (document.activeElement && document.activeElement.type === 'range') return;
+      var all = items(), at = all.indexOf(document.activeElement);
+      if (e.key === 'ArrowDown' || e.key === 'ArrowRight') { e.preventDefault(); all[(at + 1) % all.length].focus(); }
+      else if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') { e.preventDefault(); all[(at - 1 + all.length) % all.length].focus(); }
+    };
+    document.addEventListener('pointerdown', o.away, true);
+    document.addEventListener('keydown', o.key, true);
+    window.addEventListener('scroll', o.scroll, true);
+    window.addEventListener('resize', o.shut);
+    BOXDD.open = o;
+    var first = pop.querySelector('.apk-pad.on') || items()[0];
+    if (first) first.focus({preventScroll: true});
+  }
+  btn.onclick = function (e) {
+    e.preventDefault();
+    if (BOXDD.open && BOXDD.open.btn === btn) { stopPrev(); boxDdClose(true); } else open();
+  };
+  btn.onkeydown = function (e) { if (e.key === 'ArrowDown' && !BOXDD.open) { e.preventDefault(); open(); } };
   return wrap;
 }
 /* ==========================================================================
