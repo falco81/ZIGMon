@@ -69,7 +69,13 @@ for p in "${pids[@]}"; do wait "$p" || fails=$((fails+1)); done
 # For the Pi (Raspberry Pi OS Bookworm: glibc 2.36, GCC 12's libstdc++): C++ runtime linked in, and C23's
 # strtol/scanf names forwarded to the old ones (src/glibc_compat.c), so a build on a newer system runs there.
 $CC -std=c99 -O2 -c "$here/src/glibc_compat.c" -o "$OUT/obj/glibc_compat.o"
-$CXX -pthread -static-libstdc++ -static-libgcc -o "$OUT/zigmon-gw" "${objs[@]}" "$OUT/obj/glibc_compat.o" \
+# (helper 3) the system bundle (the root helper, its units, the first start reader, the BlueZ policy) inside the program:
+# an update over the air brings them, the helper puts them in place (esp32/linux/pi/sysbundle.py, verb system-update)
+python3 -I "$here/pi/sysbundle.py" --c "$OUT/obj/sysbundle.c"
+if [ ! -f "$OUT/obj/sysbundle.o" ] || [ "$OUT/obj/sysbundle.c" -nt "$OUT/obj/sysbundle.o" ]; then
+  $CC -std=c99 -O2 -c "$OUT/obj/sysbundle.c" -o "$OUT/obj/sysbundle.o"
+fi
+$CXX -pthread -static-libstdc++ -static-libgcc -o "$OUT/zigmon-gw" "${objs[@]}" "$OUT/obj/glibc_compat.o" "$OUT/obj/sysbundle.o" \
   "$mblib/libmbedtls.a" "$mblib/libmbedx509.a" "$mblib/libmbedcrypto.a" ${LDLIBS:-}
 # the newest glibc symbol it needs: refused when above what the Pi has (GLIBC_MAX, default 2.36)
 need="$(${CROSS}objdump -T "$OUT/zigmon-gw" | grep -oE 'GLIBC_[0-9.]+' | sed 's/GLIBC_//' | sort -uV | tail -1)"

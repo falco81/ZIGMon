@@ -11456,7 +11456,52 @@ function qsTake(i) {
   async function systemExtras13(page, s) {
     const [hc, bc] = await Promise.all([healthCard(), backupCard(s)]);
     add(page, [section('Recovery'), h('div.grid.g2', bc, hc)]);
-    if (s.host) await piSshCard(page);   // (Pi)
+    if (s.host) {   // (Pi)
+      await piHelperCard(page);
+      await piSshCard(page);
+    }
+  }
+  // (Pi, helper 3) the root helper and the system files (its units, the first start reader, the BlueZ policy): an
+  // update over the air carries them and the helper puts them in place after checking the program's signature itself.
+  // A helper from before that cannot: then the one step by hand, with the exact command to copy.
+  async function piHelperCard(page) {
+    const box = h('div');
+    add(page, [section('Root helper and system files'), box]);
+    const words = {
+      current: ['In place', 'ok'], updated: ['Updated', 'ok'], newer: ['Newer than this firmware', 'ok'], checking: ['Checking...', 'info'],
+      failed: ['Not updated', 'warn'], old: ['Needs one step by hand', 'crit'], none: ['No helper', 'crit'], unknown: ['Not checked yet', 'info'],
+    };
+    const draw = (st) => {
+      clear(box);
+      const [txt, kind] = words[st.state] || [st.state || '?', 'info'];
+      const again = h('button', { type: 'button' }, icon('refresh'), 'Check again');
+      again.addEventListener('click', () => withBusy(again, async () => {
+        draw(await api('/system/helper', {}));
+        toast('Checked', 'ok');
+      }));
+      const card = h('div.card', h('h2', icon('shield'), 'Root helper', h('span.right', badge(txt, kind))),
+        kv([['Running helper', st.helper > 0 ? 'version ' + st.helper : st.helper === -1 ? 'none answered' : 'not asked yet'],
+          ['This firmware carries', 'helper ' + st.bundled],
+          ['Program', st.slot === 'base' ? 'the installed one' : st.slot ? 'update slot ' + st.slot : ''],
+          ['Taken from', st.from || ''],
+          ['Changed last time', (st.changed || []).join(', ')],
+          ['Checked', st.at ? new Date(st.at * 1000).toLocaleString() : '']]),
+        st.error && st.state !== 'old' ? banner(kind === 'crit' ? 'crit' : 'warn', 'alert', st.error) : null,
+        h('div.help', 'An update over the air brings the helper, its systemd units, the first start reader and the Bluetooth policy too; root takes them only from a program whose firmware.json is signed by the ZIGMon release key.'),
+        foot(again));
+      add(box, card);
+      if (st.command) {
+        const cmd = h('pre.efr-snip', st.command);
+        const copy = h('button', { type: 'button', onclick: () => copyText(st.command, 'The command') }, icon('copy'), 'Copy');
+        add(box, h('div.card', h('h2', icon('alert'), 'Once by hand'),
+          banner('warn', 'alert', st.error || 'The root helper is older than this firmware.'),
+          h('div.help', 'Log in to the Pi over SSH (or its USB console) and run this once. It puts the new helper in place from where this gateway gets its updates and restarts the gateway, which then puts the rest of the system files in by itself. From then on every update does it alone.'),
+          cmd, foot(copy)));
+      }
+    };
+    let st = await api('/system/helper').catch((e) => ({ state: 'failed', error: e.message }));
+    draw(st);
+    if (st.state === 'unknown' || st.state === 'checking') setTimeout(async () => { st = await api('/system/helper').catch(() => st); draw(st); }, 20000);
   }
   // (Pi) SSH and the Pi's own users: on/off, password and root login, the people's accounts with sudo and their SSH
   // keys, root's password. Every change asks for the admin password again; the root helper checks it all once more

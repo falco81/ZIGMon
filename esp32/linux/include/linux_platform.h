@@ -29,7 +29,15 @@ bool gwLinuxHelper(const char* verb, JsonObjectConst args, bool* reboot, char* w
                    JsonDocument* data = nullptr);
 // (1.15.0) the installed helper's version (-1: none answered); GW_PI_HELPER_VERSION is the one this firmware needs
 int gwLinuxHelperVersion();
-#define GW_PI_HELPER_VERSION 2
+#define GW_PI_HELPER_VERSION 3
+// (helper 3) the system bundle in this program (esp32/linux/pi/sysbundle.py), put in place by the root helper
+// (system-update): once at start when the installed one differs, and on request (the System page)
+void gwLinuxSystemSyncStart();
+bool gwLinuxSystemSyncNow(char* why, size_t cap);
+void gwLinuxSystemJson(JsonObject o);
+const char* gwLinuxRunningSlotName();   // app0, app1 or base (the installed program)
+// firmware.json and its signature naming an image (sha256, hex): kept beside the slots for the helper
+void gwLinuxStashSigned(const uint8_t* man, size_t manLen, const uint8_t* sig, size_t sigLen, const char* sha);
    // data: what the helper answers with (ssh-status)
 void gwLinuxNvsFlush();
 int gwLinuxPortSecure(int dflt);     // ZGW_HTTPS_PORT (tests, an unprivileged run), default 443

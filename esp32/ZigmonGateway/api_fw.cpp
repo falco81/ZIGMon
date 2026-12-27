@@ -10,6 +10,15 @@
 #include "core_storage.h"
 #include "core_util.h"
 #include "gw_config.h"
+#if GW_IS_LINUX
+#include <vector>
+#include "backup_logic.h"
+#include "core_ed25519.h"
+#include "core_board.h"
+#include "core_ghlogic.h"
+#include "core_marker.h"
+#include "linux_platform.h"
+#endif
 
 namespace gw {
 namespace api {
@@ -28,6 +37,34 @@ void statusOut(https::Response& r, bool withStorage = false) {
   serializeJson(d, r.body);
 }
 
+#if GW_IS_LINUX
+// (Pi, helper 3) ZIGMon 5.93.2+ sends with the image the firmware.json that names it and its signature (base64:
+// "manifest", "manifest_sig"): kept beside the slots when signed by the release key and naming this chip, board and
+// SHA-256, so the root helper can take the image's system files (it checks all of it again itself).
+void stashManifest(JsonObjectConst in, const char* sha) {
+  const char* m64 = in["manifest"] | "";
+  const char* s64 = in["manifest_sig"] | "";
+  if (!*m64 || !*s64 || !sha || strlen(sha) != 64) return;
+  size_t mcap = strlen(m64) * 3 / 4 + 4, ml = 0, sl = 0;
+  if (mcap > 262144) return;
+  std::vector<uint8_t> man(mcap), sig(80);
+  if (!backup::b64Decode(m64, strlen(m64), man.data(), man.size(), &ml) ||
+      !backup::b64Decode(s64, strlen(s64), sig.data(), sig.size(), &sl) || sl != gh::SIG_LEN ||
+      !ed25519::verify(sig.data(), gh::RELEASE_KEY, man.data(), ml)) {
+    LOGW("fw", "the firmware.json sent with the image is not signed by the release key: not kept");
+    return;
+  }
+  gh::Manifest mf;
+  char why[96] = {0};
+  if (!gh::parseManifest((const char*)man.data(), ml, GW_CHIP_NAME, GW_BOARD_KEY, &mf, why, sizeof why) || !mf.hasBuild ||
+      strcasecmp(mf.build.sha256, sha) != 0) {
+    LOGW("fw", "the firmware.json sent with the image does not name it: not kept");
+    return;
+  }
+  gwLinuxStashSigned(man.data(), ml, sig.data(), sl, mf.build.sha256);
+}
+#endif
+
 void beginFw(JsonObjectConst in, ota::By by, https::Response& r) {
   JsonVariantConst sz = in["size"], dg = in["downgrade"];
   if (!sz.is<uint32_t>()) { https::error(r, 400, "size: the image's size in bytes"); return; }
@@ -41,6 +78,9 @@ void beginFw(JsonObjectConst in, ota::By by, https::Response& r) {
   String err;
   bool needDown = false;
   int st = ota::beginUpdate(by, a, err, &needDown);
+#if GW_IS_LINUX
+  if (!st) stashManifest(in, a.sha256);   // (Pi, helper 3) ZIGMon's signed firmware.json for this image, when it sends it
+#endif
   if (st) {
     if (needDown) {
       JsonDocument d(jsonAlloc());

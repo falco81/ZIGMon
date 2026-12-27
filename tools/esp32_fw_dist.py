@@ -915,6 +915,26 @@ def write_manifest(dist, sketch, version, built_with, builds, radios=()):
     return out
 
 
+def pi_bundle_problems(path, sketch=SKETCH):
+    """(Pi, helper 3) The Raspberry Pi program carries the system bundle (esp32/linux/pi/sysbundle.py) of this tree: the
+    root helper, its units, the first start reader, the BlueZ policy as they are now, and the helper version the
+    firmware expects - an update over the air puts them in place."""
+    import importlib.util
+    pi = sketch.resolve().parent / 'linux' / 'pi'
+    try:
+        spec = importlib.util.spec_from_file_location('zgw_sysbundle_check', str(pi / 'sysbundle.py'))
+        sb = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(sb)
+        helper = sb.helper_module()
+        index, files = helper.bundle_find(path.read_bytes())
+    except (OSError, ValueError, ImportError) as e:
+        return ['%s: no system bundle in it (%s) - build it again with esp32/linux/build.sh' % (path.name, e)]
+    want = {n: open(p, 'rb').read() for n, p in sb.sources().items()}
+    if index.get('helper_version') != helper.HELPER_VERSION or files != want:
+        return ['%s carries other system files (helper, units) than esp32/linux/pi has now - build it again' % path.name]
+    return []
+
+
 def check(dist=DIST, sketch=SKETCH):
     """[] when esp32/dist describes the current sources exactly, else what is wrong."""
     dist, sketch = Path(dist), Path(sketch)
@@ -1014,6 +1034,8 @@ def check(dist=DIST, sketch=SKETCH):
         key = (e.get('chip'), e.get('board') or GENERIC)
         if e.get('chip') == 'linux':
             # (1.15.0) the Raspberry Pi's package is not an Arduino sketch and goes on an SD card, not over USB
+            # (helper 3) but it carries the system bundle of this tree: the root helper takes its files from it
+            bad += pi_bundle_problems(dist / str(e.get('file')), sketch)
             continue
         if key not in var:
             bad.append('the build for %s/%s has no folder in the source package (VARIANTS)' % key)

@@ -33,6 +33,7 @@ void begin();                 // from setup(), after config::begin(): reads the 
 bool enabled();
 // The section "updates" of GET /config: {"github": bool, "github_url": "..."}.
 void settingsGet(JsonObject o);
+void sourceUrl(char* out, size_t cap);   // (Pi, helper 3) the source URL (setting or default)
 // Applies {"github"?, "github_url"?} ("" or "default": the default URL). 0 or 400 with err.
 int settingsSet(JsonObjectConst vals, const char* who, String& err);
 

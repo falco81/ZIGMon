@@ -33,6 +33,8 @@
 #include <errno.h>
 #include <cstring>
 #include <thread>
+#include <algorithm>
+#include <dirent.h>
 
 #include "gw_config.h"
 #include "linux_platform.h"
@@ -185,6 +187,48 @@ bool gwLinuxStartSlot(char** argv) {
   execv(real, argv);
   fprintf(stderr, "zigmon-gw: app%d did not start (%s)\n", b, strerror(errno));
   return false;
+}
+
+// (helper 3) which program runs, as the root helper's system-update names it: app0/app1 (a slot file), base (the
+// program install.sh put in /opt/zigmon-gw)
+const char* gwLinuxRunningSlotName() {
+  int r = runningSlot();
+  if (r == 1) return "app1";
+  return access(slotFile(0).c_str(), F_OK) == 0 ? "app0" : "base";
+}
+
+// (helper 3) the firmware.json that names an image (and its signature) beside the slots, as fw/signed-<sha256>.json and
+// .json.sig: the root helper checks them itself before it takes the system files from that program. The 4 newest kept.
+void gwLinuxStashSigned(const uint8_t* man, size_t manLen, const uint8_t* sig, size_t sigLen, const char* sha) {
+  if (!man || !sig || !sha || strlen(sha) != 64 || strspn(sha, "0123456789abcdef") != 64) return;
+  mkdir(fwDir().c_str(), 0700);
+  std::string base = fwDir() + "/signed-" + sha + ".json";
+  auto put = [](const std::string& path, const uint8_t* b, size_t n) {
+    std::string tmp = path + ".tmp";
+    int fd = open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0600);
+    if (fd < 0) return false;
+    bool ok = write(fd, b, n) == (ssize_t)n && fsync(fd) == 0;
+    close(fd);
+    return ok && rename(tmp.c_str(), path.c_str()) == 0;
+  };
+  if (!put(base, man, manLen) || !put(base + ".sig", sig, sigLen)) return;
+  // the older ones out: 4 manifests at most (by time)
+  std::vector<std::pair<time_t, std::string>> have;
+  if (DIR* d = opendir(fwDir().c_str())) {
+    while (struct dirent* e = readdir(d)) {
+      std::string n = e->d_name;
+      if (n.rfind("signed-", 0) != 0 || n.size() != 7 + 64 + 5 || n.compare(n.size() - 5, 5, ".json") != 0) continue;
+      struct stat st;
+      if (stat((fwDir() + "/" + n).c_str(), &st) == 0) have.push_back({st.st_mtime, n});
+    }
+    closedir(d);
+  }
+  std::sort(have.begin(), have.end());
+  for (size_t i = 0; i + 4 < have.size(); i++) {
+    if (have[i].second == "signed-" + std::string(sha) + ".json") continue;
+    unlink((fwDir() + "/" + have[i].second).c_str());
+    unlink((fwDir() + "/" + have[i].second + ".sig").c_str());
+  }
 }
 
 static esp_app_desc_t g_desc;

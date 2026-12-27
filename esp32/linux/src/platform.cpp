@@ -245,6 +245,7 @@ int main(int argc, char** argv) {
   setvbuf(stdout, nullptr, _IOLBF, 0);
   setup();
   gwLinuxFirstboot();   // the SD card's first start settings, once (firstboot.cpp)
+  gwLinuxSystemSyncStart();   // (helper 3) the system files of this program, when the helper's differ (helper.cpp)
   while (!g_stop) loop();
   gwLinuxQuit();
 }

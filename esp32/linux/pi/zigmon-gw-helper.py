@@ -14,6 +14,12 @@ NoNewPrivileges); the few things it may ask root for go through here, each one c
     bt-unblock   {}                          rfkill unblock bluetooth (Raspberry Pi OS can start with the radio blocked)
     i2c          {"on": true}                the header's I2C bus (GPIO 2/3) as /dev/i2c-1: dtoverlay=i2c1
     onewire      {"on": true, "pin": 4}      1-Wire on a GPIO (the kernel's w1-gpio, /sys/bus/w1/devices)
+    system-update {"slot": "app0"|"app1"|"base"}   (helper 3) this helper, its units, the first start reader and the
+                 BlueZ policy put in again from the system bundle inside the program that runs: an update over the air
+                 brings them too. The program's bytes are read by root once, their SHA-256 checked against
+                 firmware.json signed by the ZIGMon release key (the gateway keeps the manifest it was sent beside the
+                 slot; the public keys are below); the base program (/opt/zigmon-gw/zigmon-gw, put there by root) needs
+                 no signature. Every file goes to its own fixed place, never a path from the request; no downgrade.
 
 The gateway writes /var/lib/zigmon-gw/helper/request.json ({"id", "verb", "args"}); zigmon-gw-helper.path starts this
 as root, which answers in result.json ({"id", "ok", "error", "reboot"}) and deletes the request. Nothing else is
@@ -33,7 +39,28 @@ import sys
 
 DATA = '/var/lib/zigmon-gw'
 # (1.15.0) asked for by the gateway (verb version): firmware that needs a newer helper says to run install.sh
-HELPER_VERSION = 2
+HELPER_VERSION = 3
+# (helper 3) the ZIGMon release keys (deploy/release-keys): firmware.json signed by one of them names the program a
+# system update may take files from
+RELEASE_KEYS = {
+    'zigmon-release-1': '-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAErjsm6vu+D/XuWz77ZYD0QiIcAN/TNShUbcGrUJbhMc=\n'
+                        '-----END PUBLIC KEY-----\n',
+}
+# (helper 3) what a system bundle may hold, each to its one place (under root) with its mode; nothing else is written
+SYSTEM_FILES = {
+    'zigmon-gw-helper.py': ('opt/zigmon-gw/zigmon-gw-helper.py', 0o755),
+    'zigmon-gw-firstboot.py': ('opt/zigmon-gw/zigmon-gw-firstboot.py', 0o755),
+    'zigmon-gw-bluez.conf': ('etc/dbus-1/system.d/zigmon-gw-bluez.conf', 0o644),
+    'zigmon-gw.service': ('etc/systemd/system/zigmon-gw.service', 0o644),
+    'zigmon-gw-firstboot.service': ('etc/systemd/system/zigmon-gw-firstboot.service', 0o644),
+    'zigmon-gw-helper.path': ('etc/systemd/system/zigmon-gw-helper.path', 0o644),
+    'zigmon-gw-helper.service': ('etc/systemd/system/zigmon-gw-helper.service', 0o644),
+}
+# the bundle in the program: MAGIC, its payload's length (4 bytes, big-endian) and SHA-256, the payload (the index's
+# length, the index as JSON, the files one after another). Written in two halves here: this file is in the bundle too.
+BUNDLE_MAGIC = b'ZGW-SYSTEM-' + b'BUNDLE-v1\x00'
+BUNDLE_MOST = 4 * 1024 * 1024
+PROGRAM_MOST = 64 * 1024 * 1024
 BEGIN = '# --- ZIGMon Gateway: Pirate Audio (zigmon-gw-helper keeps this block) ---'
 END = '# --- end of ZIGMon Gateway: Pirate Audio ---'
 # SPI0 through the spi0-2cs overlay (CE0 GPIO 8, CE1 GPIO 7: the display stays /dev/spidev0.1) with MISO (GPIO 9) not
@@ -491,7 +518,14 @@ def handle(req, root='/', boot=None, run=None, run_in=None, run_out=None):
     args = req.get('args') if isinstance(req.get('args'), dict) else {}
     ans = {'id': str(req.get('id') or '')[:40], 'ok': False, 'error': '', 'reboot': False}
     if verb == 'version':
-        ans.update(ok=True, data={'version': HELPER_VERSION})
+        st = system_state(root)
+        ans.update(ok=True, data={'version': HELPER_VERSION, 'bundle': st.get('bundle', ''), 'system': st})
+        return ans
+    if verb == 'system-update':
+        ok, err, data = system_update(args, root, run=run)
+        ans.update(ok=ok, error=err)
+        if data is not None:
+            ans['data'] = data
         return ans
     if verb == 'pirate-audio':
         on = args.get('on')
@@ -586,6 +620,240 @@ def hosts_with(text, name):
             lines.pop()
         lines.append('127.0.1.1\t' + name)
     return '\n'.join(lines).rstrip('\n') + '\n'
+
+
+# ---- (helper 3) the system bundle -------------------------------------------------------------------------------------
+def bundle_make(files, helper_version):
+    """The bundle (BUNDLE_MAGIC...) of {name: bytes} - every name one of SYSTEM_FILES. esp32/linux/pi/sysbundle.py
+    puts it into the program at build time."""
+    names = sorted(files)
+    for n in names:
+        if n not in SYSTEM_FILES:
+            raise ValueError('%s is not a system file' % n)
+    index = json.dumps({'format': 1, 'helper_version': int(helper_version),
+                        'files': [{'name': n, 'size': len(files[n]), 'sha256': hashlib.sha256(files[n]).hexdigest()}
+                                  for n in names]}, sort_keys=True).encode('utf-8')
+    payload = len(index).to_bytes(4, 'big') + index + b''.join(files[n] for n in names)
+    return BUNDLE_MAGIC + len(payload).to_bytes(4, 'big') + hashlib.sha256(payload).digest() + payload
+
+
+def bundle_find(blob):
+    """(index, {name: bytes}) of the bundle in a program's bytes, or ValueError. Every place MAGIC appears is tried:
+    the one whose length and SHA-256 hold is it."""
+    at = 0
+    while True:
+        at = blob.find(BUNDLE_MAGIC, at)
+        if at < 0:
+            raise ValueError('the program carries no system bundle')
+        p = at + len(BUNDLE_MAGIC)
+        n = int.from_bytes(blob[p:p + 4], 'big')
+        digest = blob[p + 4:p + 36]
+        payload = blob[p + 36:p + 36 + n]
+        if 4 < n <= BUNDLE_MOST and len(payload) == n and hashlib.sha256(payload).digest() == digest:
+            break
+        at += 1
+    k = int.from_bytes(payload[:4], 'big')
+    try:
+        index = json.loads(payload[4:4 + k].decode('utf-8'))
+    except (ValueError, UnicodeDecodeError):
+        raise ValueError('the system bundle\'s index is not JSON')
+    if not isinstance(index, dict) or index.get('format') != 1 or not isinstance(index.get('files'), list) \
+            or not isinstance(index.get('helper_version'), int) or isinstance(index.get('helper_version'), bool):
+        raise ValueError('the system bundle\'s index is not one this helper reads')
+    out, off = {}, 4 + k
+    for f in index['files']:
+        name, size, sha = (f.get('name'), f.get('size'), f.get('sha256')) if isinstance(f, dict) else (None, None, None)
+        if name not in SYSTEM_FILES or name in out or not isinstance(size, int) or isinstance(size, bool) \
+                or not 0 <= size <= BUNDLE_MOST or not isinstance(sha, str):
+            raise ValueError('the system bundle names a file this helper does not put anywhere: %r' % (name,))
+        data = payload[off:off + size]
+        if len(data) != size or hashlib.sha256(data).hexdigest() != sha:
+            raise ValueError('%s in the system bundle is not the file its index describes' % name)
+        out[name] = data
+        off += size
+    if off != len(payload):
+        raise ValueError('the system bundle has bytes its index does not describe')
+    return index, out
+
+
+def signature_ok(message, sig, keys=None, run_v=None):
+    """The name of the release key whose Ed25519 signature sig is on message, else None (openssl pkeyutl -rawin, which
+    Raspberry Pi OS has; Python's standard library has no Ed25519)."""
+    import tempfile
+    keys = keys if keys is not None else RELEASE_KEYS
+    if not isinstance(sig, (bytes, bytearray)) or len(sig) != 64:
+        return None
+    run_v = run_v or (lambda argv: subprocess.run(argv, capture_output=True, timeout=30).returncode)
+    work = tempfile.mkdtemp(prefix='zgw-sig-')
+    try:
+        m, s = os.path.join(work, 'm'), os.path.join(work, 's')
+        with open(m, 'wb') as f:
+            f.write(message)
+        with open(s, 'wb') as f:
+            f.write(sig)
+        for name, pem in sorted(keys.items()):
+            k = os.path.join(work, 'k')
+            with open(k, 'w', encoding='ascii') as f:
+                f.write(pem)
+            try:
+                if run_v(['openssl', 'pkeyutl', '-verify', '-pubin', '-inkey', k, '-rawin', '-in', m, '-sigfile', s]) == 0:
+                    return name
+            except (OSError, subprocess.SubprocessError):
+                return None
+        return None
+    finally:
+        for fn in os.listdir(work):
+            os.unlink(os.path.join(work, fn))
+        os.rmdir(work)
+
+
+def manifest_names(man_bytes, sha, size):
+    """(version) of the Raspberry Pi build in firmware.json whose SHA-256 and size are the program's, else ValueError."""
+    try:
+        man = json.loads(man_bytes.decode('utf-8'))
+    except (ValueError, UnicodeDecodeError):
+        raise ValueError('firmware.json is not JSON')
+    if not isinstance(man, dict):
+        raise ValueError('firmware.json is not an object')
+    for key in ('builds', 'board_builds', 'large_builds'):
+        for b in man.get(key) or []:
+            if isinstance(b, dict) and b.get('chip') == 'linux' and b.get('board') == 'rpi-zero2w' \
+                    and b.get('sha256') == sha and b.get('size') == size:
+                return str(man.get('version') or '')[:20]
+    raise ValueError('the signed firmware.json does not name this program (its SHA-256 differs)')
+
+
+def read_capped(path, most, dir_fd=None, root_only=False):
+    """The bytes of a regular file opened without following a link, at most `most`; root_only: owned by root and not
+    writable by anyone else (the base program)."""
+    fd = os.open(path, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_CLOEXEC', 0) | getattr(os, 'O_NONBLOCK', 0),
+                 dir_fd=dir_fd)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > most:
+            raise ValueError('%s is not a file this helper reads' % path)
+        if root_only and (st.st_uid != 0 or st.st_mode & 0o022):
+            raise ValueError('%s is not root\'s own' % path)
+        chunks, got = [], 0
+        while got <= most:
+            b = os.read(fd, 1 << 20)
+            if not b:
+                break
+            chunks.append(b)
+            got += len(b)
+        if got > most:
+            raise ValueError('%s is too big' % path)
+        return b''.join(chunks)
+    finally:
+        os.close(fd)
+
+
+def put_root_file(root, rel, data, mode):
+    """rel (one of SYSTEM_FILES' places) written as root: a new file beside it (O_EXCL|O_NOFOLLOW), synced, renamed over
+    it - the old one stays whole until the new one is complete. True when it changed."""
+    path = os.path.join(root, rel)
+    try:
+        with open(path, 'rb') as f:
+            if f.read(BUNDLE_MOST + 1) == data:
+                return False
+    except OSError:
+        pass
+    d = os.path.dirname(path)
+    os.makedirs(d, 0o755, exist_ok=True)
+    tmp = os.path.join(d, '.%s.zgw-new' % os.path.basename(path))
+    try:
+        os.unlink(tmp)
+    except FileNotFoundError:
+        pass
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0), mode)
+    try:
+        os.fchmod(fd, mode)
+        if os.geteuid() == 0:
+            os.fchown(fd, 0, 0)
+        view = memoryview(data)
+        while view:
+            view = view[os.write(fd, view):]
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    os.replace(tmp, path)
+    return True
+
+
+def system_update(args, root='/', data_dir=None, run=None, keys=None, run_v=None):
+    """(ok, error, data): the system bundle of the program in args['slot'] put in place (see the verb's description)."""
+    slot = args.get('slot')
+    if slot not in ('app0', 'app1', 'base'):
+        return False, 'slot: app0, app1 or base', None
+    data_dir = data_dir or os.path.join(root, DATA.lstrip('/'))
+    try:
+        if slot == 'base':
+            blob = read_capped(os.path.join(root, 'opt/zigmon-gw/zigmon-gw'), PROGRAM_MOST, root_only=True)
+            signed = 'installed by root'
+        else:
+            flags = os.O_RDONLY | os.O_DIRECTORY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_CLOEXEC', 0)
+            top = os.open(data_dir, flags)
+            try:
+                fw = os.open('fw', flags, dir_fd=top)
+            finally:
+                os.close(top)
+            try:
+                blob = read_capped(slot, PROGRAM_MOST, dir_fd=fw)
+                sha = hashlib.sha256(blob).hexdigest()
+                try:
+                    man = read_capped('signed-%s.json' % sha, 262144, dir_fd=fw)
+                    sig = read_capped('signed-%s.json.sig' % sha, 256, dir_fd=fw)
+                except OSError:
+                    return False, ('no signed firmware.json for this program (an update from a file, or from a ZIGMon '
+                                   'older than 5.93.2): the system files stay as they are'), None
+            finally:
+                os.close(fw)
+            key = signature_ok(man, sig, keys, run_v)
+            if not key:
+                return False, 'firmware.json is not signed by a ZIGMon release key: refused', None
+            version = manifest_names(man, sha, len(blob))
+            signed = 'firmware %s, signed by %s' % (version, key)
+        index, files = bundle_find(blob)
+    except (OSError, ValueError) as e:
+        return False, str(e)[:300], None
+    if index['helper_version'] < HELPER_VERSION:
+        return False, 'the program carries helper %d, this one is %d: no downgrade' % (index['helper_version'], HELPER_VERSION), None
+    if 'zigmon-gw-helper.py' not in files:
+        return False, 'the system bundle has no helper', None
+    changed = []
+    try:
+        # the helper itself last: a failure before it leaves this one in place
+        for name in sorted(files, key=lambda n: (n == 'zigmon-gw-helper.py', n)):
+            rel, mode = SYSTEM_FILES[name]
+            if put_root_file(root, rel, files[name], mode):
+                changed.append(name)
+    except OSError as e:
+        return False, 'could not write %s: %s' % (name, e.strerror or e), {'changed': changed}
+    run = run or (lambda argv: subprocess.run(argv, capture_output=True, timeout=60).returncode)
+    if any(n.endswith(('.service', '.path')) for n in changed):
+        run(['systemctl', 'daemon-reload'])
+    if 'zigmon-gw-bluez.conf' in changed:
+        run(['systemctl', 'reload', 'dbus'])
+    state = {'bundle': hashlib.sha256(json.dumps(index, sort_keys=True).encode('utf-8')).hexdigest(),
+             'helper_version': index['helper_version'], 'from': signed, 'changed': changed}
+    try:
+        sd = os.path.join(root, 'var/lib/zigmon-gw-helper')
+        os.makedirs(sd, 0o755, exist_ok=True)
+        put_root_file(root, 'var/lib/zigmon-gw-helper/system.json', json.dumps(state).encode('utf-8'), 0o644)
+    except OSError:
+        pass
+    if 'zigmon-gw-helper.path' in changed:
+        run(['systemctl', 'restart', 'zigmon-gw-helper.path'])    # its own start comes from it: the last thing
+    return True, '', state
+
+
+def system_state(root='/'):
+    try:
+        with open(os.path.join(root, 'var/lib/zigmon-gw-helper/system.json'), encoding='utf-8') as f:
+            st = json.loads(f.read(65536))
+        return st if isinstance(st, dict) else {}
+    except (OSError, ValueError):
+        return {}
 
 
 def main():
