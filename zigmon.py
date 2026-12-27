@@ -17336,7 +17336,10 @@ class EspGateways(object):
             shutil.rmtree(work, ignore_errors=True)
         if not key:
             raise ValueError('firmware.json at %s is not signed by a ZIGMon release key - refused' % base)
-        return base, esp_gh_manifest(man), key
+        parsed = esp_gh_manifest(man)
+        # (5.93.1) the bytes as signed, for the desktop app to check the signature itself before it flashes
+        self.__dict__['_esp_gh_raw_last'] = (man, sig)
+        return base, parsed, key
 
     def esp_fw_github(self, by='', auto=False):
         """Get latest from GitHub: firmware.json checked, each build of a chip ZIGMon knows fetched and
@@ -27307,6 +27310,16 @@ class AudioMixin(object):
         names = ' or '.join('"%s"' % self.NOTIFIER_HW_WORDS[n] for n in need)
         return ('This desktop app may not do that - an administrator allows it in ZIGMon under Settings - Messages - '
                 'Desktop app (Devices: %s).' % names)
+
+    def notifier_hw_builds(self, by=''):
+        """(5.93.1) What there is to flash, as the web page's Flash a new ESP gets it - with firmware.json and its signature
+        as they came from the release repository, so the desktop app checks the release key itself and takes each factory
+        image's SHA-256 from the file it checked, not from ZIGMon's word."""
+        out = self.esp_fw_flash_builds(by)
+        raw = self.__dict__.get('_esp_gh_raw_last')
+        if raw:
+            out = dict(out, manifest=base64.b64encode(raw[0]).decode('ascii'), signature=base64.b64encode(raw[1]).decode('ascii'))
+        return out
 
     def notifier_hw_known(self):
         """(5.93.1) The gateways this ZIGMon has, for the app's Set up over USB to tell one it knows: id, name, firmware,
@@ -74563,7 +74576,7 @@ class ApiHandler(BaseHTTPRequestHandler):
                 if which == 'pi-image':
                     return self._send(200, d.notifier_pi_image())         # (5.93) the Raspberry Pi's SD card image
                 if which == 'devices/builds':
-                    return self._send(200, d.esp_fw_flash_builds(by))
+                    return self._send(200, d.notifier_hw_builds(by))
                 if which == 'devices/factory':
                     return self._send(200, d.esp_fw_factory(q.get('chip'), q.get('board'), by))
                 if which == 'devices/slzb':

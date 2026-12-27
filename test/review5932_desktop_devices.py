@@ -173,6 +173,11 @@ try:
     code, out = call('/api/notifier/devices/builds', key=KEY)
     check(code == 200 and out.get('builds') and ASKED[0][0] == 'builds' and 'WORKSHOP-PC' in ASKED[0][1],
           'builds with flash: %s %r %r' % (code, out, ASKED))
+    d._esp_gh_raw_last = (b'{"version": "1.15.0"}', b'\x01' * 64)
+    code, out = call('/api/notifier/devices/builds', key=KEY)
+    import base64 as b64m
+    check(b64m.b64decode(out.get('manifest', '')) == b'{"version": "1.15.0"}' and len(b64m.b64decode(out.get('signature', ''))) == 64,
+          'builds carry firmware.json and its signature as signed: %r' % {k: out.get(k) for k in ('manifest', 'signature')})
     code, out = call('/api/notifier/devices/factory?chip=esp32s3&board=generic', key=KEY)
     check(code == 200 and ('factory', 'esp32s3', 'generic') in ASKED, 'factory with flash: %s %r' % (code, out))
     code, out = call('/api/notifier/devices/slzb?family=u', key=KEY)
