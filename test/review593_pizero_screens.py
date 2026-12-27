@@ -131,6 +131,15 @@ try:
                            ([{'id': 's%d' % i} for i in range(25)], 'at most 24')):
         code, out = call('/api/esp', {'action': 'ps_set', 'id': GW1, 'screens': screens}, S)
         check(code == 400 and words in (out.get('error') or ''), 'refused (%s): %s %r' % (words, code, out))
+    # (5.93.0) more than the gateway's 64 KB request body takes (the page's own call may still be under ZIGMon's 64 KB:
+    # the gateway's copy carries every value too): refused in words, not failing at every push
+    big = [{'id': 's%d' % i, 'widgets': [{'id': 'q%d' % k, 'type': 'qr', 'at': [k % 6, k // 6, 1, 1], 'modules': 57,
+                                          'bits': 'ab' * ((57 * 57 + 7) // 8)} for k in range(8)]} for i in range(24)]
+    try:
+        d.esp_ps_set(GW1, big, None, 'the test')
+        check(False, 'screens over 60 KB for the gateway were taken')
+    except ValueError as e:
+        check('at most 60 KB' in str(e), 'the words: %s' % e)
     check(not d.esp_row(GW1).get('pscreens'), 'nothing kept after the refusals')
 
     print('kept and pushed with their data')

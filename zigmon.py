@@ -16505,11 +16505,19 @@ class EspGateways(object):
                 'preview': self.esp_ps_layout(row, rt), 'caps': caps, 'catalog': cat, 'rev': int(row.get('pscreens_rev') or 0),
                 'sent': rt.get('ps_sent'), 'error': rt.get('ps_error') or '', 'types': sorted(self.ESP_PS_TYPES)}
 
+    ESP_PS_MAX_BYTES = 60 * 1024
+
     def esp_ps_set(self, gwid, screens, caps, by):
         row = self.esp_row(gwid)
         if row is None:
             raise ValueError('no such gateway')
         clean = self.esp_ps_clean(screens)
+        # (5.93.0) what the gateway is sent must fit its 64 KB request body: refused here, in words, not left to fail
+        # at every push
+        size = len(json.dumps(self.esp_ps_layout(dict(row, pscreens=clean)), separators=(',', ':')))
+        if size > self.ESP_PS_MAX_BYTES:
+            raise ValueError('these screens come to %d KB for the gateway, at most %d KB fit: fewer screens, widgets or '
+                             'shorter lists and QR texts' % ((size + 1023) // 1024, self.ESP_PS_MAX_BYTES // 1024))
         fields = {'pscreens': clean, 'pscreens_rev': int(row.get('pscreens_rev') or 0) + 1}
         if caps is not None:
             fields['deck_caps'] = self._deck_clean_caps(caps, row.get('deck_caps'))
