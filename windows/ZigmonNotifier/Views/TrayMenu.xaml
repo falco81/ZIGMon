@@ -270,26 +270,52 @@
                     <Button Style="{StaticResource MenuRow}" Padding="10,6" Click="OnPause60" Content="For 1 hour" />
                     <Button Style="{StaticResource MenuRow}" Padding="10,6" Click="OnPauseForever" Content="Until I resume them" />
                 </StackPanel>
-                <!-- (Pi) the Raspberry Pi SD card writer: a microSD card in a USB reader only -->
-                <!-- (1.12.1) each of the hardware tools needs its own switch on the key in ZIGMon: dimmed, saying which, without -->
-                <Button x:Name="SdRow" Style="{StaticResource MenuRow}" Click="OnSdCard">
-                    <StackPanel Orientation="Horizontal">
-                        <TextBlock Style="{StaticResource RowGlyph}" Text="&#xE88E;" />
-                        <TextBlock Text="Raspberry Pi SD card" VerticalAlignment="Center" />
-                    </StackPanel>
+                <!-- (1.13.0) the hardware tools (the Pi's SD card, flashing an ESP, setting one up over USB) in a panel beside the menu, as Windows -->
+                <Button x:Name="DevicesRow" Style="{StaticResource MenuRow}" Click="OnDevicesRow"
+                        AutomationProperties.Name="Devices" ToolTip="The Raspberry Pi SD card, flashing an ESP and setting one up over USB">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Style="{StaticResource RowGlyph}" Text="&#xE772;" />
+                        <TextBlock Grid.Column="1" Text="Devices" VerticalAlignment="Center" />
+                        <TextBlock Grid.Column="2" Style="{StaticResource Glyph}" FontSize="10" Margin="10,0,2,0"
+                                   Foreground="{StaticResource TextDimBrush}" Text="&#xE76C;" />
+                    </Grid>
                 </Button>
-                <Button x:Name="FlashRow" Style="{StaticResource MenuRow}" Click="OnEspFlash">
-                    <StackPanel Orientation="Horizontal">
-                        <TextBlock Style="{StaticResource RowGlyph}" Text="&#xE945;" />
-                        <TextBlock Text="Flash an ESP" VerticalAlignment="Center" />
-                    </StackPanel>
-                </Button>
-                <Button x:Name="UsbSetupRow" Style="{StaticResource MenuRow}" Click="OnEspSetup">
-                    <StackPanel Orientation="Horizontal">
-                        <TextBlock Style="{StaticResource RowGlyph}" Text="&#xE756;" />
-                        <TextBlock Text="Set up over USB" VerticalAlignment="Center" />
-                    </StackPanel>
-                </Button>
+                <Popup x:Name="DevicesPopup" PlacementTarget="{Binding ElementName=DevicesRow}" Placement="Left" HorizontalOffset="-6" VerticalOffset="-58"
+                       AllowsTransparency="True" StaysOpen="False" PopupAnimation="Fade" Closed="OnDevicesClosed">
+                    <Grid Margin="14">
+                        <Border CornerRadius="12" Background="{StaticResource PanelBrush}" Effect="{StaticResource CardShadow}" />
+                        <Border CornerRadius="12" Background="{StaticResource PanelBrush}" BorderBrush="{StaticResource LineBrush}" BorderThickness="1" Padding="6" Width="268">
+                            <StackPanel KeyboardNavigation.DirectionalNavigation="Cycle">
+                                <TextBlock Text="DEVICES" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource TextMutedBrush}" Margin="10,6,10,6" />
+                    <!-- (Pi) the Raspberry Pi SD card writer: a microSD card in a USB reader only -->
+                    <!-- (1.12.1) each of the hardware tools needs its own switch on the key in ZIGMon: dimmed, saying which, without -->
+                    <Button x:Name="SdRow" Style="{StaticResource MenuRow}" Click="OnSdCard">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Style="{StaticResource RowGlyph}" Text="&#xE88E;" />
+                            <TextBlock Text="Raspberry Pi SD card" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+                    <Button x:Name="FlashRow" Style="{StaticResource MenuRow}" Click="OnEspFlash">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Style="{StaticResource RowGlyph}" Text="&#xE945;" />
+                            <TextBlock Text="Flash an ESP" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+                    <Button x:Name="UsbSetupRow" Style="{StaticResource MenuRow}" Click="OnEspSetup">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Style="{StaticResource RowGlyph}" Text="&#xE756;" />
+                            <TextBlock Text="Set up over USB" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+                            </StackPanel>
+                        </Border>
+                    </Grid>
+                </Popup>
                 <Button Style="{StaticResource MenuRow}" Click="OnTest">
                     <StackPanel Orientation="Horizontal">
                         <TextBlock Style="{StaticResource RowGlyph}" Text="&#xEA8F;" />

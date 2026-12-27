@@ -337,6 +337,10 @@ public partial class TrayMenu : Window
 
     private void OnWindowsClosed(object? sender, EventArgs e) => WindowsRow.ClearValue(BackgroundProperty);
 
+    // (1.13.0) the hardware tools' panel, as Windows'
+    private void OnDevicesRow(object sender, RoutedEventArgs e) => DevicesPopup.IsOpen = !DevicesPopup.IsOpen;
+    private void OnDevicesClosed(object? sender, EventArgs e) => DevicesRow.ClearValue(BackgroundProperty);
+
     private void FillWindows()
     {
         WindowsList.Children.Clear();
