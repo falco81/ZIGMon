@@ -1016,6 +1016,10 @@ void Audio::setVolume(uint8_t v, bool persist) {
   {
     Lk l;
     set_.volume = v > 100 ? 100 : v;
+    // (1.15.3) turned while something plays: that play follows it now - a play's own volume (ZIGMon's cue, a siren's
+    // maximum) used to keep the sound where it started, so the slider seemed to do nothing until the next sound
+    if (const Item* it = pl_.current())
+      if (it->volume >= 0) pl_.setCurrentVolume((int16_t)set_.volume);
     applyVolume();
   }
   if (persist) save();

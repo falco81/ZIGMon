@@ -140,6 +140,8 @@ class Player {
   // A looping one with untilMs: time to stop it (called as it plays).
   bool expired(uint32_t nowMs) const;
 
+  // (1.15.3) the volume turned while it plays: what plays takes it at once (its own volume from the play gives way)
+  void setCurrentVolume(int16_t v) { if (has_) cur_.volume = v; }
   bool playing() const { return has_; }
   const Item* current() const { return has_ ? &cur_ : nullptr; }
   const Item* ducked() const { return hasDucked_ ? &ducked_ : nullptr; }

@@ -55,6 +55,22 @@ static void testGain() {
   for (int v = 0; v <= 100; v++) CHECK(abs((int)volumeOfAvrcp(avrcpOf((uint8_t)v)) - v) <= 1);
 }
 
+// (1.15.3) the volume turned while a play with its own volume runs: what plays takes it at once
+static void testLiveVolume() {
+  Player p;
+  p.clear();
+  Item a = item("cue", 1);
+  a.volume = 31;   // ZIGMon's cue volume
+  uint8_t at = 0;
+  CHECK(p.play(a, false, 0, &at) == P_STARTED);
+  CHECK(p.current() && p.current()->volume == 31);
+  p.setCurrentVolume(70);
+  CHECK(p.current()->volume == 70);
+  p.clear();
+  p.setCurrentVolume(40);              // nothing plays: nothing to change
+  CHECK(!p.current());
+}
+
 static void testUp2() {
   // 22050 mono -> 44100 stereo: 2 frames per sample, both channels alike, midpoints between samples
   Up2 u;
@@ -450,6 +466,7 @@ static void testSiren() {
 }
 
 int main() {
+  testLiveVolume();
   testGain();
   testUp2();
   testDown();
