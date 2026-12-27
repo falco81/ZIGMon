@@ -64,6 +64,7 @@ const char* const EID = "pirateaudio.button";
 struct Set {
   int16_t rotation = 270;     // the buttons' places on screen beside the buttons A, B, X, Y (any other: the buttons turn too)
   uint8_t yPin = Y_AUTO;
+  bool fixedMap = false;      // (1.15.0) the buttons as printed, not turned with the picture
   uint16_t darkS = 120;       // dimmed after this long untouched (0 = never)
   bool offSilent = true;
   uint8_t brightness = 80;    // % (PWM; without it: on/off)
@@ -109,6 +110,7 @@ class Pirate : public Module {
     if (p.begin(NVS, true)) {
       set_.rotation = (int16_t)p.getUShort("rot", 270);
       set_.yPin = p.getUChar("ypin", Y_AUTO);
+      set_.fixedMap = p.getBool("bfix", false);
       set_.darkS = p.getUShort("dark", 120);
       set_.offSilent = p.getBool("offs", true);
       set_.brightness = p.getUChar("bri", 80);
@@ -188,7 +190,7 @@ class Pirate : public Module {
       }
       if (b < 0 || b >= NBTN) continue;
       if (d) lastPhys_ = (uint8_t)b;
-      b = slotOf((uint8_t)b, set_.rotation);   // the label next to the button says what it does
+      b = slotFor((uint8_t)b, set_.rotation, set_.fixedMap);   // the label next to the button says what it does
       if (d) {
         if (!lit_) swallow_[b] = true;   // the screen was dark: this press only wakes it, its release does nothing
         touchedAt_ = now;
@@ -383,6 +385,16 @@ class Pirate : public Module {
     }
     y["help"] = "GPIO 24 on today's HATs, GPIO 20 on those from before 23 Jan 2020 (GPIO 20 is also the DAC's I2S line: "
                 "on such a board Y works only while the DAC is off)";
+    JsonObject bm = f.add<JsonObject>();
+    bm["key"] = "button_map"; bm["label"] = "Buttons"; bm["type"] = "select";
+    JsonArray bmo = bm["options"].to<JsonArray>();
+    for (const char* o : {"turn", "fixed"}) {
+      JsonObject x = bmo.add<JsonObject>();
+      x["value"] = o;
+      x["label"] = !strcmp(o, "turn") ? "turn with the picture" : "as printed on the board";
+    }
+    bm["help"] = "Turn with the picture: each button does what the label on screen next to it says. As printed: A, B, X and Y do "
+                 "their own thing whatever the rotation (if the labels and the buttons disagree on your panel)";
     JsonObject b = f.add<JsonObject>();
     b["key"] = "brightness"; b["label"] = "Brightness"; b["type"] = "number"; b["min"] = 5; b["max"] = 100; b["unit"] = "%";
     b["help"] = pihwPwm() ? "The backlight while the screen is in use" : "Needs the backlight's PWM (in config.txt since this version: reboot once); until then only on or off";
@@ -426,6 +438,7 @@ class Pirate : public Module {
     snprintf(r, sizeof r, "%d", set_.rotation);
     v["rotation"] = r;
     v["y_pin"] = yPinName(set_.yPin);
+    v["button_map"] = set_.fixedMap ? "fixed" : "turn";
     v["dark_after_s"] = set_.darkS;
     v["brightness"] = set_.brightness;
     v["dim_level"] = set_.dimLevel;
@@ -447,6 +460,11 @@ class Pirate : public Module {
       long v = rv ? atol(rv) : (jsonLong(in["rotation"], &n) ? n : -1);
       if (v != 0 && v != 90 && v != 180 && v != 270) { err = "rotation: 0, 90, 180 or 270"; return false; }
       s.rotation = (int16_t)v;
+    }
+    if (!in["button_map"].isNull()) {
+      const char* m = in["button_map"] | "";
+      if (strcmp(m, "turn") != 0 && strcmp(m, "fixed") != 0) { err = "button_map: turn or fixed"; return false; }
+      s.fixedMap = !strcmp(m, "fixed");
     }
     if (!in["y_pin"].isNull()) {
       int y = yPinOf(in["y_pin"].as<const char*>());
@@ -502,6 +520,7 @@ class Pirate : public Module {
     if (!p.begin(NVS, false)) { err = "NVS refused"; return false; }
     p.putUShort("rot", (uint16_t)s.rotation);
     p.putUChar("ypin", s.yPin);
+    p.putBool("bfix", s.fixedMap);
     p.putUShort("dark", s.darkS);
     p.putBool("offs", s.offSilent);
     p.putUChar("bri", s.brightness);
@@ -516,7 +535,10 @@ class Pirate : public Module {
     p.putUChar("dstyle", s.deckStyle);
     p.end();
     bool reopen = s.yPin != set_.yPin;
+    // (1.15.0) a new list of screens starts at its first one (not wherever the old list's index lands)
+    bool newList = s.screens.n != set_.screens.n || memcmp(s.screens.kind, set_.screens.kind, s.screens.n) != 0;
     set_ = s;
+    if (newList) { page_ = 0; cursor_ = 0; }
     touchedAt_ = millis();
     dirty_ = true;
     if (reopen && enabled() && pihwOpened()) {
@@ -580,6 +602,13 @@ class Pirate : public Module {
     PageRef r = pageAt(set_.screens, page_, snap_.audio, deck::pages(), zPages());
     return r.kind == P_NOW ? "now playing" : pageKindName(r.kind);
   }
+  // (1.15.0) a ZIGMon screen's X that wants a hold
+  bool xHoldNow() {
+    PageRef r = pageAt(set_.screens, page_, snap_.audio, deck::pages(), zPages());
+    if (r.kind != P_ZIGMON) return false;
+    pscr::Act x, y;
+    return screenActs(r.deck, &x, &y) && x.hold;
+  }
   bool tileHoldNow() {
     PageRef r = pageAt(set_.screens, page_, snap_.audio, deck::pages(), zPages());
     if (r.kind == P_ZIGMON) {
@@ -596,7 +625,7 @@ class Pirate : public Module {
     if (e.kind == EV_NONE) return;
     if (e.kind != EV_COMBO && e.btn < NBTN && swallow_[e.btn]) return;   // held after waking the screen
     bool dark = !lit_;
-    Action a = actionFor(e, curKind(), dark, tileHoldNow());
+    Action a = actionFor(e, curKind(), dark, tileHoldNow(), xHoldNow());
     if (a == A_NONE) return;
     touchedAt_ = now;
     dirty_ = true;
@@ -617,7 +646,7 @@ class Pirate : public Module {
         break;
       case A_SCREEN_X:
       case A_SCREEN_Y:
-        if (screenPress(r.deck, a == A_SCREEN_X ? 'x' : 'y')) flashAt_ = now;
+        if (screenPress(r.deck, a == A_SCREEN_X ? 'x' : 'y', e.kind == EV_HOLD)) flashAt_ = now;
         break;
       case A_VOL_UP:
       case A_VOL_DOWN: audioCmd("audio.volume", "set", volumeStep(snap_.volume, a == A_VOL_UP ? 1 : -1, 100)); break;
@@ -1025,8 +1054,9 @@ class Pirate : public Module {
     *y = lay_->screens[i].y;
     return true;
   }
-  bool screenPress(int k, char which) {
-    char json[160];
+  // held: the press was a hold (core2::HOLD_MS): ZIGMon runs an item that asks a hold only then
+  bool screenPress(int k, char which, bool held) {
+    char json[184];
     {
       std::lock_guard<std::mutex> g(lmx_);
       int i = screenIndex(k);
@@ -1034,8 +1064,8 @@ class Pirate : public Module {
       const pscr::Screen& s = lay_->screens[i];
       const pscr::Act& a = which == 'x' ? s.x : s.y;
       if (!a.run[0]) return false;
-      snprintf(json, sizeof json, "{\"screen\":\"%s\",\"button\":\"%c\",\"run\":\"%s\",\"rev\":%lu}", s.id, which, a.run,
-               (unsigned long)lay_->rev);
+      snprintf(json, sizeof json, "{\"screen\":\"%s\",\"button\":\"%c\",\"run\":\"%s\",\"rev\":%lu,\"held_ms\":%u}", s.id,
+               which, a.run, (unsigned long)lay_->rev, held ? (unsigned)core2::HOLD_MS : 0u);
     }
     Guard g;
     zPresses_++;

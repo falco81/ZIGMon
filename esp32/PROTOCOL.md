@@ -2891,5 +2891,8 @@ row by row, 1 = dark, as hex).
 ### 26.2 A press: the gateway event `pirate_press`
 
 `{"what":"pirate_press","screen":"<id>","button":"x"|"y","run":"<item id>","rev":N}` (an event of the gateway, no entity).
+(1.15.0) `"held_ms"`: 700 when the button was held (the screen's X or Y with `"hold": true` acts only on a 0.7 s hold),
+else 0. ZIGMon runs an item that asks a hold (its capability's "hold to confirm", a lock's unlock) only when it is 700;
+it also sends `"hold": true` for such a button in the layout, whatever the editor said.
 ZIGMon runs the item as the deck runs a tile (PROTOCOL.md 25.2): with the deck's grants for this gateway; the item's
 new state comes with the screen's next values.

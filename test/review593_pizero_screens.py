@@ -176,6 +176,22 @@ try:
     check(until(lambda: any('that it does not have' in x for x in LOG), 5), 'X has nothing on that screen: refused')
     check(any('display screens - 2' in str(e.get('detail') or e.get('text') or '') for e in d.store.events(200)), 'the change is in the events')
 
+    print('(5.93) an item that asks a hold: the button wants a hold, a short press is refused, a held one runs')
+    caps['switch'] = {'on': True, 'all': True, 'targets': [], 'hold': True}
+    code, out = call('/api/esp', {'action': 'ps_set', 'id': GW1, 'screens': screens, 'caps': caps}, S)
+    rv = out.get('rev')
+    lay2 = until(lambda: pi.ps_screens and pi.ps_screens[-1].get('rev') == rv and pi.ps_screens[-1], 10)
+    check(lay2 and lay2['screens'][0].get('y', {}).get('hold') is True, 'Y asks a hold: %r' % ((lay2 or {}).get('screens') or [{}])[0].get('y'))
+    n0 = len(LOG)
+    pi.push_gateway('pirate_press', {'screen': 'home', 'button': 'y', 'run': lid, 'rev': rv})
+    check(until(lambda: any('Hold the key to confirm' in x for x in LOG[n0:]), 10) and
+          not any('asked by Stream Deck' in x for x in LOG[n0:]), 'a short press ran an item that asks a hold: %r' % LOG[n0:])
+    n1 = len(LOG)
+    pi.push_gateway('pirate_press', {'screen': 'home', 'button': 'y', 'run': lid, 'rev': rv, 'held_ms': 700})
+    check(until(lambda: any('asked by Stream Deck' in x for x in LOG[n1:]), 10), 'a held press did not run it: %r' % LOG[n1:])
+    check(d.esp_deck_board({'board': 'rpi-zero2w'}) and d.esp_deck_board({'board': 'm5stack-core2'}) and
+          not d.esp_deck_board({'board': 'generic'}), 'the Pi gets the deck\'s tiles too')
+
     node_path = subprocess.run(['npm', 'root', '-g'], capture_output=True, text=True).stdout.strip()
     if not node_path or not (Path(node_path) / 'playwright').exists() or not shutil.which('php'):
         print('(the page left out: no playwright or php)')
@@ -206,7 +222,7 @@ try:
                 check(False, 'page: ' + b_)
             check(res.get('checked', 0) >= 10, 'the page checked too little: %r' % res.get('checked'))
             print('  %d page checks; screenshots in %s' % (res.get('checked', 0), shots))
-            lay2 = until(lambda: pi.ps_screens and pi.ps_screens[-1].get('rev') == 2 and pi.ps_screens[-1], 10)
+            lay2 = until(lambda: pi.ps_screens and pi.ps_screens[-1].get('rev') == (rv or 1) + 1 and pi.ps_screens[-1], 10)
             check(lay2 and any(w.get('text') == 'Feed the cat' for w in lay2['screens'][1]['widgets']), 'the page\'s edit pushed: %r' % (lay2 or {}).get('screens'))
         finally:
             php.terminate()

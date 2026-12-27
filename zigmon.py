@@ -16090,11 +16090,23 @@ class EspGateways(object):
                       'switch': 'power', 'power': 'power', 'button': 'power'}
     ESP_DECK_ON_WORDS = ('on', 'open', 'unlocked', 'playing', 'armed', 'heating', 'true')
 
+    def _esp_needs_hold(self, caps, item, action=None):
+        """(5.93) Whether a gateway must ask a hold before it sends this item's press: what deck_do will ask - its
+        capability's "hold to confirm", or a lock's unlock under locks/unlock's hold. The gateway enforces it (0.7 s)
+        and only then reports the press as held."""
+        if bool(((caps or {}).get(item.get('cap')) or {}).get('hold')):
+            return True
+        acts = list(item.get('actions') or [])
+        if action is None:
+            action = next((a for a in ('toggle', 'press', 'run', 'on') if a in acts), acts[0] if acts else 'toggle')
+        return item.get('kind') == 'lock' and action in self.DECK_UNLOCK_ACTIONS and self.deck_act_hold(caps, item, action)
+
     @staticmethod
     def esp_deck_board(row, rt=None):
-        """Whether a gateway can show the deck: an M5Stack Core2 (its hello's board, else the row's)."""
+        """Whether a gateway can show the deck: an M5Stack Core2 or (5.93) a Raspberry Pi Zero 2 W, whose Pirate Audio
+        screen has a deck page (its hello's board, else the row's)."""
         hello = (rt or {}).get('hello') or {}
-        return (hello.get('board') or row.get('board')) == 'm5stack-core2'
+        return (hello.get('board') or row.get('board')) in ('m5stack-core2', 'rpi-zero2w')
 
     def _esp_deck_inst(self, row):
         """The gateway's deck as the Stream Deck's commands take it: one deck, approved, its own grants."""
@@ -16122,7 +16134,7 @@ class EspGateways(object):
         return {'id': item['id'][:47], 'label': esp_words(item.get('name') or item['id'], 23),
                 'icon': self.ESP_DECK_ICONS.get(str(item.get('icon') or item.get('kind') or ''), 'dot'),
                 'state': state, 'value': esp_words(text or '', 15),
-                'hold': bool(((caps or {}).get(item.get('cap')) or {}).get('hold'))}
+                'hold': self._esp_needs_hold(caps, item)}
 
     def esp_deck_layout(self, row):
         """The layout pushed to the gateway: each page with its tiles, looked up in the deck's catalogue now - a tile
@@ -16464,7 +16476,8 @@ class EspGateways(object):
             for b in ('x', 'y'):
                 a = s.get(b)
                 if a and a.get('run') in items and self.deck_visible(caps, items[a['run']]):
-                    one[b] = {'run': a['run'], 'label': a.get('label') or 'run', 'hold': bool(a.get('hold'))}
+                    one[b] = {'run': a['run'], 'label': a.get('label') or 'run',
+                              'hold': bool(a.get('hold')) or self._esp_needs_hold(caps, items[a['run']])}
             for w in s.get('widgets') or []:
                 g = {'id': w['id'], 'kind': self.ESP_PS_TYPES[w['type']], 'at': w['at'], 'label': w.get('label') or ''}
                 for k in ('unit', 'min', 'max', 'text', 'modules', 'bits', 'tz_min', 'until', 'color'):
@@ -16578,7 +16591,11 @@ class EspGateways(object):
             return 403, {'ok': False}
         acts = list(item.get('actions') or [])
         action = next((a for a in ('toggle', 'press', 'run', 'on') if a in acts), acts[0] if acts else 'toggle')
-        body = {'deck': inst['decks'][0]['id'], 'id': run, 'action': action, 'held_ms': self.DECK_HOLD_MS}
+        # (5.93) held only when the gateway says so (its X or Y held 0.7 s): a short press of a button whose item asks a
+        # hold is refused here too, not taken as held
+        held = one.get('held_ms')
+        held_ok = isinstance(held, (int, float)) and not isinstance(held, bool) and held >= 700
+        body = {'deck': inst['decks'][0]['id'], 'id': run, 'action': action, 'held_ms': self.DECK_HOLD_MS if held_ok else 0}
         st, ans = self.deck_do(inst, body)
         if st != 200:
             log('ESP32 gateway %s: screen %s, %s refused: %s' % (row.get('name'), sid, esp_words(run, 40),

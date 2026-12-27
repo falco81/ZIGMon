@@ -132,6 +132,16 @@ static void testScreens() {
   CHECK(pageAt(z, 1, false, 0, 3).kind == P_ZIGMON && pageAt(z, 3, false, 0, 3).deck == 2 && pageAt(z, 4, false, 0, 3).kind == P_GATEWAY);
   CHECK(pageAt(z, 1, false, 0, 0).kind == P_GATEWAY);
   CHECK(actionFor(Ev{EV_PRESS, BX}, P_ZIGMON, false, false) == A_SCREEN_X && actionFor(Ev{EV_PRESS, BY}, P_ZIGMON, false, false) == A_SCREEN_Y);
+  // (1.15.0) a ZIGMon screen's X that asks a hold: a press does nothing, a hold runs it
+  CHECK(actionFor(Ev{EV_PRESS, BX}, P_ZIGMON, false, false, true) == A_NONE);
+  CHECK(actionFor(Ev{EV_HOLD, BX}, P_ZIGMON, false, false, true) == A_SCREEN_X);
+  CHECK(actionFor(Ev{EV_HOLD, BX}, P_ZIGMON, false, false, false) == A_NONE);
+  // (1.15.0) the button map: "fixed" keeps each button as printed whatever the rotation; "turn" is slotOf
+  for (int rot : {0, 90, 180, 270})
+    for (uint8_t b = 0; b < 4; b++) {
+      CHECK(slotFor(b, rot, true) == b);
+      CHECK(slotFor(b, rot, false) == slotOf(b, rot));
+    }
   CHECK(actionFor(Ev{EV_PRESS, BY}, P_ZIGMON, false, true) == A_NONE && actionFor(Ev{EV_HOLD, BY}, P_ZIGMON, false, true) == A_SCREEN_Y);
   CHECK(defaultScreens().kind[3] == P_ZIGMON);
   CHECK(nightNow(23, 22, 7) && nightNow(3, 22, 7) && !nightNow(12, 22, 7) && nightNow(10, 9, 17) && !nightNow(17, 9, 17) && !nightNow(5, 6, 6));

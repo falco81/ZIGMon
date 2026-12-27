@@ -212,8 +212,9 @@ inline const char* actionName(Action a) {
   }
 }
 // What an event does on a page. dark: the screen is off (the first press only wakes it); tileHold: the tile under
-// the cursor wants a 0.7 s hold.
-inline Action actionFor(const Ev& e, PageKind page, bool dark, bool tileHold) {
+// the cursor wants a 0.7 s hold. (1.15.0) xHold: on a ZIGMon screen, its X wants a hold too (a lock's unlock under
+// "hold to confirm": a short press must not run it)
+inline Action actionFor(const Ev& e, PageKind page, bool dark, bool tileHold, bool xHold = false) {
   if (e.kind == EV_NONE) return A_NONE;
   if (e.kind == EV_COMBO) return A_IDENTIFY;
   if (dark) return e.kind == EV_PRESS || e.kind == EV_HOLD ? A_WAKE : A_NONE;
@@ -221,13 +222,15 @@ inline Action actionFor(const Ev& e, PageKind page, bool dark, bool tileHold) {
   if (e.kind == EV_HOLD) {
     if (page == P_DECK && e.btn == BY && tileHold) return A_TILE_HOLD;
     if (page == P_ZIGMON && e.btn == BY && tileHold) return A_SCREEN_Y;   // tileHold: the screen's Y wants a hold
+    if (page == P_ZIGMON && e.btn == BX && xHold) return A_SCREEN_X;
     return A_NONE;
   }
   // EV_PRESS
   switch (e.btn) {
     case BA: return A_PAGE_PREV;
     case BB: return A_PAGE_NEXT;
-    case BX: return page == P_DECK ? A_TILE_NEXT : page == P_NOW ? A_VOL_UP : page == P_ZIGMON ? A_SCREEN_X : A_NONE;
+    case BX: return page == P_DECK ? A_TILE_NEXT : page == P_NOW ? A_VOL_UP
+                    : page == P_ZIGMON ? (xHold ? A_NONE : A_SCREEN_X) : A_NONE;
     case BY: return page == P_DECK ? (tileHold ? A_NONE : A_TILE_RUN) : page == P_NOW ? A_VOL_DOWN
                     : page == P_ZIGMON ? (tileHold ? A_NONE : A_SCREEN_Y) : A_NONE;
   }
@@ -268,6 +271,9 @@ inline uint8_t slotOf(uint8_t physical, int rotation) {
   bool right = sx > 120, bottom = sy > 120;
   return right ? (bottom ? BY : BX) : (bottom ? BB : BA);
 }
+// (1.15.0) the button map the user chose: "turn" (the buttons turn with the picture, slotOf) or "fixed" (each button
+// does what is printed next to it on the board, whatever the rotation) - a way out should a panel turn otherwise
+inline uint8_t slotFor(uint8_t physical, int rotation, bool fixedMap) { return fixedMap ? physical : slotOf(physical, rotation); }
 
 // ---- the Y button's pin: 24, or 20 on the boards before 23 Jan 2020 -----------------------------------------------
 enum YPin : uint8_t { Y_AUTO = 0, Y_24 = 1, Y_20 = 2 };
