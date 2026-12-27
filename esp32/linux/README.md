@@ -27,6 +27,8 @@ the firmware build uses (`ARDUINOJSON=<dir>` to point elsewhere).
 | `src/esp_misc.cpp` | timers, randomness, memory (Linux's), errors, partitions/OTA (not this way), ping, SNTP (the system's), promiscuous mode (none) |
 | `src/audio_alsa.cpp` | the audio module's I2S calls on ALSA (libasound loaded at run time): the HAT's DAC, bluez-alsa's A2DP and SCO |
 | `src/bt_bluez.cpp` | Bluetooth Classic through `bluetoothctl`: scan, pair (pair, trust, connect), forget, the paired list |
+| `src/blescan_bluez.cpp`, `include/bluez_advparse.h` | the shared BLE scanner (core_blescan.h): a long-running `bluetoothctl` holds an LE discovery (transport le, duplicate data); its lines become each device's advertisement again for blesense, blepresence, blesniff and bleproxy |
+| `src/att_client.cpp`, `src/nimble_bluez.cpp` | a GATT client on the LE L2CAP ATT channel (discovery, reads, writes, notifications, descriptors) behind NimBLE-Arduino 1.4's client API, for yeelock, tuyalock and bleproxy's connections |
 | `src/hostinfo.cpp` | the Pi itself for the pages and `mem`: model, RAM, swap, CPU temperature, the SD card, uptimes, the time zone |
 | `src/helper.cpp` | requests to the root helper (`pi/zigmon-gw-helper.py`, started by `zigmon-gw-helper.path`) |
 | `src/pi_hw.cpp`, `src/pi_gfx.cpp` | the Pirate Audio HAT: its buttons (GPIO character device), the ST7789 on spidev, drawing (stb_truetype) |
@@ -41,6 +43,8 @@ the firmware build uses (`ARDUINOJSON=<dir>` to point elsewhere).
 | `ZGW_IFACE` | the network interface (default: `wlan0`, else the default route's) |
 | `ZGW_ACT_LED` | the ACT LED's sysfs folder (default `/sys/class/leds/ACT`; tests point it elsewhere) |
 | `ZGW_AUDIO_SINK` | tests: sound goes to files in this folder instead of ALSA (`<device>.raw`, the microphone from `in.raw`) |
+| `ZGW_BLE_FAKE` | tests: bluetoothctl's discovery lines are read from this file instead (no Bluetooth) |
+| `ZGW_GATT_FAKE` | tests: a connection goes to this unix socket (a fake device speaking ATT, `test/fake_gatt.py`) |
 | `ZGW_PI_FAKE` | tests: the Pirate Audio HAT faked in this folder (`frame.rgb565`, `backlight`, button lines in `buttons`) |
 | `ZGW_REBOOT_SYSTEM` | 1 (the service): Reboot reboots the Pi, Shut down powers it off (logind; the polkit rule allows it) |
 | `ZGW_FONT_DIR` | where DejaVuSans.ttf is (default `/usr/share/fonts/truetype/dejavu`) |
@@ -68,11 +72,17 @@ Firmware page, ZIGMon and GitHub install the arm64 program ZigmonGateway-<versio
 ESP: marker, chip linux, board, SHA-256, trial, rollback; the starter goes back after 3 failed starts of an update not
 confirmed yet; install.sh resets the boot slot.
 
-Not yet: the BLE modules and the locks (ir, rf433 and the board button are left out on the Pi).
+**Bluetooth LE** (BlueZ, the Zero 2 W's own radio): blesense (BTHome, Xiaomi, Shelly and the other decoders, as on the
+ESP), blepresence, blesniff and bleproxy (Home Assistant's ESPHome API, raw advertisements and connections) hear the
+advertisements of one LE discovery, held only while one of them wants it (never a classic inquiry: it starves the
+Zero's Wi-Fi). yeelock and tuyalock connect over ATT (an unprivileged L2CAP socket) through the same NimBLE-shaped client
+as on the ESP; the RSSI of a connection is the scan's. Not here: blehid and lightremote (they advertise as a peripheral).
+ir, rf433 and the board button are left out on the Pi.
 Not possible on the stock Pi: the Wi-Fi sniffer (brcmfmac has no monitor mode; nexmon's patched firmware might).
 
 Tests: `test/review593_pizero.py` (paired with ZIGMon's real code), `review593_pizero_audio.py`,
-`review593_pizero_sys.py`, `review593_pizero_pirate.py`, `review593_pizero_firstboot.py`, `review593_pizero_update.py`, `review593_pizero_header.py`; host test `tests/test_pirate.cpp`.
+`review593_pizero_sys.py`, `review593_pizero_pirate.py`, `review593_pizero_ble.py` (a BTHome sensor, the sniffer,
+presence, a Yeelock and a Tuya lock against `test/fake_gatt.py`, the proxy's raw advertisements), `review593_pizero_firstboot.py`, `review593_pizero_update.py`, `review593_pizero_header.py`; host test `tests/test_pirate.cpp`.
 
 ## The SD card: installer, first start settings, image (`pi/`)
 

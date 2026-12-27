@@ -231,8 +231,11 @@ try:
     code, dt = call('/api/esp', {'action': 'detect', 'id': GWID}, S)
     mods = [mm['id'] for mm in dt.get('modules') or []]
     check(code == 200 and 'led' in mods and 'audio' in mods and 'wifisniff' not in mods and 'ir' not in mods and dt.get('entities', 0) >= 1, 'detect: %s %r' % (code, mods))
-    check(not any(mm in mods for mm in ('yeelock', 'tuyalock', 'blesense', 'efr32radio', 'tiradio', 'screen')),
-          'a module the Linux build does not have yet: %r' % mods)
+    check(not any(mm in mods for mm in ('blehid', 'lightremote', 'efr32radio', 'tiradio', 'screen')),
+          'a module the Linux build does not have: %r' % mods)
+    # (Pi) BlueZ: the BLE modules and the locks are there
+    check(all(mm in mods for mm in ('yeelock', 'tuyalock', 'blesense', 'blepresence', 'blesniff', 'bleproxy')),
+          'the BLE modules over BlueZ: %r' % mods)
 
     print('a command, its result over the long poll')
     LST = 'esp:%s:led.status' % GWID

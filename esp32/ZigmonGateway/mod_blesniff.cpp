@@ -15,7 +15,7 @@
 // (at most 6 a minute) has no address.
 #include "gw_config.h"
 // (1.12.0) BLE (NimBLE): not on a board without it (the WROOM-32, Bluetooth Classic there)
-#if GW_WITH_NIMBLE
+#if GW_WITH_BLESCAN
 
 #include "mod_blesniff.h"
 
@@ -177,7 +177,7 @@ class BleSniff : public Module, public blescan::Listener {
  public:
   const char* id() const override { return MOD; }
   const char* name() const override { return "Bluetooth sniffer"; }
-  const char* version() const override { return "1.1.1"; }
+  const char* version() const override { return "1.1.2"; }
   const char* icon() const override { return "bluetooth"; }
   const char* description() const override {
     return "Every Bluetooth device advertising around: trackers (AirTag, SmartTag, Tile), beacons, phones, sensors; "
@@ -1094,4 +1094,4 @@ Module* blesniffModule() {
 
 }  // namespace gw
 
-#endif  // GW_WITH_NIMBLE
+#endif  // GW_WITH_BLESCAN

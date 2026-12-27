@@ -88,6 +88,16 @@
 #ifndef GW_WITH_NIMBLE
 #  define GW_WITH_NIMBLE (!GW_WITH_BT_CLASSIC)
 #endif
+// (Pi) the advertisement-only BLE modules (blesense, blepresence, blesniff) over the shared scanner: NimBLE's on the
+// ESP, BlueZ's on the Raspberry Pi (esp32/linux/src/blescan_bluez.cpp)
+#ifndef GW_WITH_BLESCAN
+#  define GW_WITH_BLESCAN (GW_WITH_NIMBLE || GW_IS_LINUX)
+#endif
+// (Pi) the GATT client the locks use (yeelock, tuyalock) and the BLE job task (core_ble.cpp): NimBLE on the ESP,
+// esp32/linux/src/nimble_bluez.cpp (BlueZ, a GATT client over ATT) on the Raspberry Pi
+#ifndef GW_WITH_BLEGATT
+#  define GW_WITH_BLEGATT (GW_WITH_NIMBLE || GW_IS_LINUX)
+#endif
 #if GW_WITH_BT_CLASSIC && GW_WITH_NIMBLE
 #  error "GW_WITH_BT_CLASSIC needs GW_WITH_NIMBLE 0 (Bluedroid and NimBLE cannot share the controller)"
 #endif

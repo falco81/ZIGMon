@@ -1,6 +1,8 @@
-// stub: NimBLE-Arduino 1.4.x (NimBLEDevice, NimBLEScan and its advertised-device callbacks, NimBLEClient, NimBLERemote*)
+// (Pi) NimBLE-Arduino 1.4.x's client side for real (src/nimble_bluez.cpp: BlueZ, a GATT client over ATT); the server,
+// HID and advertising parts declared only (their modules are not in the Raspberry Pi build). Was: stub: NimBLE-Arduino 1.4.x (NimBLEDevice, NimBLEScan and its advertised-device callbacks, NimBLEClient, NimBLERemote*)
 #pragma once
 #include <stdint.h>
+#include <ctime>
 #include <functional>
 #include <string>
 #include <vector>
@@ -8,13 +10,17 @@
 typedef struct { uint8_t type; uint8_t val[6]; } ble_addr_t;   // (BLE HID) NimBLE's C address
 typedef enum { ESP_PWR_LVL_N12 = 0, ESP_PWR_LVL_P3 = 5, ESP_PWR_LVL_P9 = 7 } esp_power_level_t;
 typedef enum { ESP_BLE_PWR_TYPE_DEFAULT = 9 } esp_ble_power_type_t;
+namespace gw { namespace att { class Client; struct Svc; } }
 class NimBLEUUID {
  public:
+  NimBLEUUID();
   NimBLEUUID(const std::string& uuid);
   NimBLEUUID(uint16_t uuid);
   NimBLEUUID(const char* uuid);
   bool operator==(const NimBLEUUID& rhs) const;
+  bool operator!=(const NimBLEUUID& rhs) const { return !(*this == rhs); }
   std::string toString() const;
+  uint8_t b[16];   // (Pi) little endian
 };
 class NimBLEAddress {
  public:
@@ -26,13 +32,21 @@ class NimBLEAddress {
   uint8_t getType() const;
   const uint8_t* getNative() const;
   operator uint64_t() const;
+  uint8_t mac_[6] = {0};   // (Pi) printed order
+  uint8_t type_ = 0;
 };
 class NimBLEAttValue {
  public:
-  operator std::string() const;
-  const uint8_t* data() const;
-  uint16_t length() const;
+  NimBLEAttValue() {}
+  NimBLEAttValue(const std::vector<uint8_t>& v) : v_(v) {}
+  operator std::string() const { return std::string(v_.begin(), v_.end()); }
+  const uint8_t* data() const { return v_.data(); }
+  uint16_t length() const { return (uint16_t)v_.size(); }
+  uint16_t size() const { return (uint16_t)v_.size(); }
+  std::vector<uint8_t> v_;
 };
+class NimBLEClient;
+class NimBLERemoteService;
 class NimBLERemoteCharacteristic;
 typedef std::function<void(NimBLERemoteCharacteristic* pBLERemoteCharacteristic, uint8_t* pData, size_t length,
                            bool isNotify)> notify_callback;
@@ -42,6 +56,9 @@ class NimBLERemoteDescriptor {
   uint16_t getHandle();
   NimBLEAttValue readValue();
   bool writeValue(const uint8_t* data, size_t length, bool response = false);
+  NimBLEClient* cl_ = nullptr;   // (Pi)
+  NimBLEUUID uuid_;
+  uint16_t handle_ = 0;
 };
 class NimBLERemoteCharacteristic {
  public:
@@ -58,16 +75,32 @@ class NimBLERemoteCharacteristic {
   NimBLEAttValue readValue(time_t* timestamp = nullptr);
   bool writeValue(const uint8_t* data, size_t length, bool response = false);
   bool subscribe(bool notifications = true, notify_callback notifyCallback = nullptr, bool response = false);
+  // (Pi)
+  NimBLEClient* cl_ = nullptr;
+  NimBLEUUID uuid_;
+  uint16_t value_ = 0, cccd_ = 0;
+  uint8_t props_ = 0;
+  notify_callback cb_;
+  std::vector<NimBLERemoteDescriptor*> descs_;
+  ~NimBLERemoteCharacteristic();
 };
 class NimBLERemoteService {
  public:
+  ~NimBLERemoteService();
   NimBLEUUID getUUID();
   uint16_t getStartHandle();
   NimBLERemoteCharacteristic* getCharacteristic(const NimBLEUUID& uuid);
   std::vector<NimBLERemoteCharacteristic*>* getCharacteristics(bool refresh = false);
+  // (Pi)
+  NimBLEClient* cl_ = nullptr;
+  NimBLEUUID uuid_;
+  uint16_t start_ = 0, end_ = 0;
+  bool known_ = false;
+  std::vector<NimBLERemoteCharacteristic*> chrs_;
 };
 class NimBLEClient {
  public:
+  ~NimBLEClient();
   bool connect(const NimBLEAddress& address, bool deleteAttributes = true);
   int disconnect(uint8_t reason = 0x13);
   bool isConnected();
@@ -76,6 +109,13 @@ class NimBLEClient {
   NimBLERemoteService* getService(const NimBLEUUID& uuid);
   std::vector<NimBLERemoteService*>* getServices(bool refresh = false);
   uint16_t getMTU();
+  // (Pi)
+  void clearAttrs();
+  gw::att::Client* att_ = nullptr;
+  uint8_t timeoutS_ = 10;
+  bool svcKnown_ = false;
+  std::vector<NimBLERemoteService*> svcs_;
+  NimBLEAddress peer_;
 };
 class NimBLEAdvertisedDevice {
  public:
@@ -86,6 +126,11 @@ class NimBLEAdvertisedDevice {
   uint8_t* getPayload();          // the advertisement (and scan response) as received
   size_t getPayloadLength();
   uint8_t getAddressType();
+  // (Pi)
+  NimBLEAddress addr_;
+  int rssi_ = -127;
+  std::string name_;
+  std::vector<uint8_t> payload_;
 };
 // 1.4: what a scan hands each advertisement to (setAdvertisedDeviceCallbacks)
 class NimBLEAdvertisedDeviceCallbacks {
@@ -97,6 +142,7 @@ class NimBLEScanResults {
  public:
   int getCount();
   NimBLEAdvertisedDevice getDevice(uint32_t i);
+  std::vector<NimBLEAdvertisedDevice> devs_;   // (Pi)
 };
 class NimBLEScan {
  public:

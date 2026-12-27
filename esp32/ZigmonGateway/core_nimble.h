@@ -7,7 +7,7 @@
 // (1.1.0) Also the passive scan: its callbacks, the advertisement bytes, starting it without waiting.
 #pragma once
 #include "gw_config.h"
-#if !GW_WITH_NIMBLE
+#if !GW_WITH_BLEGATT
 #  error "core_nimble.h: this image has no NimBLE (GW_WITH_NIMBLE 0: a Bluetooth Classic build)"
 #endif
 #include <NimBLEDevice.h>

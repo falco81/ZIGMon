@@ -11,7 +11,7 @@
 // NimBLE-Arduino 1.4.x or 2.x: the calls that differ go through core_nimble.h.
 #include "gw_config.h"
 // (1.12.0) BLE (NimBLE): not on a board without it (the WROOM-32, Bluetooth Classic there)
-#if GW_WITH_NIMBLE
+#if GW_WITH_BLEGATT
 
 #include "mod_yeelock.h"
 
@@ -152,7 +152,7 @@ class Yeelock : public Module {
  public:
   const char* id() const override { return MOD_ID; }
   const char* name() const override { return "Yeelock locks"; }
-  const char* version() const override { return "1.1.1"; }
+  const char* version() const override { return "1.1.2"; }
   const char* icon() const override { return "lock"; }
   const char* description() const override {
     return "Xiaomi Yeelock drawer and cabinet locks over BLE: open, unlock, lock, battery.";
@@ -1640,4 +1640,4 @@ Module* yeelockModule() {
 
 }  // namespace gw
 
-#endif  // GW_WITH_NIMBLE
+#endif  // GW_WITH_BLEGATT
