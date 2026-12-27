@@ -93,7 +93,7 @@ public sealed class CardTracker
         chosen is null ? null : rows.FirstOrDefault(r => r.CanChoose && DiskGuard.SameDisk(chosen, r.Disk))?.Disk;
 }
 
-public enum SdSource { Zigmon, File, Backup }
+public enum SdSource { Zigmon, File, Backup, GitHub }   // (1.13.1) GitHub: the newest release's image, without ZIGMon
 
 /// <summary>The wizard's own rules: the steps, the confirmation, the names.</summary>
 public static class SdWizard

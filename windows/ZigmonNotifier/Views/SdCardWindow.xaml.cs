@@ -46,6 +46,10 @@ public partial class SdCardWindow : Window
     private PiImageInfo? _zigmonImage;
     private string _zigmonWhy = "";
     private bool _zigmonAsked;
+    // (1.13.1) the newest image on GitHub's releases, without ZIGMon
+    private PiImageInfo? _ghImage;
+    private string _ghWhy = "";
+    private bool _ghAsking, _ghAsked;
     private string? _file;
     private string _fileSha = "";
     private long _fileSize;
@@ -119,7 +123,7 @@ public partial class SdCardWindow : Window
             _wifiPw.Clear(); _wifiPwShown.Clear(); _adminPw.Clear();
             if (_devNotify != IntPtr.Zero) { UnregisterDeviceNotification(_devNotify); _devNotify = IntPtr.Zero; }
         };
-        Loaded += async (_, _) => { await AskZigmon(); _ = LoadNetworks(); };
+        Loaded += async (_, _) => { _ = AskGitHub(); await AskZigmon(); _ = LoadNetworks(); };
         RefreshCards();
         Draw();
     }
@@ -192,6 +196,31 @@ public partial class SdCardWindow : Window
         if (_step == 0) Draw(); else DrawRail();
     }
 
+    // (1.13.1) GitHub's releases asked directly (no key, no ZIGMon): the newest one with a Raspberry Pi image
+    private async Task AskGitHub()
+    {
+        if (_ghAsking) return;
+        _ghAsking = true;
+        if (_step == 0) Draw();
+        try
+        {
+            using var http = Core.GitHubSource.Client();
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            var (info, why) = await Core.GitHubSource.PiImageAsync(http, cts.Token);
+            _ghImage = info;
+            _ghWhy = why;
+        }
+        catch (Exception e) when (e is HttpRequestException || e is IOException || e is TaskCanceledException || e is System.Text.Json.JsonException)
+        {
+            _ghImage = null;
+            _ghWhy = "GitHub could not be reached: " + (e is TaskCanceledException ? "no answer in 30 s" : e.Message);
+        }
+        _ghAsking = false;
+        _ghAsked = true;
+        if (_ghImage is null && _src == SdSource.GitHub) _src = _file is not null ? SdSource.File : SdSource.Zigmon;
+        if (_step == 0) Draw(); else DrawRail();
+    }
+
     private async Task LoadNetworks()
     {
         try
@@ -213,7 +242,8 @@ public partial class SdCardWindow : Window
     // ---- drawing -------------------------------------------------------------------------------------------------------
 
     private Brush B(string key) => (Brush)FindResource(key);
-    private bool HaveImage => _src == SdSource.Backup || (_src == SdSource.Zigmon && _zigmonImage is not null) || (_src == SdSource.File && _file is not null && _fileTrusted);
+    private PiImageInfo? NetImage => _src == SdSource.Zigmon ? _zigmonImage : _src == SdSource.GitHub ? _ghImage : null;
+    private bool HaveImage => _src == SdSource.Backup || ((_src == SdSource.Zigmon || _src == SdSource.GitHub) && NetImage is not null) || (_src == SdSource.File && _file is not null && _fileTrusted);
 
     private void DrawRail()
     {
@@ -240,7 +270,7 @@ public partial class SdCardWindow : Window
                 FontWeight = cur ? FontWeights.SemiBold : FontWeights.Normal });
             string sub = i switch
             {
-                0 => _src == SdSource.Backup ? "a backup of a card" : _src == SdSource.File ? (_file is null ? "a file" : Path.GetFileName(_file)) : _zigmonImage is { } zi ? "gateway " + zi.Version : "",
+                0 => _src == SdSource.Backup ? "a backup of a card" : _src == SdSource.File ? (_file is null ? "a file" : Path.GetFileName(_file)) : NetImage is { } zi ? "gateway " + zi.Version + (_src == SdSource.GitHub ? " (GitHub)" : "") : "",
                 1 => _chosen is { } c ? DiskGuard.SizeText(c.SizeBytes) + " · " + (c.Model.Length > 0 ? c.Model : "card") : "",
                 2 => _src == SdSource.Backup ? "not for a backup" : (_ssid.Text ?? "").Trim().Length > 0 ? (_ssid.Text ?? "").Trim() : "",
                 _ => "",
@@ -402,6 +432,22 @@ public partial class SdCardWindow : Window
         }
         else { zWords = "Not available: " + (_zigmonWhy.Length > 0 ? _zigmonWhy : "ZIGMon did not say") + ". Choose a file instead."; zOff = true; }
         Body.Children.Add(Tile("\uE753", "The newest image from ZIGMon", zWords, _src == SdSource.Zigmon && !zOff, zOff ? null : () => { _src = SdSource.Zigmon; Draw(); }, zOff, null, zBadge));
+
+        // (1.13.1) straight from GitHub's releases, without ZIGMon
+        string gWords; string gBadge = ""; bool gOff = false;
+        if (_ghAsking || !_ghAsked) gWords = "Checking GitHub's releases…";
+        else if (_ghImage is { } gi)
+        {
+            gWords = "ZIGMon Gateway " + gi.Version + " for Raspberry Pi Zero 2 W, from github.com/" + Core.GitHubSource.Repo + (gi.Size is long gs ? " · " + (gs / 1e9).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + " GB download" : "")
+                     + " · its SHA-256 from the release checked";
+            gBadge = "v" + gi.Version;
+        }
+        else { gWords = _ghWhy.Length > 0 ? _ghWhy : Core.GitHubSource.NoPiImage; gOff = true; }
+        var gExtra = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 10, 0, 0) };
+        var again = new Button { Content = _ghAsking ? "Checking…" : "Check GitHub", Style = (Style)FindResource("GhostButton"), IsEnabled = !_ghAsking };
+        again.Click += (_, _) => _ = AskGitHub();
+        gExtra.Children.Add(again);
+        Body.Children.Add(Tile("\uE774", "The newest image from GitHub", gWords, _src == SdSource.GitHub && !gOff, gOff ? null : () => { _src = SdSource.GitHub; Draw(); }, gOff, gExtra, gBadge));
 
         var fileExtra = new StackPanel { Margin = new Thickness(0, 10, 0, 0) };
         var drop = new Border { BorderBrush = B("LineBrush"), BorderThickness = new Thickness(1.2), CornerRadius = new CornerRadius(10), Padding = new Thickness(14, 12, 14, 12),
@@ -608,7 +654,7 @@ public partial class SdCardWindow : Window
         sum.ColumnDefinitions.Add(new ColumnDefinition());
         var rows = new List<(string, string)>
         {
-            ("Image", backup ? "a backup of the card" : _src == SdSource.Zigmon && _zigmonImage is { } zi ? "ZIGMon Gateway " + zi.Version + " (signed)" : _file is null ? "" : Path.GetFileName(_file) + " (trusted by you)"),
+            ("Image", backup ? "a backup of the card" : _src == SdSource.Zigmon && _zigmonImage is { } zi ? "ZIGMon Gateway " + zi.Version + " (signed)" : _src == SdSource.GitHub && _ghImage is { } gh ? "ZIGMon Gateway " + gh.Version + " (GitHub release, SHA-256 checked)" : _file is null ? "" : Path.GetFileName(_file) + " (trusted by you)"),
             ("Card", (_chosen.Model.Length > 0 ? _chosen.Model : "a card") + " · " + DiskGuard.SizeText(_chosen.SizeBytes) + " · " + DiskGuard.BusWords(_chosen.Bus) + " · disk " + _chosen.Number),
         };
         if (!backup)
@@ -719,9 +765,11 @@ public partial class SdCardWindow : Window
         if (File.Exists(path) && Core.SdCard.ImageSource.Sha256Of(path) == info.Sha256) return path;
         Say("Downloading " + info.Name + "…");
         if (_bar is not null) _bar.Visibility = Visibility.Visible;
-        using var http = new HttpClient { Timeout = TimeSpan.FromHours(2) };
+        if (!Core.GitHubSource.Allowed(info.Url)) throw new SdWriteException("the image is not on GitHub: not downloaded");
+        using var http = Core.GitHubSource.Client();   // (1.13.1) redirects followed only within GitHub's hosts
         using var rsp = await http.GetAsync(info.Url, HttpCompletionOption.ResponseHeadersRead, ct);
         rsp.EnsureSuccessStatusCode();
+        if ((rsp.Content.Headers.ContentLength ?? 0) > Core.GitHubSource.MaxPiImage) throw new SdWriteException("the download is larger than 2 GB: not taken");
         long total = rsp.Content.Headers.ContentLength ?? info.Size ?? 0;
         string part = path + ".part";
         var watch = Stopwatch.StartNew();
@@ -737,6 +785,7 @@ public partial class SdCardWindow : Window
                 await dst.WriteAsync(buf.AsMemory(0, n), ct);
                 sha.AppendData(buf, 0, n);
                 done += n;
+                if (done > Core.GitHubSource.MaxPiImage) throw new SdWriteException("the download is larger than 2 GB: not taken");
                 if (total > 0 && _bar is not null) _bar.Value = 1000.0 * done / total;
                 if (_pace is not null) _pace.Text = SdWizard.Pace(done, total, watch.Elapsed.TotalSeconds);
             }
@@ -744,7 +793,7 @@ public partial class SdCardWindow : Window
             {
                 dst.Close();
                 File.Delete(part);
-                throw new SdWriteException("the download's SHA-256 is not the one ZIGMon names: not used");
+                throw new SdWriteException("the download's SHA-256 is not the one named for it: not used");
             }
         }
         File.Move(part, path, true);
@@ -790,7 +839,7 @@ public partial class SdCardWindow : Window
         try
         {
             string image = "";
-            if (!backup) image = _src == SdSource.Zigmon && _zigmonImage is not null ? await Download(_zigmonImage, _cts.Token) : _file!;
+            if (!backup) image = NetImage is { } net ? await Download(net, _cts.Token) : _file!;
             // the card list looked at once more right before the request: the card must still be there and the same
             var now = SafeList();
             var rowsNow = _tracker.Rows(now);

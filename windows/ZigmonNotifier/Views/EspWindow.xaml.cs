@@ -8,6 +8,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
+using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
@@ -37,6 +38,15 @@ public partial class EspWindow : Window
     private Task<FirmwareCatalog>? _catalogAsk;
     private FirmwareCatalog? _catalog;
     private string _catalogErr = "";
+    // (1.13.1) the same signed firmware.json straight from GitHub, without ZIGMon: target "github"
+    private FirmwareCatalog? _gh;
+    private string _ghErr = "";
+    private bool _ghAsking;
+    private Task? _ghAsk;
+    private bool Ours => _target == "zigmon" || _target == "github";
+    private FirmwareCatalog? Cat => _target == "github" ? _gh : _catalog;
+    // the set-up's update over USB: ZIGMon's catalogue, else GitHub's
+    private FirmwareCatalog? SetupCat => _catalog ?? _gh;
     private string _board = "", _target = "zigmon";
     private bool _update, _backup, _erase = true;
     private string? _backupFile;
@@ -73,6 +83,7 @@ public partial class EspWindow : Window
             if (t.IsCompletedSuccessfully) _catalog = t.Result;
             else _catalogErr = t.Exception?.InnerException?.Message ?? "ZIGMon has nothing to flash";
         }, TaskScheduler.Default);
+        _ghAsk = AskGitHub(false);
         // (1.13.0) the port list follows the plugging by itself: Windows' device message, and a look once a second
         _watch = new PortWatcher(WinSerialPort.List);
         _watch.Changed += c => Dispatcher.BeginInvoke(() => OnPorts(c));
@@ -123,8 +134,10 @@ public partial class EspWindow : Window
         }
     }
 
+    private string _shown = "";
     private void Show(string step, Action<StackPanel> body, params (string Words, string Kind, Action? Go)[] buttons)
     {
+        _shown = step;
         Stepper(step);
         Body.Children.Clear();
         Body.Tag = null;   // (1.13.0) each step says which it is (the port list redraws only the Connect step)
@@ -334,6 +347,7 @@ public partial class EspWindow : Window
         }, w => ConnectStep(w + (w.Contains("Hold BOOT") ? "" : " Hold BOOT down, press and let go of RESET (EN), keep BOOT down and try again.")));
         if (!ok) { ClosePort(); return; }
         if (_catalogAsk != null) try { await _catalogAsk; } catch (Exception) { }
+        if (_ghAsk != null) await Task.WhenAny(_ghAsk, Task.Delay(5000));   // (1.13.1) GitHub's catalogue, a few seconds at most
         _board = "";
         _target = "zigmon";
         BoardStep();
@@ -347,7 +361,10 @@ public partial class EspWindow : Window
     {
         var l = _loader!;
         string chip = ChipKey;
-        var builds = _catalog?.For(chip).ToList() ?? new List<FactoryBuild>();
+        // (1.13.1) no ZIGMon catalogue but GitHub's: GitHub's; GitHub's gone: ZIGMon's again
+        if (_target == "zigmon" && (_catalog == null || !_catalog.For(chip).Any()) && _gh != null && _gh.For(chip).Any()) _target = "github";
+        if (_target == "github" && _gh == null) _target = "zigmon";
+        var builds = Cat?.For(chip).ToList() ?? new List<FactoryBuild>();
         if (_board.Length == 0 || !builds.Any(x => x.Board == _board))
         {
             string guess = EspImage.GuessBoard(chip, _portInfo?.Vid ?? 0, _probe?.OnIt);
@@ -358,7 +375,7 @@ public partial class EspWindow : Window
         if (builds.Count == 0 && slzbChip && _target != "own") _target = "slzbos";
         if (!slzbBoard && _target == "slzbos") _target = "zigmon";
         long need = 16L << 20;
-        bool small = l.FlashSize is long fs && fs < need && _target == "zigmon";
+        bool small = l.FlashSize is long fs && fs < need && Ours;
         bool can = l.Chip != null && !small && (_target == "slzbos" ? slzbChip : _target == "own" ? _own != null && _ownTrust : builds.Count > 0);
         Show("Board", b =>
         {
@@ -366,9 +383,9 @@ public partial class EspWindow : Window
                 ("USB", _portInfo?.BridgeName ?? "")));
             if (_probe?.OnIt is { } on)
             {
-                bool newer = _catalog != null && Newer(_catalog.Version, on.Fw);
+                bool newer = Cat != null && Newer(Cat.Version, on.Fw);
                 b.Children.Add(Note("ZIGMon Gateway " + on.Fw + " is on it · " + (on.Board == "generic" ? "generic build" : on.Board) + ", running from " + on.Apps[on.Slot].Label
-                    + (_catalog != null ? newer ? " · " + _catalog.Version + " can replace it and keep its settings" : " · the newest already" : ""), "OkBrush", "\uE73E"));
+                    + (Cat != null ? newer ? " · " + Cat.Version + " can replace it and keep its settings" : " · the newest already" : ""), "OkBrush", "\uE73E"));
             }
             else if (_probe?.SlzbOs == true)
                 b.Children.Add(Note("SMLIGHT SLZB-OS is on it: ZIGMon's firmware can replace it (back it up first), or a newer SLZB-OS can go on.", "InfoBrush", "\uE701"));
@@ -379,26 +396,70 @@ public partial class EspWindow : Window
             }
             if (small) b.Children.Add(Note("Its flash is " + EspChip.SizeText(l.FlashSize!.Value) + ". The gateway firmware needs 16 MB: two app slots of 6 MB each, so that it can update itself and fall back.", "CritBrush"));
             b.Children.Add(H("What goes on it?"));
-            b.Children.Add(Choice("\uE950", "ZIGMon Gateway", builds.Count == 0 ? "Not built for " + l.ChipName + " yet." + (_catalogErr.Length > 0 ? " (" + _catalogErr + ")" : "")
+            var zb = _catalog?.For(chip).ToList() ?? new List<FactoryBuild>();
+            b.Children.Add(Choice("\uE950", "ZIGMon Gateway", zb.Count == 0 ? "Not built for " + l.ChipName + " yet." + (_catalogErr.Length > 0 ? " (" + _catalogErr + ")" : "")
                 : "ZIGMon's gateway firmware " + _catalog!.Version + ", signed by " + _catalog.SignedBy + " - checked here against the release key: Ethernet, the radio, every module, updates from ZIGMon.",
-                "", _target == "zigmon", () => { _target = "zigmon"; BoardStep(); }, off: builds.Count == 0));
+                "", _target == "zigmon", () => { _target = "zigmon"; BoardStep(); }, off: zb.Count == 0));
+            // (1.13.1) the same firmware straight from GitHub: works without ZIGMon
+            var gb = _gh?.For(chip).ToList() ?? new List<FactoryBuild>();
+            b.Children.Add(Choice("\uE774", "ZIGMon Gateway from GitHub", _ghAsking ? "Checking github.com/" + Core.GitHubSource.Repo + "…"
+                : gb.Count > 0 ? "Firmware " + _gh!.Version + " from github.com/" + Core.GitHubSource.Repo + ", firmware.json signed by " + _gh.SignedBy + " - checked here; each image's SHA-256 from that signed file. No ZIGMon needed."
+                : _gh != null ? "Not built for " + l.ChipName + " in the release on GitHub." : (_ghErr.Length > 0 ? _ghErr : "Not checked yet."),
+                gb.Count > 0 ? "v" + _gh!.Version : "", _target == "github", () => { _target = "github"; BoardStep(); }, off: gb.Count == 0));
+            var again = new Button { Content = _ghAsking ? "Checking GitHub…" : "Check GitHub", Style = (Style)FindResource("GhostButton"), IsEnabled = !_ghAsking,
+                HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 0, 0, 10) };
+            again.Click += (_, _) => _ = AskGitHub(true);
+            b.Children.Add(again);
             if (slzbBoard || (slzbChip && builds.Count == 0))
                 b.Children.Add(Choice("\uE701", "SMLIGHT SLZB-OS", "SMLIGHT's own firmware, the newest release, fetched by ZIGMon from updates.smlight.tech - not signed by ZIGMon. For "
                     + EspImage.Slzb[chip].Name + ".", _probe?.SlzbOs == true ? "back to factory" : "", _target == "slzbos", () => { _target = "slzbos"; BoardStep(); }));
             b.Children.Add(Choice("\uE898", "Your own image", "A full image from this computer - a build to try before it is released, or another firmware - written at 0x0. Not signed by ZIGMon: checked for this chip, its SHA-256 shown.",
                 "", _target == "own", () => { _target = "own"; BoardStep(); }));
             if (_target == "own") { OwnPicker(b); return; }
-            if (_target != "zigmon" || builds.Count == 0) return;
+            if (!Ours || builds.Count == 0) return;
             b.Children.Add(H("Which board is it?"));
             string guess = EspImage.GuessBoard(chip, _portInfo?.Vid ?? 0, _probe?.OnIt);
             foreach (var bd in builds)
             {
                 string words = EspImage.Boards.TryGetValue(bd.Chip + "/" + bd.Board, out var w) ? w.Words : "";
                 b.Children.Add(Choice(bd.Board.StartsWith("slzb", StringComparison.Ordinal) ? "\uE701" : bd.Board == "generic" ? "\uE950" : "\uE7F4", bd.BoardName,
-                    words + (words.Length > 0 ? " · " : "") + "Firmware " + _catalog!.Version + " · " + EspChip.SizeText(bd.Size), bd.Board == guess ? "likely" : "",
+                    words + (words.Length > 0 ? " · " : "") + "Firmware " + Cat!.Version + " · " + EspChip.SizeText(bd.Size), bd.Board == guess ? "likely" : "",
                     bd.Board == _board, () => { _board = bd.Board; BoardStep(); }));
             }
         }, ("Cancel", "left", Close), ("Another port", "ghost", () => ConnectStep(null)), ("Next", "primary", can ? BackupStep : null));
+    }
+
+    // (1.13.1) firmware.json and its signature from GitHub, checked against the release keys this app trusts
+    private async Task AskGitHub(bool redraw)
+    {
+        if (_ghAsking) return;
+        _ghAsking = true;
+        if (redraw) Dispatcher.Invoke(BoardStep);
+        try
+        {
+            using var http = Core.GitHubSource.Client();
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            _gh = await Core.GitHubSource.EspCatalogAsync(http, Core.ReleaseKeys.Embedded, cts.Token);
+            _ghErr = "";
+        }
+        catch (Exception e) when (e is EspException || e is HttpRequestException || e is IOException || e is TaskCanceledException || e is System.Text.Json.JsonException)
+        {
+            _gh = null;
+            _ghErr = e is TaskCanceledException ? "GitHub did not answer in 30 s" : e is EspException ? e.Message : "GitHub could not be reached: " + e.Message;
+        }
+        _ghAsking = false;
+        if (redraw) Dispatcher.Invoke(() => { if (_loader != null && _shown == "Board") BoardStep(); });
+    }
+
+    // the image for a build of a catalogue: from GitHub when that is where the catalogue came from, else from ZIGMon
+    private byte[] ImageFor(FirmwareCatalog cat, FactoryBuild bd, CancellationToken ct)
+    {
+        if (ReferenceEquals(cat, _gh))
+        {
+            using var http = Core.GitHubSource.Client();
+            return Core.GitHubSource.EspImageAsync(http, bd, ct).GetAwaiter().GetResult();
+        }
+        return _app.FactoryImageAsync(cat, bd, ct).GetAwaiter().GetResult();
     }
 
     private void OwnPicker(StackPanel b)
@@ -446,7 +507,7 @@ public partial class EspWindow : Window
 
     private void BackupStep()
     {
-        bool onIt = _target == "zigmon" && _probe?.OnIt is { } on && on.Chip == ChipKey;
+        bool onIt = Ours && _probe?.OnIt is { } on && on.Chip == ChipKey;
         // a working gateway: updated, its settings kept - unless another choice is made here
         if (onIt && !_updateAsked) { _updateAsked = true; _update = true; _backup = false; }
         if (!onIt) _update = false;
@@ -520,8 +581,8 @@ public partial class EspWindow : Window
     private void FlashStep()
     {
         var l = _loader!;
-        bool up = _update && _probe?.OnIt != null && _target == "zigmon";
-        var bd = _catalog?.For(ChipKey).FirstOrDefault(x => x.Board == _board);
+        bool up = _update && _probe?.OnIt != null && Ours;
+        var bd = Cat?.For(ChipKey).FirstOrDefault(x => x.Board == _board);
         Show("Flash", b =>
         {
             if (_target == "slzbos")
@@ -529,13 +590,13 @@ public partial class EspWindow : Window
             else if (_target == "own")
                 b.Children.Add(Hero("\uE898", "Ready to flash your image", _own!.Value.Name + " - written at 0x0 with its bootloader and partition table, then checked."));
             else if (up)
-                b.Children.Add(Hero("\uE72C", "Ready to update", "Firmware " + _catalog!.Version + " for the " + bd!.BoardName + " - written into " + _probe!.OnIt!.Apps[1 - _probe.OnIt.Slot].Label + ", the slot it is not running, then it starts from there. Its settings stay."));
+                b.Children.Add(Hero("\uE72C", "Ready to update", "Firmware " + Cat!.Version + " for the " + bd!.BoardName + " - written into " + _probe!.OnIt!.Apps[1 - _probe.OnIt.Slot].Label + ", the slot it is not running, then it starts from there. Its settings stay."));
             else
-                b.Children.Add(Hero("\uE945", "Ready to flash", "Firmware " + _catalog!.Version + " for the " + bd!.BoardName + " - written at 0x0 with its bootloader and partition table, then checked."));
+                b.Children.Add(Hero("\uE945", "Ready to flash", "Firmware " + Cat!.Version + " for the " + bd!.BoardName + " - written at 0x0 with its bootloader and partition table, then checked."));
             b.Children.Add(Facts(("ESP", l.ChipName + (l.Mac.Length > 0 ? " · " + l.Mac.ToUpperInvariant() : "")),
-                ("Firmware", _target == "slzbos" ? "SLZB-OS, the newest release (fetched when you start)" : _target == "own" ? (_own!.Value.Mark is { } m ? "ZIGMon Gateway " + m.Version : "Another firmware") + " · " + EspChip.SizeText(_own.Value.Data.Length) : _catalog!.Version + " · " + EspChip.SizeText(bd!.Size)),
-                ("SHA-256", _target == "own" ? _own!.Value.Sha[..16] + "…" : _target == "zigmon" ? bd!.Sha256[..16] + "… (from the signed firmware.json)" : ""),
-                ("Signed", _target == "zigmon" ? "by " + _catalog!.SignedBy + ", checked here" : _target == "own" ? "no - your own file" : "no - SMLIGHT's, not ZIGMon's"),
+                ("Firmware", _target == "slzbos" ? "SLZB-OS, the newest release (fetched when you start)" : _target == "own" ? (_own!.Value.Mark is { } m ? "ZIGMon Gateway " + m.Version : "Another firmware") + " · " + EspChip.SizeText(_own.Value.Data.Length) : Cat!.Version + " · " + EspChip.SizeText(bd!.Size)),
+                ("SHA-256", _target == "own" ? _own!.Value.Sha[..16] + "…" : Ours ? bd!.Sha256[..16] + "… (from the signed firmware.json)" : ""),
+                ("Signed", Ours ? "by " + Cat!.SignedBy + ", checked here" : _target == "own" ? "no - your own file" : "no - SMLIGHT's, not ZIGMon's"),
                 ("Backup", _backupFile ?? ""),
                 ("Settings", up ? "kept - Wi-Fi, admin password, pairing, modules" : "")));
             if (!up)
@@ -550,9 +611,9 @@ public partial class EspWindow : Window
     private async void FlashRun()
     {
         var l = _loader!;
-        bool up = _update && _probe?.OnIt != null && _target == "zigmon";
-        var bd = _catalog?.For(ChipKey).FirstOrDefault(x => x.Board == _board);
-        var phases = new List<(string Key, string Words)> { ("get", _target == "own" ? "Your file read" : "Firmware from ZIGMon"), ("check", "Its SHA-256 checked") };
+        bool up = _update && _probe?.OnIt != null && Ours;
+        var bd = Cat?.For(ChipKey).FirstOrDefault(x => x.Board == _board);
+        var phases = new List<(string Key, string Words)> { ("get", _target == "own" ? "Your file read" : _target == "github" ? "Firmware from GitHub" : _target == "slzbos" ? "SLZB-OS fetched" : "Firmware from ZIGMon"), ("check", "Its SHA-256 checked") };
         if (_erase && !up) phases.Add(("erase", "Flash erased"));
         phases.AddRange(new[] { ("write", up ? "Written, settings kept" : "Written"), ("verify", "Verified (MD5)"), ("restart", "Restarted") });
         var marks = new Dictionary<string, TextBlock>();
@@ -605,8 +666,8 @@ public partial class EspWindow : Window
             }
             else
             {
-                img = _app.FactoryImageAsync(_catalog!, bd!, ct).GetAwaiter().GetResult();
-                version = _catalog!.Version;
+                img = ImageFor(Cat!, bd!, ct);
+                version = Cat!.Version;
             }
             Phase("get", "done"); Phase("check", "done");
             Log("firmware " + version + ": " + img.Length + " bytes, SHA-256 " + Convert.ToHexStringLower(SHA256.HashData(img))[..16] + "…");
@@ -918,6 +979,7 @@ public partial class EspWindow : Window
         }, w => ConnectStep("No gateway console on that port (" + w + "). A new ESP without the gateway firmware: use Flash an ESP. Two USB ports: try the other one."));
         if (!ok) { ClosePort(); return; }
         if (_catalogAsk != null) try { await _catalogAsk; } catch (Exception) { }
+        if (_ghAsk != null) await Task.WhenAny(_ghAsk, Task.Delay(5000));   // (1.13.1) GitHub's catalogue, a few seconds at most
         _form = null;
         CheckDraw();
     }
@@ -926,8 +988,8 @@ public partial class EspWindow : Window
     {
         var st = _status!;
         var known = Known;
-        var bd = _catalog?.For(st.Chip).FirstOrDefault(x => x.Board == st.Board);
-        bool newer = bd != null && Newer(_catalog!.Version, st.Fw);
+        var bd = SetupCat?.For(st.Chip).FirstOrDefault(x => x.Board == st.Board);
+        bool newer = bd != null && Newer(SetupCat!.Version, st.Fw);
         var issues = new List<(string Glyph, string Title, string Words, string Tone)>();
         if (!st.Password) issues.Add(("\uE72E", "No admin password", "Its web page is open to the first comer until one is set.", "WarnBrush"));
         if (st.Ip.Length == 0) issues.Add(("\uE701", "No network", st.Wifi.Ssid.Length > 0 ? "“" + st.Wifi.Ssid + "” does not take it: the password, or too far?" : "Nothing set up yet.", "WarnBrush"));
@@ -935,7 +997,7 @@ public partial class EspWindow : Window
         else if (known != null && !st.Paired) issues.Add(("\uE7BA", "It forgot ZIGMon", "ZIGMon has it as " + known.Name + ", but it is not paired: pair it again.", "WarnBrush"));
         else if (known == null && st.Paired) issues.Add(("\uE72E", "Paired with another ZIGMon", st.Zigmon, "InfoBrush"));
         else if (known == null) issues.Add(("\uE72E", "Not in ZIGMon yet", "Set up adds it.", "InfoBrush"));
-        if (newer) issues.Add(("\uE896", "Firmware " + _catalog!.Version + " is out", "It runs " + st.Fw + ".", "InfoBrush"));
+        if (newer) issues.Add(("\uE896", "Firmware " + SetupCat!.Version + " is out", "It runs " + st.Fw + ".", "InfoBrush"));
         _upgradeOffer = null;
         Show("Check", b =>
         {
@@ -948,7 +1010,7 @@ public partial class EspWindow : Window
                 ("Address", (st.Ip.Length > 0 ? st.Ip : "none") + ((st.Eth.Up ? st.Eth.Dhcp : st.Wifi.Dhcp) == false ? " · static" : st.Ip.Length > 0 ? " · DHCP" : "")),
                 ("Admin password", st.Password ? "set" : "not set"),
                 ("ZIGMon", known != null ? (st.Paired && !FpBad ? "paired as " + known.Name : "needs pairing again") : st.Paired ? "another ZIGMon" : "not added"),
-                ("Running for", st.Uptime > 0 ? up : ""), ("Firmware", st.Fw + (newer ? " → " + _catalog!.Version + " out" : _catalog != null ? " · the newest" : ""))));
+                ("Running for", st.Uptime > 0 ? up : ""), ("Firmware", st.Fw + (newer ? " → " + SetupCat!.Version + " out" : SetupCat != null ? " · the newest" : ""))));
             if (issues.Count == 0) b.Children.Add(Note("All good: online, protected, paired with this ZIGMon, on the newest firmware.", "OkBrush", "\uE73E"));
             foreach (var x in issues)
             {
@@ -957,7 +1019,7 @@ public partial class EspWindow : Window
             }
             if (newer && bd != null)
             {
-                var upd = new Button { Content = "Update over USB to " + _catalog!.Version + " (settings kept)", Style = (Style)FindResource("PrimaryButton"), HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 0, 0, 10) };
+                var upd = new Button { Content = "Update over USB to " + SetupCat!.Version + " (settings kept)", Style = (Style)FindResource("PrimaryButton"), HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 0, 0, 10) };
                 upd.Click += (_, _) => UsbUpdate(bd);
                 b.Children.Add(upd);
             }
@@ -1015,7 +1077,7 @@ public partial class EspWindow : Window
         var say = new TextBlock { Foreground = B("TextDimBrush") };
         Show("Check", b =>
         {
-            b.Children.Add(Hero("\uE896", "Updating over USB…", "Firmware " + _catalog!.Version + " for " + bd.Chip + "/" + bd.Board + ". Its settings stay: only the program is written.", spin: true));
+            b.Children.Add(Hero("\uE896", "Updating over USB…", "Firmware " + SetupCat!.Version + " for " + bd.Chip + "/" + bd.Board + ". Its settings stay: only the program is written.", spin: true));
             b.Children.Add(bar);
             b.Children.Add(say);
         });
@@ -1024,7 +1086,7 @@ public partial class EspWindow : Window
         bool ok = await Work(ct =>
         {
             Dispatcher.Invoke(() => say.Text = "Fetching the firmware from ZIGMon…");
-            var img = _app.FactoryImageAsync(_catalog!, bd, ct).GetAwaiter().GetResult();
+            var img = ImageFor(SetupCat!, bd, ct);
             Dispatcher.Invoke(() => say.Text = "Into its bootloader…");
             _con = null;
             _loader = new EspLoader(_port!, Log);
@@ -1040,7 +1102,7 @@ public partial class EspWindow : Window
             Log("update: " + how);
             l.WriteFlash(files, false, prog, ct);
             l.HardReset();
-            Dispatcher.Invoke(() => say.Text = "Restarting into " + _catalog!.Version + "…");
+            Dispatcher.Invoke(() => say.Text = "Restarting into " + SetupCat!.Version + "…");
             OpenConsole(before, ct);
             _con!.Hello(40000);
             _status = _con.Status();
