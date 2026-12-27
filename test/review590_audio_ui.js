@@ -251,9 +251,57 @@ let b = null;
                 lab2: doLabel('sound:b-ping;v=50;p=1;r=n2'), lab3: doLabel('record:30'),
                 tgt: targetOptions(STATE.status, '').filter(x => /^audio:/.test(x[0])).map(x => x[1])};
       });
-      ok(ed.o.indexOf('sound:b-siren-wail;p=3;r=loop') >= 0 && ed.o.indexOf('stop-sound') >= 0 && ed.o.indexOf('record:') >= 0 && ed.sel === 3
-         && ed.num === 1 && ed.rec === '45' && /siren until stopped/.test(ed.lab) && /play “Notification ping” 2 times, P1, 50 %/.test(ed.lab2)
+      // (5.93.3) a sound is one coloured line that opens a popover: no selects, no number boxes in the row
+      ok(ed.o.indexOf('sound:b-siren-wail;p=3;r=loop') >= 0 && ed.o.indexOf('stop-sound') >= 0 && ed.o.indexOf('record:') >= 0 && ed.sel === 0
+         && ed.num === 0 && ed.rec === '45' && /siren until stopped/.test(ed.lab) && /play “Notification ping” 2 times, P1, 50 %/.test(ed.lab2)
          && /record 30 s/.test(ed.lab3) && ed.tgt.length === 4 && /Every audio output/.test(ed.tgt[0]), V + 'the rule editor: ' + JSON.stringify(ed));
+      // (5.93.3) the popover: pads, priority, how long, volume - the action keeps its old text form
+      await p.evaluate(() => {
+        const host = document.createElement('div');
+        host.id = 'apk-test';
+        host.style.cssText = 'position:fixed;left:12px;top:120px;z-index:8000;max-width:calc(100vw - 24px)';
+        window.APK_PUT = [];
+        const box = setValueBox(STATE.status, null, function (v) { window.APK_PUT.push(v); });
+        host.appendChild(box);
+        document.body.appendChild(host);
+        box.refresh('audio:*', 'sound:b-ping;v=40;p=1;r=once');
+      });
+      const chip = await p.evaluate(() => {
+        const h = document.getElementById('apk-test'), b = h.querySelector('.apk-btn');
+        return {btn: !!b, txt: b ? b.textContent : '', sel: h.querySelectorAll('select').length, num: h.querySelectorAll('input').length};
+      });
+      ok(chip.btn && /Notification ping/.test(chip.txt) && /P1/.test(chip.txt) && /once/.test(chip.txt) && /40 %/.test(chip.txt) && chip.sel === 0 && chip.num === 0,
+         V + 'the rule row: one line for the sound: ' + JSON.stringify(chip));
+      await p.click('#apk-test .apk-btn');
+      await wait(300);
+      const pop = await p.evaluate(() => {
+        const q = document.querySelector('.apk-pop');
+        if (!q) return null;
+        const r = q.getBoundingClientRect();
+        return {pads: q.querySelectorAll('.apk-pad').length, on: (q.querySelector('.apk-pad.on b') || {}).textContent, prio: q.querySelectorAll('.apk-seg.pr .apk-sb').length,
+                rp: q.querySelectorAll('.apk-seg.rp .apk-sb').length, range: !!q.querySelector('.apk-range'), plays: q.querySelectorAll('.apk-pl').length,
+                inside: r.left >= 0 && r.right <= document.documentElement.clientWidth + 1, colours: new Set(Array.from(q.querySelectorAll('.apk-pad')).map(x => x.className.split(' ')[1])).size};
+      });
+      ok(pop && pop.pads === (cfg.sounds || pop.pads) && pop.pads >= 6 && pop.on === 'Notification ping' && pop.prio === 4 && pop.rp === 4 && pop.range && pop.plays === pop.pads
+         && pop.inside && pop.colours >= 4, V + 'the popover: ' + JSON.stringify(pop));
+      if (shots) await shot(p, 'rule-audio-pop-desktop.png');
+      await p.click('.apk-pop .apk-pad[data-sound="b-siren-wail"]');
+      await p.click('.apk-pop .apk-seg.pr .apk-sb:nth-child(3)');
+      await p.click('.apk-pop .apk-seg.rp .apk-sb:nth-child(2)');
+      await p.click('.apk-pop .apk-seg.rn .apk-sb:nth-child(2)');
+      await p.evaluate(() => { const r = document.querySelector('.apk-pop .apk-range'); r.value = 70; r.dispatchEvent(new Event('input', {bubbles: true})); });
+      const after = await p.evaluate(() => ({last: window.APK_PUT[window.APK_PUT.length - 1], txt: document.querySelector('#apk-test .apk-btn').textContent,
+                                             parts: audDoParts(window.APK_PUT[window.APK_PUT.length - 1])}));
+      ok(after.last === 'sound:b-siren-wail;v=70;p=2;r=n3' && /Siren wail/.test(after.txt) && /P2/.test(after.txt) && /3 times/.test(after.txt) && /70 %/.test(after.txt),
+         V + 'choices change the line and the action (old form): ' + JSON.stringify(after));
+      await p.click('.apk-pop .apk-own');
+      const own = await p.evaluate(() => window.APK_PUT[window.APK_PUT.length - 1]);
+      ok(own === 'sound:b-siren-wail;p=2;r=n3', V + 'the gateway\'s own volume: no v= in the action: ' + own);
+      await p.keyboard.press('Escape');
+      await wait(150);
+      const closed = await p.evaluate(() => ({pop: !!document.querySelector('.apk-pop'), focus: document.activeElement && document.activeElement.classList.contains('apk-btn')}));
+      ok(!closed.pop && closed.focus, V + 'Esc closes the popover, the focus back on the line: ' + JSON.stringify(closed));
+      await p.evaluate(() => { const h = document.getElementById('apk-test'); if (h) h.remove(); });
     }
     // listening: the long poll, and leaving the tab stops it
     const lk = await p.$('#aud-strips .aud-strip[data-gw="' + cfg.gws[1] + '"] .aud-key');
@@ -264,6 +312,29 @@ let b = null;
     const c2 = await clipped(p);
     ok(!c2.bad.length && !c2.wide, V + 'nothing cut or too wide (after use): ' + JSON.stringify(c2));
     if (vw[2] === 'phone') {
+      // (5.93.3) the audio action's popover on a phone: inside the window, every pad reachable
+      await p.evaluate(() => {
+        const host = document.createElement('div');
+        host.id = 'apk-test';
+        host.style.cssText = 'position:fixed;left:8px;right:8px;top:90px;z-index:8000';
+        const box = setValueBox(STATE.status, null, function () {});
+        host.appendChild(box);
+        document.body.appendChild(host);
+        box.refresh('audio:*', 'sound:b-siren-wail;p=3;r=loop');
+      });
+      await p.click('#apk-test .apk-btn');
+      await wait(300);
+      const pp = await p.evaluate(() => {
+        const q = document.querySelector('.apk-pop');
+        if (!q) return null;
+        const r = q.getBoundingClientRect(), vw = document.documentElement.clientWidth;
+        return {left: r.left, right: r.right, vw, wide: document.documentElement.scrollWidth > vw + 1,
+                btn: document.querySelector('#apk-test .apk-btn').getBoundingClientRect().right <= vw + 1};
+      });
+      ok(pp && pp.left >= 0 && pp.right <= pp.vw + 1 && !pp.wide && pp.btn, V + 'the rule sound popover fits a phone: ' + JSON.stringify(pp));
+      if (shots) await shot(p, 'rule-audio-pop-phone.png');
+      await p.keyboard.press('Escape');
+      await p.evaluate(() => { const h = document.getElementById('apk-test'); if (h) h.remove(); });
       const ph = await p.evaluate(() => {
         const s = document.getElementById('aud-strips'), pads = document.getElementById('aud-pads');
         const cols = getComputedStyle(pads).gridTemplateColumns.split(' ').length;

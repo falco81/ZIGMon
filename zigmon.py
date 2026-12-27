@@ -27401,7 +27401,8 @@ class AudioMixin(object):
         rows = self.audio_rows()
         if not rows:
             return []
-        sounds = [{'id': s['id'], 'name': s['name'], 'len_ms': s['len_ms'], 'builtin': s['builtin']}
+        # (5.93.3) its kind too: the editors colour each sound as the Audio tab's pads do
+        sounds = [{'id': s['id'], 'name': s['name'], 'len_ms': s['len_ms'], 'builtin': s['builtin'], 'kind': s.get('kind') or 'file'}
                   for s in self.audio_sounds()]
         out = [{'value': 'audio:*', 'key': 'audio', 'name': 'Every audio output', 'kind': 'audio', 'online': True,
                 'audio': {'sounds': sounds, 'gws': [r['id'] for r in rows]}}]
