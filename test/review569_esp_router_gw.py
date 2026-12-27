@@ -212,6 +212,19 @@ try:
     d.store.upsert_device(sensor)
     desc = d.describe(d.store.device('0x0000000000000def'), {'payload': {}, 'ts': None, 'availability': None})
     check('never reported' in (desc.get('reasons') or []), 'a sensor that never reported still is')
+    # (5.93.1) a gateway's button that was never pressed is not "never reported" (Pirate Audio buttons)
+    d.store.upsert_device({'id': 'esp:a1b2c3d4e5f6:pirateaudio.button', 'name': 'Pirate Audio buttons', 'source': 'esp',
+                           'kind': 'Button', 'exposes': {'action': {'values': ['a', 'b']}, 'presses': {}}})
+    btn = d.store.device('esp:a1b2c3d4e5f6:pirateaudio.button')
+    desc = d.describe(btn, {'payload': {}, 'ts': None, 'availability': None})
+    check('never reported' not in (desc.get('reasons') or []) and desc.get('level') == 'ok',
+          'a gateway button never pressed is "never reported" (%s)' % desc.get('reasons'))
+    desc = d.describe(btn, {'payload': {}, 'ts': None, 'availability': 'offline'})
+    check(desc.get('level') == 'crit', '...its gateway offline is still said (%s)' % desc.get('level'))
+    d.store.upsert_device({'id': 'esp:a1b2c3d4e5f6:gpio.t1', 'name': 'ESP temperature', 'source': 'esp',
+                           'kind': 'Sensor', 'exposes': {'temperature': {}}})
+    desc = d.describe(d.store.device('esp:a1b2c3d4e5f6:gpio.t1'), {'payload': {}, 'ts': None, 'availability': None})
+    check('never reported' in (desc.get('reasons') or []), 'a gateway sensor that never reported still is')
 
     print('forget')
     asked = []

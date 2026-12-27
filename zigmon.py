@@ -70752,7 +70752,10 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
             # a button/remote only reports when pressed - "quiet for 6 hours"
             # is normal for it, not a fault, unless someone turns this off
             stale_warn, stale_crit = 0, 0
-        if age is None and quiet_router and availability != 'offline':
+        # (5.93.1) a gateway's button (the Pirate Audio HAT's, a GPIO button) says something only when pressed: none
+        # since ZIGMon learnt of it is not a fault - "never reported" sat in Needs attention for the HAT's buttons
+        quiet_button = dev['source'] == 'esp' and 'action' in exposes
+        if age is None and (quiet_router or quiet_button) and availability != 'offline':
             pass                        # (5.69) nothing to report is not a fault: offline is said above
         elif age is None:               # never reported, or a timestamp of zero
             worst('warn')
