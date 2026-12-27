@@ -24,7 +24,8 @@ check('#define GW_BOARD_M5CORE2 6' in cfg and '#  define GW_WITH_BT_CLASSIC GW_I
 check(re.search(r'#  define GW_WITH_IR\s+\(!GW_IS_CORE2\)', cfg) and re.search(r'#  define GW_WITH_RF433\s+\(!GW_IS_CORE2\)', cfg)
       and re.search(r'#  define GW_WITH_RGB_LED\s+\(!GW_IS_CORE2\)', cfg) and re.search(r'#  define GW_WITH_SCREEN\s+GW_IS_CORE2', cfg),
       'no IR, 433 MHz or WS2812 on it (IRAM), the screen only there')
-check(re.search(r'#define GW_FW_VERSION\s+"1\.1[45]\.0"', cfg) is not None, 'gateway firmware 1.14.0')
+_v = re.search(r'#define GW_FW_VERSION\s+"(\d+)\.(\d+)\.(\d+)"', cfg)
+check(_v is not None and tuple(int(x) for x in _v.groups()) >= (1, 14, 0), 'gateway firmware 1.14.0 or later')
 bh = (GW / 'core_board.h').read_text()
 bc = (GW / 'core_board.cpp').read_text()
 check('#  define GW_BOARD_KEY "m5stack-core2"' in bh and 'GW_BOARD_M5CORE2 is a classic ESP32 board' in bh, 'core_board.h: its key, a classic ESP32')
