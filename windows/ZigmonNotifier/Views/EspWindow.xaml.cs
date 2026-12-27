@@ -61,6 +61,7 @@ public partial class EspWindow : Window
         _app = app;
         _mode = mode;
         InitializeComponent();
+        SourceInitialized += (_, _) => Native.DarkTitleBar(this);   // (1.13.1) dark like every other window
         _steps = mode == Mode.Flash ? new[] { "Connect", "Board", "Backup", "Flash", "Set up", "Done" } : new[] { "Connect", "Check", "Set up", "Done" };
         Title = (mode == Mode.Flash ? "Flash an ESP" : "Set up over USB") + " \u2013 ZIGMon Notifier";
         ModeTitle.Text = mode == Mode.Flash ? "Flash an ESP" : "Set up over USB";
