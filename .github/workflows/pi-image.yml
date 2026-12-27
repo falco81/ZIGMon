@@ -9,6 +9,10 @@
 # Pi OS Lite). On a published GitHub release the same files are attached to it as assets: ZIGMon names the newest one to
 # the Notifier (GET /api/notifier/pi-image), which downloads it from GitHub. Nothing is signed or committed here.
 #
+# (5.93.3) A push of a release to main also publishes it: the GitHub release v<ZIGMon version> (made here with the
+# workflow's own token when missing - the release tag on that commit) with the image and its .sha256 attached, so
+# ZIGMon finds the newest image without anybody making a release by hand.
+#
 # Runs: by hand (workflow_dispatch, once this file is on the default branch; base_url may name another Raspberry Pi OS
 # Lite arm64 .img.xz on downloads.raspberrypi.com) and on a push to the working branch that changes esp32/linux/ or this
 # file.
@@ -26,7 +30,9 @@ on:
   push:
     branches:
       - claude/adoring-bell-mrcunj
+      - main
     paths:
+      - 'zigmon.py'
       - 'esp32/linux/**'
       - 'esp32/ZigmonGateway/**'
       - '.github/workflows/pi-image.yml'
@@ -135,3 +141,37 @@ jobs:
         run: |
           ls -la dist
           gh release upload "$TAG" dist/*.img.gz dist/*.img.gz.sha256 dist/*.img.xz dist/*.sha256 dist/*.tar.gz --clobber --repo "$REPO"
+
+  # (5.93.3) a release pushed to main: its GitHub release (v<ZIGMon version>) made when missing, the image attached
+  publish:
+    name: Publish the release with the image
+    needs: image
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          sparse-checkout: zigmon.py
+          sparse-checkout-cone-mode: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Make or update the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          ver="$(sed -n "s/^__version__ = '\([0-9][0-9.]*\)'.*/\1/p" zigmon.py | head -1)"
+          case "$ver" in ''|*[!0-9.]*) echo "no ZIGMon version in zigmon.py"; exit 1 ;; esac
+          tag="v$ver"
+          ls -la dist
+          if ! gh release view "$tag" --repo "$REPO" >/dev/null 2>&1; then
+            printf 'ZIGMon %s.\n\nThe Raspberry Pi gateway SD card image (zigmon-gw-pi-*.img.gz with its .sha256) is attached; ZIGMon Notifier writes it to a microSD card.\n' "$ver" > notes.md
+            gh release create "$tag" --repo "$REPO" --target "$SHA" --title "ZIGMon $ver" --notes-file notes.md
+          fi
+          gh release upload "$tag" dist/*.img.gz dist/*.img.gz.sha256 dist/*.img.xz dist/*.sha256 dist/*.tar.gz --clobber --repo "$REPO"
