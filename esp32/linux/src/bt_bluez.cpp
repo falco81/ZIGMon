@@ -235,10 +235,13 @@ int lbtFound(LbtDev* out, int max) {
 static std::vector<LbtDev> g_paired;
 static unsigned long g_pairedAt = 0;
 static bool g_pairedOk = false;
-static void pairedStale() { std::lock_guard<std::mutex> g(g_mx); g_pairedOk = false; }
+static unsigned g_pairedGen = 0;   // (1.15.0, the third bug hunt) a look that began before a pair or a forget keeps nothing
+static void pairedStale() { std::lock_guard<std::mutex> g(g_mx); g_pairedOk = false; g_pairedGen++; }
 int lbtPaired(LbtDev* out, int max) {
+  unsigned gen;
   {
     std::lock_guard<std::mutex> g(g_mx);
+    gen = g_pairedGen;
     if (g_pairedOk && millis() - g_pairedAt < 10000) {
       int n = 0;
       for (auto& x : g_paired) { if (n >= max) break; out[n++] = x; }
@@ -257,14 +260,21 @@ int lbtPaired(LbtDev* out, int max) {
   int n = 0;
   for (auto& x : got) { if (n >= max) break; out[n++] = x; }
   std::lock_guard<std::mutex> g(g_mx);
+  if (gen != g_pairedGen) return n;   // a pair or a forget came meanwhile: the next look reads it afresh
   g_paired = got;
   g_pairedAt = millis();
   g_pairedOk = true;
   return n;
 }
+static bool lbtPairRun(const char* mac, char* why, size_t cap);
 bool lbtPair(const char* mac, char* why, size_t cap) {
   if (!validMac(mac)) { snprintf(why, cap, "not a Bluetooth address"); return false; }
   pairedStale();
+  bool ok = lbtPairRun(mac, why, cap);
+  pairedStale();   // (1.15.0) whatever the pair ended as: the polls during it kept the old list
+  return ok;
+}
+static bool lbtPairRun(const char* mac, char* why, size_t cap) {
   lbtUp();
   std::string m = up(mac);
   LbtDev d;

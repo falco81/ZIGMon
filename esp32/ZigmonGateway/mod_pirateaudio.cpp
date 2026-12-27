@@ -127,6 +127,7 @@ class Pirate : public Module {
   }
   bool start() override {
     problem_[0] = 0;
+    if (th_.joinable()) return true;   // (1.15.0) already started: a second start never replaces a running thread
     reboot_ = false;
     {   // the HAT's pins, so the GPIO module (and the others) do not take them
       pins::Claim cl[sizeof kPins / sizeof kPins[0]];

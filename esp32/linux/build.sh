@@ -18,6 +18,10 @@ AR="${AR:-${CROSS}ar}"
 arch="$($CXX -dumpmachine)"
 OUT="${OUT:-${TMPDIR:-/tmp}/zigmon-gw-linux}/$arch"
 mkdir -p "$OUT/obj"
+# (1.15.0) the objects are reused by time stamp: another checkout built into the same folder (a second worktree, an
+# older tree) left objects newer than this tree's sources - start afresh when the folder was last built from elsewhere
+here_id="$(cd "$(dirname "$0")" && pwd -P)"
+if [ "$(cat "$OUT/obj/.from" 2>/dev/null)" != "$here_id" ]; then rm -f "$OUT"/obj/*.o; printf '%s' "$here_id" > "$OUT/obj/.from"; fi
 MBEDTLS_VER=3.6.7
 deps="${DEPS:-${TMPDIR:-/tmp}/zigmon-gw-linux-deps}"
 mkdir -p "$deps"

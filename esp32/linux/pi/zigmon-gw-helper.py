@@ -268,16 +268,36 @@ def login_users(root):
     return [r for r in passwd_rows(root) if (1000 <= r['uid'] < 60000 and not r['shell'].endswith(('nologin', 'false')))]
 
 
+KEYS_MOST = 65536
+
+
+def read_keys_file(root, home):
+    """(1.15.0, the third bug hunt) a user's authorized_keys, read as root: never through a link (theirs, or their
+    .ssh), only a plain file (a FIFO or /dev/zero would hold the helper up or fill its memory), at most 64 KB"""
+    sshdir = os.path.join(root, home.lstrip('/'), '.ssh')
+    try:
+        if stat.S_ISLNK(os.lstat(sshdir).st_mode):
+            return ''
+        fd = os.open(os.path.join(sshdir, 'authorized_keys'), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except OSError:
+        return ''
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return ''
+        b = os.read(fd, KEYS_MOST)
+    except OSError:
+        return ''
+    finally:
+        os.close(fd)
+    return b.decode('utf-8', errors='replace')
+
+
 def keys_of(root, home):
     out = []
-    try:
-        with open(os.path.join(root, home.lstrip('/'), '.ssh/authorized_keys'), encoding='utf-8') as f:
-            for ln in f:
-                k = key_parse(ln)
-                if k:
-                    out.append({'type': k[0], 'comment': k[2], 'fp': k[3]})
-    except OSError:
-        pass
+    for ln in read_keys_file(root, home).splitlines():
+        k = key_parse(ln)
+        if k:
+            out.append({'type': k[0], 'comment': k[2], 'fp': k[3]})
     return out
 
 

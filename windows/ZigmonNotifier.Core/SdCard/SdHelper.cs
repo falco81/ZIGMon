@@ -32,6 +32,69 @@ public sealed class SdRequest {
 public sealed record SdProgress(string Step, long Done, long Total);
 public sealed record SdResult(bool Ok, string Message);
 
+// (1.12.0, the third bug hunt) where the elevated helper may make files. Any unelevated program can start the helper
+// (the UAC prompt shows only this app), so its command line is not trusted for paths either: the answer folder must be
+// one the window makes, <profiles>\<user>\AppData\Local\ZIGMonNotifier\sd\<32 hex>, and a backup a new .img file
+// inside that same user's profile, with no link on the way down from the profile. Nothing existing is ever replaced.
+public sealed class SdHelperPaths {
+  public string ProfilesRoot { get; init; } = "";
+  public static SdHelperPaths ForThisMachine() {
+    var me = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+    return new SdHelperPaths { ProfilesRoot = Path.GetDirectoryName(Path.GetFullPath(me)) ?? "" };
+  }
+
+  static string[] Parts(string p) => Path.GetFullPath(p).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+    .Split(new[] { Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar }, StringSplitOptions.RemoveEmptyEntries);
+  static bool Same(string a, string b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
+
+  // the profile (its full path) the answer folder belongs to, or null when the folder is not one the window makes
+  public string? ProfileOfAnswerFolder(string dir) {
+    if (string.IsNullOrEmpty(ProfilesRoot)) return null;
+    var root = Parts(ProfilesRoot);
+    var d = Parts(dir);
+    string[] tail = { "AppData", "Local", "ZIGMonNotifier", "sd" };
+    if (d.Length != root.Length + 1 + tail.Length + 1) return null;
+    for (int i = 0; i < root.Length; i++) if (!Same(d[i], root[i])) return null;
+    for (int i = 0; i < tail.Length; i++) if (!Same(d[root.Length + 1 + i], tail[i])) return null;
+    var leaf = d[^1];
+    if (leaf.Length != 32 || !leaf.All(Uri.IsHexDigit)) return null;
+    return Path.Combine(Path.GetFullPath(ProfilesRoot), d[root.Length]);
+  }
+
+  static bool IsLink(string path) {
+    try { return (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0; }
+    catch (Exception e) when (e is IOException || e is UnauthorizedAccessException) { return false; }
+  }
+
+  // no link from the profile down to (and including) path
+  public static bool NoLinkBelow(string profile, string path) {
+    var p = Parts(profile);
+    var x = Parts(path);
+    if (x.Length < p.Length) return false;
+    for (int i = 0; i < p.Length; i++) if (!Same(x[i], p[i])) return false;
+    string cur = Path.GetFullPath(profile);
+    if (IsLink(cur)) return false;
+    for (int i = p.Length; i < x.Length; i++) {
+      cur = Path.Combine(cur, x[i]);
+      if (IsLink(cur)) return false;
+    }
+    return true;
+  }
+
+  // why a backup cannot go to out, or null
+  public static string? BackupProblem(string profile, string out_) {
+    if (string.IsNullOrEmpty(out_) || !Path.IsPathFullyQualified(out_) || !out_.EndsWith(".img", StringComparison.OrdinalIgnoreCase))
+      return "a backup goes into a .img file the window chose";
+    var p = Parts(profile);
+    var x = Parts(out_);
+    if (x.Length <= p.Length) return "a backup goes into a file in your own folders";
+    for (int i = 0; i < p.Length; i++) if (!Same(x[i], p[i])) return "a backup goes into a file in your own folders";
+    if (File.Exists(out_) || Directory.Exists(out_) || IsLink(out_)) return "the backup's file is there already: the window removes it first";
+    if (!NoLinkBelow(profile, Path.GetDirectoryName(out_) ?? "")) return "the backup's folder is reached through a link: refused";
+    return null;
+  }
+}
+
 public static class SdHelper {
   public const string RequestFile = "request.json", ProgressFile = "progress.json", ResultFile = "result.json";
 
@@ -63,9 +126,11 @@ public static class SdHelper {
   }
 
   // the whole helper: request -> guards -> write / backup -> result; 0 on success
-  public static int Run(IDiskSystem sys, string dir, string? requestB64, CancellationToken cancel = default) {
+  public static int Run(IDiskSystem sys, string dir, string? requestB64, SdHelperPaths paths, CancellationToken cancel = default) {
     SdResult res;
-    if (!Directory.Exists(dir) || IsLink(dir)) return 2;   // a folder, not a link to one
+    var profile = paths.ProfileOfAnswerFolder(dir);
+    if (profile is null) return 2;                         // (1.12.0) only a folder the window makes, in a profile
+    if (!Directory.Exists(dir) || !SdHelperPaths.NoLinkBelow(profile, dir)) return 2;   // a folder, no link on the way
     try {
       var req = Decode(requestB64) ?? throw new SdWriteException("no request");
       var chosen = new DiskInfo(req.Disk, BusType.Unknown, true, req.Size, "", req.Serial, req.Instance, false, false, Array.Empty<VolumeInfo>());
@@ -87,11 +152,10 @@ public static class SdHelper {
         res = new SdResult(true, "written and read back");
       } else if (req.Op == "backup") {
         if (string.IsNullOrEmpty(req.Out)) throw new SdWriteException("no file to back up into");
-        if (!req.Out.EndsWith(".img", StringComparison.OrdinalIgnoreCase) || !Path.IsPathFullyQualified(req.Out))
-          throw new SdWriteException("a backup goes into a .img file the window chose");
-        if (IsLink(req.Out) || IsLink(Path.GetDirectoryName(req.Out) ?? ""))
-          throw new SdWriteException("the backup's file is a link: refused");
-        using (var f = CreateNew(req.Out)) SdWriter.Backup(sys, chosen, req.NewDisks, f, prog, cancel);
+        var bad = SdHelperPaths.BackupProblem(profile, req.Out);
+        if (bad != null) throw new SdWriteException(bad);
+        using (var f = new FileStream(req.Out, FileMode.CreateNew, FileAccess.Write, FileShare.None))   // never an existing file
+          SdWriter.Backup(sys, chosen, req.NewDisks, f, prog, cancel);
         res = new SdResult(true, "backed up");
       } else {
         throw new SdWriteException("write or backup");

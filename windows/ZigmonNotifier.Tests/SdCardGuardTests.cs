@@ -135,4 +135,32 @@ public class SdCardGuardTests {
     Assert.Equal(keys.OrderBy(k => k), GwTxt.Keys.OrderBy(k => k));
   }
 
+  // (1.12.0, the third bug hunt) a USB stick says USB and removable media too (CLAUDE.md: out of scope): on USB, only a
+  // disk that says it is a card reader qualifies; one that names itself a stick or a drive, or says nothing, never does
+  static DiskInfo Named(string model, string instance) =>
+    new(3, BusType.Usb, true, 31_914_983_424, model, "S1", instance, false, false, new[] { Boot }, System.DateTime.UtcNow.AddMinutes(-1));
+  [Theory]
+  [InlineData("SanDisk Cruzer Blade", @"USBSTOR\DISK&VEN_SANDISK&PROD_CRUZER_BLADE\4C53&0")]
+  [InlineData("Kingston DataTraveler 3.0", @"USBSTOR\DISK&VEN_KINGSTON&PROD_DATATRAVELER_3.0\1&0")]
+  [InlineData("Generic Flash Disk", @"USBSTOR\DISK&VEN_GENERIC&PROD_FLASH_DISK\1&0")]
+  [InlineData("SanDisk Ultra Fit", @"USBSTOR\DISK&VEN_SANDISK&PROD_ULTRA_FIT\1&0")]
+  [InlineData("WD Elements 25A2", @"USBSTOR\DISK&VEN_WD&PROD_ELEMENTS_25A2\1&0")]
+  [InlineData("Samsung Portable SSD T7", @"USBSTOR\DISK&VEN_SAMSUNG&PROD_PORTABLE_SSD_T7\1&0")]
+  public void AUsbStickOrDriveIsRefused(string model, string instance) =>
+    Assert.Contains(Refusal.NotACardReader, DiskGuard.Check(Named(model, instance), New));
+  [Theory]
+  [InlineData("Generic- SD/MMC", @"USBSTOR\DISK&VEN_GENERIC-&PROD_SD/MMC\1&0")]
+  [InlineData("Generic STORAGE DEVICE", @"USBSTOR\DISK&VEN_GENERIC&PROD_STORAGE_DEVICE\1&0")]
+  [InlineData("Realtek RTL9210 Card Reader", @"USBSTOR\DISK&VEN_REALTEK&PROD_CARD_READER\1&0")]
+  [InlineData("Generic USB3.0-CRW -SD", @"USBSTOR\DISK&VEN_GENERIC&PROD_USB3.0-CRW_-SD\1&0")]
+  [InlineData("Mass Storage Device", @"USB\VID_0BDA&PID_0129\20100201396000000&MassStorageClass")]
+  public void ACardReaderIsAccepted(string model, string instance) =>
+    Assert.DoesNotContain(Refusal.NotACardReader, DiskGuard.Check(Named(model, instance), New));
+  [Fact] public void AUsbDiskThatSaysNothingIsRefused() {
+    var r = DiskGuard.Check(Named("USB DISK 2.0", @"USBSTOR\DISK&VEN_&PROD_USB_DISK_2.0\1&0"), New);
+    Assert.Contains(Refusal.NotACardReader, r);
+    Assert.Contains("only a microSD card in a USB card reader", DiskGuard.Words(Refusal.NotACardReader));
+  }
+  [Fact] public void ACardSlotNeedsNoReaderWords() =>
+    Assert.Empty(DiskGuard.Check(Named("SD Card", "SD\\X") with { Bus = BusType.Sd }, New));
 }
