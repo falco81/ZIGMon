@@ -767,7 +767,8 @@ const job = %(job)s;
                   and ('asked by 1 Stream Deck (automatic)' if n == 'desktop' else 'asked by 1 Stream Deck') in rows[KID]['sms'], '%s: the row’s switches: %r' % (n, rows.get(KID)))
             for kk in x.get('rows') or []:
                 ls = [v for v in kk.get('lefts') or [] if v is not None]
-                check(len(ls) == 4 and max(ls) - min(ls) <= 1, '%s: the switches of the key’s rows do not line up: %r' % (n, kk.get('lefts')))
+                check(len(ls) in (4, 5) and  # (5.93.1) + the Devices row
+                       max(ls) - min(ls) <= 1, '%s: the switches of the key’s rows do not line up: %r' % (n, kk.get('lefts')))
             dl = x.get('dlg') or {}
             check(dl.get('cards') == ['sensors', 'rules', 'sms-read', 'sms-send', 'sms-contacts', 'sms-contacts-edit', 'topics-view', 'topics-ack', 'controls-switch', 'controls-hush', 'controls-details', 'controls-configure', 'overview', 'decks']
                   and len(dl.get('presets') or []) == 3 and dl.get('chosen') == 'all'

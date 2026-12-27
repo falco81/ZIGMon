@@ -39,7 +39,9 @@ public sealed class ServerAddress : IEquatable<ServerAddress>
             or "contacts-save" or "contacts-export" or "tv" or "tv-do" or "topic" or "topic-ack" or "topic-switch" or "topic-hush"
             or "rotate"     // (1.7.0) the key rotated: POST, the new key in its header
             or "topic-detail" or "topic-rename"     // (1.8.0) a device's details, its name: POST
-            or "audio" or "audio-do" or "audio-live"))   // (ZIGMon 5.90) the gateways' audio: the list, a command (POST), live
+            or "audio" or "audio-do" or "audio-live"     // (ZIGMon 5.90) the gateways' audio: the list, a command (POST), live
+            or "pi-image"                                // (1.12.0) the Raspberry Pi's SD card image (it was missing here)
+            or "devices-builds" or "devices-factory" or "devices-slzb" or "devices-known" or "devices-pair"))   // (1.12.1) flash, set up over USB
             throw new ArgumentOutOfRangeException(nameof(what));
         string q = "api=notifier&do=" + what + (string.IsNullOrEmpty(extraQuery) ? "" : "&" + extraQuery);
         return new Uri(Base + "/index.php?" + q, UriKind.Absolute);

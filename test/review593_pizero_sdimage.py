@@ -70,7 +70,7 @@ r4 = zigmon.Daemon.notifier_pi_image(d4)
 check(r4.get('ok') is False and 'GitHub did not answer' in r4.get('error', ''), 'a failure said: %r' % r4)
 
 src = (HERE / 'zigmon.py').read_text()
-check("'audio', 'audio/do', 'audio/live', 'pi-image')" in src and "if which == 'pi-image':" in src, 'the desktop app\'s road')
+check("'audio', 'audio/do', 'audio/live', 'pi-image'" in src and "if which == 'pi-image'" in src, 'the desktop app\'s road')
 ci = (HERE / '.github' / 'workflows' / 'pi-image.yml').read_text()
 check('gzip -6 > "dist/zigmon-gw-pi-$ver.img.gz"' in ci and 'types: [published]' in ci and 'gh release upload "$TAG"' in ci
       and 'contents: write' in ci.split('attach:')[1], 'the CI makes the .img.gz and attaches it to a published release')

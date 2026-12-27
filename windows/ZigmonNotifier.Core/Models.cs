@@ -42,6 +42,8 @@ public sealed record HelloInfo(
     public ControlPermissions Controls { get; init; } = ControlPermissions.None;
     /// <summary>(ZIGMon 5.90) What the key may do with the gateways' audio (hello.audio, ZIGMon 5.90); <see cref="AudioPermissions.None"/> from an older ZIGMon.</summary>
     public AudioPermissions Audio { get; init; } = AudioPermissions.None;
+    /// <summary>(1.12.1, ZIGMon 5.93.1) The hardware tools this key may use (hello.hardware); none from an older ZIGMon.</summary>
+    public HardwarePermissions Hardware { get; init; } = HardwarePermissions.None;
 }
 
 /// <summary>One sensor the key may see.</summary>

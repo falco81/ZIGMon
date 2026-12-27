@@ -1,0 +1,52 @@
+<Window x:Class="ZigmonNotifier.Views.EspWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Flash an ESP &#x2013; ZIGMon Notifier"
+        Width="820" Height="700" MinWidth="680" MinHeight="520"
+        WindowStartupLocation="CenterScreen"
+        Background="{StaticResource BgBrush}"
+        FontFamily="{StaticResource UiFont}" Foreground="{StaticResource TextBrush}" FontSize="13.5"
+        UseLayoutRounding="True" SnapsToDevicePixels="True">
+    <!-- (1.12.1, ZIGMon 5.93.1) Flash an ESP and Set up over USB, as ZIGMon's web flasher: the port, the chip and what is on it,
+         the board and what goes on it (ZIGMon's signed firmware, SMLIGHT's SLZB-OS back, an image of your own), a backup,
+         the flash written and verified, then the gateway's console: Wi-Fi from its own scan, names, the admin password and
+         pairing with ZIGMon. Each needs its switch on this computer's key in ZIGMon. -->
+    <Grid>
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="210" />
+            <ColumnDefinition Width="*" />
+        </Grid.ColumnDefinitions>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <!-- the steps -->
+        <Border Grid.RowSpan="3" Background="{StaticResource PanelBrush}" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,1,0">
+            <StackPanel Margin="22,26,16,20">
+                <TextBlock x:Name="ModeTitle" Style="{StaticResource Title}" FontSize="18" Text="Flash an ESP" TextWrapping="Wrap" />
+                <TextBlock x:Name="ModeLede" Margin="0,6,0,18" FontSize="12" TextWrapping="Wrap" Foreground="{StaticResource TextMutedBrush}"
+                           Text="ZIGMon's gateway firmware into an ESP over USB." />
+                <StackPanel x:Name="Steps" />
+            </StackPanel>
+        </Border>
+
+        <!-- what the step shows -->
+        <ScrollViewer Grid.Column="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Padding="0">
+            <StackPanel x:Name="Body" Margin="30,26,30,16" />
+        </ScrollViewer>
+
+        <!-- its console, folded -->
+        <Expander x:Name="Term" Grid.Column="1" Grid.Row="1" Margin="30,0,30,6" Foreground="{StaticResource TextDimBrush}" Header="Console" IsExpanded="False">
+            <TextBox x:Name="TermText" Height="150" Margin="0,6,0,0" IsReadOnly="True" TextWrapping="NoWrap" FontFamily="{StaticResource MonoFont}" FontSize="11.5"
+                     VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto" Background="{StaticResource PanelBrush}"
+                     Foreground="{StaticResource TextDimBrush}" BorderBrush="{StaticResource LineBrush}" Padding="8,6" />
+        </Expander>
+
+        <!-- the buttons of the step -->
+        <Border Grid.Column="1" Grid.Row="2" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,1,0,0" Padding="30,12,30,14">
+            <DockPanel x:Name="Foot" LastChildFill="False" />
+        </Border>
+    </Grid>
+</Window>
