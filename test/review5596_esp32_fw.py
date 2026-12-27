@@ -227,7 +227,7 @@ try:
             (mockesp.fw_image('1.0.4', chip='esp32s2'), 'names the chip', 'an unknown chip'),
             (mockesp.fw_image('1.0.4', chip='esp32s3', chip_id=0x0005), 'built for esp32c3', 'a marker that lies'),
             (b'ZGWFW1|1.0.4|esp32s3|1|1|' + b'\xe9' * 100, 'magic 0xE9', 'the marker at the start'),
-            (mockesp.fw_image('1.0.4', size=4 * 1024 * 1024 + 10), 'larger than 4 MB', 'too big')):
+            (mockesp.fw_image('1.0.4', size=6 * 1024 * 1024 + 10), 'larger than 6 MB', 'too big')):
         code, out = upload(data, piece=2 * 1024 * 1024)
         check(code == 400 and words in out.get('error', ''), '%s: %s %r' % (what, code, out))
     check(d.esp_fw_repo() == [], 'something kept from a refused upload: %r' % d.esp_fw_repo())

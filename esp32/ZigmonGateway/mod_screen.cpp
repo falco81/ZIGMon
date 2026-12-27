@@ -169,7 +169,7 @@ class Screen : public Module {
   }
 
   void settingsSchema(JsonObject s) override {
-    JsonArray f = s["fields"].to<JsonArray>();
+    JsonArray f = s["settings"].to<JsonArray>();
     numF(f, "brightness", "Brightness", 5, 100, "%", "The backlight while the screen is in use");
     numF(f, "dim_after_s", "Dim after", 0, 3600, "s", "Untouched this long, the backlight dims (0 = never); a touch wakes it");
     numF(f, "dim_level", "Dimmed brightness", 0, 50, "%", "The backlight while dimmed (0 = off)");

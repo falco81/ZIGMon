@@ -81,6 +81,30 @@ check("['deck', 'Deck', 'deckgrid']" in w and "function espShDeck(" in w and 'qs
       'the gateway\'s sheet: the Deck section, its picker with the shared search')
 check("if (g.board === 'm5stack-core2') return 'Core2';" in w, 'the Audio tab\'s strip: Core2')
 
+# (1.14.0) a module's settings schema is read under "settings" (core_registry, api_config): one under "fields"
+# shows no settings on its page and takes none
+import re as _re
+for m in sorted((ROOT / 'esp32' / 'ZigmonGateway').glob('mod_*.cpp')):
+    body = m.read_text()
+    for sch in _re.findall(r'void settingsSchema\(JsonObject (\w+)\)[^{]*\{(.*?)\n  \}', body, _re.S):
+        check('%s["fields"]' % sch[0] not in sch[1], '%s: its settings schema under "fields", not "settings"' % m.name)
+
+# (5.92) ZIGMon takes an image as large as the app slot: the Core2's is over 4 MB, and firmware.json reads
+sys.path.insert(0, str(ROOT / 'tools'))
+import esp32_fw_dist as _fd
+check(z.count('ESP_FW_MOST = 6 * 1024 * 1024') == 1 and _fd.OTA_MAX == 6 * 1024 * 1024,
+      'ZIGMon\'s largest gateway image is the 6 MB slot')
+_fj = ROOT / 'esp32' / 'dist' / 'firmware.json'
+if _fj.exists():
+    sys.path.insert(0, str(ROOT))
+    import zigmon as _zm
+    try:
+        _got = _zm.esp_gh_manifest(_fj.read_bytes())
+        check(any(b.get('board') == 'm5stack-core2' for b in (_got.get('builds') or [])),
+              'esp32/dist/firmware.json reads in ZIGMon with the Core2 build')
+    except ValueError as e:
+        check(False, 'esp32/dist/firmware.json reads in ZIGMon: %s' % e)
+
 print()
 if fails:
     print('%d failed' % len(fails))

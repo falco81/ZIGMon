@@ -12311,7 +12311,7 @@ def esp_clean_state(raw):
 # nothing here knows a field. A secret's value never comes back from the
 # gateway, and never goes into the log, an event, a template or meta.
 ESP_FW_MAGIC = 0xE9
-ESP_FW_MOST = 4 * 1024 * 1024
+ESP_FW_MOST = 6 * 1024 * 1024       # (5.92) a 6 MB app slot (partitions.csv, esp32_fw_dist.OTA_MAX): the Core2 image is over 4 MB
 ESP_FW_MOST_LINUX = 32 * 1024 * 1024   # (Pi) the Raspberry Pi build: the zigmon-gw program (an arm64 ELF, ~4 MB stripped)
 ESP_FW_CHIPS = ('esp32', 'esp32s3', 'esp32c3', 'esp32c5', 'linux')   # (5.80) the ESP32-C5; (Pi) "linux": the Raspberry Pi build
 # esp_image_header_t.chip_id (bytes 12-13, little-endian) - only to catch a marker that lies
@@ -12600,7 +12600,8 @@ def esp_gh_manifest(data):
     isnum = lambda v, most: isinstance(v, int) and not isinstance(v, bool) and 0 < v <= most
     sha = lambda v: isinstance(v, str) and re.match(r'^[0-9a-fA-F]{64}$', v) is not None
     builds, seen = [], set()
-    lists = [b for k in ('builds', 'board_builds') for b in (m.get(k) if isinstance(m.get(k), list) else [])]
+    # (5.92) "large_builds": builds over 4 MB (the M5Stack Core2's), a list older ZIGMon skips
+    lists = [b for k in ('builds', 'board_builds', 'large_builds') for b in (m.get(k) if isinstance(m.get(k), list) else [])]
     for b in lists:
         if not isinstance(b, dict) or b.get('chip') not in ESP_FW_CHIPS:
             continue                                     # a chip this ZIGMon does not know: left out
@@ -16806,9 +16807,12 @@ class EspGateways(object):
         part, of, piece = upload_piece(part, of, data_b64)
         with open(tmp, 'ab' if part > 1 else 'wb') as fh:
             fh.write(piece)
-        if tmp.stat().st_size > ESP_FW_MOST_LINUX:   # (Pi) the Raspberry Pi program; esp_fw_inspect holds an ESP image to 4 MB
+        with open(tmp, 'rb') as fh:
+            elf = fh.read(4) == b'\x7fELF'           # (Pi) the Raspberry Pi program: up to 32 MB
+        most = ESP_FW_MOST_LINUX if elf else ESP_FW_MOST
+        if tmp.stat().st_size > most:
             tmp.unlink()
-            raise ValueError('larger than %d MB - a gateway firmware is at most that' % (ESP_FW_MOST_LINUX // 1048576))
+            raise ValueError('larger than %d MB - a gateway firmware is at most that' % (most // 1048576))
         if part < of:
             return {'ok': True, 'received': part, 'of': of}
         try:

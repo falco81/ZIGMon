@@ -217,7 +217,10 @@ if dist.exists():
     got = zigmon.esp_gh_manifest(dist.read_bytes())
     # (5.91) the ESP32-WROOM-32's gone
     check(sorted((b['chip'], b['board']) for b in got['builds']) == [('esp32c5', 'generic'), ('esp32c5', 'ws-c5-wifi6-kit'),
-                                                                      ('esp32s3', 'generic'), ('esp32s3', SLZB), ('esp32s3', 'slzb-06u')],
+                                                                      ('esp32s3', 'generic'), ('esp32s3', SLZB), ('esp32s3', 'slzb-06u')]
+          or sorted((b['chip'], b['board']) for b in got['builds']) == [('esp32', 'm5stack-core2'), ('esp32c5', 'generic'),
+                                                                        ('esp32c5', 'ws-c5-wifi6-kit'), ('esp32s3', 'generic'),
+                                                                        ('esp32s3', SLZB), ('esp32s3', 'slzb-06u')],   # (5.92) + Core2
           'esp32/dist read: %r' % [(b['chip'], b['board']) for b in got['builds']])
     sb = next(b for b in m['board_builds'] if b['board'] == SLZB)
     wb = next(b for b in m['board_builds'] if b['board'] == 'ws-c5-wifi6-kit')

@@ -52079,7 +52079,7 @@ var ESP_CHIP_IDS = {0: 'esp32', 2: 'esp32s2', 5: 'esp32c3', 9: 'esp32s3', 12: 'e
 function espFwParse(buf) {
   var b = new Uint8Array(buf);
   if (!b.length) return {error: 'The file is empty.'};
-  if (b.length > (espFwData().most || 4194304)) return {error: 'The file is ' + sizeText(b.length) + ' - a gateway firmware is at most 4 MB.'};
+  if (b.length > (espFwData().most || 6291456)) return {error: 'The file is ' + sizeText(b.length) + ' - a gateway firmware is at most ' + Math.round((espFwData().most || 6291456) / 1048576) + ' MB.'};
   if (b[0] !== 0xE9 || b.length < 24) return {error: 'Not an ESP32 firmware image: it does not start with the app-image magic 0xE9. Use Sketch → Export Compiled Binary, the ZigmonGateway.ino.bin file.'};
   // (5.61) a board's own image carries its board as a sixth field; none = the generic board
   var text = '', found = {}, m, re = /ZGWFW1\|([^|\x00]{1,24})\|([^|\x00]{1,16})\|([^|\x00]{1,8})\|([^|\x00]{1,16})\|(?:([a-z][a-z0-9-]{2,15})\|)?/g;
@@ -52429,7 +52429,7 @@ function espFwDrop() {
   var ic = el('span', 'espfw-drop-ic'); ic.innerHTML = espSvg('upload', 26); drop.appendChild(ic);
   var tx = el('span', 'espfw-drop-t');
   tx.appendChild(el('b', '', 'Drop a firmware here, or choose a file'));
-  tx.appendChild(el('span', '', 'ZigmonGateway.ino.bin from Arduino IDE’s Sketch → Export Compiled Binary (at most 4 MB), or a ZIGMon radio .gbl for the second radio · its version is read from the file'));
+  tx.appendChild(el('span', '', 'ZigmonGateway.ino.bin from Arduino IDE’s Sketch → Export Compiled Binary (at most 6 MB), or a ZIGMon radio .gbl for the second radio · its version is read from the file'));
   drop.appendChild(tx);
   var take = function (f) {
     if (!f) return;

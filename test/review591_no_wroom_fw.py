@@ -61,9 +61,13 @@ if os.path.exists(fj):
     blob = json.dumps(m)
     check('wroom' not in blob and '"layout"' not in blob and '"updater"' not in blob,
           'firmware.json lists no WROOM-32 build and no updater')
-    check(m.get('version') == '1.13.0', 'firmware.json is 1.13.0')
+    vk = tuple(int(x) for x in str(m.get('version', '0.0.0')).split('.'))
+    check(vk >= (1, 13, 0), 'firmware.json is 1.13.0 or later: %s' % m.get('version'))
     boards = sorted([b.get('board', 'generic') + '/' + b['chip'] for b in m.get('builds', []) + m.get('board_builds', [])])
-    check(len(boards) == 5, 'five builds: %s' % boards)
+    # (1.14.0) the M5Stack Core2 is the classic ESP32's only build
+    check(len([b for b in boards if not b.endswith('/esp32')]) == 5 and
+          [b for b in boards if b.endswith('/esp32')] in ([], ['m5stack-core2/esp32']),
+          'the five builds, the classic ESP32 only as the Core2: %s' % boards)
 
 print()
 if fails:

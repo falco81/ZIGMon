@@ -455,6 +455,15 @@ static void testManifest() {
   at = badB.find("\"board\": \"slzb-06mg26u\"");
   badB.replace(at, strlen("\"board\": \"slzb-06mg26u\""), "\"board\": \"SLZB 06\"");
   CHECK(!gh::parseManifest(badB.c_str(), badB.size(), "esp32s3", "generic", &m, why, sizeof why) && strstr(why, "board"));
+  // (1.14.0) a build over 4 MB is in "large_builds" (older ZIGMon skips that list): a Core2 finds its build there
+  std::string large = M_NEW;
+  large.insert(large.find(",\"source\""),
+               ",\"large_builds\":[{\"file\":\"ZigmonGateway-1.2.0-esp32-m5stack-core2.bin\",\"size\":4300000,"
+               "\"sha256\":\"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\",\"chip\":\"esp32\",\"build\":3,"
+               "\"board\":\"m5stack-core2\"}]");
+  CHECK(gh::parseManifest(large.c_str(), large.size(), "esp32", "m5stack-core2", &m, why, sizeof why));
+  CHECK(m.hasBuild && m.build.build == 3 && m.builds == 3 && m.build.size == 4300000);
+  CHECK(gh::parseManifest(large.c_str(), large.size(), "esp32s3", "generic", &m, why, sizeof why) && m.build.build == 1);
   // "board_builds" alone is not enough: a manifest needs "builds"
   std::string noBuilds = M_NEW;
   noBuilds.replace(noBuilds.find("\"builds\""), 8, "\"xbuilds\"");

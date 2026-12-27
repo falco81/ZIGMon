@@ -31,7 +31,9 @@ esp32/dist/ holds only the latest build:
 Every build names its board ("board": "generic" or a profile's id, esp32/ZigmonGateway/core_board.h;
 the Arduino IDE settings are in "ide"). "builds" holds the generic builds, one per chip, as every
 reader has always taken them; the other boards' builds are in "board_builds", which older readers (a
-ZIGMon before 5.61, a gateway before the board profiles) skip, so they never pick them.
+ZIGMon before 5.61, a gateway before the board profiles) skip, so they never pick them. (1.14.0) A build over
+4 MB (OLD_MOST, the M5Stack Core2's) is in "large_builds": a ZIGMon before 5.92 refuses the whole manifest for a
+build of a chip it knows that is larger than 4 MB, and it skips a list it does not know.
 
 (1.3.0) The board's second radio: "radio_builds" lists the ZIGMon radio images for the EFR32 (efr32/, built by
 tools/build-efr32.sh into efr32/dist/ and copied into esp32/dist/ by build-firmware.sh), one per radio chip
@@ -76,6 +78,7 @@ GENERIC = 'generic'
 BOARD_RE = re.compile(r'^[a-z][a-z0-9-]{2,15}$')
 APP_AT = 0x10000                 # the app's offset in the factory image (the core's partition table)
 PT_AT = 0x8000                   # the partition table's offset
+OLD_MOST = 4 * 1024 * 1024         # (1.14.0) the largest build a ZIGMon before 5.92 takes (larger: large_builds)
 OTA_MAX = 0x600000               # the largest app image: the smallest app slot in use (2 x 6 MB, partitions.csv)
 OLD_SLOT = 0x300000              # the app slot of the old layout (app3M_fat9M_16MB): over it, only a warning
 VERSION_RE = re.compile(r'^[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}$')
@@ -533,7 +536,8 @@ VARIANTS = (
     ('M5Stack-Core2', 'esp32', 'm5stack-core2', 'GW_BOARD_M5CORE2',
      {"board": "ESP32 Dev Module", "flash_mode": "QIO", "flash_freq": "80MHz", "flash_size": "16MB (128Mb)",
       "partition_scheme": _CUSTOM, "psram": "Enabled", "cpu_frequency": "240MHz (WiFi/BT)", "core_debug_level": "None",
-      "defines": "GW_BOARD=GW_BOARD_M5CORE2 (or in gw_config.h)"}),
+      "defines": "GW_BOARD=GW_BOARD_M5CORE2 (or in gw_config.h)",
+      "sections_ld": "tools/esp32_iram_ld.py: the core's sections.ld with libc's optional groups in flash (README_ARDUINO.txt)"}),
     ('ESP32-C5-N16R8', 'esp32c5', GENERIC, None,
      {"board": "ESP32C5 Dev Module", "flash_mode": "QIO", "flash_freq": "80MHz", "flash_size": "16MB (128Mb)",
       "partition_scheme": _CUSTOM, "psram": "Enabled", "usb_cdc_on_boot": "Disabled", "cpu_frequency": "240MHz (WiFi)",
@@ -858,7 +862,7 @@ def write_manifest(dist, sketch, version, built_with, builds, radios=()):
     the paths of the ZIGMon radio .gbl files in dist (radio_builds)."""
     dist = Path(dist)
     out = {'product': PRODUCT, 'name': NAME, 'version': version, 'proto': gw_protocol(sketch), 'builds': []}
-    others = []
+    others, large = [], []
     for chip, board, path, factory, fqbn, ide in builds:
         data = Path(path).read_bytes()
         v, mchip, proto, build, mboard = inspect_bin_board(data)
@@ -875,11 +879,17 @@ def write_manifest(dist, sketch, version, built_with, builds, radios=()):
             if why:
                 raise ValueError('%s: %s' % (factory, why))
             e['factory'] = dict(_file_entry(factory), offset=0)
-        (out['builds'] if board == GENERIC else others).append(e)
+        if e['size'] > OLD_MOST or chip == 'linux':
+            large.append(e)                      # (1.14.0) older ZIGMon refuses a build over 4 MB: a list it skips;
+                                                 # (Pi) the Raspberry Pi program too (older ZIGMon knows no "linux")
+        else:
+            (out['builds'] if board == GENERIC else others).append(e)
     if any(sum(1 for b in out['builds'] if b['chip'] == c) > 1 for c in CHIPS):
         raise ValueError('two generic builds for one chip')
     if others:
         out['board_builds'] = others
+    if large:
+        out['large_builds'] = large
     if radios:
         out['radio_builds'] = [radio_entry(r, Path(sketch).resolve().parent.parent / 'efr32') for r in radios]
     tp = third_party_images(Path(sketch).resolve().parent.parent / 'efr32')   # (radio modes)
@@ -921,7 +931,16 @@ def check(dist=DIST, sketch=SKETCH):
     if m.get('sources_sha256') != sources_sha256(sketch):
         bad.append('firmware.json was built from other sources than esp32/ZigmonGateway/ has now')
     entries = list(m.get('builds') or [])
-    others = list(m.get('board_builds') or [])
+    others = list(m.get('board_builds') or []) + list(m.get('large_builds') or [])
+    for e in list(m.get('builds') or []) + list(m.get('board_builds') or []):
+        if e.get('chip') == 'linux':
+            bad.append('firmware.json: %s (the Raspberry Pi build) is not in large_builds' % e.get('file'))
+        if isinstance(e.get('size'), int) and e['size'] > OLD_MOST:
+            bad.append('firmware.json: %s is over 4 MB but not in large_builds (a ZIGMon before 5.92 would refuse '
+                       'the whole manifest)' % e.get('file'))
+    for e in m.get('large_builds') or []:
+        if not (isinstance(e.get('size'), int) and e['size'] > OLD_MOST) and e.get('chip') != 'linux':
+            bad.append('firmware.json: %s is in large_builds but not over 4 MB' % e.get('file'))
     if not entries:
         bad.append('firmware.json lists no build')
     seen = set()
