@@ -202,15 +202,22 @@ public partial class SdCardWindow : Window
             var bad = GwTxt.Check(values);
             if (bad.Count > 0) { Status.Text = string.Join("; ", bad); return; }
         }
-        string? outFile = null;
+        string? outFile = null, aside = null;
         if (backup)
         {
-            var dlg = new Microsoft.Win32.SaveFileDialog { Filter = "Disk image (*.img)|*.img", FileName = "zigmon-gw-pi-backup.img", Title = "Back the card up into" };
+            // (1.12.0, the fourth bug hunt) the helper makes a backup only inside your own folders: the dialog starts there,
+            // and a place it would refuse is said before anything is touched
+            string profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            string docs = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+            var dlg = new Microsoft.Win32.SaveFileDialog
+            {
+                Filter = "Disk image (*.img)|*.img", FileName = "zigmon-gw-pi-backup.img", Title = "Back the card up into",
+                InitialDirectory = SdHelperPaths.Chain(profile, docs) is not null && Directory.Exists(docs) ? docs : profile,
+            };
             if (dlg.ShowDialog(this) != true) return;
             outFile = dlg.FileName;
-            // (1.12.0) the helper never replaces a file: one the user agreed to overwrite goes first, with the user's rights
-            try { if (File.Exists(outFile)) File.Delete(outFile); }
-            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException) { Status.Text = "Not backed up: " + ex.Message; return; }
+            var why = SdHelperPaths.BackupProblem(profile, outFile, existingIsFine: true);
+            if (why is not null) { Status.Text = "Not backed up: " + why + " (" + profile + ")."; return; }
         }
         _busy = true;
         _cts = new CancellationTokenSource();
@@ -229,9 +236,17 @@ public partial class SdCardWindow : Window
             // (1.12.0) the request on the helper's command line, never in a file another program could swap
             Status.Text = "Windows asks for administrator rights: the card is opened only by the helper, which checks it all again.";
             var psi = new ProcessStartInfo(Environment.ProcessPath!, "--sd-helper \"" + dir + "\" --sd-request " + SdHelper.Encode(req)) { UseShellExecute = true, Verb = "runas" };
+            // (1.12.0, the fourth bug hunt) the helper never replaces a file: one you agreed to overwrite is moved aside just
+            // before the helper starts, and put back unless the new backup is made
+            if (outFile is not null && File.Exists(outFile))
+            {
+                aside = outFile + ".zgw-old-" + Guid.NewGuid().ToString("N")[..8];
+                try { File.Move(outFile, aside); }
+                catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException) { aside = null; Status.Text = "Not backed up: " + ex.Message; return; }
+            }
             Process? p;
             try { p = Process.Start(psi); }
-            catch (Win32Exception) { Status.Text = "Not written: administrator rights were not given."; return; }
+            catch (Win32Exception) { Status.Text = (backup ? "Not backed up" : "Not written") + ": administrator rights were not given."; return; }
             Bar.Visibility = Visibility.Visible;
             while (p is not null && !p.HasExited)
             {
@@ -254,7 +269,12 @@ public partial class SdCardWindow : Window
             var res = JsonSerializer.Deserialize<SdResult>(File.ReadAllText(Path.Combine(dir, SdHelper.ResultFile)));
             try { Directory.Delete(dir, true); } catch (IOException) { }
             if (res is null || !res.Ok) { Status.Text = "Not done: " + (res?.Message ?? "the helper said nothing"); return; }
-            if (backup) { Status.Text = "Backed up into " + outFile + "."; return; }
+            if (backup)
+            {
+                if (aside is not null) { try { File.Delete(aside); } catch (Exception x) when (x is IOException || x is UnauthorizedAccessException) { } aside = null; }
+                Status.Text = "Backed up into " + outFile + ".";
+                return;
+            }
             Status.Text = "Written and read back.";
             if (values is not null && values["wifi_ssid"].Length > 0)
             {
@@ -275,6 +295,12 @@ public partial class SdCardWindow : Window
         }
         finally
         {
+            // (the fourth bug hunt) an old backup moved aside comes back when no new one was made
+            if (aside is not null)
+            {
+                try { File.Move(aside, outFile!, overwrite: true); }   // over a half-made new one, if any
+                catch (Exception x) when (x is IOException || x is UnauthorizedAccessException) { Status.Text += " The old backup is kept as " + aside + "."; }
+            }
             WifiPw.Clear();
             AdminPw.Clear();
             values?.Clear();

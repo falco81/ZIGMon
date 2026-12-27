@@ -36,6 +36,23 @@ public sealed record SdResult(bool Ok, string Message);
 // (the UAC prompt shows only this app), so its command line is not trusted for paths either: the answer folder must be
 // one the window makes, <profiles>\<user>\AppData\Local\ZIGMonNotifier\sd\<32 hex>, and a backup a new .img file
 // inside that same user's profile, with no link on the way down from the profile. Nothing existing is ever replaced.
+// (1.12.0, the fourth bug hunt) the helper checks its folders once, then writes by name for minutes: each folder from
+// the profile down to the answer folder and to the backup's folder is held open while it works (on Windows with
+// FILE_FLAG_OPEN_REPARSE_POINT and no FILE_SHARE_DELETE, a reparse point refused on the handle), so none of them can be
+// renamed, removed or swapped for a junction meanwhile. NewFile makes a leaf file new without following a link.
+public interface IFolderPins {
+  IDisposable? Pin(string folder);   // null: refused (a link or reparse point, or it cannot be held)
+  Stream NewFile(string path);       // only if absent, never through a link
+}
+
+// what the tests and non-Windows builds use: no handle can stop a rename there, so the folder is only checked
+public sealed class PlainFolderPins : IFolderPins {
+  public static readonly PlainFolderPins Instance = new();
+  public IDisposable? Pin(string folder) => Directory.Exists(folder) && !SdHelperPaths.IsLink(folder) ? new Nothing() : null;
+  public Stream NewFile(string path) => new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+  sealed class Nothing : IDisposable { public void Dispose() { } }
+}
+
 public sealed class SdHelperPaths {
   public string ProfilesRoot { get; init; } = "";
   public static SdHelperPaths ForThisMachine() {
@@ -61,9 +78,24 @@ public sealed class SdHelperPaths {
     return Path.Combine(Path.GetFullPath(ProfilesRoot), d[root.Length]);
   }
 
-  static bool IsLink(string path) {
-    try { return (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0; }
-    catch (Exception e) when (e is IOException || e is UnauthorizedAccessException) { return false; }
+  // (1.12.0, the fourth bug hunt) a name that is not there is no link; one whose attributes cannot be read counts as one
+  public static bool IsLink(string path, Func<string, FileAttributes>? attrs = null) {
+    try { return ((attrs ?? File.GetAttributes)(path) & FileAttributes.ReparsePoint) != 0; }
+    catch (Exception e) when (e is FileNotFoundException || e is DirectoryNotFoundException) { return false; }
+    catch (Exception e) when (e is IOException || e is UnauthorizedAccessException) { return true; }
+  }
+
+  // every folder from the profile down to (and including) path, outermost first
+  public static List<string>? Chain(string profile, string path) {
+    var p = Parts(profile);
+    var x = Parts(path);
+    if (x.Length < p.Length) return null;
+    for (int i = 0; i < p.Length; i++) if (!Same(x[i], p[i])) return null;
+    var res = new List<string>();
+    string cur = Path.GetFullPath(profile);
+    res.Add(cur);
+    for (int i = p.Length; i < x.Length; i++) { cur = Path.Combine(cur, x[i]); res.Add(cur); }
+    return res;
   }
 
   // no link from the profile down to (and including) path
@@ -81,15 +113,17 @@ public sealed class SdHelperPaths {
     return true;
   }
 
-  // why a backup cannot go to out, or null
-  public static string? BackupProblem(string profile, string out_) {
+  // why a backup cannot go to out, or null. (1.12.0, the fourth bug hunt) the window asks the same before it moves an
+  // existing file aside (existingIsFine), so a place the helper would refuse never costs the user the old backup
+  public static string? BackupProblem(string profile, string out_, bool existingIsFine = false) {
     if (string.IsNullOrEmpty(out_) || !Path.IsPathFullyQualified(out_) || !out_.EndsWith(".img", StringComparison.OrdinalIgnoreCase))
       return "a backup goes into a .img file the window chose";
     var p = Parts(profile);
     var x = Parts(out_);
     if (x.Length <= p.Length) return "a backup goes into a file in your own folders";
     for (int i = 0; i < p.Length; i++) if (!Same(x[i], p[i])) return "a backup goes into a file in your own folders";
-    if (File.Exists(out_) || Directory.Exists(out_) || IsLink(out_)) return "the backup's file is there already: the window removes it first";
+    if (Directory.Exists(out_) || IsLink(out_)) return "the backup's file is a folder or a link: refused";
+    if (File.Exists(out_) && !existingIsFine) return "the backup's file is there already: the window removes it first";
     if (!NoLinkBelow(profile, Path.GetDirectoryName(out_) ?? "")) return "the backup's folder is reached through a link: refused";
     return null;
   }
@@ -108,29 +142,46 @@ public static class SdHelper {
     catch (Exception e) when (e is FormatException || e is JsonException) { return null; }
   }
 
-  static bool IsLink(string path) {
-    try { return (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0; }
-    catch (Exception e) when (e is IOException || e is UnauthorizedAccessException) { return false; }
-  }
-
   // a file made new: an existing name (a link someone planted among them) deleted first, then created only if absent
-  static FileStream CreateNew(string path) {
-    if (File.Exists(path) || IsLink(path)) File.Delete(path);
-    return new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+  static Stream CreateNew(IFolderPins pins, string path) {
+    if (File.Exists(path) || SdHelperPaths.IsLink(path)) File.Delete(path);
+    return pins.NewFile(path);
   }
 
-  static void WriteJson(string path, object o) {
+  static void WriteJson(IFolderPins pins, string path, object o) {
     var tmp = path + ".tmp";
-    using (var f = CreateNew(tmp)) JsonSerializer.Serialize(f, o);
+    using (var f = CreateNew(pins, tmp)) JsonSerializer.Serialize(f, o);
     File.Move(tmp, path, true);   // replaces the name, never follows it
   }
 
+  // hold every folder of the chain open; null (all let go) when one is refused
+  static List<IDisposable>? PinAll(IFolderPins pins, List<string>? chain) {
+    if (chain is null) return null;
+    var held = new List<IDisposable>();
+    foreach (var f in chain) {
+      var h = pins.Pin(f);
+      if (h is null) { foreach (var x in held) x.Dispose(); return null; }
+      held.Add(h);
+    }
+    return held;
+  }
+
+  public static int Run(IDiskSystem sys, string dir, string? requestB64, SdHelperPaths paths, CancellationToken cancel = default)
+    => Run(sys, dir, requestB64, paths, PlainFolderPins.Instance, cancel);
+
   // the whole helper: request -> guards -> write / backup -> result; 0 on success
-  public static int Run(IDiskSystem sys, string dir, string? requestB64, SdHelperPaths paths, CancellationToken cancel = default) {
-    SdResult res;
+  public static int Run(IDiskSystem sys, string dir, string? requestB64, SdHelperPaths paths, IFolderPins pins, CancellationToken cancel = default) {
     var profile = paths.ProfileOfAnswerFolder(dir);
     if (profile is null) return 2;                         // (1.12.0) only a folder the window makes, in a profile
     if (!Directory.Exists(dir) || !SdHelperPaths.NoLinkBelow(profile, dir)) return 2;   // a folder, no link on the way
+    var held = PinAll(pins, SdHelperPaths.Chain(profile, dir));   // (the fourth bug hunt) held until the helper ends
+    if (held is null) return 2;
+    try { return RunPinned(sys, dir, requestB64, profile, pins, held, cancel); }
+    finally { foreach (var h in held) h.Dispose(); }
+  }
+
+  static int RunPinned(IDiskSystem sys, string dir, string? requestB64, string profile, IFolderPins pins, List<IDisposable> held, CancellationToken cancel) {
+    SdResult res;
     try {
       var req = Decode(requestB64) ?? throw new SdWriteException("no request");
       var chosen = new DiskInfo(req.Disk, BusType.Unknown, true, req.Size, "", req.Serial, req.Instance, false, false, Array.Empty<VolumeInfo>());
@@ -141,7 +192,7 @@ public static class SdHelper {
         if ((DateTime.UtcNow - last).TotalMilliseconds < 250 && d < t) return;
         last = DateTime.UtcNow;
         // (1.12.0) best effort: the window reading the file just then (a sharing clash) must never stop a write halfway
-        try { WriteJson(Path.Combine(dir, ProgressFile), new SdProgress(s, d, t)); }
+        try { WriteJson(pins, Path.Combine(dir, ProgressFile), new SdProgress(s, d, t)); }
         catch (Exception e) when (e is IOException || e is UnauthorizedAccessException) { }
       };
       if (req.Op == "write") {
@@ -154,7 +205,10 @@ public static class SdHelper {
         if (string.IsNullOrEmpty(req.Out)) throw new SdWriteException("no file to back up into");
         var bad = SdHelperPaths.BackupProblem(profile, req.Out);
         if (bad != null) throw new SdWriteException(bad);
-        using (var f = new FileStream(req.Out, FileMode.CreateNew, FileAccess.Write, FileShare.None))   // never an existing file
+        var outPins = PinAll(pins, SdHelperPaths.Chain(profile, Path.GetDirectoryName(req.Out) ?? ""));
+        if (outPins is null) throw new SdWriteException("the backup's folder could not be held: refused");
+        held.AddRange(outPins);                            // let go with the rest when the helper ends
+        using (var f = pins.NewFile(req.Out))              // never an existing file, never through a link
           SdWriter.Backup(sys, chosen, req.NewDisks, f, prog, cancel);
         res = new SdResult(true, "backed up");
       } else {
@@ -165,7 +219,7 @@ public static class SdHelper {
     } catch (Exception e) when (e is IOException || e is UnauthorizedAccessException || e is JsonException || e is OperationCanceledException) {
       res = new SdResult(false, e.Message);
     }
-    WriteJson(Path.Combine(dir, ResultFile), res);
+    WriteJson(pins, Path.Combine(dir, ResultFile), res);
     return res.Ok ? 0 : 1;
   }
 }

@@ -146,6 +146,12 @@ public class SdCardGuardTests {
   [InlineData("SanDisk Ultra Fit", @"USBSTOR\DISK&VEN_SANDISK&PROD_ULTRA_FIT\1&0")]
   [InlineData("WD Elements 25A2", @"USBSTOR\DISK&VEN_WD&PROD_ELEMENTS_25A2\1&0")]
   [InlineData("Samsung Portable SSD T7", @"USBSTOR\DISK&VEN_SAMSUNG&PROD_PORTABLE_SSD_T7\1&0")]
+  // (the fourth bug hunt) still refused with the reader codes added
+  [InlineData("SanDisk Ultra Flair", @"USBSTOR\DISK&VEN_SANDISK&PROD_ULTRA_FLAIR\1&0")]
+  [InlineData("Kingston DataTraveler Exodia", @"USBSTOR\DISK&VEN_KINGSTON&PROD_DATATRAVELER_EXODIA\1&0")]
+  [InlineData("Transcend JetFlash 790", @"USBSTOR\DISK&VEN_JETFLASH&PROD_TRANSCEND_32GB\1&0")]
+  [InlineData("Intenso Speed Line", @"USBSTOR\DISK&VEN_INTENSO&PROD_SPEED_LINE\1&0")]
+  [InlineData("SMI USB DISK", @"USBSTOR\DISK&VEN_SMI&PROD_USB_DISK\1&0")]
   public void AUsbStickOrDriveIsRefused(string model, string instance) =>
     Assert.Contains(Refusal.NotACardReader, DiskGuard.Check(Named(model, instance), New));
   [Theory]
@@ -154,6 +160,13 @@ public class SdCardGuardTests {
   [InlineData("Realtek RTL9210 Card Reader", @"USBSTOR\DISK&VEN_REALTEK&PROD_CARD_READER\1&0")]
   [InlineData("Generic USB3.0-CRW -SD", @"USBSTOR\DISK&VEN_GENERIC&PROD_USB3.0-CRW_-SD\1&0")]
   [InlineData("Mass Storage Device", @"USB\VID_0BDA&PID_0129\20100201396000000&MassStorageClass")]
+  // (the fourth bug hunt) branded readers that give only a product code
+  [InlineData("TS-RDF5 SD Transcend", @"USBSTOR\DISK&VEN_TS-RDF5&PROD_SD_TRANSCEND\000000000037&0")]
+  [InlineData("SanDisk SDDR-B531", @"USBSTOR\DISK&VEN_SANDISK&PROD_SDDR-B531\1&0")]
+  [InlineData("Kingston FCR-HS4", @"USBSTOR\DISK&VEN_KINGSTON&PROD_FCR-HS4\1&0")]
+  [InlineData("Kingston MobileLite Plus", @"USBSTOR\DISK&VEN_KINGSTON&PROD_MOBILELITE_PLUS\1&0")]
+  [InlineData("SanDisk MobileMate", @"USBSTOR\DISK&VEN_SANDISK&PROD_MOBILEMATE\1&0")]
+  [InlineData("SanDisk ImageMate", @"USBSTOR\DISK&VEN_SANDISK&PROD_IMAGEMATE\1&0")]
   public void ACardReaderIsAccepted(string model, string instance) =>
     Assert.DoesNotContain(Refusal.NotACardReader, DiskGuard.Check(Named(model, instance), New));
   [Fact] public void AUsbDiskThatSaysNothingIsRefused() {

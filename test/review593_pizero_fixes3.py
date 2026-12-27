@@ -7,7 +7,8 @@
     run install.sh from the newest bundle), not as "the root helper does not answer";
   * Pirate Audio switched on twice at once, while its start waits on the root helper (the gateway lock let go): the
     second is refused (409, "being switched"), the gateway does not crash, the module ends on; an "off" sent during the
-    start is refused the same way, so what runs and what is saved agree;
+    start is refused the same way, so what runs and what is saved agree; (the fourth bug hunt) so are settings, with or
+    without the switch, and nothing of them is saved;
   * the Audio page's paired list: a look that began before a forget does not keep the old list.
 
     python3 test/review593_pizero_fixes3.py < /dev/null
@@ -75,6 +76,36 @@ k, _ = keys_in('/home/linked')
 check(k == [], 'a .ssh that is a link was read: %r' % (k,))
 k, _ = keys_in('/home/other')
 check(k and len(k) == 1 and k[0]['comment'] == 'test@example', 'a plain authorized_keys: %r' % (k,))
+
+# (the fourth bug hunt) .ssh swapped for a link to root's .ssh right after it was looked at: root's keys never read
+rootssh = root / 'root' / '.ssh'
+rootssh.mkdir(parents=True)
+(rootssh / 'authorized_keys').write_text(key.replace('test@example', 'root@example') + '\n')
+racer = root / 'home' / 'racer'
+(racer / '.ssh').mkdir(parents=True)
+(racer / '.ssh' / 'authorized_keys').write_text(key.replace('test@example', 'mine@example') + '\n')
+real_lstat, real_open = H.os.lstat, H.os.open
+swapped = [False]
+
+
+def swap_after(fn):
+    def w(path, *a, **kw):
+        r = fn(path, *a, **kw)
+        if not swapped[0] and str(path) == str(racer / '.ssh'):
+            swapped[0] = True
+            os.rename(str(racer / '.ssh'), str(racer / '.ssh-old'))
+            os.symlink(str(rootssh), str(racer / '.ssh'))
+        return r
+    return w
+
+
+H.os.lstat, H.os.open = swap_after(real_lstat), swap_after(real_open)
+try:
+    k = H.keys_of(str(root), '/home/racer')
+finally:
+    H.os.lstat, H.os.open = real_lstat, real_open
+check(swapped[0] and not any(x.get('comment') == 'root@example' for x in (k or [])),
+      'a .ssh swapped for a link after its check gave root\'s keys: %r' % (k,))
 
 r = subprocess.run(['bash', str(HERE / 'esp32' / 'linux' / 'build.sh')], capture_output=True, text=True,
                    env=dict(os.environ, OUT=str(Path(os.environ.get('TMPDIR', '/tmp')) / 'zigmon-gw-linux-test')))
@@ -180,7 +211,15 @@ try:
     time.sleep(1.5)
     code2, r2 = web('/m/pirateaudio/enabled', {'enabled': True}, timeout=30)
     code3, r3 = web('/m/pirateaudio/enabled', {'enabled': False}, timeout=30)
+    # (the fourth bug hunt) a setting sent with or without the switch while it starts: refused, and not saved either
+    code4, r4 = web('/m/pirateaudio/settings', {'enabled': True, 'brightness': 17}, timeout=30)
+    code5, r5 = web('/m/pirateaudio/settings', {'brightness': 18}, timeout=30)
     a.join(30)
+    check(code4 == 409 and 'being switched' in json.dumps(r4), 'settings with the switch during the start: %s %r' % (code4, r4))
+    check(code5 == 409 and 'being switched' in json.dumps(r5), 'settings alone during the start: %s %r' % (code5, r5))
+    code6, r6 = web('/m/pirateaudio')
+    check(json.dumps(r6).find('"brightness": 17') < 0 and json.dumps(r6).find('"brightness": 18') < 0,
+          'a refused setting was saved: %r' % {k: v for k, v in (r6.get('values') or r6).items() if k == 'brightness'})
     check(ra.get('r', (0,))[0] == 200, 'the first switch: %r' % (ra.get('r'),))
     check(code2 == 409 and 'being switched' in json.dumps(r2), 'the second "on" during the start: %s %r' % (code2, r2))
     check(code3 == 409 and 'being switched' in json.dumps(r3), 'an "off" during the start: %s %r' % (code3, r3))

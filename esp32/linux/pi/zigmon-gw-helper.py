@@ -275,12 +275,18 @@ def read_keys_file(root, home):
     """(1.15.0, the third bug hunt) a user's authorized_keys, read as root: never through a link (theirs, or their
     .ssh), only a plain file (a FIFO or /dev/zero would hold the helper up or fill its memory), at most 64 KB"""
     sshdir = os.path.join(root, home.lstrip('/'), '.ssh')
+    # (the fourth bug hunt) .ssh opened once, as itself (no link), and the file found inside that very folder: a .ssh
+    # swapped for a link to /root/.ssh between a check and the open never reaches root's keys
     try:
-        if stat.S_ISLNK(os.lstat(sshdir).st_mode):
-            return ''
-        fd = os.open(os.path.join(sshdir, 'authorized_keys'), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        dfd = os.open(sshdir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
     except OSError:
         return ''
+    try:
+        fd = os.open('authorized_keys', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=dfd)
+    except OSError:
+        return ''
+    finally:
+        os.close(dfd)
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             return ''

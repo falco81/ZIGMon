@@ -276,4 +276,67 @@ public class SdHelperTests {
     Assert.Equal(1, SdHelper.Run(sys, d, q, P));
     Assert.Empty(Directory.GetFiles(target));
   }
+
+  // (1.12.0, the fourth bug hunt) the helper holds every folder from the profile down to the answer folder and to the
+  // backup's folder open while it works, lets them all go at the end, and does nothing when one cannot be held
+  sealed class Pins : IFolderPins {
+    public readonly List<string> Held = new(), Released = new();
+    public string? RefuseBelow;
+    public int NewFiles;
+    public System.IDisposable? Pin(string f) {
+      if (RefuseBelow != null && f.StartsWith(RefuseBelow, System.StringComparison.OrdinalIgnoreCase)) return null;
+      Held.Add(f);
+      return new Let(() => Released.Add(f));
+    }
+    public Stream NewFile(string path) { NewFiles++; return new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None); }
+    sealed class Let : System.IDisposable { readonly System.Action a; public Let(System.Action x) => a = x; public void Dispose() => a(); }
+  }
+  [Fact] public void TheHelperHoldsItsFoldersWhileItWorks() {
+    Directory.CreateDirectory(Path.Combine(Profile, "Backups"));
+    var outFile = Path.Combine(Profile, "Backups", System.Guid.NewGuid().ToString("N") + ".img");
+    var sys = new OneCard(Card());
+    var (d, q) = Dir(new SdRequest { Op = "backup", Disk = 3, Serial = "S1", Instance = "USBSTOR\\X", Size = 31_914_983_424, NewDisks = new() { 3 }, Out = outFile });
+    var pins = new Pins();
+    Assert.Equal(0, SdHelper.Run(sys, d, q, P, pins));
+    Assert.Equal(Path.GetFullPath(Profile), pins.Held[0]);
+    Assert.Contains(Path.GetFullPath(d), pins.Held);
+    Assert.Contains(Path.GetFullPath(Path.Combine(Profile, "Backups")), pins.Held);
+    Assert.Equal(pins.Held.OrderBy(x => x), pins.Released.OrderBy(x => x));   // all let go at the end
+    Assert.True(pins.NewFiles >= 2);                                            // the backup and the result through NewFile
+    Assert.True(File.Exists(outFile));
+  }
+  [Fact] public void AFolderThatCannotBeHeldStopsTheHelper() {
+    var sys = new OneCard(Card());
+    var (d, q) = Dir(new SdRequest { Op = "write", Disk = 3, Serial = "S1", Instance = "USBSTOR\\X", Size = 31_914_983_424, NewDisks = new() { 3 }, Typed = "ERASE", Image = "x.img" });
+    var pins = new Pins { RefuseBelow = Path.GetFullPath(Path.Combine(Profile, "AppData", "Local")) };
+    Assert.Equal(2, SdHelper.Run(sys, d, q, P, pins));
+    Assert.False(File.Exists(Path.Combine(d, SdHelper.ResultFile)));
+    Assert.False(sys.Wrote);
+    Assert.Equal(pins.Held.OrderBy(x => x), pins.Released.OrderBy(x => x));
+  }
+  [Fact] public void ABackupFolderThatCannotBeHeldIsRefused() {
+    Directory.CreateDirectory(Path.Combine(Profile, "Held"));
+    var outFile = Path.Combine(Profile, "Held", "b.img");
+    var sys = new OneCard(Card());
+    var (d, q) = Dir(new SdRequest { Op = "backup", Disk = 3, Serial = "S1", Instance = "USBSTOR\\X", Size = 31_914_983_424, NewDisks = new() { 3 }, Out = outFile });
+    var pins = new Pins { RefuseBelow = Path.GetFullPath(Path.Combine(Profile, "Held")) };
+    Assert.Equal(1, SdHelper.Run(sys, d, q, P, pins));
+    Assert.Contains("could not be held", Result(d).Message);
+    Assert.False(File.Exists(outFile));
+  }
+  [Fact] public void AttributesThatCannotBeReadCountAsALink() {
+    Assert.True(SdHelperPaths.IsLink("x", _ => throw new System.UnauthorizedAccessException()));
+    Assert.True(SdHelperPaths.IsLink("x", _ => throw new IOException("sharing")));
+    Assert.False(SdHelperPaths.IsLink("x", _ => throw new FileNotFoundException()));
+    Assert.False(SdHelperPaths.IsLink("x", _ => throw new DirectoryNotFoundException()));
+  }
+  // the window asks the same before moving an old backup aside: outside the profile is refused, an existing file is fine
+  [Fact] public void TheWindowsBackupCheckRefusesOutsideAndAllowsAnOldFile() {
+    var outside = Path.Combine(Directory.CreateTempSubdirectory("zgwout2").FullName, "b.img");
+    Assert.NotNull(SdHelperPaths.BackupProblem(Profile, outside, existingIsFine: true));
+    var old = Path.Combine(Profile, "older.img");
+    File.WriteAllText(old, "x");
+    Assert.Null(SdHelperPaths.BackupProblem(Profile, old, existingIsFine: true));
+    Assert.NotNull(SdHelperPaths.BackupProblem(Profile, old));
+  }
 }

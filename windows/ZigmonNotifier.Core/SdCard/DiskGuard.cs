@@ -64,7 +64,10 @@ public static class DiskGuard {
   // STORAGE_DEVICE_DESCRIPTOR and the PnP instance path give, read by the helper itself). Anything that names itself a
   // stick or a drive is refused, and so is anything that does not say - fail safe: "only a microSD card in a USB card reader".
   static readonly string[] ReaderWords = { "CARD", "READER", "SD/MMC", "SD MMC", "SDXC", "SDHC", "MICROSD", "MICRO SD",
-    "CRW", "MULTI", "STORAGE DEVICE", "MASSSTORAGECLASS", "MS/MS-PRO", "CF/SM" };
+    "CRW", "MULTI", "STORAGE DEVICE", "MASSSTORAGECLASS", "MS/MS-PRO", "CF/SM",
+    // (the fourth bug hunt) branded readers that name only their product code: Transcend TS-RDF5/8/9, SanDisk
+    // MobileMate/ImageMate SDDR-xxx, Kingston MobileLite FCR-xxx
+    "RDF", "SDDR", "FCR", "MOBILELITE", "MOBILE LITE", "MOBILEMATE", "MOBILE MATE", "IMAGEMATE", "IMAGE MATE" };
   static readonly string[] NotReaderWords = { "FLASH DRIVE", "FLASH DISK", "CRUZER", "DATATRAVELER", "JUMPDRIVE", "THUMB",
     "PENDRIVE", "PEN DRIVE", "DISK ON KEY", "ULTRA FIT", "STICK", "SSD", "HDD", "HARD DISK", "HARD DRIVE", "PORTABLE",
     "EXTERNAL", "ELEMENTS", "PASSPORT", "EXPANSION", "BACKUP PLUS", "EXPRESS" };

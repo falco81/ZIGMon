@@ -242,6 +242,12 @@ void settingsOf(Module* m, JsonObject values) {
 int applySettings(Module* m, JsonObjectConst values, const char* by, bool* reboot, String& err) {
   *reboot = false;
   if (health::safeMode()) { err = "safe mode: the modules are not running; restart normally first"; return 409; }
+  // (1.15.0, the fourth bug hunt) while the module is being switched (its start or stop may have let the lock go), no
+  // setting is taken either: nothing saved that the answer then calls refused, nothing changed under a running start()
+  if (changing(m)) {
+    err = String(m->name()) + " is being switched right now: try again in a moment";
+    return 409;
+  }
   if (m->ownsSwitch()) return m->settingsSet(values, err) ? 0 : 400;
   JsonVariantConst en = values["enabled"];
   if (!en.isNull() && !en.is<bool>()) { err = "enabled: true or false"; return 400; }
