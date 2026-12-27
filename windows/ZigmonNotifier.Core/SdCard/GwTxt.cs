@@ -28,13 +28,16 @@ public static class GwTxt {
     if (ssid.Length == 0) bad.Add("wifi_ssid: the Wi-Fi network's name is needed");
     else if (Encoding.UTF8.GetByteCount(ssid) > 32) bad.Add("wifi_ssid: at most 32 bytes");
     var pw = Get("wifi_password");
-    if (pw.Length != 0 && (pw.Length < 8 || pw.Length > 63)) bad.Add("wifi_password: 8 to 63 characters (empty for an open network)");
+    // (1.12.0) the Pi's rules exactly (zigmon-gw-firstboot.py check): 8-63 characters or 64 hex digits, empty = open
+    if (pw.Length != 0 && !Regex.IsMatch(pw, "^[0-9a-fA-F]{64}$") && (pw.Length < 8 || pw.Length > 63)) bad.Add("wifi_password: 8 to 63 characters (empty for an open network)");
     var cc = Get("wifi_country");
     if (cc.Length != 0 && !Regex.IsMatch(cc, "^[A-Za-z]{2}$")) bad.Add("wifi_country: two letters, like CZ");
     var host = Get("hostname");
-    if (host.Length != 0 && !Regex.IsMatch(host, "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")) bad.Add("hostname: a-z, 0-9 and -");
+    if (host.Length != 0 && !Regex.IsMatch(host, "^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$")) bad.Add("hostname: a-z, 0-9 and -, 1 to 32, not starting or ending with -");
     var ap = Get("admin_password");
-    if (ap.Length != 0 && (ap.Length < 8 || ap.Length > 128)) bad.Add("admin_password: 8 to 128 characters");
+    if (ap.Length != 0 && (ap.Length < 8 || ap.Length > 64)) bad.Add("admin_password: 8 to 64 characters");
+    var nm = Get("name");
+    if (nm.Length > 40) bad.Add("name: up to 40 characters");
     var ssh = Get("ssh").ToLowerInvariant();
     if (ssh.Length != 0 && ssh != "on" && ssh != "off") bad.Add("ssh: on or off");
     foreach (var k in YesNo) {

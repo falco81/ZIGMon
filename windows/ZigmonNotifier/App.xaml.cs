@@ -31,10 +31,10 @@ public partial class App : Application
         string? helperDir = ArgAfter(e.Args, "--sd-helper");
         if (helperDir is not null)
         {
-            string mine = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ZIGMonNotifier", "sd");
-            string full = System.IO.Path.GetFullPath(helperDir);
-            int code = full.StartsWith(mine + System.IO.Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
-                ? Core.SdCard.SdHelper.Run(new SdCard.WindowsDisks(), full) : 2;
+            // (1.12.0) the request from the command line (fixed when Windows started us), the folder only for the answer -
+            // not checked against this account's LOCALAPPDATA: with over-the-shoulder UAC the helper runs as another account
+            int code = Core.SdCard.SdHelper.Run(new SdCard.WindowsDisks(), System.IO.Path.GetFullPath(helperDir),
+                                                ArgAfter(e.Args, "--sd-request"));
             Shutdown(code);
             return;
         }

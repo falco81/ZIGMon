@@ -84,6 +84,17 @@ public class SdCardGuardTests {
     Assert.NotEmpty(GwTxt.Check(new Dictionary<string, string> { ["wifi_ssid"] = "Home", ["rm"] = "-rf" }));
     Assert.NotEmpty(GwTxt.Check(new Dictionary<string, string> { ["wifi_ssid"] = new string('x', 33) }));
   }
+  // (1.12.0) the Pi's limits exactly: what the form passes, the Pi applies (an empty password = an open network)
+  [Fact] public void GwTxtLimitsAreThePisLimits() {
+    Assert.Empty(GwTxt.Check(new Dictionary<string, string> { ["wifi_ssid"] = "Cafe", ["wifi_password"] = "" }));
+    Assert.Empty(GwTxt.Check(new Dictionary<string, string> { ["wifi_ssid"] = "Home", ["wifi_password"] = new string('a', 64) }));
+    Assert.NotEmpty(GwTxt.Check(new Dictionary<string, string> { ["wifi_ssid"] = "Home", ["wifi_password"] = new string('z', 64) }));
+    Assert.Empty(GwTxt.Check(new Dictionary<string, string> { ["wifi_ssid"] = "Home", ["hostname"] = new string('h', 32) }));
+    Assert.NotEmpty(GwTxt.Check(new Dictionary<string, string> { ["wifi_ssid"] = "Home", ["hostname"] = new string('h', 33) }));
+    Assert.Empty(GwTxt.Check(new Dictionary<string, string> { ["wifi_ssid"] = "Home", ["admin_password"] = new string('p', 64) }));
+    Assert.NotEmpty(GwTxt.Check(new Dictionary<string, string> { ["wifi_ssid"] = "Home", ["admin_password"] = new string('p', 65) }));
+    Assert.NotEmpty(GwTxt.Check(new Dictionary<string, string> { ["wifi_ssid"] = "Home", ["name"] = new string('n', 41) }));
+  }
   [Fact] public void GwTxtKeysAreTheOnesThePiReads() {
     var dir = System.IO.Path.GetDirectoryName(typeof(SdCardGuardTests).Assembly.Location)!;
     string? root = dir;

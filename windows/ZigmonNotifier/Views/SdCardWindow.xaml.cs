@@ -217,9 +217,9 @@ public partial class SdCardWindow : Window
             };
             string dir = Path.Combine(WorkDir("sd"), Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(dir);
-            File.WriteAllText(Path.Combine(dir, SdHelper.RequestFile), JsonSerializer.Serialize(req));
+            // (1.12.0) the request on the helper's command line, never in a file another program could swap
             Status.Text = "Windows asks for administrator rights: the card is opened only by the helper, which checks it all again.";
-            var psi = new ProcessStartInfo(Environment.ProcessPath!, "--sd-helper \"" + dir + "\"") { UseShellExecute = true, Verb = "runas" };
+            var psi = new ProcessStartInfo(Environment.ProcessPath!, "--sd-helper \"" + dir + "\" --sd-request " + SdHelper.Encode(req)) { UseShellExecute = true, Verb = "runas" };
             Process? p;
             try { p = Process.Start(psi); }
             catch (Win32Exception) { Status.Text = "Not written: administrator rights were not given."; return; }

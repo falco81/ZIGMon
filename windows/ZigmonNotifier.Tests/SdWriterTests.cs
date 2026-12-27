@@ -114,19 +114,15 @@ public class SdHelperTests {
   static readonly VolumeInfo Vol = new("E:", "bootfs", false, false, false, false, false, true);
   static DiskInfo Card(BusType bus = BusType.Usb) => new(3, bus, true, 31_914_983_424, "Generic", "S1", "USBSTOR\\X", false, false, new[] { Vol });
 
-  static string Dir(SdRequest r) {
-    var d = Directory.CreateTempSubdirectory().FullName;
-    File.WriteAllText(Path.Combine(d, SdHelper.RequestFile), System.Text.Json.JsonSerializer.Serialize(r));
-    return d;
-  }
+  static (string, string) Dir(SdRequest r) => (Directory.CreateTempSubdirectory().FullName, SdHelper.Encode(r));
   static SdResult Result(string d) => System.Text.Json.JsonSerializer.Deserialize<SdResult>(File.ReadAllText(Path.Combine(d, SdHelper.ResultFile)))!;
 
   [Fact] public void TheHelperWritesAfterItsOwnChecks() {
     var img = Path.GetTempFileName() + ".img";
     File.WriteAllBytes(img, Enumerable.Range(0, 1 << 20).Select(i => (byte)i).ToArray());
     var sys = new OneCard(Card());
-    var d = Dir(new SdRequest { Op = "write", Disk = 3, Serial = "S1", Instance = "USBSTOR\\X", Size = 31_914_983_424, NewDisks = new() { 3 }, Typed = "ERASE", Image = img });
-    Assert.Equal(0, SdHelper.Run(sys, d));
+    var (d, q) = Dir(new SdRequest { Op = "write", Disk = 3, Serial = "S1", Instance = "USBSTOR\\X", Size = 31_914_983_424, NewDisks = new() { 3 }, Typed = "ERASE", Image = img });
+    Assert.Equal(0, SdHelper.Run(sys, d, q));
     Assert.True(Result(d).Ok);
     Assert.True(sys.Wrote);
     Assert.True(File.Exists(Path.Combine(d, SdHelper.ProgressFile)));
@@ -135,22 +131,56 @@ public class SdHelperTests {
     var img = Path.GetTempFileName() + ".img";
     File.WriteAllBytes(img, new byte[4096]);
     var sys = new OneCard(Card(BusType.Nvme));   // the request says nothing of the bus: the helper looks itself
-    var d = Dir(new SdRequest { Op = "write", Disk = 3, Serial = "S1", Instance = "USBSTOR\\X", Size = 31_914_983_424, NewDisks = new() { 3 }, Typed = "ERASE", Image = img });
-    Assert.Equal(1, SdHelper.Run(sys, d));
+    var (d, q) = Dir(new SdRequest { Op = "write", Disk = 3, Serial = "S1", Instance = "USBSTOR\\X", Size = 31_914_983_424, NewDisks = new() { 3 }, Typed = "ERASE", Image = img });
+    Assert.Equal(1, SdHelper.Run(sys, d, q));
     Assert.Contains("not on USB", Result(d).Message);
     Assert.False(sys.Wrote);
   }
   [Fact] public void TheHelperRefusesAnotherCard() {
     var sys = new OneCard(Card());
-    var d = Dir(new SdRequest { Op = "write", Disk = 3, Serial = "OTHER", Instance = "USBSTOR\\X", Size = 31_914_983_424, NewDisks = new() { 3 }, Typed = "ERASE", Image = "x.img" });
-    Assert.Equal(1, SdHelper.Run(sys, d));
+    var (d, q) = Dir(new SdRequest { Op = "write", Disk = 3, Serial = "OTHER", Instance = "USBSTOR\\X", Size = 31_914_983_424, NewDisks = new() { 3 }, Typed = "ERASE", Image = "x.img" });
+    Assert.Equal(1, SdHelper.Run(sys, d, q));
     Assert.Contains("not the same card", Result(d).Message);
     Assert.False(sys.Wrote);
   }
   [Fact] public void ABadRequestIsSaid() {
     var d = Directory.CreateTempSubdirectory().FullName;
-    File.WriteAllText(Path.Combine(d, SdHelper.RequestFile), "{nope");
-    Assert.Equal(1, SdHelper.Run(new OneCard(Card()), d));
+    Assert.Equal(1, SdHelper.Run(new OneCard(Card()), d, "e25vcGU"));   // "{nope"
     Assert.False(Result(d).Ok);
+  }
+  // (1.12.0) a request.json in the folder (any unelevated program could swap one while UAC asks) is never read
+  [Fact] public void ARequestFileInTheFolderIsNotRead() {
+    var img = Path.GetTempFileName() + ".img";
+    File.WriteAllBytes(img, new byte[4096]);
+    var sys = new OneCard(Card());
+    var (d, _) = Dir(new SdRequest());
+    File.WriteAllText(Path.Combine(d, "request.json"), System.Text.Json.JsonSerializer.Serialize(new SdRequest {
+      Op = "write", Disk = 3, Serial = "S1", Instance = "USBSTOR\\X", Size = 31_914_983_424, NewDisks = new() { 3 }, Typed = "ERASE", Image = img }));
+    Assert.Equal(1, SdHelper.Run(sys, d, null));
+    Assert.False(sys.Wrote);
+  }
+  // (1.12.0) the result and progress files: a link planted under their names is replaced, never written through
+  [Fact] public void ALinkInTheFolderIsNotFollowed() {
+    var victim = Path.GetTempFileName();
+    File.WriteAllText(victim, "precious");
+    var sys = new OneCard(Card());
+    var (d, q) = Dir(new SdRequest { Op = "write", Disk = 3, Serial = "OTHER", Instance = "USBSTOR\\X", Size = 31_914_983_424, NewDisks = new() { 3 }, Typed = "ERASE", Image = "x.img" });
+    File.CreateSymbolicLink(Path.Combine(d, SdHelper.ResultFile + ".tmp"), victim);
+    Assert.Equal(1, SdHelper.Run(sys, d, q));
+    Assert.Equal("precious", File.ReadAllText(victim));
+    Assert.False(Result(d).Ok);
+  }
+  // (1.12.0) a backup only into a .img file, never through a link
+  [Fact] public void ABackupIntoALinkOrNotAnImageIsRefused() {
+    var victim = Path.GetTempFileName();
+    File.WriteAllText(victim, "precious");
+    var link = Path.Combine(Directory.CreateTempSubdirectory().FullName, "b.img");
+    File.CreateSymbolicLink(link, victim);
+    foreach (var outFile in new[] { link, Path.Combine(Path.GetTempPath(), "b.txt") }) {
+      var sys = new OneCard(Card());
+      var (d, q) = Dir(new SdRequest { Op = "backup", Disk = 3, Serial = "S1", Instance = "USBSTOR\\X", Size = 31_914_983_424, NewDisks = new() { 3 }, Out = outFile });
+      Assert.Equal(1, SdHelper.Run(sys, d, q));
+    }
+    Assert.Equal("precious", File.ReadAllText(victim));
   }
 }
