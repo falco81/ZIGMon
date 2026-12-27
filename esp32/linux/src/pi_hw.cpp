@@ -11,8 +11,15 @@
 #include <sys/ioctl.h>
 #include <unistd.h>
 
+#include <dirent.h>
+#include <time.h>
+
+#include <atomic>
+#include <condition_variable>
 #include <cstring>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "core_log.h"
@@ -117,8 +124,86 @@ void panelInit() {
 }  // namespace
 
 namespace {
-const char* kPwm = "/sys/class/pwm/pwmchip0";
+// (1.15.1) the PWM chip that drives GPIO 13: the SoC's own (its device is .../pwm@7e20c000 on the Zero 2 W), found by
+// name, not assumed to be pwmchip0 (another PWM driver may be numbered first)
+std::string g_pwmChip = "/sys/class/pwm/pwmchip0";
 bool g_pwm = false;
+std::string g_pwmWhy;   // why the hardware PWM is not used (for the module page)
+// (1.15.1) without the hardware PWM (no dtoverlay=pwm yet, or no reboot since): the brightness by software PWM on the
+// GPIO line, 250 Hz, so the slider works at once instead of only on and off
+std::thread g_soft;
+std::mutex g_softMx;
+std::condition_variable g_softCv;
+std::atomic<int> g_duty{100};
+std::atomic<bool> g_softStop{false};
+bool g_softOn = false;
+void softLoop() {
+  const long periodUs = 4000;
+  while (!g_softStop.load()) {
+    int d = g_duty.load();
+    if (d <= 0 || d >= 100) {
+      setLine(g_bl, d >= 100);
+      std::unique_lock<std::mutex> lk(g_softMx);
+      g_softCv.wait_for(lk, std::chrono::milliseconds(500), [&] { return g_softStop.load() || (g_duty.load() > 0 && g_duty.load() < 100); });
+      continue;
+    }
+    long on = periodUs * d / 100;
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    auto addUs = [](struct timespec& ts, long us) {
+      ts.tv_nsec += us * 1000;
+      while (ts.tv_nsec >= 1000000000L) { ts.tv_nsec -= 1000000000L; ts.tv_sec++; }
+    };
+    for (int i = 0; i < 25 && !g_softStop.load() && g_duty.load() == d; i++) {   // 0.1 s, then the duty read again
+      setLine(g_bl, true);
+      addUs(t, on);
+      clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &t, nullptr);
+      setLine(g_bl, false);
+      addUs(t, periodUs - on);
+      clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &t, nullptr);
+    }
+  }
+}
+void softStart() {
+  if (g_softOn) return;
+  g_softStop = false;
+  g_soft = std::thread(softLoop);
+  g_softOn = true;
+}
+void softStopNow() {
+  if (!g_softOn) return;
+  g_softStop = true;
+  g_softCv.notify_all();
+  if (g_soft.joinable()) g_soft.join();
+  g_softOn = false;
+}
+std::string readSmall(const std::string& p) {
+  FILE* f = fopen(p.c_str(), "r");
+  if (!f) return "";
+  char b[256] = "";
+  size_t n = fread(b, 1, sizeof b - 1, f);
+  fclose(f);
+  b[n] = 0;
+  return b;
+}
+// the SoC PWM's chip: the pwmchipN whose device is the BCM283x PWM (7e20c000) with two channels; else pwmchip0
+std::string findPwmChip() {
+  const char* base = "/sys/class/pwm";
+  DIR* d = opendir(base);
+  if (!d) return "";
+  std::string first, soc;
+  while (struct dirent* e = readdir(d)) {
+    if (strncmp(e->d_name, "pwmchip", 7) != 0) continue;
+    std::string c = std::string(base) + "/" + e->d_name;
+    if (atoi(readSmall(c + "/npwm").c_str()) < 2) continue;
+    if (first.empty() || c < first) first = c;
+    char tgt[512] = "";
+    ssize_t n = readlink((c + "/device").c_str(), tgt, sizeof tgt - 1);
+    if (n > 0) { tgt[n] = 0; if (strstr(tgt, "20c000") || strstr(tgt, "pwm@7e20c000")) soc = c; }
+  }
+  closedir(d);
+  return soc.empty() ? first : soc;
+}
 bool writeStr(const std::string& p, const std::string& v) {
   FILE* f = fopen(p.c_str(), "w");
   if (!f) return false;
@@ -126,13 +211,31 @@ bool writeStr(const std::string& p, const std::string& v) {
   return fclose(f) == 0 && ok;
 }
 bool pwmUp() {
-  std::string d = std::string(kPwm) + "/pwm1";
+  g_pwmWhy.clear();
+  std::string chip = findPwmChip();
+  if (chip.empty()) {
+    g_pwmWhy = pihwConfiguredPwm() ? "the PWM line is in config.txt but the kernel has no PWM yet: reboot the Pi once"
+                                   : "no PWM line in config.txt yet (the module writes it; then reboot once)";
+    return false;
+  }
+  g_pwmChip = chip;
+  std::string d = chip + "/pwm1";
   if (access(d.c_str(), F_OK) != 0) {
-    if (!writeStr(std::string(kPwm) + "/export", "1")) return false;
+    if (!writeStr(chip + "/export", "1")) {
+      g_pwmWhy = std::string("could not export PWM channel 1 of ") + chip + ": " + strerror(errno) +
+                 (errno == EACCES ? " (the zigmon-gw user is not in the gpio group, or the udev rule for /sys/class/pwm is missing)" : "");
+      return false;
+    }
     for (int i = 0; i < 20 && access((d + "/period").c_str(), W_OK) != 0; i++) delay(50);   // udev sets the group
   }
+  // the period first (duty 0), then on: with the old period a new one shorter than the duty is refused
   writeStr(d + "/enable", "0");
-  return writeStr(d + "/period", "1000000") && writeStr(d + "/duty_cycle", "0") && writeStr(d + "/enable", "1");
+  writeStr(d + "/duty_cycle", "0");
+  if (!writeStr(d + "/period", "1000000") || !writeStr(d + "/duty_cycle", "0") || !writeStr(d + "/enable", "1")) {
+    g_pwmWhy = std::string("PWM channel 1 of ") + chip + " refused its settings: " + strerror(errno);
+    return false;
+  }
+  return true;
 }
 }  // namespace
 bool pihwOpen(int yGpio, char* why, size_t cap) {
@@ -174,8 +277,9 @@ bool pihwOpen(int yGpio, char* why, size_t cap) {
   g_dc = requestLines(&dc, 1, true, false, "zigmon-gw lcd dc");
   int eDc = errno;
   // the backlight: PWM when the overlay gave GPIO 13 to it (then the line is the PWM's, not ours), else the GPIO line
-  g_pwm = access(kPwm, F_OK) == 0 && pwmUp();
-  if (g_pwm) LOGI(MOD, "backlight: PWM on GPIO 13 (brightness in steps of 1 %%)");
+  g_pwm = pwmUp();
+  if (g_pwm) LOGI(MOD, "backlight: hardware PWM on GPIO 13 (%s, brightness in steps of 1 %%)", g_pwmChip.c_str());
+  else LOGI(MOD, "backlight: software PWM on GPIO 13 (%s)", g_pwmWhy.c_str());
   g_bl = g_pwm ? -2 : requestLines(&bl, 1, true, false, "zigmon-gw lcd bl");
   int eBl = errno;
   const char* sd = spiDev();
@@ -209,10 +313,12 @@ bool pihwOpen(int yGpio, char* why, size_t cap) {
   ioctl(g_spi, SPI_IOC_RD_MAX_SPEED_HZ, &got);
   LOGI(MOD, "SPI: %s mode 0, %lu Hz; the ST7789 started", sd, (unsigned long)got);
   panelInit();
+  if (!g_pwm && g_bl >= 0) softStart();
   g_open = true;
   return true;
 }
 void pihwClose() {
+  softStopNow();
   if (g_bl == -2) g_bl = -1;
   for (int* fd : {&g_in, &g_dc, &g_bl, &g_spi, &g_chip, &g_fakeFd}) if (*fd >= 0) { close(*fd); *fd = -1; }
   g_open = false;
@@ -255,7 +361,14 @@ bool pihwButton(int* btn, bool* down, int timeoutMs) {
 // (Pi) the backlight's brightness: GPIO 13 is PWM0 channel 1 with dtoverlay=pwm,pin=13,func=4 (the helper writes it):
 // /sys/class/pwm/pwmchip0/pwm1 at 1 kHz, the duty cycle the level (Raspberry Pi OS's udev rule gives the gpio group
 // the pwm files). Without it: on or off on the GPIO line.
-bool pihwPwm() { return g_pwm; }
+// (1.15.1) without it, software PWM on the line: the brightness works either way
+bool pihwPwm() { return pihwBacklightMode()[0] != 'o'; }
+const char* pihwBacklightMode() {
+  if (fake()) return access((g_fake + "/pwm").c_str(), F_OK) == 0 ? "pwm" : "soft";
+  if (!g_open) return "off";
+  return g_pwm ? "pwm" : g_softOn ? "soft" : "onoff";
+}
+const char* pihwPwmProblem() { return g_pwm ? "" : g_pwmWhy.c_str(); }
 void pihwBacklightLevel(int pct) {
   if (pct < 0) pct = 0;
   if (pct > 100) pct = 100;
@@ -266,7 +379,12 @@ void pihwBacklightLevel(int pct) {
     return;
   }
   if (g_pwm) {
-    writeStr(std::string(kPwm) + "/pwm1/duty_cycle", std::to_string(pct * 10000));
+    writeStr(g_pwmChip + "/pwm1/duty_cycle", std::to_string(pct * 10000));
+    return;
+  }
+  if (g_softOn) {
+    g_duty = pct;
+    g_softCv.notify_all();
     return;
   }
   setLine(g_bl, pct > 0);

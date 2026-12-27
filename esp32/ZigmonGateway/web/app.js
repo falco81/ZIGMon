@@ -3336,7 +3336,7 @@ function qsTake(i) {
     // (1.11.0) the Bluetooth sniffer: the same kind of page (bzPage), drawn off too (its Settings tab)
     blesniff: { all: true, enabled: true, page: bzPage, draw: () => {}, refresh: () => {}, poll: 60000 },
     // (Pi) the Pirate Audio HAT: a reboot banner while config.txt waits for one, what works, the live buttons; settings below
-    pirateaudio: { keys: [], page: piratePage, draw: () => {}, refresh: (ctx) => pirateRefresh(ctx), poll: 1500 },
+    pirateaudio: { keys: [], page: piratePage, draw: () => {}, refresh: (ctx) => pirateRefresh(ctx), poll: 1500, settings: (page, ctx, fields) => pirateSettings(page, ctx, fields) },
     // (PROTOCOL.md 19) the Bluetooth remote: its state, pairing, the hosts, a pad to try it; the settings form below
     // (1.5.0) the EFR32 radio's submodules
     zbmon: { keys: [], page: zbmonPage, draw: () => {}, refresh: zbmonRefresh, poll: 3000 },
@@ -6821,6 +6821,7 @@ function qsTake(i) {
   async function pirateRefresh(ctx) {
     const st = await api('/m/pirateaudio/x/status').catch(() => null);
     if (!st || !ctx.pa) return;
+    paModeBadge(ctx, st);
     const sig = JSON.stringify([st.reboot_needed, st.display, st.problem, st.detected, st.configured, st.font, st.lit]);
     if (ctx.paSig === sig && ctx.paPress) {   // only the live parts
       ctx.paPress.textContent = pressText(st);
@@ -6858,6 +6859,252 @@ function qsTake(i) {
         h('div.gap'), kv([['Last press', ctx.paPress], ['Presses', ctx.paCount], ['Page on the display', ctx.paPage]]),
         h('details', { style: 'margin-top:10px' }, h('summary', 'Pins the HAT uses'),
           kv((st.pins || []).map((p) => ['GPIO ' + p.gpio, p.role]))))));
+  }
+  // ---- (1.15.1) the Pirate Audio settings, drawn as controls of their own ----------------------------------------
+  // Sliders try their value on the display at once (POST x/preview, at most every 80 ms while dragged) and save on
+  // release; every other control saves as soon as it changes (one request, 450 ms after the last change). The keys
+  // and values are the module's settings (GET/POST /api/m/pirateaudio/settings), as the plain form had them.
+  const PA_SCREENS = [
+    ['home', 'Home', 'Name, time, Wi-Fi and ZIGMon at a glance'],
+    ['now', 'Now playing', 'What the audio module plays, the volume'],
+    ['deck', 'Deck', 'The deck\'s pages: tiles you run with Y'],
+    ['zigmon', 'ZIGMon screens', 'The screens laid out in ZIGMon'],
+    ['clock', 'Clock', 'A big clock and the date'],
+    ['network', 'Network', 'Wi-Fi, address, signal'],
+    ['system', 'System', 'CPU, memory, disk, temperature'],
+    ['gateway', 'Gateway', 'Modules, problems, the firmware'],
+  ];
+  const PA_DIM = [0, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600];
+  const PA_ADV = [0, 5, 10, 15, 20, 30, 45, 60];
+  const paSecs = (s) => !s ? 'never' : s < 60 ? s + ' s' : s < 3600 ? (s / 60) + ' min' : (s / 3600) + ' h';
+  const paHH = (x) => String(x).padStart(2, '0') + ':00';
+  const paNear = (list, v) => list.reduce((b, x, i) => Math.abs(x - v) < Math.abs(list[b] - v) ? i : b, 0);
+  // a screen as the display draws it, small (a canvas, 240 x 240 drawn, shown at its box's size)
+  function paShot(kind, scale) {
+    const c = h('canvas.pa-shot', { width: 240 * (scale || 1), height: 240 * (scale || 1), 'data-kind': kind });
+    const g = c.getContext('2d');
+    g.scale(scale || 1, scale || 1);
+    const bg = g.createLinearGradient(0, 0, 0, 240);
+    bg.addColorStop(0, '#111826'); bg.addColorStop(1, '#070a10');
+    g.fillStyle = bg; g.fillRect(0, 0, 240, 240);
+    const txt = (t, x, y, sz, col, al, wt) => { g.fillStyle = col || '#e6e9ef'; g.font = (wt || 600) + ' ' + sz + 'px system-ui, sans-serif'; g.textAlign = al || 'left'; g.fillText(t, x, y); };
+    const bar = (x, y, w, f, col) => { g.fillStyle = '#1e2633'; g.fillRect(x, y, w, 10); g.fillStyle = col; g.fillRect(x, y, w * f, 10); };
+    const rr = (x, y, w, hh, r, col) => { g.fillStyle = col; g.beginPath(); g.roundRect ? g.roundRect(x, y, w, hh, r) : g.rect(x, y, w, hh); g.fill(); };
+    const title = (PA_SCREENS.find((x) => x[0] === kind) || [kind, kind])[1];
+    if (kind !== 'clock') { rr(0, 0, 240, 34, 0, '#161d2a'); txt(title, 12, 23, 16, '#9fb0c8', 'left', 700); txt('12:30', 228, 23, 15, '#e6e9ef', 'right'); }
+    if (kind === 'home') {
+      txt('ZigmonGW', 120, 92, 28, '#ffffff', 'center', 800);
+      txt('192.168.1.20', 120, 120, 16, '#8b94a3', 'center', 500);
+      [['Wi-Fi', '#3fb950'], ['ZIGMon', '#3fb950'], ['Audio', '#58a6ff']].forEach((p, i) => { rr(18 + i * 70, 150, 64, 30, 15, '#1b2533'); g.fillStyle = p[1]; g.beginPath(); g.arc(32 + i * 70, 165, 5, 0, 7); g.fill(); txt(p[0], 41 + i * 70, 170, 12, '#cfd6e2', 'left', 600); });
+      txt('A/B pages \u00b7 X/Y volume', 120, 220, 12, '#5d6878', 'center', 500);
+    } else if (kind === 'now') {
+      rr(20, 50, 80, 80, 12, '#7c4dff'); txt('\u266b', 60, 105, 42, '#ffffff', 'center');
+      txt('Doorbell', 112, 78, 18, '#ffffff', 'left', 700); txt('Speaker', 112, 100, 13, '#8b94a3', 'left', 500);
+      bar(20, 150, 200, 0.55, '#58a6ff'); txt('Volume 55 %', 20, 185, 14, '#cfd6e2', 'left', 600);
+      txt('\u25c0\u25c0   \u25a0   \u25b6\u25b6', 120, 222, 18, '#9fb0c8', 'center');
+    } else if (kind === 'deck' || kind === 'zigmon') {
+      const cols = ['#3fb950', '#d29922', '#58a6ff', '#f85149', '#a371f7', '#39c5cf'];
+      for (let i = 0; i < 6; i++) { const x = 12 + (i % 3) * 74, y = 46 + Math.floor(i / 3) * 92; rr(x, y, 68, 84, 10, '#1b2533'); rr(x, y, 68, 5, 3, cols[i]); txt(kind === 'deck' ? ['Light', 'Plug', 'Heat', 'Door', 'Fan', 'TV'][i] : ['21.4\u00b0', '48 %', 'on', 'off', '7 W', '1012'][i], x + 34, y + 52, kind === 'deck' ? 13 : 16, '#e6e9ef', 'center', 700); }
+    } else if (kind === 'clock') {
+      txt('12:30', 120, 132, 68, '#ffffff', 'center', 800);
+      txt('Sunday 27 December', 120, 170, 15, '#8b94a3', 'center', 500);
+      g.strokeStyle = '#58a6ff'; g.lineWidth = 4; g.beginPath(); g.arc(120, 120, 108, -1.57, -1.57 + 6.28 * 0.5); g.stroke();
+    } else if (kind === 'network') {
+      for (let i = 0; i < 4; i++) rr(24 + i * 18, 110 - i * 16, 12, 18 + i * 16, 3, i < 3 ? '#3fb950' : '#2a3342');
+      txt('-58 dBm', 110, 90, 22, '#ffffff', 'left', 800); txt('MyNetwork', 110, 112, 14, '#8b94a3', 'left', 500);
+      txt('IP 192.168.1.20', 24, 160, 15, '#cfd6e2', 'left', 600); txt('zigmon-gw.local', 24, 186, 13, '#8b94a3', 'left', 500);
+    } else if (kind === 'system') {
+      [['CPU', 0.22, '#58a6ff'], ['RAM', 0.48, '#a371f7'], ['Disk', 0.31, '#3fb950'], ['Temp 48\u00b0', 0.48, '#d29922']].forEach((r, i) => { txt(r[0], 18, 66 + i * 44, 13, '#9fb0c8', 'left', 600); bar(18, 72 + i * 44, 204, r[1], r[2]); });
+    } else if (kind === 'gateway') {
+      txt('Firmware 1.15', 18, 66, 15, '#cfd6e2', 'left', 600);
+      [['14 modules on', '#3fb950'], ['0 problems', '#3fb950'], ['Up 3 d 4 h', '#58a6ff']].forEach((r, i) => { rr(18, 82 + i * 42, 204, 34, 8, '#1b2533'); g.fillStyle = r[1]; g.beginPath(); g.arc(34, 99 + i * 42, 5, 0, 7); g.fill(); txt(r[0], 48, 104 + i * 42, 14, '#e6e9ef', 'left', 600); });
+    }
+    return c;
+  }
+  // the HAT seen from the front, the picture turned as `rot` turns it (270: upright, the labels next to A, B, X, Y)
+  function paHat(rot, fixed) {
+    const ns = 'http://www.w3.org/2000/svg';
+    const el = (t, a, kids) => { const e = document.createElementNS(ns, t); for (const k in a) e.setAttribute(k, a[k]); (kids || []).forEach((x) => e.appendChild(x)); return e; };
+    const tx = (s, a) => { const e = el('text', a); e.textContent = s; return e; };
+    const turn = (rot - 270 + 360) % 360;
+    // the labels on screen: their places turn with the picture; with "turn", each button does what its label says
+    const labels = ['\u25c0', '\u25b6', '\u2212', '+'];   // what the slots beside A, B, X, Y mean upright
+    const slot = (i) => { const k = turn / 90; const order = [0, 1, 3, 2]; return order[(order.indexOf(i) + k) % 4]; };
+    const svg = el('svg', { viewBox: '0 0 160 120', class: 'pa-hat' }, [
+      el('rect', { x: 4, y: 6, width: 152, height: 108, rx: 10, fill: '#0f3d2a', stroke: '#1d6b48', 'stroke-width': 2 }),
+      el('rect', { x: 46, y: 18, width: 68, height: 84, rx: 6, fill: '#05070a', stroke: '#2b3442' }),
+      el('g', { transform: 'rotate(' + turn + ' 80 60)' }, [
+        el('rect', { x: 52, y: 32, width: 56, height: 56, rx: 3, fill: '#111826' }),
+        el('rect', { x: 52, y: 32, width: 56, height: 9, fill: '#1c2636' }),
+        tx('12:30', { x: 80, y: 70, 'text-anchor': 'middle', 'font-size': 15, 'font-weight': 800, fill: '#fff', 'font-family': 'system-ui,sans-serif' }),
+        el('path', { d: 'M80 44 l5 6 h-10 z', fill: '#58a6ff' }),
+      ]),
+    ]);
+    [['A', 22, 38], ['B', 22, 82], ['X', 138, 38], ['Y', 138, 82]].forEach((b, i) => {
+      svg.appendChild(el('circle', { cx: b[1], cy: b[2], r: 9, fill: '#1b2533', stroke: '#8b94a3', 'stroke-width': 1.5 }));
+      svg.appendChild(tx(b[0], { x: b[1], y: b[2] + 4, 'text-anchor': 'middle', 'font-size': 10, 'font-weight': 700, fill: '#e6e9ef', 'font-family': 'system-ui,sans-serif' }));
+      const what = fixed ? labels[i] : labels[slot(i)];
+      svg.appendChild(tx(what, { x: i < 2 ? b[1] + 16 : b[1] - 16, y: b[2] + 4, 'text-anchor': 'middle', 'font-size': 9, fill: '#58a6ff', 'font-family': 'system-ui,sans-serif' }));
+    });
+    return svg;
+  }
+  function pirateSettings(page, ctx, fields) {
+    const P = ctx.paSet = { el: h('div.pa-set'), v: Object.assign({}, ctx.d.settings || {}), pend: {}, t: 0, prevAt: 0, prevT: 0 };
+    add(page, P.el);
+    const keys = new Set(fields.map((f) => f.key));
+    const state = h('span.pa-saved', '');
+    const setState = (t, k) => { state.textContent = t; state.className = 'pa-saved ' + (k || ''); };
+    const save = (patch) => {
+      Object.assign(P.v, patch); Object.assign(P.pend, patch);
+      setState('Saving\u2026', 'busy');
+      clearTimeout(P.t);
+      P.t = setTimeout(async () => {
+        const body = P.pend; P.pend = {};
+        try { await api('/m/pirateaudio/settings', body); setState('Saved', 'ok'); }
+        catch (e) { setState('Not saved: ' + (e.message || e), 'bad'); toast(String(e.message || e), 'crit'); }
+      }, 450);
+    };
+    P.save = save;
+    // the value tried on the display while a slider moves: leading and trailing, at most one request every 80 ms
+    const preview = (body) => {
+      P.prevBody = body;
+      const go = () => { P.prevAt = Date.now(); P.prevT = 0; const b = P.prevBody; api('/m/pirateaudio/x/preview', b).catch(() => {}); };
+      const wait = 80 - (Date.now() - P.prevAt);
+      if (wait <= 0) go(); else if (!P.prevT) P.prevT = setTimeout(go, wait);
+    };
+    P.preview = preview;
+    // a big slider: its bubble, its track filled to the value; input = try it, change = save it
+    const slider = (key, label, ic, min, max, unit, prevKey, hint) => {
+      const val = h('b.pa-val');
+      const r = h('input.pa-range', { type: 'range', min, max, step: 1, value: P.v[key] != null ? P.v[key] : min, 'data-key': key, 'aria-label': label });
+      const paint = () => { const p = (r.value - min) / (max - min) * 100; r.style.setProperty('--p', p + '%'); val.textContent = r.value + (unit || ''); if (key === 'brightness' && P.glow) P.glow.style.filter = 'brightness(' + Math.max(0.15, r.value / 100) + ')'; };
+      r.addEventListener('input', () => { paint(); preview({ [prevKey]: +r.value }); });
+      r.addEventListener('change', () => { const o = {}; o[key] = +r.value; save(o); });
+      paint();
+      return h('div.pa-slider', h('div.pa-sl-top', icon(ic), h('span', label), val), r, hint ? h('div.help', hint) : null);
+    };
+    // a slider over a list of steps (seconds)
+    const steps = (key, label, ic, list, hint) => {
+      const val = h('b.pa-val');
+      const r = h('input.pa-range', { type: 'range', min: 0, max: list.length - 1, step: 1, value: paNear(list, +P.v[key] || 0), 'data-key': key, 'aria-label': label });
+      const paint = () => { r.style.setProperty('--p', (r.value / (list.length - 1) * 100) + '%'); val.textContent = paSecs(list[r.value]); };
+      r.addEventListener('input', paint);
+      r.addEventListener('change', () => { const o = {}; o[key] = list[r.value]; save(o); });
+      paint();
+      return h('div.pa-slider', h('div.pa-sl-top', icon(ic), h('span', label), val), r, hint ? h('div.help', hint) : null);
+    };
+    const seg = (key, opts) => {
+      const box = h('div.seg.pa-seg', { 'data-key': key });
+      const draw = () => { clear(box); for (const o of opts) add(box, h('button' + (String(P.v[key]) === o[0] ? '.on' : ''), { type: 'button', 'data-v': o[0], onclick: () => { const x = {}; x[key] = o[0]; save(x); draw(); } }, o[1])); };
+      draw();
+      return box;
+    };
+    // the brightness card: what the display looks like at that level, the three levels
+    P.glow = h('div.pa-glow', paShot(((P.v.screens || 'home').split(',')[0] || 'home'), 1));
+    const modeBadge = h('span.pa-mode');
+    P.modeBadge = modeBadge;
+    const bright = h('div.card.pa-card',
+      h('h2', icon('sun'), 'Brightness', h('span.right', modeBadge)),
+      h('div.pa-bright', P.glow, h('div.pa-bright-sl',
+        keys.has('brightness') ? slider('brightness', 'In use', 'sun', 5, 100, ' %', 'brightness', 'Drag: the display follows as you move it; saved when you let go.') : null,
+        keys.has('dim_level') ? slider('dim_level', 'Dimmed', 'moon', 0, 50, ' %', 'level', '0 = dark (the first press only wakes it)') : null,
+        keys.has('night_level') ? slider('night_level', 'At night', 'moon', 0, 50, ' %', 'level', '0 = dark at night (a press shows it for a while)') : null)));
+    // orientation: four HATs, the buttons
+    const rots = h('div.pa-rots');
+    const drawRots = () => {
+      clear(rots);
+      for (const r of ['270', '0', '90', '180']) {
+        add(rots, h('button.pa-rot' + (String(P.v.rotation) === r ? '.on' : ''), { type: 'button', 'data-rot': r,
+          onclick: () => { preview({ rotation: +r }); save({ rotation: r }); drawRots(); } },
+        paHat(+r, P.v.button_map === 'fixed'), h('span', r === '270' ? 'Upright (270\u00b0)' : r + '\u00b0')));
+      }
+    };
+    drawRots();
+    const bmap = seg('button_map', [['turn', 'Turn with the picture'], ['fixed', 'As printed']]);
+    bmap.addEventListener('click', () => setTimeout(drawRots, 0));
+    const orient = h('div.card.pa-card',
+      h('h2', icon('monitor'), 'Orientation'),
+      keys.has('rotation') ? rots : null,
+      h('div.pa-row', h('div', h('div.pa-lbl', 'Buttons'), keys.has('button_map') ? bmap : null,
+        h('div.help', 'Turn with the picture: each button does what the label beside it says. As printed: A, B, X and Y keep their own job.')),
+      keys.has('y_pin') ? h('div', h('div.pa-lbl', 'Y button pin'), seg('y_pin', [['auto', 'Auto'], ['24', 'GPIO 24'], ['20', 'GPIO 20 (pre-2020)']])) : null));
+    // the screens: thumbnails, on/off by a click, the order by dragging (or the arrows)
+    const grid = h('div.pa-screens');
+    const list = () => String(P.v.screens || '').split(',').filter((x) => PA_SCREENS.some((s) => s[0] === x));
+    const setList = (l) => { save({ screens: l.join(',') }); drawGrid(); if (P.glow) { clear(P.glow); add(P.glow, paShot(l[0] || 'home', 1)); } };
+    let dragFrom = null;
+    const drawGrid = () => {
+      clear(grid);
+      const on = list();
+      const all = on.concat(PA_SCREENS.map((s) => s[0]).filter((k) => !on.includes(k)));
+      all.forEach((k) => {
+        const s = PA_SCREENS.find((x) => x[0] === k);
+        const i = on.indexOf(k), isOn = i >= 0;
+        const tile = h('div.pa-scr' + (isOn ? '.on' : ''), { 'data-kind': k, draggable: isOn ? 'true' : 'false' },
+          h('div.pa-scr-img', paShot(k, 0.5), isOn ? h('span.pa-scr-n', String(i + 1)) : null),
+          h('div.pa-scr-t', h('b', s[1]), h('span', s[2])),
+          h('div.pa-scr-a',
+            isOn ? h('button.pa-mv', { type: 'button', title: 'Earlier', disabled: i === 0, onclick: (e) => { e.stopPropagation(); const l = list(); [l[i - 1], l[i]] = [l[i], l[i - 1]]; setList(l); } }, '\u2039') : null,
+            h('label.pa-tg', h('input', { type: 'checkbox', checked: isOn, 'aria-label': 'Show ' + s[1],
+              onchange: (e) => { const l = list(); if (e.target.checked) l.push(k); else { if (l.length <= 1) { e.target.checked = true; toast('At least one screen stays', 'warn'); return; } l.splice(l.indexOf(k), 1); } setList(l); } }), h('span')),
+            isOn ? h('button.pa-mv.pa-mv-r', { type: 'button', title: 'Later', disabled: i === on.length - 1, onclick: (e) => { e.stopPropagation(); const l = list(); [l[i + 1], l[i]] = [l[i], l[i + 1]]; setList(l); } }, '\u203a') : null));
+        tile.addEventListener('dragstart', (e) => { dragFrom = k; tile.classList.add('drag'); e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', k); });
+        tile.addEventListener('dragend', () => { tile.classList.remove('drag'); dragFrom = null; });
+        tile.addEventListener('dragover', (e) => { if (dragFrom && isOn && dragFrom !== k) { e.preventDefault(); tile.classList.add('over'); } });
+        tile.addEventListener('dragleave', () => tile.classList.remove('over'));
+        tile.addEventListener('drop', (e) => { e.preventDefault(); tile.classList.remove('over'); const from = dragFrom || e.dataTransfer.getData('text/plain'); const l = list(); const a = l.indexOf(from), b = l.indexOf(k); if (a < 0 || b < 0 || a === b) return; l.splice(a, 1); l.splice(b, 0, from); setList(l); });
+        add(grid, tile);
+      });
+    };
+    drawGrid();
+    const screens = h('div.card.pa-card.pa-wide',
+      h('h2', icon('tv'), 'Screens', h('span.right.dim.small', 'click to show or hide \u00b7 drag to reorder')),
+      keys.has('screens') ? grid : null,
+      h('div.pa-row',
+        keys.has('rotate_s') ? steps('rotate_s', 'Next screen by itself', 'refresh', PA_ADV, 'Untouched this long, the next screen shows.') : null,
+        keys.has('deck_style') ? h('div', h('div.pa-lbl', 'Deck pages as'), seg('deck_style', [['tiles', 'Tiles'], ['list', 'A list'], ['big', 'One big value']]), h('div.help', 'X moves, Y runs as always.')) : null));
+    // when it dims, the night
+    const ring = h('div.pa-night');
+    const drawNight = () => {
+      clear(ring);
+      const f = +P.v.night_from, t = +P.v.night_to;
+      const night = (x) => f === t ? false : f < t ? x >= f && x < t : x >= f || x < t;
+      const cells = h('div.pa-hours');
+      for (let x = 0; x < 24; x++) add(cells, h('div.pa-hr' + (night(x) ? '.n' : ''), { title: paHH(x), 'data-h': x }, x % 6 === 0 ? h('span', String(x)) : null));
+      const mk = (key, v) => h('input.pa-hr-r', { type: 'range', min: 0, max: 23, step: 1, value: v, 'data-key': key, 'aria-label': key === 'night_from' ? 'Night from' : 'Night until',
+        oninput: (e) => { P.v[key] = +e.target.value; drawNightLabel(); paintCells(); }, onchange: (e) => { const o = {}; o[key] = +e.target.value; save(o); drawNight(); } });
+      const lab = h('div.pa-night-l');
+      const drawNightLabel = () => { const a = +P.v.night_from, b = +P.v.night_to; lab.textContent = a === b ? 'No night' : paHH(a) + ' \u2192 ' + paHH(b) + '  (' + ((b - a + 24) % 24) + ' h)'; };
+      const paintCells = () => { const a = +P.v.night_from, b = +P.v.night_to; cells.querySelectorAll('.pa-hr').forEach((c) => { const x = +c.dataset.h; c.classList.toggle('n', a !== b && (a < b ? x >= a && x < b : x >= a || x < b)); }); };
+      drawNightLabel();
+      add(ring, [h('div.pa-night-top', icon('moon'), lab), h('div.pa-hwrap', cells, mk('night_from', f), mk('night_to', t))]);
+    };
+    if (keys.has('night_from')) drawNight();
+    const silent = h('label.switch', h('input', { type: 'checkbox', checked: !!P.v.off_in_silent, 'data-key': 'off_in_silent', onchange: (e) => save({ off_in_silent: e.target.checked }) }));
+    const timing = h('div.card.pa-card.pa-wide',
+      h('h2', icon('clock'), 'Dimming and night'),
+      h('div.pa-timing',
+        h('div', keys.has('dark_after_s') ? steps('dark_after_s', 'Dim after', 'moon', PA_DIM, 'Untouched this long, the backlight goes to the Dimmed level; a press wakes it.') : null,
+          keys.has('off_in_silent') ? h('div.pa-row.pa-sil', silent, h('div', h('b', 'Off in silent mode'), h('div.help', 'The backlight off while silent mode is on (a press shows it for 15 s).'))) : null),
+        keys.has('night_from') ? h('div', ring, h('div.help', 'Drag the two handles: between them the backlight is at the At night level. Both on the same hour = no night.')) : null));
+    add(P.el, [section('Display', state), h('div.pa-grid', bright, orient, timing, screens)]);
+    // the rest, if the module gains settings this page does not know: the plain fields
+    const known = new Set(['brightness', 'dim_level', 'night_level', 'rotation', 'button_map', 'y_pin', 'screens', 'rotate_s', 'deck_style', 'night_from', 'night_to', 'dark_after_s', 'off_in_silent']);
+    const rest = fields.filter((f) => !known.has(f.key));
+    if (rest.length) {
+      const form = h('form.card', h('div.form-grid', rest.map((f) => fieldEl(f, P.v[f.key], 'edit'))), h('div.card-foot', h('button.primary', { type: 'submit' }, 'Save')));
+      form.addEventListener('submit', (e) => { e.preventDefault(); save(readForm(form, rest, 'edit')); });
+      add(P.el, form);
+    }
+  }
+  // the badge on the Brightness card: how the brightness is made
+  function paModeBadge(ctx, st) {
+    const b = ctx.paSet && ctx.paSet.modeBadge;
+    if (!b || !st) return;
+    const m = st.backlight_mode || (st.pwm ? 'pwm' : 'onoff');
+    clear(b);
+    add(b, m === 'pwm' ? badge('Hardware PWM', 'ok') : m === 'soft' ? badge('Software PWM', 'info') : m === 'onoff' ? badge('On / off only', 'warn') : badge('Display off', 'plain'));
+    b.title = st.pwm_problem || '';
   }
   function tiPage(page, ctx) {
     ctx.ti = ctx.ti || {};

@@ -95,7 +95,7 @@ class Pirate : public Module {
  public:
   const char* id() const override { return MOD; }
   const char* name() const override { return "Pirate Audio"; }
-  const char* version() const override { return "1.2.0"; }
+  const char* version() const override { return "1.3.0"; }
   const char* icon() const override { return "monitor"; }
   const char* description() const override {
     return "The Pimoroni Pirate Audio HAT: its 240x240 display shows the clock, what plays, the deck's tiles and the "
@@ -191,7 +191,7 @@ class Pirate : public Module {
       }
       if (b < 0 || b >= NBTN) continue;
       if (d) lastPhys_ = (uint8_t)b;
-      b = slotFor((uint8_t)b, set_.rotation, set_.fixedMap);   // the label next to the button says what it does
+      b = slotFor((uint8_t)b, rotationNow(), set_.fixedMap);   // the label next to the button says what it does
       if (d) {
         if (!lit_) swallow_[b] = true;   // the screen was dark: this press only wakes it, its release does nothing
         touchedAt_ = now;
@@ -236,7 +236,7 @@ class Pirate : public Module {
     if (dirty_ && lit_ && pihwOpened()) {
       dirty_ = false;
       draw();
-      if (pihwFlush(cv_.px, set_.rotation)) {
+      if (pihwFlush(cv_.px, rotationNow())) {
         if (!frames_++) LOGI(MOD, "the first frame is on the display (backlight %s)", lit_ ? "on" : "off");
       }
       else if (!flushWarned_) { flushWarned_ = true; LOGW(MOD, "the display did not take a frame (SPI write failed)"); }
@@ -342,7 +342,12 @@ class Pirate : public Module {
       out["frames"] = frames_;
       out["lit"] = lit_;
       out["pwm"] = pihwPwm();
+      // (1.15.1) how the brightness is made: "pwm" (hardware), "soft" (software PWM on the line: works at once, no reboot)
+      out["backlight_mode"] = pihwBacklightMode();
+      out["pwm_problem"] = pihwPwmProblem();
+      out["pwm_configured"] = pihwConfiguredPwm();
       out["level"] = blLevel_;
+      out["preview"] = previewing(millis());
       out["page"] = pageName();
       out["press"] = lastPress_;
       out["physical"] = btnName(lastPhys_);
@@ -355,6 +360,35 @@ class Pirate : public Module {
         o["gpio"] = c.pin;
         o["role"] = c.role;
       }
+      return 200;
+    }
+    // (1.15.1) the page's sliders: a value tried at once, not saved; back to the saved settings after a while untouched
+    // {"brightness": 5-100} or {"level": 0-100} the backlight at that level; {"rotation": 0|90|180|270} the picture
+    // turned so; {"end": true} back now. Saving the settings ends it too.
+    if (!strcmp(nm, "preview") && post) {
+      uint32_t now = millis();
+      if (in["end"] | false) { previewUntil_ = 0; prevLevel_ = -1; prevRot_ = -1; blSet_ = false; dirty_ = true; return 200; }
+      long n;
+      bool any = false;
+      for (const char* k : {"brightness", "level"}) {
+        if (in[k].isNull()) continue;
+        if (!jsonLong(in[k], &n) || n < 0 || n > 100) { err = String(k) + ": 0 to 100"; return 400; }
+        prevLevel_ = (int)n;
+        any = true;
+      }
+      if (!in["rotation"].isNull()) {
+        const char* rv = in["rotation"].is<const char*>() ? in["rotation"].as<const char*>() : nullptr;
+        long v = rv ? atol(rv) : (jsonLong(in["rotation"], &n) ? n : -1);
+        if (v != 0 && v != 90 && v != 180 && v != 270) { err = "rotation: 0, 90, 180 or 270"; return 400; }
+        prevRot_ = (int)v;
+        dirty_ = true;
+        any = true;
+      }
+      if (!any) { err = "brightness, level, rotation or end"; return 400; }
+      previewUntil_ = now + previewMs();
+      if (!previewUntil_) previewUntil_ = 1;
+      touchedAt_ = now;
+      out["until_ms"] = previewMs();
       return 200;
     }
     if (!strcmp(nm, "backlight") && post) {
@@ -398,7 +432,7 @@ class Pirate : public Module {
                  "their own thing whatever the rotation (if the labels and the buttons disagree on your panel)";
     JsonObject b = f.add<JsonObject>();
     b["key"] = "brightness"; b["label"] = "Brightness"; b["type"] = "number"; b["min"] = 5; b["max"] = 100; b["unit"] = "%";
-    b["help"] = pihwPwm() ? "The backlight while the screen is in use" : "Needs the backlight's PWM (in config.txt since this version: reboot once); until then only on or off";
+    b["help"] = "The backlight while the screen is in use";
     JsonObject d = f.add<JsonObject>();
     d["key"] = "dark_after_s"; d["label"] = "Dim after"; d["type"] = "number"; d["min"] = 0; d["max"] = 3600; d["unit"] = "s";
     d["help"] = "Untouched this long, the backlight dims to the level below (0 = never); a press wakes it";
@@ -541,6 +575,8 @@ class Pirate : public Module {
     set_ = s;
     if (newList) { page_ = 0; cursor_ = 0; }
     touchedAt_ = millis();
+    previewUntil_ = 0; prevLevel_ = -1; prevRot_ = -1;   // (1.15.1) saved: what was tried is now the setting
+    blSet_ = false;   // and applied on the next frame (66 ms), not when the level happens to change
     dirty_ = true;
     if (reopen && enabled() && pihwOpened()) {
       char why[160];
@@ -688,7 +724,32 @@ class Pirate : public Module {
   }
   void toast(const char* t, uint32_t now) { copyStr(toast_, sizeof toast_, t); toastAt_ = now; }
 
+  // (1.15.1) a value the page's slider tries (x/preview): until previewUntil_
+  bool previewing(uint32_t now) {
+    if (!previewUntil_) return false;
+    if ((int32_t)(previewUntil_ - now) > 0) return true;
+    previewUntil_ = 0; prevLevel_ = -1;
+    if (prevRot_ >= 0) { prevRot_ = -1; dirty_ = true; }
+    return false;
+  }
+  static uint32_t previewMs() {
+    const char* e = getenv("ZGW_PIRATE_PREVIEW_MS");
+    long v = e && *e ? atol(e) : 0;
+    return v > 0 ? (uint32_t)v : 10000u;
+  }
+  int rotationNow() const { return prevRot_ >= 0 ? prevRot_ : set_.rotation; }
   void applyBacklight(uint32_t now) {
+    if (previewing(now) && prevLevel_ >= 0) {
+      if (prevLevel_ != blLevel_ || !blSet_) {
+        bool wasLit = lit_;
+        lit_ = prevLevel_ > 0;
+        blSet_ = true;
+        blLevel_ = prevLevel_;
+        if (pihwOpened()) pihwBacklightLevel(prevLevel_);
+        if (lit_ && !wasLit) dirty_ = true;
+      }
+      return;
+    }
     int level = set_.brightness;
     if (nightNow(hour_, set_.nightFrom, set_.nightTo) && now - touchedAt_ > 15000) level = set_.nightLevel;
     if (set_.darkS && now - touchedAt_ > (uint32_t)set_.darkS * 1000u && set_.dimLevel < level) level = set_.dimLevel;
@@ -1143,6 +1204,8 @@ class Pirate : public Module {
   bool flushWarned_ = false;
   uint32_t rotatedAt_ = 0;
   int hour_ = -1, min_ = 0, sec_ = 0;
+  uint32_t previewUntil_ = 0;   // (1.15.1) x/preview
+  int prevLevel_ = -1, prevRot_ = -1;
   uint8_t lastPhys_ = 0;
   char lastAction_[16] = "";
   uint32_t frames_ = 0, retryAt_ = 0;
