@@ -59,6 +59,8 @@ bool isWireless() {
 
 }  // namespace
 
+static std::string liveSsid();
+
 bool WiFiClass::mode(wifi_mode_t) { return true; }
 bool WiFiClass::setHostname(const char* h) { g_hostname = h ? h : ""; return true; }
 void WiFiClass::persistent(bool) {}
@@ -68,7 +70,7 @@ wl_status_t WiFiClass::begin(const char* ssid, const char* pass, int32_t, const 
   g_ssid = ssid ? ssid : "";
   if (!connect || !isWireless() || g_ssid.empty()) return status();
   // already on it (NetworkManager joined at boot): nothing to do
-  if (SSID() == String(g_ssid.c_str())) return status();
+  if (liveSsid() == g_ssid) return status();
   std::string s = g_ssid, p = pass ? pass : "";
   std::thread([s, p] {
     // (1.15.0) the password on nmcli's stdin (--ask), never on its command line (any local user reads /proc/*/cmdline)
@@ -211,13 +213,35 @@ int32_t WiFiClass::channel() {
 }
 bool WiFiClass::setTxPower(wifi_power_t) { return false; }
 wifi_power_t WiFiClass::getTxPower() { return WIFI_POWER_19_5dBm; }
-String WiFiClass::SSID() const {
-  if (!isWireless()) return String(g_ssid.c_str());
+static std::string liveSsid() {
   std::string l = run({"iw", "dev", gwLinuxIface(), "link"});
   size_t p = l.find("SSID: ");
-  if (p == std::string::npos) return String();
+  if (p == std::string::npos) return std::string();
   size_t e = l.find('\n', p);
-  return String(l.substr(p + 6, e == std::string::npos ? std::string::npos : e - p - 6).c_str());
+  return l.substr(p + 6, e == std::string::npos ? std::string::npos : e - p - 6);
+}
+// (1.15.0, the third bug hunt) kept 30 s, and read again at once when the address changes: Pirate Audio's screen asks
+// every second from the main loop, and each look was a fork of iw (20-40 ms on a Zero 2 W)
+static std::mutex g_ssidMx;
+static std::string g_ssidSeen;
+static unsigned long g_ssidAt = 0;
+static uint32_t g_ssidAddr = 0;
+static bool g_ssidHave = false;
+String WiFiClass::SSID() const {
+  if (!isWireless()) return String(g_ssid.c_str());
+  uint32_t a = 0, m = 0;
+  ifaceAddr(&a, &m);
+  {
+    std::lock_guard<std::mutex> g(g_ssidMx);
+    if (g_ssidHave && a == g_ssidAddr && millis() - g_ssidAt < 30000) return String(g_ssidSeen.c_str());
+  }
+  std::string v = liveSsid();
+  std::lock_guard<std::mutex> g(g_ssidMx);
+  g_ssidSeen = v;
+  g_ssidAddr = a;
+  g_ssidAt = millis();
+  g_ssidHave = true;
+  return String(v.c_str());
 }
 int8_t WiFiClass::RSSI() {
   FILE* f = fopen("/proc/net/wireless", "r");

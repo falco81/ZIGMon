@@ -208,6 +208,9 @@ public partial class SdCardWindow : Window
             var dlg = new Microsoft.Win32.SaveFileDialog { Filter = "Disk image (*.img)|*.img", FileName = "zigmon-gw-pi-backup.img", Title = "Back the card up into" };
             if (dlg.ShowDialog(this) != true) return;
             outFile = dlg.FileName;
+            // (1.12.0) the helper never replaces a file: one the user agreed to overwrite goes first, with the user's rights
+            try { if (File.Exists(outFile)) File.Delete(outFile); }
+            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException) { Status.Text = "Not backed up: " + ex.Message; return; }
         }
         _busy = true;
         _cts = new CancellationTokenSource();

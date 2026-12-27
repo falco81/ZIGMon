@@ -16,4 +16,7 @@ g++ -std=gnu++17 -O1 -g -pthread ${SAN:--fsanitize=address} $DEFS -I"$here/inclu
   -x c++ -include Arduino.h "$here/tests/client_threads.cpp" "$here/src/client.cpp" "$here/src/arduino.cpp" \
   -x none "$MB/libmbedtls.a" "$MB/libmbedx509.a" "$MB/libmbedcrypto.a" -o "$out/client_threads"
 "$out/client_threads"
+g++ -std=gnu++17 -O1 -g -pthread ${SAN:--fsanitize=address} $DEFS -I"$here/include" -I"$MB/include" -I"$AJ" -I"$here/../ZigmonGateway" \
+  -x c++ -include Arduino.h "$here/tests/wifi_ssid.cpp" "$here/src/wifi.cpp" "$here/src/arduino.cpp" -o "$out/wifi_ssid"
+"$out/wifi_ssid"
 echo "linux host tests ok"

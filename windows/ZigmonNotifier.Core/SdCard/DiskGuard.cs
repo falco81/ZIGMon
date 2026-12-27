@@ -40,6 +40,7 @@ public sealed record DiskInfo(
 public enum Refusal {
   NotNew,                   // (1) it was there before the dialog opened
   WrongBus,                 // (2) not USB, SD or MMC
+  NotACardReader,           // (2) on USB, but not a card reader by what it says of itself (a USB stick, a drive)
   NotRemovable,             // (2) RemovableMedia false
   TooSmall, TooLarge,       // (3) under 1 GB, over 512 GB
   DiskZero,                 // (4) disk 0
@@ -58,6 +59,22 @@ public static class DiskGuard {
   // helper from Windows, so a disk that has been in for hours never qualifies, whatever a request says.
   public static readonly TimeSpan NewFor = TimeSpan.FromMinutes(30);
 
+  // (1.12.0, the third bug hunt) USB sticks and external drives are out of scope (CLAUDE.md): a USB stick says USB and
+  // removable media too, so a disk on USB must also say it is a card reader, by its vendor and product strings (what
+  // STORAGE_DEVICE_DESCRIPTOR and the PnP instance path give, read by the helper itself). Anything that names itself a
+  // stick or a drive is refused, and so is anything that does not say - fail safe: "only a microSD card in a USB card reader".
+  static readonly string[] ReaderWords = { "CARD", "READER", "SD/MMC", "SD MMC", "SDXC", "SDHC", "MICROSD", "MICRO SD",
+    "CRW", "MULTI", "STORAGE DEVICE", "MASSSTORAGECLASS", "MS/MS-PRO", "CF/SM" };
+  static readonly string[] NotReaderWords = { "FLASH DRIVE", "FLASH DISK", "CRUZER", "DATATRAVELER", "JUMPDRIVE", "THUMB",
+    "PENDRIVE", "PEN DRIVE", "DISK ON KEY", "ULTRA FIT", "STICK", "SSD", "HDD", "HARD DISK", "HARD DRIVE", "PORTABLE",
+    "EXTERNAL", "ELEMENTS", "PASSPORT", "EXPANSION", "BACKUP PLUS", "EXPRESS" };
+  public static bool LooksLikeCardReader(DiskInfo d) {
+    var t = ((d.Model ?? "") + " " + (d.InstancePath ?? "")).ToUpperInvariant().Replace('_', ' ').Replace('&', ' ').Replace('-', ' ');
+    t = string.Join(' ', t.Split(' ', StringSplitOptions.RemoveEmptyEntries));
+    if (NotReaderWords.Any(w => t.Contains(w))) return false;
+    return ReaderWords.Any(w => t.Contains(w));
+  }
+
   public static bool ArrivedRecently(DiskInfo d, DateTime nowUtc) =>
     d.ArrivedUtc is DateTime a && a <= nowUtc + TimeSpan.FromMinutes(5) && nowUtc - a <= NewFor;
 
@@ -68,6 +85,7 @@ public static class DiskGuard {
     var r = new List<Refusal>();
     if (newDisks == null || !newDisks.Contains(d.Number) || !ArrivedRecently(d, nowUtc ?? DateTime.UtcNow)) r.Add(Refusal.NotNew);
     if (!Allowed.Contains(d.Bus)) r.Add(Refusal.WrongBus);
+    else if (d.Bus == BusType.Usb && !LooksLikeCardReader(d)) r.Add(Refusal.NotACardReader);
     if (!d.Removable) r.Add(Refusal.NotRemovable);
     if (d.SizeBytes < MinBytes) r.Add(Refusal.TooSmall);
     if (d.SizeBytes > MaxBytes) r.Add(Refusal.TooLarge);
@@ -121,6 +139,7 @@ public static class DiskGuard {
   public static string Words(Refusal r) => r switch {
     Refusal.NotNew => "it was connected before this window opened (or Windows cannot say when it arrived): put the card in now, or pull the card reader out and plug it in again",
     Refusal.WrongBus => "it is not on USB, SD or MMC (a PC disk)",
+    Refusal.NotACardReader => "only a microSD card in a USB card reader: this one does not say it is a card reader (a USB stick or a drive is never written)",
     Refusal.NotRemovable => "it is not removable media",
     Refusal.TooSmall => "it is under 1 GB",
     Refusal.TooLarge => "it is over 512 GB (not a microSD card)",

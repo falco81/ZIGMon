@@ -80,6 +80,8 @@ bool gwLinuxHelper(const char* verb, JsonObjectConst args, bool* reboot, char* w
 int gwLinuxHelperVersion() {
   JsonDocument a, data;
   char why[160];
-  if (!gwLinuxHelper("version", a.to<JsonObject>(), nullptr, why, sizeof why, 5, &data)) return -1;
+  if (!gwLinuxHelper("version", a.to<JsonObject>(), nullptr, why, sizeof why, 5, &data))
+    // (1.15.0, the third bug hunt) a helper from before the version verb answers, but does not know it: version 1
+    return strstr(why, "is older than this firmware") ? 1 : -1;
   return data["version"] | 0;
 }

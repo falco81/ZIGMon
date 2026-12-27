@@ -34,7 +34,7 @@ public partial class App : Application
             // (1.12.0) the request from the command line (fixed when Windows started us), the folder only for the answer -
             // not checked against this account's LOCALAPPDATA: with over-the-shoulder UAC the helper runs as another account
             int code = Core.SdCard.SdHelper.Run(new SdCard.WindowsDisks(), System.IO.Path.GetFullPath(helperDir),
-                                                ArgAfter(e.Args, "--sd-request"));
+                                                ArgAfter(e.Args, "--sd-request"), Core.SdCard.SdHelperPaths.ForThisMachine());
             Shutdown(code);
             return;
         }

@@ -129,9 +129,30 @@ Module* clashWith(Module* m) {   // (1.5.4, radio_clash.h)
 
 bool yields(Module* m) { return m && radioclash::yields(m->id(), isOnById); }
 
+// (1.15.0, the third bug hunt) a module whose start() or stop() is running. On the Raspberry Pi a
+// start can let the gateway lock go while the root helper works (gw::Unguard), so a second switch
+// could reach start() again, or an "off" could see the module still off and the start then run it.
+static Module* g_changing[8];
+static bool changing(Module* m) {
+  for (Module* c : g_changing) if (c == m) return true;
+  return false;
+}
+struct ChangingMark {
+  int slot = -1;
+  explicit ChangingMark(Module* m) {
+    for (int i = 0; i < (int)(sizeof g_changing / sizeof g_changing[0]); i++)
+      if (!g_changing[i]) { g_changing[i] = m; slot = i; break; }
+  }
+  ~ChangingMark() { if (slot >= 0) g_changing[slot] = nullptr; }
+};
+
 int setEnabled(Module* m, bool on, const char* by, bool* reboot, String& err) {
   *reboot = false;
   if (!m) { err = "unknown module"; return 404; }
+  if (changing(m)) {
+    err = String(m->name()) + " is being switched right now: try again in a moment";
+    return 409;
+  }
   if (health::safeMode()) { err = "safe mode: the modules are not running; restart normally first"; return 409; }
   char why[220];
   if (on && !m->enabled() && m->parent()) {   // (1.5.0) a submodule runs on its parent
@@ -168,6 +189,7 @@ int setEnabled(Module* m, bool on, const char* by, bool* reboot, String& err) {
   if (on == m->enabled()) {          // back to what runs: a pending reboot is not needed for it
     return 0;
   }
+  ChangingMark mark(m);
   if (on) {
     if (m->start()) {
       m->setRunState(true, true);
