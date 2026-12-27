@@ -59256,6 +59256,8 @@ function audUploadFiles(files) {
 }
 
 // ---- the player: a cue panel -------------------------------------------------------------------------------
+// (5.93.3) a knob's explanation, on hover
+function audTip(node, text) { node.title = text; return node; }
 function audKnob(label, color, get, set, steps, words) {
   var k = el('div', 'aud-knob');
   k.tabIndex = 0;
@@ -59323,8 +59325,9 @@ function audPaintCue() {
     host.appendChild(lcd);
     var knobs = el('div', 'aud-knobs');
     AUD.knobs = [
-      audKnob('Volume', '#58a6ff', function () { return AUD.cue.volume; }, function (v) { AUD.cue.volume = v; audKeep(); audCueLcd(); }, 101,
+      audTip(audKnob('Volume', '#58a6ff', function () { return AUD.cue.volume; }, function (v) { AUD.cue.volume = v; audKeep(); audCueLcd(); }, 101,
               function (v) { return v + ' %'; }),
+             'Of each output\'s own volume (its fader above, and the Master): 85 % on a gateway at 50 % plays at 43 %. The siren is not turned down by the faders (gateway firmware 1.15.3 and later).'),
       audKnob('Priority', '#f85149', function () { return AUD.cue.priority; }, function (v) { AUD.cue.priority = v; audKeep(); audCueLcd(); audDuckPaint(); }, 4,
               function (v) { return v + ' ' + AUD_PRIOS[v][1]; }),
       audKnob('Repeat', '#d29922', audRepeatIdx, function (v) { AUD.cue.repeat = AUD_REPEATS[v][0]; audKeep(); audCueLcd(); audLoopPaint(); }, AUD_REPEATS.length,

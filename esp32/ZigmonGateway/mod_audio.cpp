@@ -993,10 +993,9 @@ State Audio::stateNow() const {
 }
 
 uint8_t Audio::effectiveVolume(const Item* it) const {
-  uint8_t v = set_.volume;
-  if (it && it->volume >= 0) v = (uint8_t)it->volume;
-  else if (it && it->priority >= PRIO_MAX) v = set_.maxVolume;   // a siren: as loud as allowed
-  return v > set_.maxVolume ? set_.maxVolume : v;
+  // (1.15.3) a play's own volume (ZIGMon's cue) is relative to this output's volume: ZIGMon's faders (this gateway's
+  // strip, the Master) used to do nothing to what ZIGMon played, the play's volume replaced the gateway's
+  return it ? playVolume(set_.volume, it->volume, it->priority, set_.maxVolume) : (set_.volume > set_.maxVolume ? set_.maxVolume : set_.volume);
 }
 
 // The output's volume now: AVRCP absolute volume on a speaker that has it (the gain then unity), else the gain. (g_mx)
@@ -1016,11 +1015,7 @@ void Audio::setVolume(uint8_t v, bool persist) {
   {
     Lk l;
     set_.volume = v > 100 ? 100 : v;
-    // (1.15.3) turned while something plays: that play follows it now - a play's own volume (ZIGMon's cue, a siren's
-    // maximum) used to keep the sound where it started, so the slider seemed to do nothing until the next sound
-    if (const Item* it = pl_.current())
-      if (it->volume >= 0) pl_.setCurrentVolume((int16_t)set_.volume);
-    applyVolume();
+    applyVolume();   // (1.15.3) what plays follows at once: its level is this volume times its own (effectiveVolume)
   }
   if (persist) save();
 }

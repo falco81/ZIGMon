@@ -55,20 +55,16 @@ static void testGain() {
   for (int v = 0; v <= 100; v++) CHECK(abs((int)volumeOfAvrcp(avrcpOf((uint8_t)v)) - v) <= 1);
 }
 
-// (1.15.3) the volume turned while a play with its own volume runs: what plays takes it at once
+// (1.15.3) a play's own volume is relative to the output's: the gateway's fader works on what ZIGMon plays
 static void testLiveVolume() {
-  Player p;
-  p.clear();
-  Item a = item("cue", 1);
-  a.volume = 31;   // ZIGMon's cue volume
-  uint8_t at = 0;
-  CHECK(p.play(a, false, 0, &at) == P_STARTED);
-  CHECK(p.current() && p.current()->volume == 31);
-  p.setCurrentVolume(70);
-  CHECK(p.current()->volume == 70);
-  p.clear();
-  p.setCurrentVolume(40);              // nothing plays: nothing to change
-  CHECK(!p.current());
+  CHECK(playVolume(50, 85, 1, 100) == 43);    // 85 % of a gateway at 50 %
+  CHECK(playVolume(100, 31, 1, 100) == 31);
+  CHECK(playVolume(20, 31, 1, 100) == 6);      // the fader down: the cue follows
+  CHECK(playVolume(60, -1, 1, 100) == 60);     // no own volume: the gateway's
+  CHECK(playVolume(60, -1, PRIO_MAX, 80) == 80);   // a siren: as loud as allowed
+  CHECK(playVolume(10, 90, PRIO_MAX, 100) == 90);  // a siren is not turned down by the fader
+  CHECK(playVolume(100, 100, 1, 70) == 70);    // never above the maximum
+  CHECK(playVolume(0, 100, 1, 100) == 0);
 }
 
 static void testUp2() {

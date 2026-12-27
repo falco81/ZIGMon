@@ -121,6 +121,16 @@ enum PlayResult : uint8_t {
   P_BAD = 3,        // a bad request (400)
 };
 
+// (1.15.3) The level a play sounds at: the output's volume times the play's own (ZIGMon's cue volume, relative, as a
+// channel's level on a mixing desk), or the output's volume when the play has none (own < 0); a siren (prio >=
+// PRIO_MAX) at its own volume, else as loud as allowed - no fader turns it down; never above max.
+inline uint8_t playVolume(uint8_t gw, int16_t own, uint8_t prio, uint8_t max) {
+  uint32_t v = gw;
+  if (prio >= PRIO_MAX) v = own >= 0 ? (uint32_t)own : max;   // a siren is not turned down by a fader
+  else if (own >= 0) v = (gw * (uint32_t)(own > 100 ? 100 : own) + 50) / 100;
+  return (uint8_t)(v > max ? max : v);
+}
+
 class Player {
  public:
   void clear();
@@ -140,8 +150,6 @@ class Player {
   // A looping one with untilMs: time to stop it (called as it plays).
   bool expired(uint32_t nowMs) const;
 
-  // (1.15.3) the volume turned while it plays: what plays takes it at once (its own volume from the play gives way)
-  void setCurrentVolume(int16_t v) { if (has_) cur_.volume = v; }
   bool playing() const { return has_; }
   const Item* current() const { return has_ ? &cur_ : nullptr; }
   const Item* ducked() const { return hasDucked_ ? &ducked_ : nullptr; }
