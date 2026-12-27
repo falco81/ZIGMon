@@ -1,0 +1,117 @@
+// (Pi) The Raspberry Pi SD card writer's guard (CLAUDE.md "Disk writer"): it may only ever write a microSD card in a USB
+// card reader, never one of the PC's own disks. Pure logic over a description of each disk (read by the Windows layer
+// with IOCTL_STORAGE_QUERY_PROPERTY and friends), so every refusal is testable without Windows; the window checks it
+// to offer a disk, the elevated helper checks it again right before it opens the disk for writing.
+using System;
+using System.Collections.Generic;
+using System.Linq;
+
+namespace ZigmonNotifier.Core.SdCard;
+
+// STORAGE_BUS_TYPE (winioctl.h)
+public enum BusType { Unknown = 0, Scsi = 1, Atapi = 2, Ata = 3, Ieee1394 = 4, Ssa = 5, Fibre = 6, Usb = 7, Raid = 8, Iscsi = 9,
+  Sas = 10, Sata = 11, Sd = 12, Mmc = 13, Virtual = 14, FileBackedVirtual = 15, Spaces = 16, Nvme = 17, Scm = 18, Ufs = 19 }
+
+public sealed record VolumeInfo(
+  string Letter,            // "E:" or "" (no letter)
+  string Label,
+  bool IsSystem,            // the Windows volume
+  bool IsBoot,              // the boot volume (or EFI / recovery / the system partition)
+  bool HasPagefile,
+  bool HasHibernation,
+  bool BitLocker,
+  bool CanLock);            // FSCTL_LOCK_VOLUME would succeed (nothing holds it open)
+
+public sealed record DiskInfo(
+  int Number,               // \\.\PhysicalDriveN
+  BusType Bus,
+  bool Removable,           // STORAGE_DEVICE_DESCRIPTOR.RemovableMedia
+  long SizeBytes,
+  string Model,             // vendor + product, as the device says
+  string Serial,
+  string InstancePath,      // the PnP instance path (USBSTOR\...)
+  bool IsDynamic,           // a dynamic disk (LDM)
+  bool InStoragePool,       // part of Storage Spaces
+  IReadOnlyList<VolumeInfo> Volumes);
+
+public enum Refusal {
+  NotNew,                   // (1) it was there before the dialog opened
+  WrongBus,                 // (2) not USB, SD or MMC
+  NotRemovable,             // (2) RemovableMedia false
+  TooSmall, TooLarge,       // (3) under 1 GB, over 512 GB
+  DiskZero,                 // (4) disk 0
+  SystemVolume, BootVolume, Pagefile, Hibernation, BitLocker, Dynamic, StoragePool, VolumeInUse,
+  Changed,                  // (5) not the same disk any more (number, serial, instance path or size)
+  NotConfirmed,             // (6) the size or ERASE not typed
+}
+
+public static class DiskGuard {
+  public const long MinBytes = 1L * 1000 * 1000 * 1000;     // 1 GB
+  public const long MaxBytes = 512L * 1000 * 1000 * 1000;   // 512 GB
+
+  static readonly BusType[] Allowed = { BusType.Usb, BusType.Sd, BusType.Mmc };
+
+  // Everything wrong with writing this disk (none = allowed). newDisks: the disk numbers that appeared while the dialog
+  // was open (the card put in then) - a disk that was already there never qualifies.
+  public static IReadOnlyList<Refusal> Check(DiskInfo d, IReadOnlyCollection<int> newDisks) {
+    var r = new List<Refusal>();
+    if (newDisks == null || !newDisks.Contains(d.Number)) r.Add(Refusal.NotNew);
+    if (!Allowed.Contains(d.Bus)) r.Add(Refusal.WrongBus);
+    if (!d.Removable) r.Add(Refusal.NotRemovable);
+    if (d.SizeBytes < MinBytes) r.Add(Refusal.TooSmall);
+    if (d.SizeBytes > MaxBytes) r.Add(Refusal.TooLarge);
+    if (d.Number == 0) r.Add(Refusal.DiskZero);
+    if (d.IsDynamic) r.Add(Refusal.Dynamic);
+    if (d.InStoragePool) r.Add(Refusal.StoragePool);
+    foreach (var v in d.Volumes ?? Array.Empty<VolumeInfo>()) {
+      if (v.IsSystem) r.Add(Refusal.SystemVolume);
+      if (v.IsBoot) r.Add(Refusal.BootVolume);
+      if (v.HasPagefile) r.Add(Refusal.Pagefile);
+      if (v.HasHibernation) r.Add(Refusal.Hibernation);
+      if (v.BitLocker) r.Add(Refusal.BitLocker);
+      if (!v.CanLock) r.Add(Refusal.VolumeInUse);
+    }
+    return r.Distinct().ToList();
+  }
+
+  // (5) right before writing: still the disk chosen
+  public static bool SameDisk(DiskInfo chosen, DiskInfo now) =>
+    chosen.Number == now.Number && chosen.SizeBytes == now.SizeBytes &&
+    string.Equals(chosen.Serial, now.Serial, StringComparison.Ordinal) &&
+    string.Equals(chosen.InstancePath, now.InstancePath, StringComparison.OrdinalIgnoreCase);
+
+  // (6) what the user must type: the size as shown ("29.7 GB") or the word ERASE
+  public static string SizeText(long bytes) => (bytes / 1e9).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + " GB";
+  public static bool Confirmed(string typed, long bytes) {
+    var t = (typed ?? "").Trim();
+    return t == "ERASE" || string.Equals(t.Replace(',', '.'), SizeText(bytes), StringComparison.OrdinalIgnoreCase);
+  }
+
+  // The one way to a write: every guard, the same disk again, the confirmation. Null = go; else why not.
+  public static IReadOnlyList<Refusal>? ForWrite(DiskInfo chosen, DiskInfo now, IReadOnlyCollection<int> newDisks, string typed) {
+    var r = Check(now, newDisks).ToList();
+    if (!SameDisk(chosen, now)) r.Add(Refusal.Changed);
+    if (!Confirmed(typed, now.SizeBytes)) r.Add(Refusal.NotConfirmed);
+    return r.Count == 0 ? null : r;
+  }
+
+  public static string Words(Refusal r) => r switch {
+    Refusal.NotNew => "it was connected before this window opened: put the card in now",
+    Refusal.WrongBus => "it is not on USB, SD or MMC (a PC disk)",
+    Refusal.NotRemovable => "it is not removable media",
+    Refusal.TooSmall => "it is under 1 GB",
+    Refusal.TooLarge => "it is over 512 GB (not a microSD card)",
+    Refusal.DiskZero => "it is disk 0",
+    Refusal.SystemVolume => "it holds Windows",
+    Refusal.BootVolume => "it holds a boot, EFI or recovery partition",
+    Refusal.Pagefile => "it holds a page file",
+    Refusal.Hibernation => "it holds the hibernation file",
+    Refusal.BitLocker => "it holds a BitLocker volume",
+    Refusal.Dynamic => "it is a dynamic disk",
+    Refusal.StoragePool => "it is part of Storage Spaces",
+    Refusal.VolumeInUse => "a program has a volume on it open",
+    Refusal.Changed => "it is not the same card any more",
+    Refusal.NotConfirmed => "the size or ERASE was not typed",
+    _ => r.ToString(),
+  };
+}
