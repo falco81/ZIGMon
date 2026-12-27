@@ -1734,6 +1734,7 @@ DEPLOY_CHANGES="
 5.47.0|nginx-ntfy-front.conf|the same
 5.90.0|nginx-zigmon.conf|new: a plain-HTTP server on port 8008 for one address, the audio of an ESP32-WROOM-32 gateway (signed, one-use tokens)
 5.91.0|nginx-zigmon.conf|removed: the plain-HTTP server on port 8008 (the ESP32-WROOM-32 is no longer supported) - take it out of yours
+5.93.3|nginx-zigmon.conf|new: the audio gateways' roads /gw/audio-fetch and /gw/audio-chunk, each with its own list (added to yours by itself; who may use them is set under Settings -> Firewall -> The gateways' audio)
 "
 
 report_deploy_changes() {
@@ -1981,6 +1982,43 @@ PATCH
                         run cp -a "$NGINX_CONF.zigmon-before" "$NGINX_CONF"
                     fi ;;
                 *)      warn "nginx: could not read $NGINX_CONF to see whether /tap is there" ;;
+            esac
+        fi
+        # (5.93.3) the audio gateways' roads, /gw/audio-fetch and /gw/audio-chunk: added where missing, with the
+        # helper's own fixed text (the same the dashboard's list "The gateways' audio" puts in) - only this machine
+        # inside until the dashboard writes the gateways' addresses into their list; nothing else of the file is
+        # touched, the allow lines least of all. Put back as it was when nginx refuses the result.
+        if [[ -f "$NGINX_CONF" ]]; then
+            local gwaudio_state
+            cp -a "$NGINX_CONF" "$NGINX_CONF.zigmon-before" 2>/dev/null || true
+            gwaudio_state="$(python3 - "$NGINX_CONF" "$SOURCE_DIR/deploy/zigmon_root.py" <<'PATCH'
+import importlib.util
+import sys
+
+live_path, helper = sys.argv[1], sys.argv[2]
+spec = importlib.util.spec_from_file_location('zigmon_root_for_install', helper)
+zr = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(zr)
+text = open(live_path).read()
+if zr.gw_audio_state(text) == 'present':
+    print('same')
+    raise SystemExit(0)
+new, _said = zr.gw_audio_into(text)
+open(live_path, 'w').write(new)
+print('added')
+PATCH
+)" || gwaudio_state="failed"
+            case "$gwaudio_state" in
+                same) : ;;
+                added)
+                    if nginx -t >/dev/null 2>&1; then
+                        run systemctl reload nginx
+                        good "nginx: the audio gateways' roads are in at /gw/ (who may use them: Settings -> Firewall -> The gateways' audio)"
+                    else
+                        warn "nginx refused the config after adding the audio gateways' roads; put back as it was"
+                        run cp -a "$NGINX_CONF.zigmon-before" "$NGINX_CONF"
+                    fi ;;
+                *)    warn "nginx: could not put the audio gateways' roads into $NGINX_CONF" ;;
             esac
         fi
         if [[ -f "$NGINX_CONF" ]] && ! grep -q 'client_max_body_size' "$NGINX_CONF"; then

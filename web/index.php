@@ -66,6 +66,11 @@ if ($zigmon_road === '/tap') {
 } elseif (preg_match('#^/tap/([A-Za-z0-9_-]{8,64})$#', $zigmon_road, $zigmon_m)) {
     $_GET = ['t' => $zigmon_m[1]] + (array_key_exists('ask', $_GET) ? ['ask' => ''] : []);
     $_REQUEST = $_GET;
+} elseif ($zigmon_road === '/gw/audio-fetch' || $zigmon_road === '/gw/audio-chunk') {
+    // (5.93.3) the audio gateways' roads (nginx's locations of the same name, open to every address): the road
+    // and its one-use token, nothing else of the query
+    $_GET = ['api' => $zigmon_road === '/gw/audio-fetch' ? 'audio-fetch' : 'audio-chunk', 't' => (string) ($_GET['t'] ?? '')];
+    $_REQUEST = $_GET;
 } elseif ($zigmon_road === '/api/sms/incoming') {
     $_GET['api'] = 'sms-incoming';
     unset($_GET['session'], $_GET['t']);
@@ -9288,6 +9293,7 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .aud-bigbtn.danger{background:rgba(248,81,73,.13);border-color:rgba(248,81,73,.4);color:#ff7b72}
   .aud-bigbtn.primary{background:var(--info-bg);border-color:rgba(88,166,255,.35);color:var(--info)}
   .aud-sp{flex:1 1 auto}
+  .aud-hint{margin:6px 0 0;font-size:12px;line-height:1.4}
   .aud-lcd{background:#0a0f0a;border:1px solid #1f3323;border-radius:9px;padding:8px 10px;font:12px/1.5 var(--aud-mono);color:#7ee787;
     box-shadow:inset 0 0 14px rgba(63,185,80,.08);white-space:pre-wrap;overflow-wrap:anywhere;min-width:0}
   .aud-lcd.p{color:#d2a8ff;border-color:#33264d;background:#0d0a12}
@@ -38939,8 +38945,13 @@ function drawFwAccess(d) {
     var t = el('div', 'fw-acc-t');
     t.appendChild(el('b', '', p.title));
     t.appendChild(el('div', 'arow-s', p.words));
-    if (d.present && d.present[p.key] === false) t.appendChild(el('div', 'arow-s', 'not in this machine’s nginx file'));
+    if (d.present && d.present[p.key] === false) {
+      t.appendChild(el('div', 'arow-s', p.key === 'gwaudio'
+        ? 'not in this machine’s nginx file yet - saving puts the two roads in (checked with nginx -t first)'
+        : 'not in this machine’s nginx file'));
+    }
     row.appendChild(t);
+    if (p.key === 'gwaudio') { row.appendChild(fwAccGwAudio(d, st)); rows.appendChild(row); return; }
     var c = el('div', 'fw-acc-c');
     var box = el('textarea', 'mono fw-nets');
     box.rows = 2; box.spellcheck = false;
@@ -38971,6 +38982,40 @@ function drawFwAccess(d) {
   foot.appendChild(always);
   if (d.from_nginx && !FW.draft.access_changed) foot.appendChild(el('span', 'tag dim', 'as the nginx file has it - not set here yet'));
   host.appendChild(foot);
+}
+// (5.93.3) the gateways' audio: by default the audio gateways themselves (their addresses kept in step by ZIGMon),
+// with any addresses more; or everybody; or only the addresses given
+function fwAccGwAudio(d, st) {
+  st.auto = st.auto !== false;
+  var c = el('div', 'fw-acc-c');
+  var mode = st.any ? 'any' : st.auto ? 'auto' : 'only';
+  var box = el('textarea', 'mono fw-nets');
+  box.rows = 2; box.spellcheck = false;
+  box.placeholder = 'addresses more, if any: 10.0.5.20, 10.0.6.0/24';
+  box.value = st.from.join(', ');
+  box.disabled = !d.may;
+  box.oninput = function () {
+    st.from = box.value.split(/[\s,;]+/).filter(Boolean);
+    FW.draft.access_changed = true; fwBar();
+  };
+  var hosts = el('div', 'fw-always');
+  function drawHosts() {
+    hosts.innerHTML = '';
+    hosts.hidden = mode !== 'auto';
+    var hs = d.audio_hosts || [];
+    hosts.appendChild(el('span', 'arow-s', !d.audio_on ? 'The Audio tab is off: no gateway yet.'
+      : hs.length ? 'The audio gateways now:' : 'No audio gateway yet.'));
+    hs.forEach(function (a) { hosts.appendChild(el('code', 'cchip', a)); });
+  }
+  var seg = zSeg([['auto', 'The audio gateways'], ['any', 'Everybody'], ['only', 'Only from']], mode, function (v) {
+    mode = v; st.any = v === 'any'; st.auto = v === 'auto';
+    box.hidden = v === 'any'; drawHosts();
+    FW.draft.access_changed = true; fwBar();
+  });
+  box.hidden = mode === 'any';
+  drawHosts();
+  c.appendChild(seg); c.appendChild(hosts); c.appendChild(box);
+  return c;
 }
 function drawFwBody(d) {
   var body = $('fw-body');
@@ -58749,6 +58794,10 @@ function audStripMake(g) {
   root.appendChild(s.peer);
   s.lcd = el('div', 'aud-lcd');
   root.appendChild(s.lcd);
+  // (5.93.3) nginx refused the gateway's fetch: what to do, said under its display
+  s.hint = el('div', 'note warn aud-hint');
+  s.hint.hidden = true;
+  root.appendChild(s.hint);
   var fz = el('div', 'aud-fz');
   s.fz = fz;
   root.appendChild(fz);
@@ -58905,6 +58954,7 @@ function audStripUpdate(s, g) {
                : 'READY'];
     cls = 'd';
   }
+  if (s.hint) { s.hint.textContent = g.hint || ''; s.hint.hidden = !g.hint; }
   s.lcd.className = 'aud-lcd' + (cls ? ' ' + cls : '');
   s.lcd.textContent = '';
   lines.forEach(function (l, i) {

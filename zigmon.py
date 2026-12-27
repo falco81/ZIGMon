@@ -26333,9 +26333,26 @@ class AudioMixin(object):
             except (OSError, ValueError, KeyError):
                 pass
             base = 'https://%s' % ip
-        if not base.endswith('.php'):
-            base += '/index.php'
-        return '%s?api=%s&t=%s' % (base, road, token)
+        if base.endswith('.php'):
+            return '%s?api=%s&t=%s' % (base, road, token)
+        if self._aud_gw_road():
+            # (5.93.3) nginx's own road for the gateways (its list "The gateways' audio"), not the dashboard's
+            return '%s/gw/%s?t=%s' % (base, road, token)
+        return '%s/index.php?api=%s&t=%s' % (base, road, token)
+
+    def _aud_gw_road(self):
+        """(5.93.3) Whether the nginx file has the gateways' roads (/gw/audio-fetch and /gw/audio-chunk): root's last
+        look, kept a minute."""
+        now = time.time()
+        got = self.__dict__.get('_aud_road_seen')
+        if got and now - got[0] < 60:
+            return got[1]
+        try:
+            have = bool(((self.root_read('look.json').get('access') or {}).get('gwaudio') or {}).get('present'))
+        except Exception:                                 # noqa: BLE001 - no look yet: the old road
+            have = False
+        self._aud_road_seen = (now, have)
+        return have
 
     def _aud_tls_pin(self, url):
         """The SHA-256 of the certificate ZIGMon's https:// address presents (24.4 tls_sha256: the gateway pins it), read
@@ -27187,7 +27204,23 @@ class AudioMixin(object):
                                and not isinstance(s.get(k), bool)), None),
                 'tls_stream': caps.get('tls_stream') is not False, 'psram': caps.get('psram') is True,
                 'last_error': esp_words(s.get('last_error'), 160), 'asked_at': int(one.get('at') or 0) or None,
-                'error': one.get('error') or '', 'capture': capv}
+                'error': one.get('error') or '', 'capture': capv,
+                'hint': self._aud_refused_hint(row, s.get('last_error'))}
+
+    def _aud_refused_hint(self, row, last):
+        """(5.93.3) A gateway whose fetch nginx refused (HTTP 403 - the daemon itself never answers that there): what
+        to do, in words, for the Audio tab."""
+        if 'HTTP 403' not in str(last or ''):
+            return ''
+        try:
+            host = esp_address(row.get('address'))[0]
+        except (ValueError, KeyError, TypeError):
+            host = 'its address'
+        if not self._aud_gw_road():
+            return ('nginx refused the gateway at %s (not in its allow list): put the gateways\' roads in - Settings -> '
+                    'Firewall -> Who may reach the pages -> The gateways\' audio, Save (or install.sh --upgrade)' % host)
+        return ('nginx refused the gateway at %s: let it in under Settings -> Firewall -> Who may reach the pages -> The '
+                'gateways\' audio' % host)
 
     def audio_status_view(self, fresh=False):
         rows = self.audio_rows()
@@ -43807,7 +43840,12 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                     ('links', 'The one-tap links', '/tap and /tap/… - a watch, a phone, the server in front',
                      'link'),
                     ('sms', 'The SMS gateway', '/api/sms/incoming - where the gateway pushes a message',
-                     'sms'))
+                     'sms'),
+                    # (5.93.3) the audio gateways' own roads: by default the audio gateways' addresses, kept in step
+                    ('gwaudio', "The gateways' audio", '/gw/audio-fetch and /gw/audio-chunk - where an audio gateway '
+                     'fetches its sound and sends what it hears', 'speaker'))
+    # (5.93.3) the lists the web's own firewall item is made from: not the gateways' audio, which has its own item
+    WEB_PAGES = ('dashboard', 'links', 'sms')
     ALWAYS_LET_IN = ('127.0.0.1', '::1')
 
     def access_conf(self):
@@ -43902,10 +43940,41 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                     raise ValueError('%r is not an address or a network' % x[:60])
                 nets.append(str(net.network_address) if net.prefixlen == net.max_prefixlen else str(net))
             nets = [n for n in dict.fromkeys(nets) if n not in cls.ALWAYS_LET_IN]
+            if key == 'gwaudio':
+                # (5.93.3) "the audio gateways" by itself (auto, the default), and any addresses more
+                out[key] = {'any': bool(one.get('any')), 'auto': one.get('auto', True) is not False, 'from': nets}
+                continue
             if not one.get('any') and not nets:
                 raise ValueError('%s would be for nobody: give a network, or let everybody in'
                                  % title)
             out[key] = {'any': bool(one.get('any')), 'from': nets}
+        return out
+
+    def audio_gw_hosts(self):
+        """(5.93.3) The audio gateways' addresses (each one's exactly), while the Audio tab is on."""
+        if not self.audio_enabled():
+            return []
+        hosts = []
+        for r in self.audio_rows():
+            try:
+                host = esp_address(r.get('address'))[0]
+                hosts.append(str(ipaddress.ip_address(host.split('%', 1)[0])))
+            except ValueError:
+                continue
+        return list(dict.fromkeys(hosts))
+
+    def access_effective(self, access):
+        """(5.93.3) The lists as root writes them: the gateways' audio with the audio gateways' addresses put in
+        (kept in step - a gateway that moves or is added changes it, and root_drift puts it in again). Its list goes
+        to root even before the page lists were ever saved, once the Audio tab is on."""
+        out = {k: dict(v) for k, v in (access or {}).items() if isinstance(v, dict)}
+        one = out.get('gwaudio')
+        if one is None:
+            if not self.audio_enabled():
+                return out or None
+            one = {'any': False, 'auto': True, 'from': []}
+        nets = (self.audio_gw_hosts() if one.get('auto', True) is not False else []) + list(one.get('from') or [])
+        out['gwaudio'] = {'any': bool(one.get('any')), 'from': list(dict.fromkeys(nets))}
         return out
 
     @staticmethod
@@ -43951,7 +44020,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                       'rules': [rule(6, 'udp', '546', 'fe80::/10', 'DHCPv6')]})
         # the web: from everybody when any of the three lists is for
         # everybody, else from the networks of the three lists
-        lists = [access.get(k) for k, _t, _w, _i in self.ACCESS_PAGES if access.get(k)]
+        lists = [access.get(k) for k in self.WEB_PAGES if access.get(k)]
         if not lists or any(x.get('any') for x in lists):
             web_from = ['']
             web_why = 'tcp 80 and 443 from everybody - one of the three page lists is for everybody'
@@ -44028,14 +44097,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
         # its port 443 (index.php?api=audio-fetch / audio-chunk, a one-use signed token each): each one's address
         # exactly, while the Audio tab is on - one outside the page lists' networks was dropped and played nothing
         if self.audio_enabled():
-            hosts = []
-            for r in self.audio_rows():
-                try:
-                    host = esp_address(r.get('address'))[0]
-                    hosts.append(str(ipaddress.ip_address(host.split('%', 1)[0])))
-                except ValueError:
-                    continue
-            hosts = list(dict.fromkeys(hosts))
+            hosts = self.audio_gw_hosts()
             if hosts:
                 items.append({'key': 'audio', 'title': 'Audio gateways',
                               'why': 'tcp 443 from the gateway%s with the audio module: %s fetch%s each sound from here '
@@ -44162,7 +44224,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
         """What root is to put in place, without any certificate's own key -
         and its fingerprint, to tell whether it is in place."""
         tls = self.tls_conf()
-        body = {'tls': None, 'access': self.access_conf(), 'fw': None}
+        body = {'tls': None, 'access': self.access_effective(self.access_conf()), 'fw': None}
         if tls.get('managed'):
             body['tls'] = {k: tls.get(k) for k in ('protocols', 'ciphers', 'dh', 'prefer', 'hsts')}
         conf = self.fw_conf()
@@ -44226,8 +44288,21 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                 'current': status.get('applied_hash') == self.apply_body()[1],
                 'auto': [dict(x) for x in self.fw_auto(conf, access or {})]}
         now = look.get('access') or {}
-        shown = access or self.access_from_look(look)
+        # (5.93.3) the audio item says whether nginx has its roads yet, and lets them in
+        road = (now.get('gwaudio') or {}).get('present')
+        for a in node['auto']:
+            if a['key'] == 'audio':
+                a['road'] = 'present' if road else 'missing' if road is False else 'unknown'
+                a['why'] += ('; nginx\'s roads /gw/audio-fetch and /gw/audio-chunk are in, for the list "The '
+                             'gateways\' audio"' if road else '; nginx has no /gw/ roads yet - they are put in '
+                             'with the list "The gateways\' audio" (Who may reach the pages), checked with nginx -t')
+        shown = dict(access or self.access_from_look(look))
+        # (5.93.3) the gateways' audio: what is set (by default the audio gateways themselves), never nginx's guess
+        g = (access or {}).get('gwaudio') or {'any': False, 'auto': True, 'from': []}
+        shown['gwaudio'] = {'any': bool(g.get('any')), 'auto': g.get('auto', True) is not False,
+                            'from': list(g.get('from') or [])}
         return {'ok': True, 'conf': conf, 'access': shown, 'from_nginx': access is None,
+                'audio_hosts': self.audio_gw_hosts(), 'audio_on': self.audio_enabled(),
                 'present': {k: bool((now.get(k) or {}).get('present', True)) for k in now},
                 'pages': [{'key': k, 'title': t, 'words': w, 'icon': i}
                           for k, t, w, i in self.ACCESS_PAGES],
