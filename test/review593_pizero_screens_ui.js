@@ -1,6 +1,9 @@
 // The page half of test/review593_pizero_screens.py: the gateway sheet's Display section (esp32 PROTOCOL.md 26) for a
-// Raspberry Pi - the screens kept, each with its widgets and a live 240 x 240 preview drawn as the display draws it;
-// a widget added and sent; on a desktop and a phone. Screenshots into cfg.shots. Prints {bad, said, checked}.
+// Raspberry Pi. (5.93.2) A designer like the Stream Deck's: the screens as live thumbnails, the chosen one drawn as the
+// display draws it with the values now; a screen from a template is never empty; a widget dragged from the library onto
+// the screen, moved and resized on the grid, its look picked from the gallery with an accent; a screen of X / Y only shows
+// a lamp, not "nothing"; the boxes typed into wear the app's face; sent. On a desktop and a phone. Screenshots into
+// cfg.shots. Prints {bad, said, checked}.
 const { chromium } = require('playwright');
 const fs = require('fs');
 const cfg = JSON.parse(process.env.H_CFG);
@@ -12,20 +15,31 @@ fs.mkdirSync(cfg.shots, {recursive: true});
 const look = () => {
   const s = document.querySelector('#esp-sheet .esp-sh-sec[data-sec="pscreens"]');
   if (!s || s.hidden) return null;
-  const cvs = Array.from(s.querySelectorAll('.esp-ps-prev canvas'));
-  // how much of each preview is drawn (not the background): a preview that draws nothing shows ~0
-  const drawn = cvs.map((c) => {
-    const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+  // how much of a canvas is drawn (not the background)
+  const ink = (c, x0, y0, x1, y1) => {
+    if (!c) return -1;
+    const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data, W = c.width;
     let n = 0;
-    for (let i = 0; i < d.length; i += 16) if (Math.abs(d[i] - 13) + Math.abs(d[i + 1] - 17) + Math.abs(d[i + 2] - 23) > 30) n++;
+    x0 = Math.floor((x0 || 0) * c.width); y0 = Math.floor((y0 || 0) * c.height); x1 = Math.floor((x1 === undefined ? 1 : x1) * c.width); y1 = Math.floor((y1 === undefined ? 1 : y1) * c.height);
+    for (let y = y0; y < y1; y += 2) for (let x = x0; x < x1; x += 2) { const i = (y * W + x) * 4; if (Math.abs(d[i] - 13) + Math.abs(d[i + 1] - 17) + Math.abs(d[i + 2] - 23) > 30) n++; }
     return n;
+  };
+  const stage = s.querySelector('.esp-ps-stage canvas');
+  const ins = Array.from(s.querySelectorAll('input.esp-ps-in, textarea.esp-ps-in')).map((i) => {
+    const cs = getComputedStyle(i);
+    return {bs: cs.borderTopStyle, bg: cs.backgroundColor, fs: parseFloat(cs.fontSize), r: parseFloat(cs.borderTopLeftRadius)};
   });
   return {
-    screens: s.querySelectorAll('.esp-ps-scr').length, widgets: s.querySelectorAll('.esp-ps-w').length, drawn,
+    thumbs: s.querySelectorAll('.esp-ps-thumb:not(.esp-ps-add)').length,
+    thumbInk: Array.from(s.querySelectorAll('.esp-ps-thumb:not(.esp-ps-add) canvas')).map((c) => ink(c, 0, 0.12)),
+    stageInk: ink(stage, 0, 0.12), boxes: s.querySelectorAll('.esp-ps-box').length, auto: s.querySelectorAll('.esp-ps-box.auto').length,
+    lib: s.querySelectorAll('.esp-ps-libi').length, looks: s.querySelectorAll('.esp-ps-look').length,
+    insp: (s.querySelector('.esp-ps-insp .esp-ps-ih b') || {}).textContent || '',
     facts: Array.from(s.querySelectorAll('.esp-fact')).map((f) => f.querySelector('.k').textContent + '=' + f.querySelector('.v').textContent),
-    saveOn: !(s.querySelector('.esp-ps-save') || {disabled: true}).disabled,
+    saveOn: !(s.querySelector('.esp-ps-save') || {disabled: true}).disabled, ins,
     wide: document.documentElement.scrollWidth > window.innerWidth + 1,
-    nav: Array.from(document.querySelectorAll('#esp-sheet .esp-sh-nav button')).map((b) => b.textContent)};
+    nav: Array.from(document.querySelectorAll('#esp-sheet .esp-sh-nav button')).map((b) => b.textContent),
+    sel: ESP_PS.sel, screens: JSON.parse(JSON.stringify(ESP_PS.screens))};
 };
 
 (async () => {
@@ -46,47 +60,113 @@ const look = () => {
       await p.evaluate(() => { showTab('control'); showControlSection('dev-devices'); });
       await p.waitForFunction(() => document.querySelectorAll('#esp-host .esp-gwt').length >= 2, null, {timeout: 20000});
       await p.evaluate((g) => { espGwOpen(g, 'pscreens'); }, cfg.gw);
-      await p.waitForFunction(() => document.querySelector('#esp-sheet .esp-ps-scr'), null, {timeout: 20000});
-      await wait(600);
+      await p.waitForFunction(() => document.querySelector('#esp-sheet .esp-ps-stage'), null, {timeout: 20000});
+      await wait(700);
       let s = await p.evaluate(look);
       ok(s && s.nav.some((t) => /Display/.test(t)), W + 'the nav has Display: ' + JSON.stringify(s && s.nav));
-      ok(s && s.screens === 2 && s.widgets === (vw[2] === 'desktop' ? 6 : 7), W + 'two screens and their widgets: ' + JSON.stringify(s && [s.screens, s.widgets]));
-      ok(s && s.drawn.length === 2 && s.drawn.every((n) => n > 400), W + 'both previews drawn: ' + JSON.stringify(s && s.drawn));
+      ok(s && s.thumbs === (vw[2] === 'desktop' ? 2 : 3) && s.thumbInk.every((n) => n > 150), W + 'the screens (the phone after the desktop\'s template) as drawn thumbnails: ' + JSON.stringify(s && [s.thumbs, s.thumbInk]));
+      ok(s && s.stageInk > 2000 && s.boxes === 4, W + 'the first screen drawn with its 4 widgets: ' + JSON.stringify(s && [s.stageInk, s.boxes]));
+      ok(s && s.lib >= 16, W + 'the library: ' + JSON.stringify(s && s.lib));
       ok(s && s.facts.some((f) => /^On the gateway=rev \d+, in sync$/.test(f)), W + 'in sync: ' + JSON.stringify(s && s.facts));
+      ok(s && s.ins.length >= 1 && s.ins.every((i) => i.bs !== 'inset' && i.bg !== 'rgb(255, 255, 255)' && i.fs >= 12 && i.r > 0),
+        W + 'the boxes typed into wear the app\'s face: ' + JSON.stringify(s && s.ins));
       ok(s && !s.wide, W + 'nothing wider than the window');
-      await p.evaluate(() => document.querySelector('#esp-sheet .esp-ps-scr').scrollIntoView({block: 'start'}));
+      await p.evaluate(() => document.querySelector('#esp-sheet .esp-ps-strip').scrollIntoView({block: 'start'}));
       await wait(300);
       await p.screenshot({path: cfg.shots + '/zigmon-' + vw[2] + '-pscreens.png'});
       if (vw[2] === 'desktop') {
-        // a widget added to the second screen: a gauge of the LED is no number, so a big value; then sent
-        const before = s.drawn[1];
+        // a new screen from the Overview template: never empty
+        await p.evaluate(() => document.querySelector('#esp-sheet .esp-ps-add').click());
+        await p.waitForFunction(() => document.querySelectorAll('.esp-ps-tpl').length >= 2, null, {timeout: 5000});
+        await wait(300);
+        await p.screenshot({path: cfg.shots + '/zigmon-desktop-pscreens-templates.png'});
+        await p.evaluate(() => document.querySelector('.esp-ps-tpl[data-k="overview"]').click());
+        await wait(400);
+        s = await p.evaluate(look);
+        ok(s && s.thumbs === 3 && s.sel === 2 && s.screens[2].widgets.length >= 2 && s.stageInk > 1500 && s.saveOn,
+          W + 'a screen from the Overview template: ' + JSON.stringify(s && [s.thumbs, s.sel, (s.screens[2] || {}).widgets, s.stageInk]));
+        // a ring dragged from the library onto the screen's lower right
         await p.evaluate(() => {
-          const scr = document.querySelectorAll('#esp-sheet .esp-ps-scr')[1];
-          const add = Array.from(scr.querySelectorAll('button')).filter((x) => /Add a widget/.test(x.textContent))[0];
-          add.click();
+          const scr = ESP_PS.screens[ESP_PS.sel];
+          scr.widgets = scr.widgets.filter((w) => w.at[1] < 4);
+          document.querySelector('#esp-sheet .esp-ps-thumb.on').click();
         });
         await wait(300);
+        const bb = await (await p.$('#esp-sheet .esp-ps-ov')).boundingBox();
+        await p.dragAndDrop('#esp-sheet .esp-ps-libi[data-t="ring"]', '#esp-sheet .esp-ps-ov', {targetPosition: {x: bb.width * 0.62, y: bb.height * 0.8}});
+        await wait(400);
+        s = await p.evaluate(look);
+        const ring = s && s.screens[s.sel].widgets.filter((w) => w.type === 'ring')[0];
+        ok(ring && ring.at[1] >= 3 && /Ring gauge/.test(s.insp), W + 'a ring dropped on the screen, chosen: ' + JSON.stringify(s && [ring, s.insp]));
+        // its item, its look (Neon) and an accent
         await p.evaluate(() => {
-          const scr = document.querySelectorAll('#esp-sheet .esp-ps-scr')[1];
-          const w = scr.querySelectorAll('.esp-ps-w');
-          const sel = w[w.length - 1].querySelector('select');
-          sel.value = 'text'; sel.dispatchEvent(new Event('change'));
+          const scr = ESP_PS.screens[ESP_PS.sel], w = scr.widgets.filter((x) => x.type === 'ring')[0];
+          w.item = (ESP_PS.d.catalog.filter((it) => /Status LED/.test(it.name))[0] || ESP_PS.d.catalog[0]).id;
+          document.querySelector('#esp-sheet .esp-ps-thumb.on').click();
         });
         await wait(300);
+        await p.evaluate(() => { const box = Array.from(document.querySelectorAll('#esp-sheet .esp-ps-box')).filter((b2) => /Ring/.test(b2.textContent))[0];
+          box.dispatchEvent(new PointerEvent('pointerdown', {bubbles: true, button: 0, clientX: 1, clientY: 1}));
+          window.dispatchEvent(new PointerEvent('pointerup', {bubbles: true})); });
+        await wait(300);
+        s = await p.evaluate(look);
+        ok(s && s.looks === 10, W + 'the look gallery: ' + JSON.stringify(s && [s.looks, s.insp]));
+        await p.evaluate(() => document.querySelector('#esp-sheet .esp-ps-look[data-look="neon"]').click());
+        await wait(250);
+        await p.evaluate(() => document.querySelectorAll('#esp-sheet .esp-ps-sw:not(.auto)')[4].click());
+        await wait(250);
+        s = await p.evaluate(look);
+        const ring2 = s.screens[s.sel].widgets.filter((w) => w.type === 'ring')[0];
+        ok(ring2 && ring2.style === 'neon' && ring2.accent === '#ffb020', W + 'Neon with an amber accent: ' + JSON.stringify(ring2));
+        // moved one cell left by its box, then made a cell wider by its corner
+        const before = ring2.at.slice();
+        const box = await p.$('#esp-sheet .esp-ps-box.on');
+        const b1 = await box.boundingBox();
+        const ovb = await (await p.$('#esp-sheet .esp-ps-ov')).boundingBox(), cw = ovb.width * 38 / 240;
+        await p.mouse.move(b1.x + b1.width / 2, b1.y + b1.height / 2);
+        await p.mouse.down();
+        await p.mouse.move(b1.x + b1.width / 2 - cw * 1.1, b1.y + b1.height / 2, {steps: 6});
+        await p.mouse.up();
+        await wait(300);
+        s = await p.evaluate(look);
+        let r3 = s.screens[s.sel].widgets.filter((w) => w.type === 'ring')[0];
+        ok(r3 && r3.at[0] === Math.max(0, before[0] - 1) && r3.at[1] === before[1], W + 'moved a cell left: ' + JSON.stringify([before, r3 && r3.at]));
+        const rz = await p.$('#esp-sheet .esp-ps-box.on .esp-ps-rz');
+        const b2 = await rz.boundingBox();
+        await p.mouse.move(b2.x + b2.width / 2, b2.y + b2.height / 2);
+        await p.mouse.down();
+        await p.mouse.move(b2.x + b2.width / 2 + cw * 1.1, b2.y + b2.height / 2, {steps: 6});
+        await p.mouse.up();
+        await wait(300);
+        s = await p.evaluate(look);
+        const r4 = s.screens[s.sel].widgets.filter((w) => w.type === 'ring')[0];
+        ok(r4 && r4.at[2] === Math.min(6 - r3.at[0], r3.at[2] + 1), W + 'a cell wider: ' + JSON.stringify([r3.at, r4 && r4.at]));
+        await p.evaluate(() => document.querySelector('#esp-sheet .esp-ps-stage').scrollIntoView({block: 'center'}));
+        await wait(300);
+        await p.screenshot({path: cfg.shots + '/zigmon-desktop-pscreens-designer.png'});
+        // a screen with only X: a lamp for its item, not an empty screen
         await p.evaluate(() => {
-          const scr = document.querySelectorAll('#esp-sheet .esp-ps-scr')[1];
-          const w = scr.querySelectorAll('.esp-ps-w');
-          const inputs = w[w.length - 1].querySelectorAll('input[type=text]');
-          const t = inputs[inputs.length - 1];
-          t.value = 'Feed the cat'; t.dispatchEvent(new Event('input'));
+          ESP_PS.screens.push({id: 'xonly', name: 'Lamp', refresh_s: 30, widgets: [], x: {run: (ESP_PS.d.catalog.filter((it) => /Status LED/.test(it.name))[0] || ESP_PS.d.catalog[0]).id, label: 'toggle'}});
+          ESP_PS.sel = ESP_PS.screens.length - 1; ESP_PS.wsel = null;
+          document.querySelector('#esp-sheet .esp-ps-thumb.on').click();
         });
+        await p.evaluate(() => document.querySelectorAll('#esp-sheet .esp-ps-thumb:not(.esp-ps-add)')[ESP_PS.screens.length - 1].click());
+        await wait(300);
+        s = await p.evaluate(look);
+        ok(s && s.auto === 1 && s.stageInk > 1500, W + 'a screen of X only shows a lamp: ' + JSON.stringify(s && [s.auto, s.stageInk]));
+        await p.screenshot({path: cfg.shots + '/zigmon-desktop-pscreens-xonly.png'});
+        await p.evaluate(() => { ESP_PS.screens.pop(); ESP_PS.sel = 1; document.querySelectorAll('#esp-sheet .esp-ps-thumb')[1].click(); });
+        await wait(300);
+        // a note on the second screen, from the library, its text typed; then sent
+        await p.evaluate(() => document.querySelector('#esp-sheet .esp-ps-libi[data-t="text"]').click());
+        await wait(300);
+        await p.evaluate(() => { const t = document.querySelector('#esp-sheet .esp-ps-insp textarea'); t.value = 'Feed the cat'; t.dispatchEvent(new Event('input')); });
         await wait(200);
         s = await p.evaluate(look);
-        ok(s && s.widgets === 7 && s.saveOn, W + 'a widget added, Save on: ' + JSON.stringify(s && [s.widgets, s.saveOn]));
-        ok(s && s.drawn[1] !== before, W + 'the preview follows the edit: ' + JSON.stringify(s && [before, s.drawn[1]]));
+        ok(s && s.screens[1].widgets.some((w) => w.text === 'Feed the cat') && s.saveOn, W + 'a note added, Save on');
         await p.evaluate(() => document.querySelector('#esp-sheet .esp-ps-save').click());
-        await p.waitForFunction(() => { const f = Array.from(document.querySelectorAll('#esp-sheet .esp-sh-sec[data-sec="pscreens"] .esp-fact .v')).map((x) => x.textContent); return f.some((t) => /rev 2/.test(t)); }, null, {timeout: 15000});
-        ok(true, W + 'sent as rev 2');
+        await p.waitForFunction(() => { const f = Array.from(document.querySelectorAll('#esp-sheet .esp-sh-sec[data-sec="pscreens"] .esp-fact .v')).map((x) => x.textContent); return f.some((t) => /rev \d+, in sync|waiting to send/.test(t)) && !ESP_PS.dirty; }, null, {timeout: 15000});
+        ok(true, W + 'sent');
       }
       ok(!errors.length, W + 'no page errors: ' + JSON.stringify(errors));
     } catch (e) {

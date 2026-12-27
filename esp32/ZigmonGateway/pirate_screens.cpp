@@ -11,7 +11,9 @@ namespace gw {
 namespace pscr {
 namespace {
 
-const char* const KINDS[K_KINDS] = {"big", "gauge", "spark", "bar", "list", "grid", "text", "qr", "clock", "countdown"};
+const char* const KINDS[K_KINDS] = {"big", "gauge", "spark", "bar", "list", "grid", "text", "qr", "clock", "countdown",
+                                    "ring", "state", "trend"};
+const char* const STYLES[S_STYLES] = {"classic", "minimal", "fill", "neon", "split", "glass", "label", "dot", "light", "contrast"};
 const char* const COLS[C_COLS] = {"text", "dim", "ok", "warn", "crit", "info"};
 
 // UTF-8 text cut at a character, never in the middle of one
@@ -115,6 +117,18 @@ bool parseData(JsonObjectConst wo, Widget& w, String& err) {
     w.until = (uint32_t)f;
   }
   if (!wo["bits"].isNull() && !parseQr(wo, w, err)) return false;
+  if (!wo["sub"].isNull()) copyText(w.sub, sizeof w.sub, wo["sub"] | "");
+  if (!wo["style"].isNull()) w.style = (uint8_t)styleOf(wo["style"] | "");
+  if (!wo["accent"].isNull()) {   // "#rrggbb"; anything else leaves the state's colour
+    unsigned r, g, b;
+    const char* a = wo["accent"] | "";
+    if (strlen(a) == 7 && a[0] == '#' && sscanf(a + 1, "%2x%2x%2x", &r, &g, &b) == 3) {
+      w.accent = gfx::rgb((uint8_t)r, (uint8_t)g, (uint8_t)b);
+      w.haveAccent = true;
+    } else {
+      w.haveAccent = false;
+    }
+  }
   return true;
 }
 bool parseAct(JsonVariantConst v, Act& a, String& err) {
@@ -137,6 +151,12 @@ int kindOf(const char* s) {
   return -1;
 }
 const char* colName(int c) { return c >= 0 && c < C_COLS ? COLS[c] : "text"; }
+const char* styleName(int st) { return st >= 0 && st < S_STYLES ? STYLES[st] : "classic"; }
+int styleOf(const char* st) {
+  for (int i = 0; i < S_STYLES; i++)
+    if (!strcmp(STYLES[i], st)) return i;
+  return S_CLASSIC;
+}
 uint16_t colRgb(int c) {
   switch (c) {
     case C_DIM: return gfx::DIM;
@@ -196,7 +216,7 @@ bool parseLayout(JsonObjectConst in, Layout* out, String& err) {
       if (!validId(wid, 23)) { err = "a widget's id: [A-Za-z0-9:._-], 1-23"; return false; }
       copyText(w.id, sizeof w.id, wid);
       int k = kindOf(wo["kind"] | "");
-      if (k < 0) { err = String("widget ") + wid + ": kind big, gauge, spark, bar, list, grid, text, qr, clock or countdown"; return false; }
+      if (k < 0) { err = String("widget ") + wid + ": kind big, gauge, spark, bar, list, grid, text, qr, clock, countdown, ring, state or trend"; return false; }
       w.kind = (uint8_t)k;
       JsonArrayConst at = wo["at"].as<JsonArrayConst>();
       long x = at.size() == 4 ? at[0].as<long>() : -1, y = at.size() == 4 ? at[1].as<long>() : -1;
@@ -324,18 +344,127 @@ void wrap(gfx::Canvas& cv, int x, int y, int w, int h, const char* s, float sz, 
   if (line[0] && yy <= y + h) cv.text(x, yy, line, sz, c);
 }
 
+// (1.15.2) a widget's look: its card and the colours the kinds below draw with
+struct Pal {
+  uint16_t fg, dim, track, tile, val, acc;
+};
+uint16_t mix(uint16_t a, uint16_t b, int t) {   // t 0..255 of b over a
+  int ar = (a >> 11) & 31, ag = (a >> 5) & 63, ab = a & 31, br = (b >> 11) & 31, bg = (b >> 5) & 63, bb = b & 31;
+  return (uint16_t)(((ar + (br - ar) * t / 255) << 11) | ((ag + (bg - ag) * t / 255) << 5) | (ab + (bb - ab) * t / 255));
+}
+const uint16_t PAPER = gfx::rgb(0xE9, 0xED, 0xF2), INK = gfx::rgb(0x14, 0x18, 0x1F), INK_DIM = gfx::rgb(0x5B, 0x63, 0x70),
+               PAPER_LINE = gfx::rgb(0xC9, 0xD0, 0xDA), NEAR_BLACK = gfx::rgb(0x05, 0x07, 0x0A);
+
+Pal card(gfx::Canvas& cv, const Widget& w, int x, int y, int ww, int hh) {
+  uint16_t st = colRgb(w.col), acc = w.haveAccent ? w.accent : (w.col == C_TEXT ? gfx::INFO : st);
+  bool lit = w.col != C_DIM;
+  Pal p = {gfx::TEXT, gfx::DIM, gfx::LINE, gfx::PANEL2, st, w.haveAccent ? w.accent : st};
+  switch (w.style) {
+    case S_MINIMAL:
+      break;
+    case S_FILL:
+      cv.round(x, y, ww, hh, 8, lit ? mix(gfx::PANEL, acc, 200) : gfx::PANEL2);
+      p.fg = gfx::WHITE; p.dim = mix(gfx::WHITE, acc, 60); p.val = gfx::WHITE; p.acc = gfx::WHITE;
+      p.track = mix(acc, gfx::BG, 110); p.tile = mix(acc, gfx::BG, 70);
+      break;
+    case S_NEON: {
+      uint16_t edge = lit ? acc : mix(NEAR_BLACK, acc, 90);
+      cv.round(x, y, ww, hh, 9, mix(NEAR_BLACK, edge, 40));        // the glow
+      cv.round(x + 2, y + 2, ww - 4, hh - 4, 7, NEAR_BLACK);
+      cv.roundLine(x + 1, y + 1, ww - 2, hh - 2, 8, edge);
+      p.val = edge; p.acc = edge; p.track = mix(NEAR_BLACK, edge, 55); p.tile = mix(NEAR_BLACK, edge, 30);
+      break;
+    }
+    case S_SPLIT: {
+      int band = hh / 3 < 16 ? (hh < 20 ? hh / 2 : 16) : hh / 3;
+      if (band > 22) band = 22;
+      cv.round(x, y, ww, hh, 8, gfx::PANEL);
+      cv.round(x, y, ww, band + 8, 8, lit ? mix(gfx::PANEL, acc, 190) : gfx::LINE);
+      cv.rect(x, y + band, ww, 8, gfx::PANEL);
+      p.dim = gfx::WHITE;   // the label sits in the band
+      break;
+    }
+    case S_GLASS: {
+      cv.round(x, y, ww, hh, 8, mix(gfx::PANEL2, acc, lit ? 40 : 10));
+      for (int yy = y + 2; yy < y + hh * 2 / 5; yy++)
+        for (int xx = x + 3; xx < x + ww - 3; xx++) cv.blend(xx, yy, gfx::WHITE, 14);
+      cv.roundLine(x, y, ww, hh, 8, mix(gfx::LINE2, gfx::WHITE, 70));
+      break;
+    }
+    case S_LIGHT:
+      cv.round(x, y, ww, hh, 8, PAPER);
+      p.fg = INK; p.dim = INK_DIM; p.track = PAPER_LINE; p.tile = mix(PAPER, INK, 20);
+      if (w.col == C_TEXT || w.col == C_DIM) p.val = INK;
+      break;
+    case S_CONTRAST:
+      cv.round(x, y, ww, hh, 6, gfx::WHITE);
+      cv.round(x + 2, y + 2, ww - 4, hh - 4, 5, 0);
+      p.fg = gfx::WHITE; p.dim = gfx::WHITE; p.val = gfx::WHITE; p.acc = gfx::WHITE; p.track = gfx::rgb(0x40, 0x40, 0x40);
+      p.tile = gfx::rgb(0x20, 0x20, 0x20);
+      break;
+    case S_DOT:
+      cv.round(x, y, ww, hh, 8, gfx::PANEL);
+      cv.disc(x + ww - 9, y + 9, 3.5f, lit ? acc : gfx::LINE2);
+      break;
+    case S_LABEL:
+    default:
+      cv.round(x, y, ww, hh, 8, gfx::PANEL);
+      break;
+  }
+  return p;
+}
+
+// a line through the values, in (x, y, w, h)
+void sparkLine(gfx::Canvas& cv, const Widget& w, int x, int y, int ww, int hh, uint16_t c) {
+  if (w.nVals < 2 || hh < 3) return;
+  float lo = w.vals[0], hi = w.vals[0];
+  for (int i = 1; i < w.nVals; i++) { if (w.vals[i] < lo) lo = w.vals[i]; if (w.vals[i] > hi) hi = w.vals[i]; }
+  if (hi - lo < 1e-6f) { hi += 1; lo -= 1; }
+  float px0 = 0, py0 = 0;
+  for (int i = 0; i < w.nVals; i++) {
+    float px = x + ww * (float)i / (w.nVals - 1);
+    float py = y + hh * (1 - (w.vals[i] - lo) / (hi - lo));
+    if (i) {
+      float d = hypotf(px - px0, py - py0);
+      for (float s = 0; s <= d; s += 0.6f) cv.disc(px0 + (px - px0) * s / d, py0 + (py - py0) * s / d, 1.1f, c);
+    }
+    px0 = px;
+    py0 = py;
+  }
+  cv.disc(px0, py0, 2.5f, c);
+}
+// -1 down, 0 flat, 1 up: the last value against the first (1 % of the span counts)
+int trendOf(const Widget& w) {
+  if (w.nVals < 2) return 0;
+  float a = w.vals[0], b = w.vals[w.nVals - 1], span = fabsf(a) > fabsf(b) ? fabsf(a) : fabsf(b);
+  if (span < 1e-6f) span = 1;
+  if (b - a > span * 0.01f) return 1;
+  if (a - b > span * 0.01f) return -1;
+  return 0;
+}
+// a filled triangle pointing up (dir 1) or down (-1), a dash when flat; sz its height, centred on (cx, cy)
+void arrow(gfx::Canvas& cv, float cx, float cy, float sz, int dir, uint16_t c) {
+  if (!dir) { cv.rect((int)(cx - sz / 2), (int)cy - 1, (int)sz, 3, c); return; }
+  for (int r = 0; r < (int)sz; r++) {
+    float half = (dir > 0 ? r : (sz - 1 - r)) * 0.6f;
+    cv.rect((int)(cx - half), (int)(cy - sz / 2) + r, (int)(half * 2) + 1, 1, c);
+  }
+}
+
 void drawWidget(gfx::Canvas& cv, const Widget& w, uint32_t nowUnix, int localMinute, int localSecond) {
   int x = GX + w.x * CW + 2, y = GY + w.y * CH + 2, ww = w.w * CW - 4, hh = w.h * CH - 4;
-  uint16_t c = colRgb(w.col);
+  Pal p = card(cv, w, x, y, ww, hh);
+  uint16_t c = p.val;
+  bool bigLabel = w.style == S_LABEL;
   char t[64];
-  cv.round(x, y, ww, hh, 8, gfx::PANEL);
   switch (w.kind) {
     case K_BIG: {
-      int top = w.label[0] ? 14 : 0;
-      if (w.label[0]) cv.text(x + 6, y + 13, w.label, 10.5f, gfx::DIM, gfx::LEFT, false, ww - 12);
+      int top = w.label[0] ? (bigLabel ? 20 : 14) : 0, bot = w.sub[0] && hh >= 44 ? 12 : 0;
+      if (w.label[0]) cv.text(x + 6, y + (bigLabel ? 17 : 13), w.label, bigLabel ? 14.5f : 10.5f, bigLabel ? p.fg : p.dim, gfx::LEFT, bigLabel, ww - 12);
       snprintf(t, sizeof t, "%s%s%s", w.value, w.unit[0] ? " " : "", w.unit);
-      float sz = fit(cv, t, (float)(hh - top) * 0.62f, ww - 10, true);
-      cv.text(x + ww / 2, y + top + (hh - top) / 2 + (int)(sz * 0.36f), t, sz, c, gfx::CENTER, true);
+      float sz = fit(cv, t, (float)(hh - top - bot) * 0.62f, ww - 10, true);
+      cv.text(x + ww / 2, y + top + (hh - top - bot) / 2 + (int)(sz * 0.36f), t, sz, c, gfx::CENTER, true);
+      if (bot) cv.text(x + ww / 2, y + hh - 4, w.sub, 9.5f, p.dim, gfx::CENTER, false, ww - 8);
       break;
     }
     case K_GAUGE: {
@@ -343,61 +472,107 @@ void drawWidget(gfx::Canvas& cv, const Widget& w, uint32_t nowUnix, int localMin
       float th = r > 30 ? 7 : 5, f = w.haveNum ? (w.num - w.min) / (w.max - w.min) : 0;
       if (f < 0) f = 0;
       if (f > 1) f = 1;
-      cv.arc(cx, cy, r, th, 225, 360, gfx::LINE);
-      cv.arc(cx, cy, r, th, 0, 135, gfx::LINE);
+      uint16_t fc = w.haveAccent || w.style ? p.acc : c;
+      cv.arc(cx, cy, r, th, 225, 360, p.track);
+      cv.arc(cx, cy, r, th, 0, 135, p.track);
       float end = 225 + 270 * f;
       if (f > 0) {
-        if (end <= 360) cv.arc(cx, cy, r, th, 225, end, c);
-        else { cv.arc(cx, cy, r, th, 225, 360, c); cv.arc(cx, cy, r, th, 0, end - 360, c); }
+        if (end <= 360) cv.arc(cx, cy, r, th, 225, end, fc);
+        else { cv.arc(cx, cy, r, th, 225, 360, fc); cv.arc(cx, cy, r, th, 0, end - 360, fc); }
       }
       snprintf(t, sizeof t, "%s%s", w.value, w.unit);
       float sz = fit(cv, t, r * 0.6f, (int)(r * 1.5f), true);
-      cv.text((int)cx, (int)(cy + sz * 0.36f), t, sz, gfx::TEXT, gfx::CENTER, true);
-      if (w.label[0]) cv.text(x + ww / 2, y + hh - 4, w.label, 10, gfx::DIM, gfx::CENTER, false, ww - 6);
+      cv.text((int)cx, (int)(cy + sz * 0.36f), t, sz, p.fg, gfx::CENTER, true);
+      if (w.label[0]) cv.text(x + ww / 2, y + hh - 4, w.label, 10, p.dim, gfx::CENTER, false, ww - 6);
+      break;
+    }
+    case K_RING: {
+      int lab = w.label[0] && hh >= 52 ? 13 : 0;
+      float r = (ww < hh - lab ? ww : hh - lab) / 2.0f - 4, cx = x + ww / 2.0f, cy = y + 3 + r + 1;
+      float th = r > 30 ? 7 : (r > 18 ? 5 : 3.5f), f = w.haveNum ? (w.num - w.min) / (w.max - w.min) : (w.col == C_OK ? 1.0f : 0.0f);
+      if (f < 0) f = 0;
+      if (f > 1) f = 1;
+      cv.arc(cx, cy, r, th, 0, 360, p.track);
+      if (f > 0) cv.arc(cx, cy, r, th, 0, 360 * f, p.acc);
+      snprintf(t, sizeof t, "%s%s", w.value, w.unit);
+      float sz = fit(cv, t, r * 0.62f, (int)(r * 1.45f), true);
+      cv.text((int)cx, (int)(cy + sz * 0.36f - (w.sub[0] && r > 26 ? 5 : 0)), t, sz, p.fg, gfx::CENTER, true);
+      if (w.sub[0] && r > 26) cv.text((int)cx, (int)(cy + sz * 0.36f + 9), w.sub, 9, p.dim, gfx::CENTER, false, (int)(r * 1.4f));
+      if (lab) cv.text(x + ww / 2, y + hh - 3, w.label, 10, p.dim, gfx::CENTER, false, ww - 6);
+      break;
+    }
+    case K_STATE: {
+      uint16_t lamp = w.col == C_DIM ? p.track : (w.haveAccent ? w.accent : colRgb(w.col == C_TEXT ? (int)C_INFO : (int)w.col));
+      if (w.style == S_CONTRAST || w.style == S_FILL) lamp = w.col == C_DIM ? p.track : gfx::WHITE;
+      const char* name = w.label[0] ? w.label : w.value;
+      if (hh >= 56 && ww >= 56) {   // tall: the lamp on top, the name and its state under it
+        float r = (hh - 34) / 2.0f;
+        if (r > ww / 4.0f) r = ww / 4.0f;
+        if (r > 17) r = 17;
+        float cx = x + ww / 2.0f, cy = y + (hh - 34) / 2.0f + 4;
+        if (w.col != C_DIM) cv.disc(cx, cy, r + 4, mix(p.tile, lamp, 70));
+        cv.disc(cx, cy, r, lamp);
+        cv.text(x + ww / 2, y + hh - 18, name, 12, p.fg, gfx::CENTER, true, ww - 8);
+        cv.text(x + ww / 2, y + hh - 5, w.label[0] ? w.value : w.sub, 10, w.col == C_DIM ? p.dim : (w.style == S_LIGHT ? p.fg : lamp),
+                gfx::CENTER, false, ww - 8);
+      } else {   // a row: the lamp, the name, its state at the right
+        float r = hh / 4.0f > 9 ? 9 : hh / 4.0f;
+        float cx = x + 8 + r, cy = y + hh / 2.0f;
+        if (w.col != C_DIM) cv.disc(cx, cy, r + 3, mix(p.tile, lamp, 70));
+        cv.disc(cx, cy, r, lamp);
+        int tx = (int)(cx + r + 7);
+        float sz = hh >= 26 ? 12 : 10.5f;
+        int vw = w.label[0] && w.value[0] ? cv.measure(w.value, sz) + 8 : 0;
+        if (vw > ww / 2) vw = ww / 2;
+        cv.text(tx, y + hh / 2 + (int)(sz * 0.36f), name, sz, p.fg, gfx::LEFT, true, x + ww - 6 - vw - tx);
+        if (vw) cv.text(x + ww - 6, y + hh / 2 + (int)(sz * 0.36f), w.value, sz, w.col == C_DIM ? p.dim : (w.style == S_LIGHT ? p.fg : lamp),
+                        gfx::RIGHT, false, vw);
+      }
+      break;
+    }
+    case K_TREND: {
+      int dir = trendOf(w);
+      if (w.label[0]) cv.text(x + 6, y + 12, w.label, 10.5f, p.dim, gfx::LEFT, false, ww - 12);
+      int top = w.label[0] ? 14 : 2;
+      snprintf(t, sizeof t, "%s%s%s", w.value, w.unit[0] ? " " : "", w.unit);
+      int lineH = hh >= 60 ? (hh - top) / 3 : 0, subH = w.sub[0] && hh - top - lineH >= 34 ? 12 : 0;
+      int vh = hh - top - lineH - subH;
+      float sz = fit(cv, t, vh * 0.7f, ww - 26, true);
+      int base = y + top + vh / 2 + (int)(sz * 0.36f);
+      int tw = cv.text(x + 6, base, t, sz, c, gfx::LEFT, true, ww - 26);
+      uint16_t ac = dir > 0 ? gfx::WARN : (dir < 0 ? gfx::INFO : p.dim);
+      if (w.style == S_CONTRAST || w.style == S_FILL) ac = p.fg;
+      arrow(cv, x + 6 + tw + 9, base - sz * 0.36f, sz * 0.45f > 12 ? 12 : sz * 0.45f, dir, ac);
+      if (subH) cv.text(x + 6, y + top + vh + 9, w.sub, 9.5f, p.dim, gfx::LEFT, false, ww - 12);
+      if (lineH) sparkLine(cv, w, x + 6, y + hh - lineH, ww - 12, lineH - 6, p.acc);
       break;
     }
     case K_SPARK: {
       int top = 15, bot = 4;
-      cv.text(x + 6, y + 12, w.label, 10.5f, gfx::DIM, gfx::LEFT, false, ww / 2);
+      cv.text(x + 6, y + 12, w.label, 10.5f, p.dim, gfx::LEFT, false, ww / 2);
       if (w.value[0]) {
         snprintf(t, sizeof t, "%s%s", w.value, w.unit);
         cv.text(x + ww - 6, y + 12, t, 11, c, gfx::RIGHT, true);
       }
-      if (w.nVals >= 2) {
-        float lo = w.vals[0], hi = w.vals[0];
-        for (int i = 1; i < w.nVals; i++) { if (w.vals[i] < lo) lo = w.vals[i]; if (w.vals[i] > hi) hi = w.vals[i]; }
-        if (hi - lo < 1e-6f) { hi += 1; lo -= 1; }
-        float px0 = 0, py0 = 0;
-        for (int i = 0; i < w.nVals; i++) {
-          float px = x + 5 + (ww - 10) * (float)i / (w.nVals - 1);
-          float py = y + top + (hh - top - bot) * (1 - (w.vals[i] - lo) / (hi - lo));
-          if (i) {
-            float d = hypotf(px - px0, py - py0);
-            for (float s = 0; s <= d; s += 0.6f) cv.disc(px0 + (px - px0) * s / d, py0 + (py - py0) * s / d, 1.1f, c);
-          }
-          px0 = px;
-          py0 = py;
-        }
-        cv.disc(px0, py0, 2.5f, c);
-      }
+      sparkLine(cv, w, x + 5, y + top, ww - 10, hh - top - bot, w.haveAccent || w.style ? p.acc : c);
       break;
     }
     case K_BAR: {
       float f = w.haveNum ? (w.num - w.min) / (w.max - w.min) : 0;
       if (f < 0) f = 0;
       if (f > 1) f = 1;
-      cv.text(x + 6, y + 13, w.label, 10.5f, gfx::DIM, gfx::LEFT, false, ww - 60);
+      cv.text(x + 6, y + 13, w.label, 10.5f, p.dim, gfx::LEFT, false, ww - 60);
       snprintf(t, sizeof t, "%s%s", w.value, w.unit);
-      cv.text(x + ww - 6, y + 13, t, 11, gfx::TEXT, gfx::RIGHT, true);
+      cv.text(x + ww - 6, y + 13, t, 11, p.fg, gfx::RIGHT, true);
       int bh = hh - 22 > 12 ? 12 : (hh - 22 < 4 ? 4 : hh - 22);
-      cv.round(x + 6, y + hh - bh - 5, ww - 12, bh, bh / 2, gfx::LINE);
+      cv.round(x + 6, y + hh - bh - 5, ww - 12, bh, bh / 2, p.track);
       int fw = (int)((ww - 12) * f);
-      if (fw > 0) cv.round(x + 6, y + hh - bh - 5, fw < bh ? bh : fw, bh, bh / 2, c);
+      if (fw > 0) cv.round(x + 6, y + hh - bh - 5, fw < bh ? bh : fw, bh, bh / 2, w.haveAccent || w.style ? p.acc : c);
       break;
     }
     case K_LIST: {
       int rows = w.nItems, top = 0;
-      if (w.label[0]) { cv.text(x + 6, y + 12, w.label, 10.5f, gfx::DIM, gfx::LEFT, false, ww - 12); top = 14; }
+      if (w.label[0]) { cv.text(x + 6, y + 12, w.label, 10.5f, p.dim, gfx::LEFT, false, ww - 12); top = 14; }
       int rh = rows ? (hh - top - 2) / rows : 0;
       if (rh > 24) rh = 24;
       for (int i = 0; i < rows && rh >= 10; i++) {
@@ -405,8 +580,8 @@ void drawWidget(gfx::Canvas& cv, const Widget& w, uint32_t nowUnix, int localMin
         int ry = y + top + 2 + i * rh;
         float sz = rh >= 18 ? 12 : rh - 5.0f;
         cv.disc(x + 9, ry + rh / 2.0f, 3.5f, colRgb(it.col));
-        cv.text(x + 18, ry + rh / 2 + (int)(sz * 0.36f), it.label, sz, gfx::TEXT, gfx::LEFT, false, it.value[0] ? ww - 80 : ww - 24);
-        if (it.value[0]) cv.text(x + ww - 6, ry + rh / 2 + (int)(sz * 0.36f), it.value, sz, colRgb(it.col == C_TEXT ? (int)C_DIM : (int)it.col), gfx::RIGHT);
+        cv.text(x + 18, ry + rh / 2 + (int)(sz * 0.36f), it.label, sz, p.fg, gfx::LEFT, false, it.value[0] ? ww - 80 : ww - 24);
+        if (it.value[0]) cv.text(x + ww - 6, ry + rh / 2 + (int)(sz * 0.36f), it.value, sz, it.col == C_TEXT ? p.dim : colRgb(it.col), gfx::RIGHT);
       }
       break;
     }
@@ -418,21 +593,22 @@ void drawWidget(gfx::Canvas& cv, const Widget& w, uint32_t nowUnix, int localMin
         const Item& it = w.items[i];
         int cx = x + 2 + (i % cols) * cw, cy = y + 2 + (i / cols) * ch;
         uint16_t ic = colRgb(it.col);
-        cv.round(cx + 1, cy + 1, cw - 2, ch - 2, 6, gfx::PANEL2);
+        cv.round(cx + 1, cy + 1, cw - 2, ch - 2, 6, p.tile);
         cv.round(cx + 1, cy + 1, 4, ch - 2, 2, ic);
         float vs = fit(cv, it.value, ch * 0.42f, cw - 10, true);
-        if (it.value[0]) cv.text(cx + cw / 2 + 2, cy + ch / 2 + (int)(vs * 0.2f), it.value, vs, gfx::TEXT, gfx::CENTER, true);
-        cv.text(cx + cw / 2 + 2, cy + ch - 4, it.label, ch > 40 ? 10 : 8.5f, gfx::DIM, gfx::CENTER, false, cw - 8);
+        if (it.value[0]) cv.text(cx + cw / 2 + 2, cy + ch / 2 + (int)(vs * 0.2f), it.value, vs, p.fg, gfx::CENTER, true);
+        cv.text(cx + cw / 2 + 2, cy + ch - 4, it.label, ch > 40 ? 10 : 8.5f, p.dim, gfx::CENTER, false, cw - 8);
       }
       break;
     }
     case K_TEXT: {
       float sz = w.h >= 2 ? 13 : 11.5f;
+      uint16_t tc = w.col == C_TEXT ? p.fg : c;
       if (w.label[0]) {
-        cv.text(x + 6, y + 13, w.label, 10.5f, gfx::DIM, gfx::LEFT, false, ww - 12);
-        wrap(cv, x + 6, y + 16, ww - 12, hh - 18, w.text, sz, c);
+        cv.text(x + 6, y + 13, w.label, 10.5f, p.dim, gfx::LEFT, false, ww - 12);
+        wrap(cv, x + 6, y + 16, ww - 12, hh - 18, w.text, sz, tc);
       } else {
-        wrap(cv, x + 6, y + 2, ww - 12, hh - 4, w.text, sz, c);
+        wrap(cv, x + 6, y + 2, ww - 12, hh - 4, w.text, sz, tc);
       }
       break;
     }
@@ -458,9 +634,9 @@ void drawWidget(gfx::Canvas& cv, const Widget& w, uint32_t nowUnix, int localMin
       }
       snprintf(t, sizeof t, "%02d:%02d", m / 60, m % 60);
       int top = w.label[0] ? 14 : 0;
-      if (w.label[0]) cv.text(x + ww / 2, y + 13, w.label, 10.5f, gfx::DIM, gfx::CENTER, false, ww - 8);
+      if (w.label[0]) cv.text(x + ww / 2, y + 13, w.label, 10.5f, p.dim, gfx::CENTER, false, ww - 8);
       float sz = fit(cv, t, (hh - top) * 0.6f, ww - 10, true);
-      cv.text(x + ww / 2, y + top + (hh - top) / 2 + (int)(sz * 0.36f), t, sz, c, gfx::CENTER, true);
+      cv.text(x + ww / 2, y + top + (hh - top) / 2 + (int)(sz * 0.36f), t, sz, w.col == C_TEXT ? p.fg : c, gfx::CENTER, true);
       (void)localSecond;
       break;
     }
@@ -471,7 +647,7 @@ void drawWidget(gfx::Canvas& cv, const Widget& w, uint32_t nowUnix, int localMin
       if (d) snprintf(t, sizeof t, "%ldd %02ld:%02ld", d, h, mi);
       else snprintf(t, sizeof t, "%02ld:%02ld:%02ld", h, mi, s);
       int top = w.label[0] ? 14 : 0;
-      if (w.label[0]) cv.text(x + ww / 2, y + 13, w.label, 10.5f, gfx::DIM, gfx::CENTER, false, ww - 8);
+      if (w.label[0]) cv.text(x + ww / 2, y + 13, w.label, 10.5f, p.dim, gfx::CENTER, false, ww - 8);
       float sz = fit(cv, t, (hh - top) * 0.55f, ww - 10, true);
       cv.text(x + ww / 2, y + top + (hh - top) / 2 + (int)(sz * 0.36f), t, sz, left ? c : gfx::OK, gfx::CENTER, true);
       break;

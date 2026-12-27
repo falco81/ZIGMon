@@ -16284,8 +16284,18 @@ class EspGateways(object):
     ESP_PS_SCREENS, ESP_PS_WIDGETS, ESP_PS_ITEMS = 24, 8, 8
     ESP_PS_TYPES = {   # ZIGMon's widget -> the gateway's kind
         'value': 'big', 'gauge': 'gauge', 'spark': 'spark', 'bar': 'bar', 'status': 'list', 'tiles': 'grid',
-        'gateways': 'list', 'alerts': 'list', 'text': 'text', 'qr': 'qr', 'clock': 'clock', 'countdown': 'countdown'}
-    ESP_PS_ONE = ('value', 'gauge', 'spark', 'bar')          # one item
+        'gateways': 'list', 'alerts': 'list', 'text': 'text', 'qr': 'qr', 'clock': 'clock', 'countdown': 'countdown',
+        # (5.93.2, gateway 1.15.2) a ring that fills, a lamp with the name and its state, the value with its trend; energy
+        # is a trend of a power item with what it used today under it
+        'ring': 'ring', 'state': 'state', 'trend': 'trend', 'energy': 'trend'}
+    ESP_PS_ONE = ('value', 'gauge', 'spark', 'bar', 'ring', 'state', 'trend', 'energy')   # one item
+    ESP_PS_HISTORY = ('spark', 'trend', 'energy')            # a line of the item's last values
+    # (5.93.2) the Stream Deck plugin's looks, by its names; a gateway before 1.15.2 draws every widget classic
+    ESP_PS_STYLES = ('classic', 'minimal', 'fill', 'neon', 'split', 'glass', 'label', 'dot', 'light', 'contrast')
+    ESP_PS_ACCENT = re.compile(r'^#[0-9a-fA-F]{6}$')
+    # (5.93.2) a gateway older than this has none of the kinds below: it is sent the nearest it has
+    ESP_PS_STYLED_FW = (1, 15, 2)
+    ESP_PS_OLD_KIND = {'ring': 'gauge', 'state': 'big', 'trend': 'spark'}
     ESP_PS_MANY = ('status', 'tiles')                        # up to 8 items
     ESP_PS_ID = re.compile(r'^[A-Za-z0-9:._-]{1,23}$')
     ESP_PS_HHMM = re.compile(r'^([01][0-9]|2[0-3]):[0-5][0-9]$')
@@ -16412,6 +16422,20 @@ class EspGateways(object):
                     c['until'] = int(u)
                 if w.get('color') in ('text', 'dim', 'ok', 'warn', 'crit', 'info'):
                     c['color'] = w['color']
+                if w.get('style') not in (None, ''):
+                    if w['style'] not in self.ESP_PS_STYLES:
+                        raise ValueError(ww + ': a look of %s' % ', '.join(self.ESP_PS_STYLES))
+                    if w['style'] != 'classic':
+                        c['style'] = w['style']
+                if w.get('accent') not in (None, ''):
+                    if not self.ESP_PS_ACCENT.match(str(w['accent'])):
+                        raise ValueError(ww + ': an accent colour as #rrggbb')
+                    c['accent'] = str(w['accent']).lower()
+                if w.get('decimals') not in (None, ''):
+                    dc = w['decimals']
+                    if not isinstance(dc, int) or isinstance(dc, bool) or not 0 <= dc <= 3:
+                        raise ValueError(ww + ': decimals 0-3')
+                    c['decimals'] = dc
                 one['widgets'].append(c)
             out.append(one)
         return out
@@ -16429,8 +16453,16 @@ class EspGateways(object):
             d['value'] = t['value'] or {'on': 'on', 'off': 'off', 'alert': 'alert'}.get(t['state'], '-')
             if num is not None:
                 d['num'] = num
+                if w.get('decimals') is not None:     # (5.93.2) the number as asked, its unit from the widget
+                    d['value'] = ('%.*f' % (w['decimals'], num))[:15]
             d['color'] = w.get('color') or {'on': 'ok', 'alert': 'crit', 'off': 'dim'}.get(t['state'], 'text')
-            if ty == 'spark':
+            # (5.93.2) the small second line: what a power item used today, else the room under a lamp
+            kwh = ((it.get('state') or {}).get('attrs') or {}).get('kwh_today')
+            if ty in ('energy', 'trend', 'ring', 'value') and isinstance(kwh, (int, float)) and not isinstance(kwh, bool):
+                d['sub'] = ('%.1f kWh today' % kwh)[:23]
+            elif ty == 'state' and it.get('room'):
+                d['sub'] = esp_words(str(it['room']), 23)
+            if ty in self.ESP_PS_HISTORY:
                 hist = rt.setdefault('ps_hist', {}).setdefault(w['id'], [])
                 if num is not None and (not hist or rt.get('ps_hist_at', {}).get(w['id'], 0) + 1 <= time.time()):
                     hist.append(num)
@@ -16453,9 +16485,29 @@ class EspGateways(object):
                 or [{'label': 'No alerts', 'value': '', 'color': 'ok'}]
         return d
 
+    def esp_ps_styled(self, row, rt=None):
+        """(5.93.2) Whether the gateway draws the looks and the kinds ring, state and trend (firmware 1.15.2)."""
+        rt = rt if rt is not None else self._esp_rt_of(row['id'])
+        k = esp_version_key(((rt or {}).get('hello') or {}).get('fw') or row.get('fw'))
+        return k is not None and k >= self.ESP_PS_STYLED_FW
+
+    @staticmethod
+    def esp_ps_auto(s):
+        """(5.93.2) A screen's widgets, or - for one with X / Y items and no widgets - a lamp for each item it runs, so a
+        screen is never empty on the display."""
+        ws = list(s.get('widgets') or [])
+        if ws:
+            return ws
+        acts = [(b, s[b]) for b in ('x', 'y') if (s.get(b) or {}).get('run')]
+        for k, (b, a) in enumerate(acts):
+            ws.append({'id': '_' + b, 'type': 'state', 'item': a['run'], 'label': '',
+                       'at': [0, k * 3, 6, 3] if len(acts) > 1 else [0, 0, 6, 6]})
+        return ws
+
     def esp_ps_layout(self, row, rt=None):
         """The screens as the gateway takes them (PROTOCOL.md 26.1), with their data now."""
         rt = rt if rt is not None else self._esp_rt_of(row['id'])
+        styled = self.esp_ps_styled(row, rt)
         caps = self._esp_deck_inst(row)['caps']
         items = {it['id']: it for it in self.deck_items()}
         out = []
@@ -16478,9 +16530,12 @@ class EspGateways(object):
                 if a and a.get('run') in items and self.deck_visible(caps, items[a['run']]):
                     one[b] = {'run': a['run'], 'label': a.get('label') or 'run',
                               'hold': bool(a.get('hold')) or self._esp_needs_hold(caps, items[a['run']])}
-            for w in s.get('widgets') or []:
-                g = {'id': w['id'], 'kind': self.ESP_PS_TYPES[w['type']], 'at': w['at'], 'label': w.get('label') or ''}
-                for k in ('unit', 'min', 'max', 'text', 'modules', 'bits', 'tz_min', 'until', 'color'):
+            for w in self.esp_ps_auto(s):
+                kind = self.ESP_PS_TYPES[w['type']]
+                g = {'id': w['id'], 'kind': kind if styled else self.ESP_PS_OLD_KIND.get(kind, kind), 'at': w['at'],
+                     'label': w.get('label') or ''}
+                for k in ('unit', 'min', 'max', 'text', 'modules', 'bits', 'tz_min', 'until', 'color') + (
+                        ('style', 'accent') if styled else ()):
                     if w.get(k) is not None:
                         g[k] = w[k]
                 if w['type'] == 'qr':
@@ -16497,13 +16552,19 @@ class EspGateways(object):
         rt = self._esp_rt_of(gwid)
         inst = self._esp_deck_inst(row)
         caps = inst['caps']
-        cat = [{'id': it['id'], 'name': it['name'], 'room': it.get('room'), 'kind': it.get('kind'),
-                'icon': it.get('icon'), 'cap': it.get('cap'), 'visible': self.deck_visible(caps, it),
-                'value': self._esp_deck_tile(caps, it)['value'], 'num': self._esp_ps_num(it)}
-               for it in self.deck_items()]
+        cat = []
+        for it in self.deck_items():
+            tile = self._esp_deck_tile(caps, it)
+            kwh = ((it.get('state') or {}).get('attrs') or {}).get('kwh_today')
+            cat.append({'id': it['id'], 'name': it['name'], 'room': it.get('room'), 'kind': it.get('kind'),
+                        'icon': it.get('icon'), 'cap': it.get('cap'), 'visible': self.deck_visible(caps, it),
+                        'value': tile['value'], 'num': self._esp_ps_num(it), 'state': tile['state'],   # (5.93.2) the lamp
+                        'kwh': kwh if isinstance(kwh, (int, float)) and not isinstance(kwh, bool) else None})
         return {'ok': True, 'board': self.esp_ps_board(row, rt), 'screens': row.get('pscreens') or [],
                 'preview': self.esp_ps_layout(row, rt), 'caps': caps, 'catalog': cat, 'rev': int(row.get('pscreens_rev') or 0),
-                'sent': rt.get('ps_sent'), 'error': rt.get('ps_error') or '', 'types': sorted(self.ESP_PS_TYPES)}
+                'sent': rt.get('ps_sent'), 'error': rt.get('ps_error') or '', 'types': sorted(self.ESP_PS_TYPES),
+                'styles': list(self.ESP_PS_STYLES), 'styled': self.esp_ps_styled(row, rt),
+                'history': {k: list(v) for k, v in (rt.get('ps_hist') or {}).items()}}
 
     ESP_PS_MAX_BYTES = 60 * 1024
 
@@ -16576,7 +16637,7 @@ class EspGateways(object):
                 if w['kind'] in ('text', 'qr', 'clock', 'countdown'):
                     continue
                 v = {'id': w['id']}
-                for k in ('value', 'num', 'values', 'items', 'color'):
+                for k in ('value', 'num', 'values', 'items', 'color', 'sub'):
                     if k in w:
                         v[k] = w[k]
                 vals.append(v)
