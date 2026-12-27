@@ -2932,6 +2932,15 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .btnrow > .qs > input[type=text]:focus, .btnrow > .qs > input[type=search]:focus{
     outline:none;border-color:var(--accent)}
   .btnrow > input::placeholder, .btnrow > .qs > input::placeholder{color:var(--tx-mut)}
+  /* (5.93.2) the floor under every box on the page: a text, number, time or list box no component styles is never the
+     browser's bare grey bevelled one in a small font (the deck's "Page 1", the tile picker's "Find an item" were).
+     :where() weighs nothing, so each component's own rule still decides wherever it says something. */
+  :where(input:not([type=checkbox],[type=radio],[type=range],[type=file],[type=color],[type=hidden],[type=button],[type=submit],[type=reset],[type=image]),textarea){
+    font:inherit;font-size:13.5px;color:var(--tx);background-color:var(--panel2);border:1px solid var(--line);border-radius:9px;
+    padding:7px 10px;box-sizing:border-box}
+  :where(input:not([type=checkbox],[type=radio],[type=range],[type=file],[type=color],[type=hidden],[type=button],[type=submit],[type=reset],[type=image]),textarea,select):focus{
+    outline:none;border-color:var(--info);box-shadow:0 0 0 3px rgba(88,166,255,.18)}
+  :where(input,textarea)::placeholder{color:var(--tx-mut)}
   .btn.cmd{display:inline-flex;align-items:center;gap:9px;padding:10px 16px}
   #pinok,#pincancel{display:inline-flex;align-items:center;justify-content:center;gap:8px}
   #pinok svg,#pincancel svg{flex:0 0 auto;opacity:.85}
@@ -7448,7 +7457,10 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .esp-ps-prev .dim{font-size:11px;margin-top:8px;text-align:center}
   .esp-deck-page{border:1px solid var(--line);border-radius:12px;padding:12px;margin:12px 0;background:var(--panel,transparent)}
   .esp-deck-ph{display:flex;gap:8px;align-items:center;margin-bottom:10px}
-  .esp-deck-name{flex:1;min-width:0}
+  .esp-deck-name{flex:1;min-width:0;height:38px;font-size:14px;font-weight:600}
+  .esp-deck-ph select{height:38px}
+  .esp-deck-pick .qs{display:flex;width:100%}
+  .esp-deck-pick .qs > input{height:40px;font-size:14px}
   .esp-deck-screen{display:grid;gap:6px;aspect-ratio:4/3;max-width:420px;background:#0D1117;border-radius:10px;padding:6px}
   .esp-deck-tile{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;border:1px solid #262C37;
     border-radius:9px;background:#161B22;color:#E6E9EF;padding:4px;min-height:0;overflow:hidden;text-align:center;cursor:pointer}
@@ -7459,8 +7471,12 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .esp-deck-warn{font-size:10px;color:#D29922}
   .esp-deck-bar{display:flex;gap:8px;align-items:center;margin-top:12px}
   .esp-deck-list{max-height:50vh;overflow:auto;display:flex;flex-direction:column;gap:4px;margin:10px 0}
-  .esp-deck-li{display:flex;flex-direction:column;align-items:flex-start;text-align:left;padding:8px 10px;border-radius:8px;
-    border:1px solid var(--line);background:transparent;color:inherit;cursor:pointer}
+  .esp-deck-li{flex:none;display:flex;flex-direction:column;align-items:flex-start;gap:2px;text-align:left;padding:10px 13px;border-radius:10px;
+    border:1px solid var(--line);background:var(--panel2);color:var(--tx);cursor:pointer;font:inherit;min-height:0;
+    transition:border-color .12s,background .12s}
+  .esp-deck-li:hover,.esp-deck-li:focus-visible{border-color:rgba(88,166,255,.45);background:#1f2630;outline:none}
+  .esp-deck-li b{font-size:14px;font-weight:600}
+  .esp-deck-li .dim{font-size:12px;color:var(--tx-mut)}
   .esp-deck-li.off{opacity:.6}
   .esp-fb-list{display:flex;flex-direction:column;border:1px solid var(--line);border-radius:12px;background:var(--panel2);overflow:hidden;min-width:0}
   .esp-fb-item{display:flex;align-items:center;gap:12px;padding:11px 14px;min-width:0}
@@ -51437,7 +51453,10 @@ var ESP_DECK_QS = {
 // (5.93) the boards with a deck: the M5Stack Core2's touch screen and the Raspberry Pi's (the Pirate Audio HAT's deck page)
 function espDeckBoard(g) { return g.board === 'm5stack-core2' || g.board === 'rpi-zero2w'; }
 function espShDeck(sec, g) {
-  espShHead(sec, 'Deck on its screen', 'Touch tiles on the Core2\u2019s screen that run what you choose: plugs, lights, scenes, '
+  // (5.93.2) the board's own screen named: the Core2's touch screen, the Pirate Audio HAT's display and its buttons on a Pi
+  espShHead(sec, 'Deck on its screen', (g.board === 'rpi-zero2w'
+    ? 'Tiles on the Pirate Audio HAT\u2019s display that run what you choose with its buttons: plugs, lights, scenes, '
+    : 'Touch tiles on the Core2\u2019s screen that run what you choose: plugs, lights, scenes, ')
     + 'heating, the alarm, sounds - the Stream Deck\u2019s items. Lay the pages out here; its Deck module shows them (switch it on '
     + 'under Modules). A press runs with the grants below.');
   var host = el('div', 'esp-deck');
