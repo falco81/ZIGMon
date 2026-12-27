@@ -99,22 +99,91 @@ class Buttons {
 };
 
 // ---- the pages -------------------------------------------------------------------------------------------------
-enum PageKind : uint8_t { P_HOME = 0, P_NOW, P_DECK, P_GATEWAY };
+enum PageKind : uint8_t { P_HOME = 0, P_NOW, P_DECK, P_GATEWAY, P_CLOCK, P_NETWORK, P_SYSTEM, P_KINDS };
+inline const char* pageKindName(int k) {
+  static const char* const N[P_KINDS] = {"home", "now", "deck", "gateway", "clock", "network", "system"};
+  return k >= 0 && k < P_KINDS ? N[k] : "";
+}
+inline int pageKindOf(const char* s, size_t n) {
+  for (int k = 0; k < P_KINDS; k++)
+    if (strlen(pageKindName(k)) == n && !strncmp(pageKindName(k), s, n)) return k;
+  return -1;
+}
+// The screens chosen, in their order ("home,now,deck,clock,network,system,gateway"): "deck" stands for all the deck's
+// pages, "now" shows only while the audio module runs. False (and out untouched) for an unknown name, a repeat, none.
+constexpr int MAX_SCREENS = P_KINDS;
+struct ScreenList {
+  uint8_t kind[MAX_SCREENS];
+  uint8_t n;
+};
+inline bool screensParse(const char* s, ScreenList* out) {
+  ScreenList l;
+  l.n = 0;
+  if (!s) return false;
+  const char* p = s;
+  while (*p) {
+    while (*p == ' ' || *p == ',') p++;
+    if (!*p) break;
+    const char* e = p;
+    while (*e && *e != ',' && *e != ' ') e++;
+    int k = pageKindOf(p, (size_t)(e - p));
+    if (k < 0 || l.n >= MAX_SCREENS) return false;
+    for (int i = 0; i < l.n; i++) if (l.kind[i] == k) return false;
+    l.kind[l.n++] = (uint8_t)k;
+    p = e;
+  }
+  if (!l.n) return false;
+  *out = l;
+  return true;
+}
+inline void screensText(const ScreenList& l, char* out, size_t cap) {
+  size_t at = 0;
+  out[0] = 0;
+  for (int i = 0; i < l.n && at + 10 < cap; i++) at += (size_t)snprintf(out + at, cap - at, "%s%s", i ? "," : "", pageKindName(l.kind[i]));
+}
+inline ScreenList defaultScreens() {
+  ScreenList l;
+  const uint8_t k[] = {P_HOME, P_NOW, P_DECK, P_CLOCK, P_NETWORK, P_SYSTEM, P_GATEWAY};
+  l.n = sizeof k;
+  for (int i = 0; i < l.n; i++) l.kind[i] = k[i];
+  return l;
+}
 struct PageRef {
   PageKind kind;
   int deck;    // P_DECK: which deck page
 };
-// home, now playing (when the audio module is on), the deck's pages, the gateway
-inline int pageCount(bool audio, int deckPages) { return 2 + (audio ? 1 : 0) + (deckPages > 0 ? deckPages : 0); }
-inline PageRef pageAt(int i, bool audio, int deckPages) {
-  int n = pageCount(audio, deckPages);
+// the pages of a screen list: "now" only with the audio module on, "deck" as many as the deck has (none: left out)
+inline int pageCount(const ScreenList& l, bool audio, int deckPages) {
+  int n = 0;
+  for (int i = 0; i < l.n; i++)
+    n += l.kind[i] == P_NOW ? (audio ? 1 : 0) : l.kind[i] == P_DECK ? (deckPages > 0 ? deckPages : 0) : 1;
+  return n;
+}
+inline PageRef pageAt(const ScreenList& l, int i, bool audio, int deckPages) {
+  int n = pageCount(l, audio, deckPages);
   if (n <= 0) return PageRef{P_HOME, 0};
   i = ((i % n) + n) % n;
-  if (i == 0) return PageRef{P_HOME, 0};
-  if (audio && i == 1) return PageRef{P_NOW, 0};
-  int d = i - (audio ? 2 : 1);
-  if (d < deckPages) return PageRef{P_DECK, d};
-  return PageRef{P_GATEWAY, 0};
+  for (int k = 0; k < l.n; k++) {
+    int c = l.kind[k] == P_NOW ? (audio ? 1 : 0) : l.kind[k] == P_DECK ? (deckPages > 0 ? deckPages : 0) : 1;
+    if (i < c) return PageRef{(PageKind)l.kind[k], l.kind[k] == P_DECK ? i : 0};
+    i -= c;
+  }
+  return PageRef{P_HOME, 0};
+}
+// (the first set: home, now playing, the deck's pages, the gateway)
+inline int pageCount(bool audio, int deckPages) {
+  ScreenList l = {{P_HOME, P_NOW, P_DECK, P_GATEWAY}, 4};
+  return pageCount(l, audio, deckPages);
+}
+inline PageRef pageAt(int i, bool audio, int deckPages) {
+  ScreenList l = {{P_HOME, P_NOW, P_DECK, P_GATEWAY}, 4};
+  return pageAt(l, i, audio, deckPages);
+}
+
+// ---- the night: dimmed between from and to (hours, local; equal = never), across midnight too ---------------------
+inline bool nightNow(int hour, int from, int to) {
+  if (from == to || hour < 0) return false;
+  return from < to ? (hour >= from && hour < to) : (hour >= from || hour < to);
 }
 
 enum Action : uint8_t {

@@ -114,8 +114,24 @@ static void testRotation() {
   CHECK(sx == 239 && sy == 0 && slotOf(BA, 180) == BX);
 }
 
+static void testScreens() {
+  printf("the screens chosen, the night\n");
+  ScreenList l;
+  CHECK(screensParse("home, clock,deck,system", &l) && l.n == 4 && l.kind[1] == P_CLOCK && l.kind[3] == P_SYSTEM);
+  CHECK(!screensParse("home,home", &l) && !screensParse("home,tv", &l) && !screensParse("", &l) && !screensParse(" , ", &l));
+  char t[80];
+  screensText(l, t, sizeof t);
+  CHECK(!strcmp(t, "home,clock,deck,system"));
+  ScreenList d = defaultScreens();
+  CHECK(pageCount(d, true, 2) == 8 && pageCount(d, false, 0) == 5);
+  CHECK(pageAt(d, 1, true, 2).kind == P_NOW && pageAt(d, 2, true, 2).kind == P_DECK && pageAt(d, 3, true, 2).deck == 1);
+  CHECK(pageAt(d, 4, true, 2).kind == P_CLOCK && pageAt(d, 1, false, 0).kind == P_CLOCK && pageAt(d, -1, false, 0).kind == P_GATEWAY);
+  CHECK(nightNow(23, 22, 7) && nightNow(3, 22, 7) && !nightNow(12, 22, 7) && nightNow(10, 9, 17) && !nightNow(17, 9, 17) && !nightNow(5, 6, 6));
+}
+
 int main() {
   testRotation();
+  testScreens();
   testButtons();
   testPages();
   testActions();

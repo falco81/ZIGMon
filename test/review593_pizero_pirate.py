@@ -231,6 +231,25 @@ try:
     for bad_set in ({'brightness': 2}, {'dim_level': 60}):
         code, _ = web('/m/pirateaudio/settings', bad_set)
         check(code == 400, 'a bad brightness taken: %r' % bad_set)
+
+    print('the screens')
+    code, _ = web('/m/pirateaudio/settings', {'rotation': '270', 'screens': 'system,clock,network', 'dark_after_s': 0})
+    check(code == 200, 'three screens: %s' % code)
+    page = lambda: (web('/m/pirateaudio/x/status')[1] or {}).get('page')
+    pg0 = page()
+    press('b 1', 'b 0')
+    pg1 = until(lambda: (lambda p: p if p != pg0 else None)(page()), 5)
+    check(pg0 in ('system', 'clock', 'network') and pg1 in ('system', 'clock', 'network') and pg1 != pg0, 'next screen: %r -> %r %r' % (pg0, pg1, web('/m/pirateaudio/x/status')[1]))
+    code, _ = web('/m/pirateaudio/settings', {'rotate_s': 5})
+    pg2 = until(lambda: (lambda p: p if p != pg1 else None)(page()), 9)
+    check(code == 200 and pg2, 'the next screen by itself after 5 s: %r' % pg2)
+    for bad_set in ({'screens': 'home,tv'}, {'screens': 'home,home'}, {'screens': ''}, {'rotate_s': 3}, {'night_from': 24},
+                    {'night_level': 90}, {'deck_style': 'pie'}):
+        code, _ = web('/m/pirateaudio/settings', bad_set)
+        check(code == 400, 'a bad screen setting taken: %r' % bad_set)
+    code, v = web('/m/pirateaudio')
+    sv = v.get('settings') or {}
+    check(sv.get('screens') == 'system,clock,network' and sv.get('rotate_s') == 5 and sv.get('deck_style') == 'tiles', 'the settings read back: %r' % sv)
 finally:
     proc.terminate()
     try:

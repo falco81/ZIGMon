@@ -142,6 +142,8 @@ bool pihwOpen(int yGpio, char* why, size_t cap) {
   if (fake()) {
     std::string p = g_fake + "/buttons";
     g_fakeFd = open(p.c_str(), O_RDONLY | O_CREAT | O_NONBLOCK | O_CLOEXEC, 0644);
+    if (g_fakeFd >= 0) lseek(g_fakeFd, 0, SEEK_END);   // a reopen (another Y pin) does not replay the presses before it
+    g_fakeLine.clear();
     g_open = true;
     return true;
   }
