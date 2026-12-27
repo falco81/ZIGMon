@@ -7652,6 +7652,11 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .esp-deck-tile.empty{border-style:dashed;background:transparent}
   .esp-deck-tile .plus{font-size:22px;color:#8B94A3}
   .esp-deck-warn{font-size:10px;color:#D29922}
+  .esp-deck-ro{font-size:10px;color:#8B94A3;border:1px solid #33405a;border-radius:999px;padding:0 7px;margin-top:2px}
+  .esp-deck-how{display:flex;flex-direction:column;gap:6px;margin-top:14px;padding:12px 14px;border:1px solid var(--line);border-radius:12px;background:var(--panel2)}
+  .esp-deck-key{display:flex;gap:10px;align-items:baseline;font-size:13px}
+  .esp-deck-key kbd{flex:none;min-width:74px;text-align:center;font:600 12px var(--mono);padding:2px 8px;border-radius:7px;border:1px solid #33405a;background:#0D1117;color:#E6E9EF}
+  .esp-deck-how p{margin:4px 0 0}
   .esp-deck-bar{display:flex;gap:8px;align-items:center;margin-top:12px}
   .esp-deck-list{max-height:50vh;overflow:auto;display:flex;flex-direction:column;gap:4px;margin:10px 0}
   .esp-deck-li{flex:none;display:flex;flex-direction:column;align-items:flex-start;gap:2px;text-align:left;padding:10px 13px;border-radius:10px;
@@ -51851,6 +51856,7 @@ function espDeckDraw(host, g) {
         t.appendChild(el('b', '', it.name));
         t.appendChild(el('span', 'dim', [it.room, it.kind].filter(Boolean).join(' \u00b7 ')));
         if (!it.visible) t.appendChild(el('span', 'esp-deck-warn', 'not granted'));
+        else if (it.ro) t.appendChild(el('span', 'esp-deck-ro', 'shows only'));   // (5.93.3) a reading: nothing to run
         t.title = 'Change or clear this tile';
       } else {
         t.appendChild(el('span', 'plus', '+'));
@@ -51878,6 +51884,23 @@ function espDeckDraw(host, g) {
   };
   bar.appendChild(save);
   host.appendChild(bar);
+  // (5.93.3) how the board's own controls run the tiles
+  var how = el('div', 'esp-deck-how');
+  if (g.board === 'rpi-zero2w') {
+    [['A / B', 'the page before / after (the deck\u2019s pages among the HAT\u2019s screens)'], ['X', 'the next tile that runs'],
+     ['X held', 'the tile before'], ['Y', 'runs the highlighted tile; held 0.7 s for one that asks to be held (alarm, siren)'],
+     ['Y held 1.5 s', 'stops every sound']].forEach(function (k) {
+      var r = el('div', 'esp-deck-key');
+      r.appendChild(el('kbd', '', k[0]));
+      r.appendChild(el('span', '', k[1]));
+      how.appendChild(r);
+    });
+    how.appendChild(el('p', 'dim', 'Tiles marked "shows only" (readings, a status) are shown but never selected: X passes them by. '
+      + 'After Y the display says what happened: "Sent", then the tile\u2019s new state.'));
+  } else {
+    how.appendChild(el('p', 'dim', 'Tap a tile to run it; hold one that asks to be held (alarm, siren). Tiles marked "shows only" just show.'));
+  }
+  host.appendChild(how);
   host.appendChild(el('p', 'dim', 'Grants: what this deck may do is set like a Stream Deck\u2019s - switches, scenes, heating, locks, '
     + 'the alarm, audio - each off until you allow it (Settings \u2192 Stream Deck shows the same items). A tile marked "not granted" '
     + 'is left off the screen.'));
@@ -51907,7 +51930,7 @@ function espDeckPick(host, g, pg, slot) {
       var r = el('button', 'esp-deck-li' + (it.visible ? '' : ' off'));
       r.type = 'button';
       r.appendChild(el('b', '', it.name));
-      r.appendChild(el('span', 'dim', [it.room, it.kind, it.visible ? '' : 'not granted'].filter(Boolean).join(' \u00b7 ')));
+      r.appendChild(el('span', 'dim', [it.room, it.kind, it.visible ? '' : 'not granted', it.ro ? 'shows only' : ''].filter(Boolean).join(' \u00b7 ')));
       r.onclick = function () { pg.tiles[slot] = it.id; espDeckDirty(host); closeZModal(); espDeckDraw(host, g); };
       list.appendChild(r);
     });

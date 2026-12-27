@@ -96,7 +96,7 @@ class Pirate : public Module {
  public:
   const char* id() const override { return MOD; }
   const char* name() const override { return "Pirate Audio"; }
-  const char* version() const override { return "1.3.0"; }
+  const char* version() const override { return "1.4.0"; }
   const char* icon() const override { return "monitor"; }
   const char* description() const override {
     return "The Pimoroni Pirate Audio HAT: its 240x240 display shows the clock, what plays, the deck's tiles and the "
@@ -229,6 +229,7 @@ class Pirate : public Module {
     }
     uint32_t dc = deck::changes();
     if (dc != deckSeen_) { deckSeen_ = dc; dirty_ = true; }
+    if (pendId_[0]) pendingRun(now);
     if (layChanges_ != laySeen_) { laySeen_ = layChanges_; dirty_ = true; }
     if (snap_.idLeft) dirty_ = true;
     // a hold tile's ring fills while Y is held
@@ -341,6 +342,10 @@ class Pirate : public Module {
       out["reboot_needed"] = rebootNeeded();
       out["display"] = pihwOpened();
       out["reboot_apply"] = rebootNeeded() && pihwOpened();   // (1.15.3) the HAT runs: a reboot applies new lines
+      out["page"] = pageName();
+      out["cursor"] = cursor_;        // (1.15.3) the deck's highlighted tile (-1: none that runs)
+      out["last_run"] = lastRun_;     // sent / refused / nothing
+      out["toast"] = millis() - toastAt_ < 2000 ? toast_ : "";
       out["font"] = gfx::fontsLoaded();
       if (!gfx::fontsLoaded()) out["font_problem"] = gfx::fontProblem();
       out["problem"] = problem_;
@@ -663,8 +668,31 @@ class Pirate : public Module {
     if (r.kind != P_DECK) return false;
     core2::Page p;
     if (!deck::pageCopy(r.deck, &p)) return false;
-    cursor_ = cursorClamp(cursor_, p.n);
+    bool ok[core2::DECK_MAX_TILES];
+    runnable(p, ok);
+    cursor_ = cursorKeep(cursor_, ok, p.n);
     return cursor_ >= 0 && p.tiles[cursor_].hold;
+  }
+  // (1.15.3) the tiles X stops on: those that do something, not a reading or a status (ZIGMon's "ro"); "one big value"
+  // shows every tile in turn, so there it stops on all of them. Returns how many.
+  int runnable(const core2::Page& p, bool* ok) const {
+    for (int i = 0; i < p.n && i < core2::DECK_MAX_TILES; i++) ok[i] = set_.deckStyle == 2 || !p.tiles[i].ro;
+    return cursorRunnable(ok, p.n);
+  }
+  static int runCount(const core2::Page& p) {
+    int c = 0;
+    for (int i = 0; i < p.n; i++) c += p.tiles[i].ro ? 0 : 1;
+    return c;
+  }
+  // the X and Y corners of a deck page: X only when it has somewhere to go, Y what a press does here
+  void deckHints(const core2::Page& p) {
+    int runs = runCount(p);
+    bool ok[core2::DECK_MAX_TILES];
+    int stops = runnable(p, ok);
+    if (stops >= 2) hint(2, "next");
+    if (!p.n) return;
+    if (cursor_ >= 0 && cursor_ < p.n && p.tiles[cursor_].ro) hint(3, runs ? "shows only" : "only readings");
+    else hint(3, !runs ? "only readings" : cursor_ >= 0 && cursor_ < p.n && p.tiles[cursor_].hold ? "hold: run" : "run");
   }
   void handle(const Ev& e, uint32_t now) {
     if (e.kind == EV_NONE) return;
@@ -679,16 +707,40 @@ class Pirate : public Module {
       case A_WAKE: break;
       case A_PAGE_PREV: page_ = (page_ - 1 + nPages()) % nPages(); cursor_ = 0; break;
       case A_PAGE_NEXT: page_ = (page_ + 1) % nPages(); cursor_ = 0; break;
-      case A_TILE_NEXT: {
+      case A_TILE_NEXT:
+      case A_TILE_PREV: {   // (1.15.3) only the tiles that do something; X held: the one before
         core2::Page p;
-        if (deck::pageCopy(r.deck, &p)) cursor_ = cursorNext(cursor_, p.n);
+        if (deck::pageCopy(r.deck, &p)) {
+          bool ok[core2::DECK_MAX_TILES];
+          if (!runnable(p, ok)) toast(p.n ? "Nothing to run: only readings" : "No tiles on this page", now);
+          cursor_ = cursorStep(cursor_, ok, p.n, a == A_TILE_PREV ? -1 : 1);
+        }
         break;
       }
       case A_TILE_RUN:
-      case A_TILE_HOLD:
-        if (cursor_ >= 0) deck::press(r.deck, cursor_);
+      case A_TILE_HOLD: {
+        core2::Page p;
+        p.n = 0;
+        bool ok[core2::DECK_MAX_TILES];
+        if (!deck::pageCopy(r.deck, &p) || !runnable(p, ok) || cursor_ < 0 || cursor_ >= p.n || p.tiles[cursor_].ro) {
+          toast(!p.n ? "No tiles on this page" : runCount(p) ? "Only a reading" : "Nothing to run: only readings", now);
+          lastRun_ = "nothing";
+          break;
+        }
+        if (deck::press(r.deck, cursor_)) {
+          // (1.15.3) what it did, said on the screen: "Sent", then the tile's new state when ZIGMon answers
+          copyStr(pendId_, sizeof pendId_, p.tiles[cursor_].id);
+          copyStr(pendLabel_, sizeof pendLabel_, p.tiles[cursor_].label);
+          pendAt_ = now;
+          toast("Sent", now);
+          lastRun_ = "sent";
+        } else {
+          toast(deck::on() ? "Not run" : "The deck is off", now);
+          lastRun_ = "refused";
+        }
         flashAt_ = now;
         break;
+      }
       case A_SCREEN_X:
       case A_SCREEN_Y:
         if (screenPress(r.deck, a == A_SCREEN_X ? 'x' : 'y', e.kind == EV_HOLD)) flashAt_ = now;
@@ -729,6 +781,29 @@ class Pirate : public Module {
     Guard g;
     m->command(eid, act, d.as<JsonObjectConst>());
     if (value >= 0) snap_.volume = value;
+  }
+  // (1.15.3) the tile run by Y: ZIGMon's answer (its new state) said on the screen, or that none came in 8 s
+  void pendingRun(uint32_t now) {
+    core2::Page p;
+    for (int pg = 0; pg < deck::pages(); pg++) {
+      if (!deck::pageCopy(pg, &p)) continue;
+      for (int i = 0; i < p.n; i++) {
+        const core2::Tile& t = p.tiles[i];
+        if (strcmp(t.id, pendId_) || t.state == core2::T_BUSY) continue;
+        char m[48];
+        const char* st = t.state == core2::T_ON ? "on" : t.state == core2::T_ALERT ? "alarm" : t.state == core2::T_OFF ? "off" : "done";
+        snprintf(m, sizeof m, "%s: %s", t.label[0] ? t.label : pendLabel_, t.value[0] ? t.value : st);
+        toast(m, now);
+        pendId_[0] = 0;
+        dirty_ = true;
+        return;
+      }
+    }
+    if (now - pendAt_ > 8000) {
+      toast("No answer from ZIGMon", now);
+      pendId_[0] = 0;
+      dirty_ = true;
+    }
   }
   void toast(const char* t, uint32_t now) { copyStr(toast_, sizeof toast_, t); toastAt_ = now; }
 
@@ -894,10 +969,11 @@ class Pirate : public Module {
     else if (r.kind == P_ZIGMON) zigmonPage(r.deck);
     else gatewayPage();
     dots();
-    if (toast_[0] && millis() - toastAt_ < 1500) {
+    if (toast_[0] && millis() - toastAt_ < 2000) {
       int w = cv_.measure(toast_, 15, true) + 28;
+      if (w > 232) w = 232;   // (1.15.3) a tile's name in it: kept on the screen
       cv_.round(120 - w / 2, 104, w, 32, 16, gfx::INFO);
-      cv_.text(120, 126, toast_, 15, gfx::BG, gfx::CENTER, true);
+      cv_.text(120, 126, toast_, 15, gfx::BG, gfx::CENTER, true, w - 20);
       dirty_ = true;
     }
   }
@@ -952,10 +1028,11 @@ class Pirate : public Module {
   void deckPage(int dp) {
     core2::Page p;
     if (!deck::pageCopy(dp, &p)) return;
-    cursor_ = cursorClamp(cursor_, p.n);
+    bool okT[core2::DECK_MAX_TILES];
+    runnable(p, okT);
+    cursor_ = cursorKeep(cursor_, okT, p.n);
     cv_.text(120, 22, p.name, 14, gfx::TEXT, gfx::CENTER, true, 150);
-    hint(2, "next");
-    hint(3, cursor_ >= 0 && p.tiles[cursor_].hold ? "hold: run" : "run");
+    deckHints(p);
     int cols = p.cols ? p.cols : 2, rows = p.rows ? p.rows : 2;
     if (cols > 3) cols = 3;
     if (rows > 3) rows = 3;
@@ -968,6 +1045,7 @@ class Pirate : public Module {
                     : tl.state == core2::T_BUSY ? gfx::rgb(0x1E, 0x33, 0x52) : gfx::PANEL;
       bool sel = i == cursor_;
       bool flash = sel && millis() - flashAt_ < 250;
+      if (tl.ro) bg = gfx::rgb(0x11, 0x15, 0x1B);   // (1.15.3) shows only: quieter, never ringed
       cv_.round(x, y, cw, ch, 12, flash ? gfx::INFO : bg);
       if (sel) cv_.roundLine(x, y, cw, ch, 12, gfx::INFO);
       uint16_t dot = tl.state == core2::T_ON ? gfx::OK : tl.state == core2::T_ALERT ? gfx::CRIT : tl.state == core2::T_BUSY ? gfx::INFO : gfx::LINE2;
@@ -1064,17 +1142,18 @@ class Pirate : public Module {
   void deckList(int dp) {   // the deck's page as rows: the dot, the label, the value; the highlight on the cursor's row
     core2::Page p;
     if (!deck::pageCopy(dp, &p)) return;
-    cursor_ = cursorClamp(cursor_, p.n);
+    bool okT[core2::DECK_MAX_TILES];
+    runnable(p, okT);
+    cursor_ = cursorKeep(cursor_, okT, p.n);
     cv_.text(120, 22, p.name, 14, gfx::TEXT, gfx::CENTER, true, 150);
-    hint(2, "next");
-    hint(3, cursor_ >= 0 && p.tiles[cursor_].hold ? "hold: run" : "run");
+    deckHints(p);
     int rows = p.n < 6 ? p.n : 6, first = cursor_ >= rows ? cursor_ - rows + 1 : 0;
     for (int k = 0; k < rows; k++) {
       int i = first + k;
       const core2::Tile& tl = p.tiles[i];
       int y = 34 + k * 30;
       bool sel = i == cursor_;
-      cv_.round(10, y, 220, 26, 10, sel ? gfx::PANEL2 : gfx::PANEL);
+      cv_.round(10, y, 220, 26, 10, sel ? gfx::PANEL2 : tl.ro ? gfx::rgb(0x11, 0x15, 0x1B) : gfx::PANEL);
       if (sel) cv_.roundLine(10, y, 220, 26, 10, gfx::INFO);
       cv_.disc(24, y + 13, 4.5f, tileColour(tl.state));
       cv_.text(36, y + 18, tl.label, 13, gfx::TEXT, gfx::LEFT, true, tl.value[0] ? 110 : 180);
@@ -1085,11 +1164,12 @@ class Pirate : public Module {
   void deckBig(int dp) {   // one tile at a time, big: its value (or state), its label; X the next, Y runs it
     core2::Page p;
     if (!deck::pageCopy(dp, &p)) return;
-    cursor_ = cursorClamp(cursor_, p.n);
-    hint(2, "next");
+    bool okT[core2::DECK_MAX_TILES];
+    runnable(p, okT);
+    cursor_ = cursorKeep(cursor_, okT, p.n);
     if (cursor_ < 0) { cv_.text(120, 120, "No tiles on this page", 13, gfx::DIM, gfx::CENTER); return; }
     const core2::Tile& tl = p.tiles[cursor_];
-    hint(3, tl.hold ? "hold: run" : "run");
+    deckHints(p);
     char t[32];
     snprintf(t, sizeof t, "%s \xC2\xB7 %d/%d", p.name, cursor_ + 1, p.n);
     cv_.text(120, 40, t, 12, gfx::DIM, gfx::CENTER, false, 200);
@@ -1219,8 +1299,13 @@ class Pirate : public Module {
   uint32_t frames_ = 0, retryAt_ = 0;
   int page_ = 0, cursor_ = 0;
   char lastPress_[12] = "";
-  char toast_[24] = "";
+  char toast_[48] = "";
   char problem_[200] = "";
+  // (1.15.3) a tile run from the buttons: its new state said on the screen when ZIGMon answers (8 s at most)
+  char pendId_[core2::DECK_ID] = "";
+  char pendLabel_[24] = "";
+  uint32_t pendAt_ = 0;
+  const char* lastRun_ = "";   // the status' last_run: sent / refused / nothing (the tests)
 };
 
 Pirate* g_mod = nullptr;

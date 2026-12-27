@@ -77,6 +77,7 @@ bool parseLayout(JsonObjectConst in, Deck& d, String& err) {
       core2::copyText(t.value, sizeof t.value, to["value"] | "");
       t.state = core2::tileStateOf(to["state"] | "");
       t.hold = to["hold"] | false;
+      t.ro = to["ro"] | false;   // (1.15.3) shows only: the HAT's cursor passes it by, a press runs nothing
       p.n++;
     }
     d.nPages++;
@@ -88,7 +89,7 @@ class DeckMod : public Module {
  public:
   const char* id() const override { return MOD; }
   const char* name() const override { return "Deck"; }
-  const char* version() const override { return "1.0.1"; }
+  const char* version() const override { return "1.1.0"; }
   const char* icon() const override { return "grid"; }
   const char* description() const override {
     return "Touch tiles on the screen that run what you choose in ZIGMon (Settings -> Devices -> this gateway -> Deck "
@@ -136,6 +137,51 @@ class DeckMod : public Module {
   void settingsGet(JsonObject) override {}
   bool settingsSet(JsonObjectConst, String&) override { return true; }
 
+  // (1.15.3) the module page (GET /api/m/deck/x/layout): the layout as ZIGMon pushed it, live - every page with its
+  // tiles (label, value, state, hold, ro), the revision and the presses. POST layout / state: one tried by hand
+  // (the gateway's admin; ZIGMon's next push replaces it), as the Pirate Audio module's screens.
+  int webCall(const char* nm, bool post, JsonObjectConst in, JsonObject out, String& err) override {
+    if (!strcmp(nm, "layout") && !post) {
+      out["on"] = (bool)g_on;
+      out["have"] = g_have;
+      out["presses"] = g_presses;
+      Deck* d = g_have ? bigNew<Deck>() : nullptr;
+      if (g_have && !d) { err = "no memory"; return 503; }
+      if (d) {
+        portENTER_CRITICAL(&g_mux);
+        memcpy(d, deckBuf(), sizeof *d);
+        portEXIT_CRITICAL(&g_mux);
+      }
+      out["rev"] = d ? d->rev : 0;
+      out["changes"] = g_changes;
+      JsonArray pa = out["pages"].to<JsonArray>();
+      for (int p = 0; d && p < d->nPages; p++) {
+        const Page& pg = d->pages[p];
+        JsonObject po = pa.add<JsonObject>();
+        po["name"] = String(pg.name);   // copied: the buffer is freed before the answer goes
+        po["cols"] = pg.cols;
+        po["rows"] = pg.rows;
+        JsonArray ta = po["tiles"].to<JsonArray>();
+        for (int i = 0; i < pg.n; i++) {
+          const Tile& t = pg.tiles[i];
+          JsonObject to = ta.add<JsonObject>();
+          to["id"] = String(t.id);
+          to["label"] = String(t.label);
+          to["icon"] = String(t.icon);
+          to["value"] = String(t.value);
+          to["state"] = core2::tileStateName((core2::TileState)t.state);
+          to["hold"] = t.hold;
+          to["ro"] = t.ro;
+        }
+      }
+      if (d) bigFree(d);
+      return 200;
+    }
+    if (!strcmp(nm, "layout") || !strcmp(nm, "state")) return zigmonCall(nm, post, in, out, err);
+    err = "not found";
+    return 404;
+  }
+
   // PROTOCOL.md 25: POST layout, POST state, GET status
   int zigmonCall(const char* call, bool post, JsonObjectConst in, JsonObject out, String& err) override {
     if (!strcmp(call, "status")) {
@@ -180,6 +226,7 @@ class DeckMod : public Module {
             if (!to["state"].isNull()) t.state = core2::tileStateOf(to["state"] | "");
             if (!to["value"].isNull()) core2::copyText(t.value, sizeof t.value, to["value"] | "");
             if (!to["label"].isNull()) core2::copyText(t.label, sizeof t.label, to["label"] | "");
+            if (!to["ro"].isNull()) t.ro = to["ro"] | false;
             hit++;
           }
         g_changes++;
@@ -232,6 +279,11 @@ int tileAt(int page, int x, int y) {
   return i >= 0 && i < p.n ? i : -1;
 }
 
+bool tileRo(int page, int tile) {
+  if (page < 0 || page >= pages() || tile < 0 || tile >= g_deck->pages[page].n) return false;
+  return g_deck->pages[page].tiles[tile].ro;
+}
+
 bool tileHold(int page, int tile) {
   if (page < 0 || page >= pages() || tile < 0 || tile >= g_deck->pages[page].n) return false;
   return g_deck->pages[page].tiles[tile].hold;
@@ -242,6 +294,10 @@ bool press(int page, int tile) {
   char json[96];
   portENTER_CRITICAL(&g_mux);
   Tile& t = g_deck->pages[page].tiles[tile];
+  if (t.ro) {   // (1.15.3) a reading or a status: nothing to run, nothing sent
+    portEXIT_CRITICAL(&g_mux);
+    return false;
+  }
   snprintf(json, sizeof json, "{\"tile\":\"%s\",\"rev\":%lu}", t.id, (unsigned long)g_deck->rev);
   t.state = core2::T_BUSY;   // until ZIGMon sends what it is now
   g_changes++;

@@ -16134,7 +16134,9 @@ class EspGateways(object):
         return {'id': item['id'][:47], 'label': esp_words(item.get('name') or item['id'], 23),
                 'icon': self.ESP_DECK_ICONS.get(str(item.get('icon') or item.get('kind') or ''), 'dot'),
                 'state': state, 'value': esp_words(text or '', 15),
-                'hold': self._esp_needs_hold(caps, item)}
+                'hold': self._esp_needs_hold(caps, item),
+                # (5.93.3) shows only: a reading or a status (nothing to run) - the HAT's cursor passes it by
+                'ro': not item.get('actions')}
 
     def esp_deck_layout(self, row):
         """The layout pushed to the gateway: each page with its tiles, looked up in the deck's catalogue now - a tile
@@ -16164,7 +16166,8 @@ class EspGateways(object):
         inst = self._esp_deck_inst(row)
         caps = inst['caps']
         cat = [{'id': it['id'], 'name': it['name'], 'room': it.get('room'), 'kind': it.get('kind'),
-                'icon': it.get('icon'), 'cap': it.get('cap'), 'visible': self.deck_visible(caps, it)}
+                'icon': it.get('icon'), 'cap': it.get('cap'), 'visible': self.deck_visible(caps, it),
+                'ro': not it.get('actions')}   # (5.93.3) shows only: the editor says so
                for it in self.deck_items()]
         return {'ok': True, 'board': self.esp_deck_board(row, rt), 'pages': row.get('deck_pages') or [],
                 'caps': caps, 'catalog': cat, 'rev': int(row.get('deck_rev') or 0),

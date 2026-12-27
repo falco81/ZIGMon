@@ -28,7 +28,8 @@ void draw(m5gfx::M5Canvas& c, int page, int pressed, int holdPct);
 #endif
 int tileAt(int page, int x, int y);        // -1 = none
 bool tileHold(int page, int tile);         // the tile wants a 0.7 s hold
-// A tile pressed (after its hold, when it wants one): the event to ZIGMon. false = nothing there / not on.
+bool tileRo(int page, int tile);           // (1.15.3) shows only: a reading or a status, nothing to run
+// A tile pressed (after its hold, when it wants one): the event to ZIGMon. false = nothing there / not on / shows only.
 bool press(int page, int tile);
 bool pageCopy(int page, core2::Page* out);  // (Pi) a page's copy: its grid, tiles, labels, values and states
 uint32_t changes();                        // bumps whenever the layout or a tile's state changed (the screen redraws)

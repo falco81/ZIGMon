@@ -2,6 +2,7 @@
 // hold of Y and the A+Y combination with debouncing, the pages (with and without the audio module and the deck), what
 // each press does on each page (dark: only waking), the deck cursor, the volume steps and the Y pin setting.
 #include <stdio.h>
+#include <string.h>
 
 #include <initializer_list>
 
@@ -147,6 +148,25 @@ static void testScreens() {
   CHECK(nightNow(23, 22, 7) && nightNow(3, 22, 7) && !nightNow(12, 22, 7) && nightNow(10, 9, 17) && !nightNow(17, 9, 17) && !nightNow(5, 6, 6));
 }
 
+// (1.15.3) the cursor passes the tiles that only show (readings, a status) by; X held goes back
+static void testCursorRo() {
+  bool ok1[4] = {false, true, false, true};
+  CHECK(cursorRunnable(ok1, 4) == 2);
+  CHECK(cursorStep(-1, ok1, 4, 1) == 1 && cursorStep(1, ok1, 4, 1) == 3 && cursorStep(3, ok1, 4, 1) == 1);
+  CHECK(cursorStep(1, ok1, 4, -1) == 3 && cursorStep(3, ok1, 4, -1) == 1 && cursorStep(-1, ok1, 4, -1) == 3);
+  CHECK(cursorKeep(0, ok1, 4) == 1 && cursorKeep(3, ok1, 4) == 3 && cursorKeep(9, ok1, 4) == 1 && cursorKeep(2, ok1, 4) == 3);
+  bool none[2] = {false, false};
+  CHECK(cursorStep(0, none, 2, 1) == -1 && cursorKeep(0, none, 2) == -1 && cursorRunnable(none, 2) == 0);
+  bool one[1] = {true};
+  CHECK(cursorStep(0, one, 1, 1) == 0 && cursorKeep(-1, one, 1) == 0);
+  CHECK(cursorStep(0, one, 0, 1) == -1);
+  CHECK(actionFor(Ev{EV_HOLD, BX}, P_DECK, false, false) == A_TILE_PREV);
+  CHECK(actionFor(Ev{EV_PRESS, BX}, P_DECK, false, false) == A_TILE_NEXT);
+  CHECK(actionFor(Ev{EV_HOLD, BX}, P_NOW, false, false) == A_NONE);   // the volume pages keep theirs
+  CHECK(actionFor(Ev{EV_HOLD, BX}, P_ZIGMON, false, false, true) == A_SCREEN_X);
+  CHECK(strcmp(actionName(A_TILE_PREV), "tile_prev") == 0);
+}
+
 int main() {
   testRotation();
   testScreens();
@@ -154,6 +174,7 @@ int main() {
   testPages();
   testActions();
   testCursorVolume();
+  testCursorRo();
   printf("Pirate Audio: %d passed, %d failed\n", g_pass, g_fail);
   return g_fail ? 1 : 0;
 }

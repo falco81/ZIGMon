@@ -146,7 +146,16 @@ try:
     lay = until(lambda: core2.deck_layouts and core2.deck_layouts[-1].get('rev') == 2 and core2.deck_layouts[-1], 10)
     tile = ((lay or {}).get('pages') or [{}])[0].get('tiles') or []
     check(len(tile) == 1 and tile[0]['id'] == lid and tile[0]['label'] == 'Status LED' and tile[0]['state'] in ('on', 'off', 'unknown')
-          and tile[0]['hold'] is False, 'the tile: %r' % tile)
+          and tile[0]['hold'] is False and tile[0].get('ro') is False, 'the tile: %r' % tile)
+    # (5.93.3) "ro": a reading or a status shows only - a plug-like item with actions runs
+    t_ro = d._esp_deck_tile(caps, {'id': 'made-up:reading', 'name': 'Made-up reading', 'kind': 'reading', 'actions': [],
+                                   'state': {'value': 21.5}})
+    t_run = d._esp_deck_tile(caps, {'id': 'made-up:plug', 'name': 'Made-up plug', 'kind': 'socket', 'actions': ['toggle', 'on', 'off'],
+                                    'state': {'on': True}})
+    check(t_ro.get('ro') is True and t_run.get('ro') is False, 'ro marks the reading only: %r %r' % (t_ro, t_run))
+    cat = call('/api/esp', {'action': 'deck_get', 'id': GW1}, S)[1].get('catalog') or []
+    check(all('ro' in it for it in cat) and any(it.get('ro') is False and it['id'] == lid for it in cat),
+          'the catalogue says which items show only: %r' % [(it['id'], it.get('ro')) for it in cat][:8])
     n_states = len(core2.deck_states)
     core2.push_gateway('deck_press', {'tile': lid, 'rev': 2})
     check(until(lambda: core2.states['led.status'].get('value') != before, 10), 'the press flipped the switch: %r -> %r'
