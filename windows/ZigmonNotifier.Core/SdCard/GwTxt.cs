@@ -52,7 +52,12 @@ public static class GwTxt {
   public static string Render(IReadOnlyDictionary<string, string> v) {
     var sb = new StringBuilder("# ZIGMon Gateway for Raspberry Pi: first start settings (written by ZIGMon Notifier)\r\n");
     foreach (var k in Keys)
-      if (v.TryGetValue(k, out var s) && !string.IsNullOrEmpty(s)) sb.Append(k).Append(" = ").Append(s).Append("\r\n");
+      if (v.TryGetValue(k, out var s) && !string.IsNullOrEmpty(s)) sb.Append(k).Append(" = ").Append(Quote(s)).Append("\r\n");
     return sb.ToString();
   }
+
+  // (1.12.0) the Pi strips the spaces around a value and one pair of quotes: a value with a space at either end, or
+  // starting with a quote, goes in quotes, so it reaches the Pi exactly (the web page's piTxt does the same)
+  public static string Quote(string s) =>
+    s.Length > 0 && (char.IsWhiteSpace(s[0]) || char.IsWhiteSpace(s[^1]) || s[0] == '"' || s[0] == '\'') ? "\"" + s + "\"" : s;
 }

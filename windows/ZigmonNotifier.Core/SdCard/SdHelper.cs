@@ -75,7 +75,9 @@ public static class SdHelper {
       Action<long, long, string> prog = (d, t, s) => {
         if ((DateTime.UtcNow - last).TotalMilliseconds < 250 && d < t) return;
         last = DateTime.UtcNow;
-        WriteJson(Path.Combine(dir, ProgressFile), new SdProgress(s, d, t));
+        // (1.12.0) best effort: the window reading the file just then (a sharing clash) must never stop a write halfway
+        try { WriteJson(Path.Combine(dir, ProgressFile), new SdProgress(s, d, t)); }
+        catch (Exception e) when (e is IOException || e is UnauthorizedAccessException) { }
       };
       if (req.Op == "write") {
         var why = DiskGuard.ForWrite(chosen, now, req.NewDisks, req.Typed);   // before the image is even opened

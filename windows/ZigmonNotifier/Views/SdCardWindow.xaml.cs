@@ -26,7 +26,7 @@ public partial class SdCardWindow : Window
 {
     private readonly AppController _app;
     private readonly WindowsDisks _disks = new();
-    private readonly HashSet<int> _before;
+    private readonly HashSet<int>? _before;   // null: the first look failed (DiskGuard.NewSince offers nothing then)
     private readonly DispatcherTimer _poll = new() { Interval = TimeSpan.FromSeconds(1) };
     private DiskInfo? _chosen;
     private PiImageInfo? _zigmonImage;
@@ -34,6 +34,7 @@ public partial class SdCardWindow : Window
     private bool _busy;
     private CancellationTokenSource? _cts;
     private string _cardsShown = "";
+    private readonly bool _baselineFailed;
 
     internal SdCardWindow(AppController app)
     {
@@ -42,7 +43,10 @@ public partial class SdCardWindow : Window
         Ui.ApplyIcon(this);
         _app = app;
         SourceInitialized += (_, _) => Native.DarkTitleBar(this);
-        _before = new HashSet<int>(SafeList().Select(d => d.Number));   // what is there now never qualifies
+        // what is there now never qualifies; (1.12.0) and if Windows could not list the disks just now, nothing is ever
+        // offered in this window (an empty first list would make every disk look new)
+        try { _before = new HashSet<int>(_disks.List().Select(d => d.Number)); }
+        catch (Exception e) when (e is Win32Exception || e is IOException || e is UnauthorizedAccessException) { _before = null; _baselineFailed = true; }
         _poll.Tick += (_, _) => RefreshCards();
         _poll.Start();
         Closed += (_, _) => { _poll.Stop(); _cts?.Cancel(); WifiPw.Clear(); AdminPw.Clear(); };
@@ -56,7 +60,8 @@ public partial class SdCardWindow : Window
         try { return _disks.List(); }
         catch (Exception e) when (e is Win32Exception || e is IOException || e is UnauthorizedAccessException) { return Array.Empty<DiskInfo>(); }
     }
-    private IReadOnlyCollection<int> NewDisks() => SafeList().Select(d => d.Number).Where(n => !_before.Contains(n)).ToList();
+    private IReadOnlyCollection<int> NewDisks() =>
+        DiskGuard.NewSince(_before, SafeList());
 
     private async Task AskZigmon()
     {
@@ -83,7 +88,7 @@ public partial class SdCardWindow : Window
         foreach (var d in all)
         {
             var why = DiskGuard.Check(d, fresh);
-            string words = "Disk " + d.Number + ": " + (d.Model.Length > 0 ? d.Model : "a disk") + ", " + DiskGuard.SizeText(d.SizeBytes);
+            string words = DiskGuard.Describe(d);   // model, size, "USB card reader" (rule 6)
             if (why.Count == 0)
             {
                 var rb = new RadioButton { Content = words, GroupName = "card", Foreground = (System.Windows.Media.Brush)FindResource("TextBrush"),
@@ -99,7 +104,8 @@ public partial class SdCardWindow : Window
                     Foreground = (System.Windows.Media.Brush)FindResource("TextMutedBrush") });
             }
         }
-        if (all.Count == 0) CardList.Children.Add(new TextBlock { Text = "No card put in yet.", FontSize = 12, Foreground = (System.Windows.Media.Brush)FindResource("TextMutedBrush") });
+        if (_baselineFailed) CardList.Children.Add(new TextBlock { Text = "Windows could not list the disks when this window opened, so no card can be told apart from the PC's disks: close the window and open it again.", TextWrapping = TextWrapping.Wrap, FontSize = 12, Foreground = (System.Windows.Media.Brush)FindResource("TextMutedBrush") });
+        else if (all.Count == 0) CardList.Children.Add(new TextBlock { Text = "No card put in yet.", FontSize = 12, Foreground = (System.Windows.Media.Brush)FindResource("TextMutedBrush") });
         Update();
     }
 
@@ -229,7 +235,11 @@ public partial class SdCardWindow : Window
                 await Task.Delay(300);
                 try
                 {
-                    var pr = JsonSerializer.Deserialize<SdProgress>(File.ReadAllText(Path.Combine(dir, SdHelper.ProgressFile)));
+                    // (1.12.0) shared read and delete: the helper replaces the file meanwhile and must never be refused
+                    string txt;
+                    using (var f = new FileStream(Path.Combine(dir, SdHelper.ProgressFile), FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                    using (var rd = new StreamReader(f)) txt = rd.ReadToEnd();
+                    var pr = JsonSerializer.Deserialize<SdProgress>(txt);
                     if (pr is not null && pr.Total > 0)
                     {
                         Bar.Value = 1000.0 * pr.Done / pr.Total;

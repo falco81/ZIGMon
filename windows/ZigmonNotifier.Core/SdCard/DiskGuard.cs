@@ -32,7 +32,10 @@ public sealed record DiskInfo(
   string InstancePath,      // the PnP instance path (USBSTOR\...)
   bool IsDynamic,           // a dynamic disk (LDM)
   bool InStoragePool,       // part of Storage Spaces
-  IReadOnlyList<VolumeInfo> Volumes);
+  IReadOnlyList<VolumeInfo> Volumes,
+  // (1.12.0) when Windows last saw the card arrive (DEVPKEY_Device_LastArrivalDate of the disk or of a volume on it,
+  // UTC), read by whoever lists the disks - the elevated helper reads it itself. Null: not known (refused).
+  DateTime? ArrivedUtc = null);
 
 public enum Refusal {
   NotNew,                   // (1) it was there before the dialog opened
@@ -50,12 +53,20 @@ public static class DiskGuard {
   public const long MaxBytes = 512L * 1000 * 1000 * 1000;   // 512 GB
 
   static readonly BusType[] Allowed = { BusType.Usb, BusType.Sd, BusType.Mmc };
+  // (1.12.0) rule (1) as Windows itself sees it: the card arrived at most this long ago. The window's own list of new
+  // disks comes in the helper's request, which another program could have made up: the arrival time is read by the
+  // helper from Windows, so a disk that has been in for hours never qualifies, whatever a request says.
+  public static readonly TimeSpan NewFor = TimeSpan.FromMinutes(30);
+
+  public static bool ArrivedRecently(DiskInfo d, DateTime nowUtc) =>
+    d.ArrivedUtc is DateTime a && a <= nowUtc + TimeSpan.FromMinutes(5) && nowUtc - a <= NewFor;
 
   // Everything wrong with writing this disk (none = allowed). newDisks: the disk numbers that appeared while the dialog
-  // was open (the card put in then) - a disk that was already there never qualifies.
-  public static IReadOnlyList<Refusal> Check(DiskInfo d, IReadOnlyCollection<int> newDisks) {
+  // was open (the card put in then) - a disk that was already there never qualifies; nor one Windows says arrived more
+  // than NewFor ago (or cannot say when).
+  public static IReadOnlyList<Refusal> Check(DiskInfo d, IReadOnlyCollection<int> newDisks, DateTime? nowUtc = null) {
     var r = new List<Refusal>();
-    if (newDisks == null || !newDisks.Contains(d.Number)) r.Add(Refusal.NotNew);
+    if (newDisks == null || !newDisks.Contains(d.Number) || !ArrivedRecently(d, nowUtc ?? DateTime.UtcNow)) r.Add(Refusal.NotNew);
     if (!Allowed.Contains(d.Bus)) r.Add(Refusal.WrongBus);
     if (!d.Removable) r.Add(Refusal.NotRemovable);
     if (d.SizeBytes < MinBytes) r.Add(Refusal.TooSmall);
@@ -73,6 +84,18 @@ public static class DiskGuard {
     }
     return r.Distinct().ToList();
   }
+
+  // (1) the disks that appeared since the window's first look (before). before null - that first look failed - means no
+  // disk is new: an empty first list would make every disk of the PC look new
+  public static IReadOnlyCollection<int> NewSince(IReadOnlyCollection<int>? before, IEnumerable<DiskInfo> now) =>
+    before is null ? Array.Empty<int>() : now.Select(d => d.Number).Where(n => !before.Contains(n)).ToList();
+
+  // (6) the words a card is offered with: model, size and how it is connected ("USB card reader")
+  public static string BusWords(BusType b) => b switch {
+    BusType.Usb => "USB card reader", BusType.Sd => "SD card slot", BusType.Mmc => "MMC card slot", _ => b.ToString(),
+  };
+  public static string Describe(DiskInfo d) =>
+    "Disk " + d.Number + ": " + (d.Model.Length > 0 ? d.Model : "a disk") + ", " + SizeText(d.SizeBytes) + ", " + BusWords(d.Bus);
 
   // (5) right before writing: still the disk chosen
   public static bool SameDisk(DiskInfo chosen, DiskInfo now) =>
@@ -96,7 +119,7 @@ public static class DiskGuard {
   }
 
   public static string Words(Refusal r) => r switch {
-    Refusal.NotNew => "it was connected before this window opened: put the card in now",
+    Refusal.NotNew => "it was connected before this window opened (or Windows cannot say when it arrived): put the card in now, or pull the card reader out and plug it in again",
     Refusal.WrongBus => "it is not on USB, SD or MMC (a PC disk)",
     Refusal.NotRemovable => "it is not removable media",
     Refusal.TooSmall => "it is under 1 GB",

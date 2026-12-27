@@ -23,6 +23,8 @@ public class SdWriterTests {
       ms.Position = 0;
       return new NonClosing(ms);
     }
+    public DiskInfo? Again;   // (1.12.0) what the open handle says (null: the listed disk)
+    public DiskInfo? Reopened(Stream raw, int d) => Again ?? Disks.First(x => x.Number == d);
     public void Release(int d) => Calls.Add("release " + d);
   }
   sealed class NonClosing : Stream {
@@ -35,7 +37,7 @@ public class SdWriterTests {
   }
   static readonly VolumeInfo Vol = new("E:", "bootfs", false, false, false, false, false, true);
   static DiskInfo Card(int n = 3, BusType bus = BusType.Usb, string serial = "S1") =>
-    new(n, bus, true, 31_914_983_424, "Generic STORAGE DEVICE", serial, "USBSTOR\\X", false, false, new[] { Vol });
+    new(n, bus, true, 31_914_983_424, "Generic STORAGE DEVICE", serial, "USBSTOR\\X", false, false, new[] { Vol }, System.DateTime.UtcNow.AddMinutes(-1));
   static byte[] Image(int n) => Enumerable.Range(0, n).Select(i => (byte)(i * 7)).ToArray();
 
   [Fact] public void ACardIsWrittenAndReadBack() {
@@ -57,6 +59,19 @@ public class SdWriterTests {
     var e = Assert.Throws<SdWriteException>(() => SdWriter.Write(f, Card(), new[] { 3 }, "ERASE", new MemoryStream(Image(1024)), 1024));
     Assert.Contains("not the same card", e.Message);
     Assert.Empty(f.Calls);
+  }
+  // (1.12.0) rule (5) on the open handle: a card swapped while the volumes were being locked never gets a byte
+  [Fact] public void ACardSwappedAfterTheLockGetsNoByte() {
+    var f = new FakeDisks { Disks = { Card() }, Again = Card(serial: "OTHER") };
+    var e = Assert.Throws<SdWriteException>(() => SdWriter.Write(f, Card(), new[] { 3 }, "ERASE", new MemoryStream(Image(4096)), 4096));
+    Assert.Contains("not the same card", e.Message);
+    Assert.True(f.Data[3].ToArray().All(b => b == 0));
+    Assert.DoesNotContain("read 3", f.Calls);
+  }
+  [Fact] public void AHandleThatCannotBeDescribedGetsNoByte() {
+    var f = new FakeDisks { Disks = { Card() }, Again = Card(bus: BusType.Nvme) };
+    Assert.Throws<SdWriteException>(() => SdWriter.Write(f, Card(), new[] { 3 }, "ERASE", new MemoryStream(Image(4096)), 4096));
+    Assert.True(f.Data[3].ToArray().All(b => b == 0));
   }
   [Fact] public void NoConfirmationNoWrite() {
     var f = new FakeDisks { Disks = { Card() } };
@@ -101,6 +116,7 @@ public class SdHelperTests {
     public IReadOnlyList<DiskInfo> List() => new[] { Card };
     public bool LockVolumes(int d) => true;
     public Stream OpenRaw(int d, bool write) { if (write) Wrote = true; Data.Position = 0; return new Keep(Data); }
+    public DiskInfo? Reopened(Stream raw, int d) => Card;
     public void Release(int d) { }
     sealed class Keep : Stream {
       readonly MemoryStream s; public Keep(MemoryStream m) => s = m;
@@ -112,7 +128,8 @@ public class SdHelperTests {
     }
   }
   static readonly VolumeInfo Vol = new("E:", "bootfs", false, false, false, false, false, true);
-  static DiskInfo Card(BusType bus = BusType.Usb) => new(3, bus, true, 31_914_983_424, "Generic", "S1", "USBSTOR\\X", false, false, new[] { Vol });
+  static DiskInfo Card(BusType bus = BusType.Usb, double arrivedMinutesAgo = 1) =>
+    new(3, bus, true, 31_914_983_424, "Generic", "S1", "USBSTOR\\X", false, false, new[] { Vol }, System.DateTime.UtcNow.AddMinutes(-arrivedMinutesAgo));
 
   static (string, string) Dir(SdRequest r) => (Directory.CreateTempSubdirectory().FullName, SdHelper.Encode(r));
   static SdResult Result(string d) => System.Text.Json.JsonSerializer.Deserialize<SdResult>(File.ReadAllText(Path.Combine(d, SdHelper.ResultFile)))!;
@@ -142,6 +159,28 @@ public class SdHelperTests {
     Assert.Equal(1, SdHelper.Run(sys, d, q));
     Assert.Contains("not the same card", Result(d).Message);
     Assert.False(sys.Wrote);
+  }
+  // (1.12.0) rule (1) decided by the helper from Windows: a request (any program can start the helper with one) that
+  // calls an old disk new is refused - a card in for hours, a USB stick plugged in yesterday
+  [Fact] public void TheHelperRefusesADiskThatArrivedLongAgo() {
+    var img = Path.GetTempFileName() + ".img";
+    File.WriteAllBytes(img, new byte[4096]);
+    var sys = new OneCard(Card(arrivedMinutesAgo: 600));
+    var (d, q) = Dir(new SdRequest { Op = "write", Disk = 3, Serial = "S1", Instance = "USBSTOR\\X", Size = 31_914_983_424, NewDisks = new() { 3 }, Typed = "ERASE", Image = img });
+    Assert.Equal(1, SdHelper.Run(sys, d, q));
+    Assert.Contains("before this window opened", Result(d).Message);
+    Assert.False(sys.Wrote);
+  }
+  // (1.12.0) the progress file cannot be replaced (the window reading it just then): the write goes on to the end
+  [Fact] public void AProgressClashNeverStopsAWrite() {
+    var img = Path.GetTempFileName() + ".img";
+    File.WriteAllBytes(img, Enumerable.Range(0, 1 << 20).Select(i => (byte)i).ToArray());
+    var sys = new OneCard(Card());
+    var (d, q) = Dir(new SdRequest { Op = "write", Disk = 3, Serial = "S1", Instance = "USBSTOR\\X", Size = 31_914_983_424, NewDisks = new() { 3 }, Typed = "ERASE", Image = img });
+    Directory.CreateDirectory(Path.Combine(d, SdHelper.ProgressFile + ".tmp"));   // every progress write fails
+    Assert.Equal(0, SdHelper.Run(sys, d, q));
+    Assert.True(Result(d).Ok);
+    Assert.True(sys.Wrote);
   }
   [Fact] public void ABadRequestIsSaid() {
     var d = Directory.CreateTempSubdirectory().FullName;

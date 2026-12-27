@@ -10,7 +10,8 @@ public class SdCardGuardTests {
   static readonly VolumeInfo Boot = new("E:", "bootfs", false, false, false, false, false, true);
   static DiskInfo Card(int n = 3, BusType bus = BusType.Usb, bool removable = true, long size = 31_914_983_424,
                        IReadOnlyList<VolumeInfo>? vols = null, bool dynamic = false, bool pool = false, string serial = "000000264001")
-    => new(n, bus, removable, size, "Generic STORAGE DEVICE", serial, @"USBSTOR\DISK&VEN_GENERIC\000000264001&0", dynamic, pool, vols ?? new[] { Boot });
+    => new(n, bus, removable, size, "Generic STORAGE DEVICE", serial, @"USBSTOR\DISK&VEN_GENERIC\000000264001&0", dynamic, pool, vols ?? new[] { Boot },
+           System.DateTime.UtcNow.AddMinutes(-1));
   static readonly int[] New = { 3 };
 
   [Fact] public void ACardInAUsbReaderIsAllowed() => Assert.Empty(DiskGuard.Check(Card(), New));
@@ -65,6 +66,23 @@ public class SdCardGuardTests {
     foreach (Refusal r in System.Enum.GetValues(typeof(Refusal))) Assert.NotEqual(r.ToString(), DiskGuard.Words(r));
   }
 
+  // (1.12.0) rule (1) as Windows tells it: whatever a request says is new, a card Windows saw arrive hours ago (or
+  // cannot say when) is refused
+  [Fact] public void ACardThatArrivedLongAgoIsRefused() =>
+    Assert.Contains(Refusal.NotNew, DiskGuard.Check(Card() with { ArrivedUtc = System.DateTime.UtcNow.AddHours(-3) }, New));
+  [Fact] public void AnUnknownArrivalIsRefused() =>
+    Assert.Contains(Refusal.NotNew, DiskGuard.Check(Card() with { ArrivedUtc = null }, New));
+  [Fact] public void AnArrivalInTheFutureIsRefused() =>
+    Assert.Contains(Refusal.NotNew, DiskGuard.Check(Card() with { ArrivedUtc = System.DateTime.UtcNow.AddHours(2) }, New));
+  [Fact] public void AFailedFirstLookOffersNoDisk() {
+    Assert.Empty(DiskGuard.NewSince(null, new[] { Card(), Card(n: 4) }));
+    Assert.Equal(new[] { 4 }, DiskGuard.NewSince(new[] { 0, 1, 3 }, new[] { Card(), Card(n: 4) }));
+  }
+  [Fact] public void TheCardIsOfferedWithItsBus() {
+    Assert.Contains("USB card reader", DiskGuard.Describe(Card()));
+    Assert.Contains("SD card slot", DiskGuard.Describe(Card(bus: BusType.Sd)));
+  }
+
   [Fact] public void GwTxtNeedsOnlyTheWifi() {
     var v = new Dictionary<string, string> { ["wifi_ssid"] = "Home", ["wifi_password"] = "a long secret" };
     Assert.Empty(GwTxt.Check(v));
@@ -72,6 +90,17 @@ public class SdCardGuardTests {
     Assert.Contains("wifi_ssid = Home\r\n", t);
     Assert.Contains("wifi_password = a long secret\r\n", t);
     Assert.DoesNotContain("hostname", t);
+  }
+  // (1.12.0) a value the Pi would change (spaces at its ends, quotes around it) goes in quotes; test/review593_pizero_fixes2.py
+  // feeds exactly these lines to the Pi's parser and gets the values back
+  [Fact] public void GwTxtQuotesWhatThePiWouldStrip() {
+    Assert.Equal("\" lead space pw\"", GwTxt.Quote(" lead space pw"));
+    Assert.Equal("\"trail space pw \"", GwTxt.Quote("trail space pw "));
+    Assert.Equal("\"'secret12'\"", GwTxt.Quote("'secret12'"));
+    Assert.Equal("\"\"dq secret\"\"", GwTxt.Quote("\"dq secret\""));
+    Assert.Equal("plain # hash", GwTxt.Quote("plain # hash"));
+    var t = GwTxt.Render(new Dictionary<string, string> { ["wifi_ssid"] = "Home", ["wifi_password"] = "'secret12'" });
+    Assert.Contains("wifi_password = \"'secret12'\"\r\n", t);
   }
   [Fact] public void GwTxtRefusesBadValues() {
     Assert.NotEmpty(GwTxt.Check(new Dictionary<string, string> { ["wifi_password"] = "x" }));

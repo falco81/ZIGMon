@@ -17,6 +17,9 @@ public interface IDiskSystem {
   // every volume on the disk locked and dismounted (false: one could not be)
   bool LockVolumes(int disk);
   Stream OpenRaw(int disk, bool write);   // \\.\PhysicalDriveN
+  // (1.12.0) the disk described again through the handle OpenRaw gave (its number, bus, removable, size, serial and
+  // PnP instance asked of that very handle), right before the first write: null when it cannot be told
+  DiskInfo? Reopened(Stream raw, int disk);
   void Release(int disk);                 // the volumes back (Windows mounts the card's partitions again)
 }
 
@@ -40,6 +43,12 @@ public static class SdWriter {
     try {
       var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
       using (var disk = sys.OpenRaw(now.Number, true)) {
+        // (1.12.0) rule (5) on the open handle: locking the volumes took a while, and the raw open went by number
+        var again = sys.Reopened(disk, now.Number) ?? throw new SdWriteException("refused: the card could not be described again once open");
+        again = again with { Volumes = now.Volumes, IsDynamic = now.IsDynamic, InStoragePool = now.InStoragePool || again.InStoragePool,
+                              ArrivedUtc = again.ArrivedUtc ?? now.ArrivedUtc };
+        var why2 = DiskGuard.ForWrite(chosen, again, newDisks, typed);
+        if (why2 != null) throw new SdWriteException("refused: " + string.Join("; ", why2.Select(DiskGuard.Words)));
         var buf = new byte[Block];
         long done = 0;
         while (done < length) {

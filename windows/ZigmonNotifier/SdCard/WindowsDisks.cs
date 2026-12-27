@@ -40,6 +40,95 @@ internal sealed class WindowsDisks : IDiskSystem
     static extern bool GetVolumeInformationW(string root, StringBuilder label, int labelLen, out uint serial, out uint maxLen,
                                              out uint flags, StringBuilder fs, int fsLen);
 
+    // (1.12.0) the device nodes behind the disks and the volumes: the real PnP instance id and when Windows last saw each
+    // arrive (DEVPKEY_Device_LastArrivalDate) - rule (1) as Windows itself tells it, read by the elevated helper too
+    const uint DIGCF_PRESENT = 0x2, DIGCF_DEVICEINTERFACE = 0x10, IOCTL_STORAGE_GET_DEVICE_NUMBER = 0x002D1080, DEVPROP_TYPE_FILETIME = 0x10;
+    static readonly Guid DiskIface = new("53f56307-b6bf-11d0-94f2-00a0c91efb8b"), VolumeIface = new("53f5630d-b6bf-11d0-94f2-00a0c91efb8b");
+    [StructLayout(LayoutKind.Sequential)] struct SpIfaceData { public int cbSize; public Guid Class; public uint Flags; public IntPtr Reserved; }
+    [StructLayout(LayoutKind.Sequential)] struct SpDevinfoData { public int cbSize; public Guid Class; public uint DevInst; public IntPtr Reserved; }
+    [StructLayout(LayoutKind.Sequential)] struct DevPropKey { public Guid fmtid; public uint pid; }
+    [DllImport("setupapi.dll", SetLastError = true)]
+    static extern IntPtr SetupDiGetClassDevsW(ref Guid cls, IntPtr enumerator, IntPtr parent, uint flags);
+    [DllImport("setupapi.dll", SetLastError = true)]
+    static extern bool SetupDiEnumDeviceInterfaces(IntPtr set, IntPtr dev, ref Guid cls, uint index, ref SpIfaceData data);
+    [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern bool SetupDiGetDeviceInterfaceDetailW(IntPtr set, ref SpIfaceData data, IntPtr detail, int size, out int need, ref SpDevinfoData dev);
+    [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern bool SetupDiGetDeviceInstanceIdW(IntPtr set, ref SpDevinfoData dev, StringBuilder id, int size, out int need);
+    [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern bool SetupDiGetDevicePropertyW(IntPtr set, ref SpDevinfoData dev, ref DevPropKey key, out uint type, byte[] buf, int size, out int need, uint flags);
+    [DllImport("setupapi.dll", SetLastError = true)]
+    static extern bool SetupDiDestroyDeviceInfoList(IntPtr set);
+
+    sealed record Node(string Path, string Instance, DateTime? Arrived);
+
+    static List<Node> Nodes(Guid iface)
+    {
+        var res = new List<Node>();
+        var set = SetupDiGetClassDevsW(ref iface, IntPtr.Zero, IntPtr.Zero, DIGCF_PRESENT | DIGCF_DEVICEINTERFACE);
+        if (set == new IntPtr(-1) || set == IntPtr.Zero) return res;
+        try
+        {
+            var key = new DevPropKey { fmtid = new Guid("83da6326-97a6-4088-9453-a1923f573b29"), pid = 102 };
+            for (uint i = 0; i < 256; i++)
+            {
+                var ifd = new SpIfaceData { cbSize = Marshal.SizeOf<SpIfaceData>() };
+                if (!SetupDiEnumDeviceInterfaces(set, IntPtr.Zero, ref iface, i, ref ifd)) break;
+                var dev = new SpDevinfoData { cbSize = Marshal.SizeOf<SpDevinfoData>() };
+                SetupDiGetDeviceInterfaceDetailW(set, ref ifd, IntPtr.Zero, 0, out int need, ref dev);
+                if (need <= 0 || need > 4096) continue;
+                IntPtr buf = Marshal.AllocHGlobal(need);
+                string path;
+                try
+                {
+                    Marshal.WriteInt32(buf, IntPtr.Size == 8 ? 8 : 6);   // SP_DEVICE_INTERFACE_DETAIL_DATA_W.cbSize
+                    if (!SetupDiGetDeviceInterfaceDetailW(set, ref ifd, buf, need, out _, ref dev)) continue;
+                    path = Marshal.PtrToStringUni(buf + 4) ?? "";
+                }
+                finally { Marshal.FreeHGlobal(buf); }
+                var id = new StringBuilder(512);
+                string inst = SetupDiGetDeviceInstanceIdW(set, ref dev, id, id.Capacity, out _) ? id.ToString() : "";
+                var ft = new byte[8];
+                DateTime? arrived = null;
+                if (SetupDiGetDevicePropertyW(set, ref dev, ref key, out uint type, ft, 8, out _, 0) && type == DEVPROP_TYPE_FILETIME)
+                {
+                    long t = BitConverter.ToInt64(ft, 0);
+                    if (t > 0) arrived = DateTime.FromFileTimeUtc(t);
+                }
+                res.Add(new Node(path, inst, arrived));
+            }
+        }
+        finally { SetupDiDestroyDeviceInfoList(set); }
+        return res;
+    }
+
+    static int DeviceNumber(SafeFileHandle h)
+    {
+        var o = new byte[12];   // STORAGE_DEVICE_NUMBER { DeviceType, DeviceNumber, PartitionNumber }
+        return DeviceIoControl(h, IOCTL_STORAGE_GET_DEVICE_NUMBER, null, 0, o, 12, out _, IntPtr.Zero) && BitConverter.ToInt32(o, 0) == 7 /* FILE_DEVICE_DISK */
+            ? BitConverter.ToInt32(o, 4) : -1;
+    }
+
+    // disk number -> (its PnP instance id, the newest arrival of the disk or a volume on it)
+    static Dictionary<int, (string inst, DateTime? arrived)> NodesByDisk()
+    {
+        var map = new Dictionary<int, (string, DateTime?)>();
+        foreach (var n in Nodes(DiskIface))
+        {
+            using var h = Open(n.Path, 0);
+            if (h.IsInvalid) continue;
+            int num = DeviceNumber(h);
+            if (num >= 0) map[num] = (n.Instance, n.Arrived);
+        }
+        foreach (var v in Nodes(VolumeIface))
+        {
+            if (v.Arrived is not DateTime a) continue;
+            foreach (int d in Extents(v.Path))
+                if (map.TryGetValue(d, out var e) && (e.Item2 is null || a > e.Item2)) map[d] = (e.Item1, a);
+        }
+        return map;
+    }
+
     readonly Dictionary<int, List<SafeFileHandle>> _locked = new();
 
     static SafeFileHandle Open(string path, uint access) =>
@@ -49,6 +138,7 @@ internal sealed class WindowsDisks : IDiskSystem
     public IReadOnlyList<DiskInfo> List()
     {
         var vols = Volumes();
+        var nodes = NodesByDisk();
         var list = new List<DiskInfo>();
         for (int n = 0; n < 32; n++)
         {
@@ -59,7 +149,9 @@ internal sealed class WindowsDisks : IDiskSystem
             var (dynamicDisk, bootParts) = Layout(h);
             var mine = vols.Where(v => v.disks.Contains(n)).Select(v => v.info with { IsBoot = v.info.IsBoot || bootParts }).ToList();
             if (bootParts && mine.Count == 0) mine.Add(new VolumeInfo("", "EFI/recovery", false, true, false, false, false, true));
-            list.Add(new DiskInfo(n, bus, removable, size, model, serial, model + "|" + serial, dynamicDisk, bus == BusType.Spaces, mine));
+            var node = nodes.TryGetValue(n, out var x) ? x : ("", (DateTime?)null);
+            list.Add(new DiskInfo(n, bus, removable, size, model, serial, node.Item1.Length > 0 ? node.Item1 : model + "|" + serial,
+                                  dynamicDisk, bus == BusType.Spaces, mine, node.Item2));
         }
         return list;
     }
@@ -193,6 +285,19 @@ internal sealed class WindowsDisks : IDiskSystem
                             IntPtr.Zero, OPEN_EXISTING, write ? FILE_FLAG_WRITE_THROUGH : 0, IntPtr.Zero);
         if (h.IsInvalid) throw new SdWriteException("the card could not be opened: " + new Win32Exception(Marshal.GetLastWin32Error()).Message);
         return new FileStream(h, write ? FileAccess.ReadWrite : FileAccess.Read, 0, false);
+    }
+
+    // (1.12.0) rule (5) on the very handle the write goes through: its number, descriptor and length asked of it
+    public DiskInfo? Reopened(Stream raw, int disk)
+    {
+        if (raw is not FileStream fs) return null;
+        var h = fs.SafeFileHandle;
+        if (h.IsInvalid || DeviceNumber(h) != disk) return null;
+        var (bus, removable, model, serial) = Describe(h);
+        long size = Length(h);
+        var node = NodesByDisk().TryGetValue(disk, out var x) ? x : ("", (DateTime?)null);
+        return new DiskInfo(disk, bus, removable, size, model, serial, node.Item1.Length > 0 ? node.Item1 : model + "|" + serial,
+                            false, bus == BusType.Spaces, Array.Empty<VolumeInfo>(), node.Item2);
     }
 
     public void Release(int disk)
