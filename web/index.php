@@ -45236,9 +45236,10 @@ function espDlHook(a, body) {
 }
 function espDlPick() {
   var now = espDlFrom(), w = el('div', 'espfw-dlfrom');
-  w.appendChild(el('span', 'espfw-dlfrom-l', 'Downloads from'));
-  [['zigmon', 'ZIGMon', 'The copies kept in ZIGMon (Get latest from GitHub keeps every file of the release)'],
-   ['github', 'GitHub', 'The signed release\'s own files, fetched by this browser from GitHub']].forEach(function (o) {
+  w.appendChild(el('span', 'espfw-dlfrom-l', 'Save to this computer from'));
+  [['zigmon', 'ZIGMon\'s copy', 'The download buttons (⬇, UF2, SD image, the Arduino source) save the copy kept in ZIGMon - '
+    + 'Get latest from GitHub put it there'],
+   ['github', 'GitHub directly', 'The download buttons save the signed release\'s own file, fetched by this browser from GitHub']].forEach(function (o) {
     var b = el('button', 'espfw-dlfrom-b' + (o[0] === now ? ' on' : ''), o[1]); b.type = 'button'; b.dataset.from = o[0]; b.title = o[2];
     b.setAttribute('aria-pressed', o[0] === now ? 'true' : 'false');
     b.onclick = function () { if (espDlFrom() === o[0]) return; espDlSet(o[0]); ESP.fwSig = ''; drawEspFw(); };
