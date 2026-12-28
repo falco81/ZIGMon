@@ -24,6 +24,12 @@
 #include "irrf_common.h"
 
 #include <mutex>
+#if GW_IS_PICO
+#  include "zgw_thread.h"
+typedef zstd::mutex DeckMutex;   // (Pico) arm-none-eabi's libstdc++ has no std::mutex (esp32/pico/ZigmonPico)
+#else
+typedef std::mutex DeckMutex;
+#endif
 
 #if GW_WITH_SCREEN
 #include <M5GFX.h>
@@ -48,7 +54,7 @@ uint32_t g_presses = 0;
 portMUX_TYPE g_mux = portMUX_INITIALIZER_UNLOCKED;   // the screen's task reads while a call writes
 
 // (1.15.5) the tiles' pictures from ZIGMon: under their own lock (a blit takes a while; never under g_mux)
-std::mutex g_imx;
+DeckMutex g_imx;
 deckimg::Store* g_img = nullptr;
 uint32_t g_imgsIn = 0;      // pictures completed since the start
 #if GW_IS_LINUX
@@ -120,7 +126,7 @@ class DeckMod : public Module {
  public:
   const char* id() const override { return MOD; }
   const char* name() const override { return "Deck"; }
-  const char* version() const override { return "1.3.0"; }
+  const char* version() const override { return "1.3.1"; }
   const char* icon() const override { return "grid"; }
   const char* description() const override {
     return "Touch tiles on the screen that run what you choose in ZIGMon (Settings -> Devices -> this gateway -> Deck "
@@ -241,7 +247,7 @@ class DeckMod : public Module {
       if (!parseLayout(in, *d, err)) { bigFree(d); return 400; }
       {
         // (1.15.5) a new layout: the pictures were for the old one's tiles - ZIGMon sends them again
-        std::lock_guard<std::mutex> g(g_imx);
+        std::lock_guard<DeckMutex> g(g_imx);
         if (imgStore()) imgStore()->clearAll();
       }
       portENTER_CRITICAL(&g_mux);
@@ -289,7 +295,7 @@ class DeckMod : public Module {
  private:
   // (1.15.5) what the pictures take: how many tiles have one, their memory and the most there is
   static void imgStatus(JsonObject o) {
-    std::lock_guard<std::mutex> g(g_imx);
+    std::lock_guard<DeckMutex> g(g_imx);
     deckimg::Store* st = imgStore();
     o["fmt"].to<JsonArray>().add("rgb565le");
     o["fmt"].as<JsonArray>().add("rgb565le-rle");
@@ -326,7 +332,7 @@ class DeckMod : public Module {
       }
     }
     if (in["clear"] == true) {
-      std::lock_guard<std::mutex> g(g_imx);
+      std::lock_guard<DeckMutex> g(g_imx);
       if (imgStore()) imgStore()->clear((int)page, (int)tile);
       portENTER_CRITICAL(&g_mux);
       g_changes++;
@@ -356,7 +362,7 @@ class DeckMod : public Module {
     bool done = false;
     int st;
     {
-      std::lock_guard<std::mutex> g(g_imx);
+      std::lock_guard<DeckMutex> g(g_imx);
       deckimg::Store* s = imgStore();
       st = s ? s->put((int)page, (int)tile, id, (uint32_t)img, (int)w, (int)h, (int)y, (int)rows, fmt, bin, len, &why, &done)
              : 507;
@@ -466,7 +472,7 @@ bool withImage(int page, int tile, void (*fn)(const deckimg::Image&, void*), voi
   if (in) memcpy(id, g_deck->pages[page].tiles[tile].id, sizeof id);
   portEXIT_CRITICAL(&g_mux);
   if (!in) return false;
-  std::lock_guard<std::mutex> g(g_imx);
+  std::lock_guard<DeckMutex> g(g_imx);
   const deckimg::Image* im = g_img ? g_img->image(page, tile, id) : nullptr;
   if (!im) return false;
   fn(*im, ctx);

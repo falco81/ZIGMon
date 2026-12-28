@@ -77,8 +77,8 @@
    "deck_image.h",
    "mod_deck.cpp"
   ],
-  "sha": "9e5faf7c44a478d9",
-  "version": "1.3.0"
+  "sha": "15bfab2873e30978",
+  "version": "1.3.1"
  },
  "efr32radio": {
   "files": [

@@ -197,11 +197,16 @@ struct ble_gap_conn_desc {
   uint16_t conn_handle, conn_itvl, conn_latency, supervision_timeout;
   uint8_t role, master_clock_accuracy;
 };
+// (Pico) the GATT server on BTstack (nimble_btstack.cpp): each value kept here, read and written through BTstack's
+// dynamic attributes, notified with att_server_notify
 class NimBLECharacteristic {
  public:
   void setValue(const uint8_t* data, size_t size);
   NimBLEAttValue getValue();
   void notify(bool is_notification = true);
+  uint16_t uuid_ = 0;
+  uint16_t handle_ = 0;        // its value's attribute handle (0: not in the database yet)
+  std::vector<uint8_t> v_;
 };
 class NimBLEConnInfo {
  public:
@@ -230,6 +235,7 @@ class NimBLEServer {
   int disconnect(uint16_t connID, uint8_t reason = 0x13);
   void updateConnParams(uint16_t conn_handle, uint16_t minInterval, uint16_t maxInterval, uint16_t latency, uint16_t timeout);
   void advertiseOnDisconnect(bool);
+  NimBLEServerCallbacks* cb_ = nullptr;   // (Pico)
 };
 class NimBLEHIDDevice {
  public:
@@ -247,6 +253,12 @@ class NimBLEHIDDevice {
   NimBLECharacteristic* protocolMode();
   NimBLECharacteristic* bootInput();
   NimBLECharacteristic* bootOutput();
+  // (Pico) what the database is built from at startServices()
+  NimBLEServer* srv_;
+  std::vector<uint8_t> map_;
+  NimBLECharacteristic maker_, pnp_, info_, battery_, mode_, control_, bootIn_, bootOut_;
+  std::vector<std::pair<uint8_t, NimBLECharacteristic*>> in_, out_;
+  bool hasBootIn_ = false, hasBootOut_ = false, started_ = false;
 };
 
 class NimBLEDevice {

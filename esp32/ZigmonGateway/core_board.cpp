@@ -277,7 +277,6 @@ static const Unavailable kPicoMissing[] = {
     {"wifisniff", "Wi-Fi sniffer", "the CYW43439's Wi-Fi firmware on the Pico 2 W has no monitor (promiscuous) mode"},
     {"ir", "Infrared", "IRremoteESP8266 drives the ESP32's RMT peripheral; the RP2350 has none (not ported)"},
     {"rf433", "433 MHz", "rc-switch and the CC1101 driver are built for the ESP32 here; not ported to the RP2350"},
-    {"blehid", "Bluetooth remote", "the HID-over-GATT server is NimBLE's; BTstack's peripheral role (GATT server, bonding) is not ported yet"},
     {"efr32radio", "Second radio", "the Pico 2 W has no EFR32 or CC2652 radio chip"},
     {"screen", "Screen", "the Pico 2 W has no display or touch panel"},
     {"deck", "Deck", "the Pico 2 W has no display or touch panel"},

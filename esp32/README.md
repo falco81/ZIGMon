@@ -2713,14 +2713,14 @@ client and scan on BTstack with the Pi's own ATT client, I2S on the PIO. `esp32/
   (`/fw/appN.gz`) and arduino-pico's OTA bootloader writes it over the program at the next start (SHA-256 checked before).
   Update over USB: a 1200-baud touch restarts it into BOOTSEL, then the UF2.
 
-Flash layout: 2 MB program (1.94 MB used by 1.15.3) + 2 MB LittleFS (settings, the update image ~1.40 MB). **Rollback:** the
-previous image is kept as `/fw/appN.gz` only while LittleFS holds both (it does not with 4 MB: 2 × 1.40 MB), so an update
+Flash layout: 2 MB program (1.98 MB used by 1.15.5) + 2 MB LittleFS (settings, the update image ~1.42 MB). **Rollback:** the
+previous image is kept as `/fw/appN.gz` only while LittleFS holds both (it does not with 4 MB: 2 × 1.42 MB), so an update
 that does not come up is not rolled back by itself - core_ota's NVS trial reports it; recovery is the UF2 over BOOTSEL,
 which a Pico can always do (its ROM bootloader cannot be overwritten).
 
-Memory (1.15.3 build, with Bluetooth audio and the Light remotes): flash 1 944 980 of 2 088 960 bytes (.text 1.17 MB,
-.rodata 0.78 MB; Mbed TLS trimmed to TLS 1.2 and the ciphers in use: no PSA, TLS 1.3, DTLS, DES, ARIA, Camellia, ChaCha);
-static RAM 139 772 bytes (.bss 130 KB incl. lwIP, CYW43 and BTstack pools); heap at start 384 512 bytes of the 520 KB.
+Memory (1.15.5 build, with Bluetooth audio, the Light remotes and the Bluetooth remote): flash 1 977 752 of 2 088 960 bytes
+(94%; Mbed TLS trimmed to TLS 1.2 and the ciphers in use: no PSA, TLS 1.3, DTLS, DES, ARIA, Camellia, ChaCha);
+static RAM 140 564 bytes (.bss 130 KB incl. lwIP, CYW43 and BTstack pools); heap at start 383 720 bytes of the 520 KB.
 Estimated, not measured on a board: three HTTPS sessions ~140 KB (a TLS session ~30 KB with 16 KB in / 4 KB out records,
 each connection's task 16 KB of stack), BLE scanning and one GATT link a few KB of BTstack's pools, A2DP streaming ~20 KB
 (A2DPSource's 8 KB PCM ring, the SBC encoder, the pump and callback tasks' stacks) - about 165 KB together, leaving
@@ -2732,7 +2732,8 @@ bars give the real figures on hardware.
 | --- | --- |
 | Web UI, users/password, HTTPS, pairing, events, console (USB CDC), mDNS, NTP, network tests, backups, OTA from ZIGMon/GitHub/file | Wi-Fi sniffer: the CYW43439's firmware has no monitor mode |
 | BLE sensors, presence, Bluetooth sniffer (BTstack scan), Yeelock and Tuya locks, Bluetooth proxy (GATT client over ATT) | IR, 433 MHz: their libraries drive ESP peripherals (RMT), not ported |
-| Light remotes: its BLE lamps (BTstack's LE advertising; no nRF24 on this build) | Bluetooth remote (HID over GATT): BTstack can be a HID peripheral, but the module's NimBLE GATT server, bonds and security are not ported yet |
+| Light remotes: its BLE lamps (BTstack's LE advertising; no nRF24 on this build) | |
+| Bluetooth remote (HID over GATT): BTstack's GATT server built at start (GAP, Device Information, Battery, HID with the module's report map, Report References, boot keyboard), connectable advertising, pairing "just works" with secure connections and bonds in BTstack's LE device database (a phone's IRK for presence), the same page and ZIGMon behaviour | |
 | Audio: a Bluetooth speaker exactly as on the M5Stack Core2 - scan with names, pair, forget, connect now, reconnect by itself, ZIGMon's sounds, the volume live (the module's gain; the speaker's AVRCP absolute volume is not used). ESP-IDF's Bluedroid calls on BTstack (`pico_bluedroid.cpp`, arduino-pico's A2DPSource) | Audio: no A2DP sink (no "headphones" role for a TV) and no I2S amplifier/microphone in this build (the Bluetooth build of the module has no I2S pins, as on the ESP32 with Bluetooth Classic) |
 | GPIO, I2C (Wire/Wire1 by pins), 1-Wire, local rules, health, LED (the green LED on the CYW43439: status, identify, silent mode) | Display/deck, second radio (EFR32, CC2652), Ethernet: no such hardware |
 

@@ -94,6 +94,9 @@
 #  ifndef GW_WITH_LIGHTREMOTE
 #    define GW_WITH_LIGHTREMOTE 1   // its BLE lamps: BTstack's advertising (no nRF24: GW_WITH_RF24 0)
 #  endif
+#  ifndef GW_WITH_BLEHID
+#    define GW_WITH_BLEHID 1        // the Bluetooth remote: HID over GATT on BTstack's GATT server (nimble_btstack.cpp)
+#  endif
 #endif
 #if GW_IS_LINUX
 // the Pi's green ACT LED (/sys/class/leds/ACT, the kernel's): the status LED's pin in the Pi's profile, a number no

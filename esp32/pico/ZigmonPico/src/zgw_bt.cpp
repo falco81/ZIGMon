@@ -14,8 +14,13 @@
 #include <vector>
 
 #include "zgw_thread.h"
+#include <queue.h>
 
 void gwPicoBtClassicInit();   // pico_bluedroid.cpp
+// the GATT server's events (nimble_btstack.cpp), handed over on a task of their own
+void gwPicoServerConnected(uint16_t h, const uint8_t peer[6], uint8_t type);
+void gwPicoServerDisconnected(uint16_t h);
+void gwPicoServerEncrypted(uint16_t h, bool enc, const uint8_t peer[6], uint8_t type);
 
 namespace zbt {
 namespace {
@@ -53,6 +58,41 @@ volatile int g_connResult = 0;   // 0 pending, 1 up, -1 failed
 volatile hci_con_handle_t g_connHandle = HCI_CON_HANDLE_INVALID;
 uint8_t g_connMac[6];
 zstd::mutex g_connMx;   // one connection attempt at a time
+
+// a host's link (the peripheral role: the Bluetooth remote module's GATT server), for its events
+struct SrvEv {
+  uint8_t kind;   // 0 connected, 1 gone, 2 encryption changed
+  uint16_t h;
+  uint8_t peer[6];
+  uint8_t type;
+  bool enc;
+};
+QueueHandle_t g_srvq = nullptr;
+struct Peer {
+  uint16_t h;
+  uint8_t mac[6];
+  uint8_t type;
+};
+Peer g_peers[4] = {{0xFFFF, {0}, 0}, {0xFFFF, {0}, 0}, {0xFFFF, {0}, 0}, {0xFFFF, {0}, 0}};
+btstack_packet_callback_registration_t g_smReg;
+void srvPost(const SrvEv& e) { if (g_srvq) xQueueSend(g_srvq, &e, 0); }
+void srvTask() {
+  SrvEv e;
+  for (;;) {
+    if (xQueueReceive(g_srvq, &e, portMAX_DELAY) != pdTRUE) continue;
+    if (e.kind == 0) gwPicoServerConnected(e.h, e.peer, e.type);
+    else if (e.kind == 1) gwPicoServerDisconnected(e.h);
+    else gwPicoServerEncrypted(e.h, e.enc, e.peer, e.type);
+  }
+}
+void smHandler(uint8_t type, uint16_t, uint8_t* packet, uint16_t) {
+  if (type != HCI_EVENT_PACKET) return;
+  switch (hci_event_packet_get_type(packet)) {
+    case SM_EVENT_JUST_WORKS_REQUEST: sm_just_works_confirm(sm_event_just_works_request_get_handle(packet)); break;
+    case SM_EVENT_NUMERIC_COMPARISON_REQUEST: sm_numeric_comparison_confirm(sm_event_numeric_comparison_request_get_handle(packet)); break;
+    default: break;
+  }
+}
 
 inline void lk() { taskENTER_CRITICAL(); }
 inline void ulk() { taskEXIT_CRITICAL(); }
@@ -129,6 +169,28 @@ void hciHandler(uint8_t packet_type, uint16_t channel, uint8_t* packet, uint16_t
           status = hci_subevent_le_enhanced_connection_complete_v2_get_status(packet);
           h = hci_subevent_le_enhanced_connection_complete_v2_get_connection_handle(packet);
         }
+        uint8_t role = sub == HCI_SUBEVENT_LE_CONNECTION_COMPLETE ? hci_subevent_le_connection_complete_get_role(packet)
+                       : sub == HCI_SUBEVENT_LE_ENHANCED_CONNECTION_COMPLETE_V1 ? hci_subevent_le_enhanced_connection_complete_v1_get_role(packet)
+                       : hci_subevent_le_enhanced_connection_complete_v2_get_role(packet);
+        if (role == HCI_ROLE_SLAVE) {   // a host connected to our GATT server (we advertised)
+          if (status == 0) {
+            SrvEv e{0, h, {0}, 0, false};
+            if (sub == HCI_SUBEVENT_LE_CONNECTION_COMPLETE) {
+              hci_subevent_le_connection_complete_get_peer_address(packet, e.peer);
+              e.type = hci_subevent_le_connection_complete_get_peer_address_type(packet) & 1;
+            } else if (sub == HCI_SUBEVENT_LE_ENHANCED_CONNECTION_COMPLETE_V1) {
+              hci_subevent_le_enhanced_connection_complete_v1_get_peer_addresss(packet, e.peer);
+              e.type = hci_subevent_le_enhanced_connection_complete_v1_get_peer_address_type(packet) & 1;
+            } else {
+              hci_subevent_le_enhanced_connection_complete_v2_get_peer_addresss(packet, e.peer);
+              e.type = hci_subevent_le_enhanced_connection_complete_v2_get_peer_address_type(packet) & 1;
+            }
+            for (auto& p : g_peers)
+              if (p.h == 0xFFFF) { p.h = h; memcpy(p.mac, e.peer, 6); p.type = e.type; break; }
+            srvPost(e);
+          }
+          break;
+        }
         if (g_connecting) {
           g_connHandle = h;
           g_connResult = status == 0 ? 1 : -1;
@@ -138,10 +200,26 @@ void hciHandler(uint8_t packet_type, uint16_t channel, uint8_t* packet, uint16_t
     }
     case HCI_EVENT_DISCONNECTION_COMPLETE: {
       hci_con_handle_t h = hci_event_disconnection_complete_get_connection_handle(packet);
+      for (auto& p : g_peers)
+        if (p.h == h) {
+          p.h = 0xFFFF;
+          srvPost(SrvEv{1, h, {0}, 0, false});
+        }
       lk();
       Conn* c = byHandle(h);
       if (c) c->up = false;
       ulk();
+      break;
+    }
+    case HCI_EVENT_ENCRYPTION_CHANGE: {
+      hci_con_handle_t h = hci_event_encryption_change_get_connection_handle(packet);
+      for (auto& p : g_peers)
+        if (p.h == h) {
+          SrvEv e{2, h, {0}, p.type, hci_event_encryption_change_get_status(packet) == 0 &&
+                                       hci_event_encryption_change_get_encryption_enabled(packet) != 0};
+          memcpy(e.peer, p.mac, 6);
+          srvPost(e);
+        }
       break;
     }
     default:
@@ -180,6 +258,10 @@ bool begin() {
     att_dispatch_register_client(attHandler);
     g_hciReg.callback = hciHandler;
     hci_add_event_handler(&g_hciReg);
+    g_smReg.callback = smHandler;   // pairing as a peripheral: "just works" confirmed
+    sm_add_event_handler(&g_smReg);
+    g_srvq = xQueueCreate(8, sizeof(SrvEv));
+    zstd::thread(srvTask, 3072, "gattsrv", 3).detach();
   }
   for (int i = 0; i < 250 && !g_working; i++) delay(20);
   return g_working;
@@ -353,7 +435,7 @@ void attMtu(int handle, uint16_t mtu) {
   ulk();
 }
 
-void advertise(const uint8_t* data, uint8_t len, uint16_t minUnits, uint16_t maxUnits, bool on) {
+void advertise(const uint8_t* data, uint8_t len, uint16_t minUnits, uint16_t maxUnits, bool on, uint8_t advType) {
   static uint8_t keep[31];   // BTstack keeps the pointer: the data must stay
   BluetoothLock b;
   if (!on) {
@@ -364,7 +446,7 @@ void advertise(const uint8_t* data, uint8_t len, uint16_t minUnits, uint16_t max
   memcpy(keep, data, len);
   bd_addr_t none = {0};
   gap_advertisements_enable(0);
-  gap_advertisements_set_params(minUnits, maxUnits, 3 /* ADV_NONCONN_IND */, 0, none, 0x07, 0);
+  gap_advertisements_set_params(minUnits, maxUnits, advType, 0, none, 0x07, 0);   // 0 ADV_IND, 3 ADV_NONCONN_IND
   gap_advertisements_set_data(len, keep);
   gap_advertisements_enable(1);
 }

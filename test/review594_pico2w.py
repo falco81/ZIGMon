@@ -155,11 +155,14 @@ check("function audIsBt(g) { return !!(g.caps && g.caps.bt_classic); }" in page0
       and "if (g.board === 'rpi-pico2w') return 'Pico 2 W';" in page0, 'the Audio tab names the Pico and routes it as Bluetooth')
 check('A2DP source only' not in page0, 'nothing Pico-only in the Audio tab')
 mod = (HERE / 'esp32/ZigmonGateway/mod_audio.cpp').read_text()
+brd0 = (HERE / 'esp32/ZigmonGateway/core_board.cpp').read_text()
 check('caps_.a2dpSink = false;' in mod and '#    define GW_WITH_BT_CLASSIC 1' in (HERE / 'esp32/ZigmonGateway/gw_config.h').read_text(),
       'the Pico\'s audio module is the Bluetooth one (caps bt_classic, a speaker only)')
 check((HERE / 'esp32/pico/ZigmonPico/src/pico_bluedroid.cpp').is_file(), 'Bluedroid\'s calls on BTstack')
 check('recover it over BOOTSEL' in page0, 'ZIGMon\'s update dialog says how a Pico is recovered')
 check('recover over BOOTSEL' in (HERE / 'esp32/ZigmonGateway/web/app.js').read_text(), 'the gateway\'s Firmware page says it too')
+check('#    define GW_WITH_BLEHID 1' in (HERE / 'esp32/ZigmonGateway/gw_config.h').read_text() and 'att_server_init' in (HERE / 'esp32/pico/ZigmonPico/src/nimble_btstack.cpp').read_text() and '"blehid"' not in brd0,
+      'the Bluetooth remote is built on the Pico (HID over GATT on BTstack) and not listed as missing')
 check('verifyImage' in (HERE / 'esp32/pico/ZigmonPico/src/pico_ota.cpp').read_text(), 'the whole image is checked before the copy')
 
 # ---- the web flasher -------------------------------------------------------------------------------------------------
@@ -225,7 +228,7 @@ cfg = (gw / 'gw_config.h').read_text()
 check('#define GW_BOARD_PICO2W 8' in cfg and '// #define GW_BOARD GW_BOARD_PICO2W' in cfg, 'gw_config.h has the Pico board')
 brd = (gw / 'core_board.cpp').read_text()
 check('"rpi-pico2w"' in brd and '"Raspberry Pi Pico 2 W"' in brd and 'kPicoMissing' in brd, 'the board profile and its missing modules')
-for mod in ('wifisniff', 'ir', 'rf433', 'blehid', 'screen', 'deck'):
+for mod in ('wifisniff', 'ir', 'rf433', 'screen', 'deck'):
     check(re.search(r'\{"%s", "[^"]+", "[^"]{20,}"\}' % mod, brd), 'the Pico says why it has no %s' % mod)
 check('picoImageProblem' in (gw / 'core_otalogic.cpp').read_text(), 'the gateway checks a Pico update before writing it')
 check((HERE / 'esp32/pico/build.sh').is_file() and (HERE / 'esp32/pico/ZigmonPico/library.properties').is_file(), 'the Pico build exists')

@@ -13,6 +13,9 @@
 #include <vector>
 
 #include "Arduino.h"
+#include <BluetoothLock.h>
+#include <btstack.h>
+#include "host/ble_store.h"
 #include "att_client.h"
 #include "zgw_bt.h"
 #include "zgw_thread.h"
@@ -379,7 +382,7 @@ bool NimBLEDevice::deleteClient(NimBLEClient* c) {
 // ---- advertising (the Light remotes module's BLE lamps): BTstack's LE advertising, non-connectable ------------------
 void NimBLEAdvertisementData::addData(const std::string& d) { data_ += d; }
 void NimBLEAdvertisementData::addData(char* d, size_t n) { data_.append(d, n); }
-void NimBLEAdvertising::setAdvertisementType(uint8_t t) { type_ = t == 0 ? 3 : t; }   // NimBLE 1.4's "0" here is non-connectable
+void NimBLEAdvertising::setAdvertisementType(uint8_t t) { type_ = t == 2 ? 0 : 3; }   // NimBLE 1.4's conn modes: 2 undirected connectable (ADV_IND), else non-connectable
 void NimBLEAdvertising::setAdvertisementData(NimBLEAdvertisementData& d) {
   len_ = (uint8_t)(d.data_.size() > 31 ? 31 : d.data_.size());
   memcpy(data_, d.data_.data(), len_);
@@ -389,7 +392,7 @@ void NimBLEAdvertising::setMinInterval(uint16_t v) { min_ = v; }
 void NimBLEAdvertising::setMaxInterval(uint16_t v) { max_ = v; }
 bool NimBLEAdvertising::start(uint32_t, void (*)(NimBLEAdvertising*)) {
   if (!zbt::begin()) return false;
-  zbt::advertise(data_, len_, min_, max_, true);
+  zbt::advertise(data_, len_, min_, max_, true, type_);
   on_ = true;
   return true;
 }
@@ -401,4 +404,336 @@ bool NimBLEAdvertising::isAdvertising() { return on_; }
 NimBLEAdvertising* NimBLEDevice::getAdvertising() {
   static NimBLEAdvertising a;
   return &a;
+}
+
+// ---- (Pico) the GATT server: HID over GATT on BTstack (the Bluetooth remote module) ---------------------------------
+// The database is BTstack's, built once at startServices() with att_db_util (as NimBLE builds its services once per
+// boot): GAP (name, appearance "keyboard"), Device Information (manufacturer, PnP ID), Battery, and HID (information,
+// report map, control point, protocol mode, the input reports with their Report Reference, the output report, the boot
+// keyboard's input and output). Every value is dynamic: read from and written to the NimBLECharacteristic objects the
+// module holds. Reports and the map need an encrypted link, so a host pairs ("just works", secure connections) before
+// it reads them; bonds are BTstack's LE device database. Connections, encryption and pairing come from zgw_bt.cpp's
+// events (gwPicoServer*), on a task of their own, never in BTstack's context.
+
+namespace {
+NimBLEServer* g_srv = nullptr;
+NimBLEHIDDevice* g_hidDev = nullptr;
+std::vector<NimBLECharacteristic*> g_chars;   // by value handle
+char g_devName[33] = "ZIGMon Remote";
+NimBLECharacteristic g_nameChr;
+const uint8_t kAppearance[2] = {0xC1, 0x03};   // 0x03C1 keyboard
+uint8_t g_refs[8][2];                          // the Report Reference descriptors' values: {id, 1 input / 2 output}
+uint8_t g_nRefs = 0;
+uint16_t g_conns[4] = {0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF};
+
+NimBLECharacteristic* byHandle(uint16_t h) {
+  for (auto* c : g_chars)
+    if (c->handle_ == h) return c;
+  return nullptr;
+}
+
+uint16_t readCb(hci_con_handle_t, uint16_t h, uint16_t offset, uint8_t* buf, uint16_t size) {
+  NimBLECharacteristic* c = byHandle(h);
+  if (!c) return 0;
+  return att_read_callback_handle_blob(c->v_.data(), (uint16_t)c->v_.size(), offset, buf, size);
+}
+int writeCb(hci_con_handle_t, uint16_t h, uint16_t mode, uint16_t offset, uint8_t* buf, uint16_t size) {
+  if (mode != ATT_TRANSACTION_MODE_NONE) return 0;
+  NimBLECharacteristic* c = byHandle(h);
+  if (!c) return 0;   // a CCCD: BTstack's att_server keeps nothing for us, notifications go out regardless
+  if (offset) return ATT_ERROR_INVALID_OFFSET;
+  c->v_.assign(buf, buf + size);
+  return 0;
+}
+
+uint16_t add(NimBLECharacteristic& c, uint16_t uuid, uint16_t props, uint8_t rd, uint8_t wr) {
+  c.uuid_ = uuid;
+  c.handle_ = att_db_util_add_characteristic_uuid16(uuid, props | ATT_PROPERTY_DYNAMIC, rd, wr, nullptr, 0);
+  if (c.handle_) g_chars.push_back(&c);
+  return c.handle_;
+}
+void addRef(uint8_t id, uint8_t type) {
+  if (g_nRefs >= 8) return;
+  g_refs[g_nRefs][0] = id;
+  g_refs[g_nRefs][1] = type;
+  att_db_util_add_descriptor_uuid16(0x2908, ATT_PROPERTY_READ, ATT_SECURITY_ENCRYPTED, ATT_SECURITY_NONE, g_refs[g_nRefs], 2);
+  g_nRefs++;
+}
+
+bool buildDb(NimBLEHIDDevice* d) {
+  const uint8_t ENC = ATT_SECURITY_ENCRYPTED, NONE = ATT_SECURITY_NONE;
+  const uint16_t R = ATT_PROPERTY_READ, N = ATT_PROPERTY_NOTIFY, W = ATT_PROPERTY_WRITE, WN = ATT_PROPERTY_WRITE_WITHOUT_RESPONSE;
+  g_chars.clear();
+  g_nRefs = 0;
+  att_db_util_init();
+  att_db_util_add_service_uuid16(0x1800);
+  g_nameChr.v_.assign((const uint8_t*)g_devName, (const uint8_t*)g_devName + strlen(g_devName));
+  add(g_nameChr, 0x2A00, R, NONE, NONE);
+  att_db_util_add_characteristic_uuid16(0x2A01, R, NONE, NONE, (uint8_t*)kAppearance, 2);
+  att_db_util_add_service_uuid16(0x180A);
+  add(d->maker_, 0x2A29, R, NONE, NONE);
+  add(d->pnp_, 0x2A50, R, NONE, NONE);
+  att_db_util_add_service_uuid16(0x180F);
+  add(d->battery_, 0x2A19, R | N, NONE, NONE);
+  att_db_util_add_service_uuid16(0x1812);
+  add(d->info_, 0x2A4A, R, ENC, NONE);
+  static NimBLECharacteristic mapChr;
+  mapChr.v_ = d->map_;
+  add(mapChr, 0x2A4B, R, ENC, NONE);
+  add(d->control_, 0x2A4C, WN, ENC, ENC);
+  add(d->mode_, 0x2A4E, R | WN, ENC, ENC);
+  for (auto& in : d->in_) {
+    add(*in.second, 0x2A4D, R | N, ENC, ENC);
+    addRef(in.first, 1);
+  }
+  for (auto& out : d->out_) {
+    add(*out.second, 0x2A4D, R | W | WN, ENC, ENC);
+    addRef(out.first, 2);
+  }
+  if (d->hasBootIn_) add(d->bootIn_, 0x2A22, R | N, ENC, ENC);
+  if (d->hasBootOut_) add(d->bootOut_, 0x2A32, R | W | WN, ENC, ENC);
+  for (auto* c : g_chars)
+    if (!c->handle_) return false;   // the database is full (MAX_ATT_DB_SIZE)
+  return true;
+}
+}  // namespace
+
+void NimBLECharacteristic::setValue(const uint8_t* d, size_t n) { v_.assign(d, d + n); }
+NimBLEAttValue NimBLECharacteristic::getValue() { return NimBLEAttValue(v_); }
+void NimBLECharacteristic::notify(bool) {
+  if (!handle_) return;
+  for (uint16_t h : g_conns) {
+    if (h == 0xFFFF) continue;
+    for (int tries = 0; tries < 20; tries++) {
+      uint8_t st;
+      {
+        BluetoothLock b;
+        st = att_server_notify(h, handle_, v_.data(), (uint16_t)v_.size());
+      }
+      if (st != BTSTACK_ACL_BUFFERS_FULL) break;
+      zstd::sleep_ms(5);   // the controller's buffers full: a moment, then again
+    }
+  }
+}
+
+void NimBLEServerCallbacks::onConnect(NimBLEServer*) {}
+void NimBLEServerCallbacks::onConnect(NimBLEServer* s, ble_gap_conn_desc*) { onConnect(s); }
+void NimBLEServerCallbacks::onDisconnect(NimBLEServer*) {}
+void NimBLEServerCallbacks::onDisconnect(NimBLEServer* s, ble_gap_conn_desc*) { onDisconnect(s); }
+uint32_t NimBLEServerCallbacks::onPassKeyRequest() { return 123456; }
+void NimBLEServerCallbacks::onAuthenticationComplete(ble_gap_conn_desc*) {}
+bool NimBLEServerCallbacks::onConfirmPIN(uint32_t) { return true; }
+
+size_t NimBLEServer::getConnectedCount() {
+  size_t n = 0;
+  for (uint16_t h : g_conns) n += h != 0xFFFF;
+  return n;
+}
+void NimBLEServer::setCallbacks(NimBLEServerCallbacks* cb, bool) { cb_ = cb; }
+void NimBLEServer::start() {
+  if (g_hidDev && !g_hidDev->started_) g_hidDev->startServices();
+}
+int NimBLEServer::disconnect(uint16_t h, uint8_t) {
+  BluetoothLock b;
+  return gap_disconnect(h);
+}
+void NimBLEServer::updateConnParams(uint16_t h, uint16_t mn, uint16_t mx, uint16_t lat, uint16_t to) {
+  BluetoothLock b;
+  gap_request_connection_parameter_update(h, mn, mx, lat, to);
+}
+void NimBLEServer::advertiseOnDisconnect(bool) {}
+
+NimBLEHIDDevice::NimBLEHIDDevice(NimBLEServer* s) : srv_(s) {
+  g_hidDev = this;
+  uint8_t mode = 1;   // the report protocol
+  mode_.setValue(&mode, 1);
+  uint8_t full = 100;
+  battery_.setValue(&full, 1);
+}
+NimBLEHIDDevice::~NimBLEHIDDevice() {
+  for (auto& x : in_) delete x.second;
+  for (auto& x : out_) delete x.second;
+}
+void NimBLEHIDDevice::reportMap(uint8_t* m, uint16_t n) { map_.assign(m, m + n); }
+void NimBLEHIDDevice::startServices() {
+  if (started_) return;
+  bool ok;
+  {
+    BluetoothLock b;
+    ok = buildDb(this);
+    if (ok) att_server_init(att_db_util_get_address(), readCb, writeCb);
+  }
+  started_ = ok;
+}
+void NimBLEHIDDevice::manufacturer(std::string name) { maker_.setValue((const uint8_t*)name.data(), name.size()); }
+NimBLECharacteristic* NimBLEHIDDevice::manufacturer() { return &maker_; }
+void NimBLEHIDDevice::pnp(uint8_t sig, uint16_t vid, uint16_t pid, uint16_t version) {
+  uint8_t v[7] = {sig, (uint8_t)vid, (uint8_t)(vid >> 8), (uint8_t)pid, (uint8_t)(pid >> 8), (uint8_t)version, (uint8_t)(version >> 8)};
+  pnp_.setValue(v, 7);
+}
+void NimBLEHIDDevice::hidInfo(uint8_t country, uint8_t flags) {
+  uint8_t v[4] = {0x11, 0x01, country, flags};
+  info_.setValue(v, 4);
+}
+void NimBLEHIDDevice::setBatteryLevel(uint8_t level) {
+  battery_.setValue(&level, 1);
+  if (started_) battery_.notify();
+}
+NimBLECharacteristic* NimBLEHIDDevice::inputReport(uint8_t id) {
+  auto* c = new NimBLECharacteristic();
+  in_.push_back({id, c});
+  return c;
+}
+NimBLECharacteristic* NimBLEHIDDevice::outputReport(uint8_t id) {
+  auto* c = new NimBLECharacteristic();
+  out_.push_back({id, c});
+  return c;
+}
+NimBLECharacteristic* NimBLEHIDDevice::protocolMode() { return &mode_; }
+NimBLECharacteristic* NimBLEHIDDevice::bootInput() { hasBootIn_ = true; return &bootIn_; }
+NimBLECharacteristic* NimBLEHIDDevice::bootOutput() { hasBootOut_ = true; return &bootOut_; }
+
+NimBLEServer* NimBLEDevice::createServer() {
+  zbt::begin();
+  if (!g_srv) g_srv = new NimBLEServer();
+  return g_srv;
+}
+void NimBLEDevice::setDeviceName(const std::string& n) {
+  snprintf(g_devName, sizeof g_devName, "%s", n.c_str());
+  g_nameChr.v_.assign((const uint8_t*)g_devName, (const uint8_t*)g_devName + strlen(g_devName));
+}
+void NimBLEDevice::setSecurityAuth(bool bonding, bool mitm, bool sc) {
+  BluetoothLock b;
+  sm_set_authentication_requirements((bonding ? SM_AUTHREQ_BONDING : 0) | (mitm ? SM_AUTHREQ_MITM_PROTECTION : 0) |
+                                     (sc ? SM_AUTHREQ_SECURE_CONNECTION : 0));
+}
+void NimBLEDevice::setSecurityIOCap(uint8_t) {
+  BluetoothLock b;
+  sm_set_io_capabilities(IO_CAPABILITY_NO_INPUT_NO_OUTPUT);
+}
+void NimBLEDevice::setSecurityInitKey(uint8_t) {}   // BTstack distributes the encryption and identity keys by default
+void NimBLEDevice::setSecurityRespKey(uint8_t) {}
+int NimBLEDevice::startSecurity(uint16_t h) {
+  BluetoothLock b;
+  sm_request_pairing(h);
+  return 0;
+}
+namespace {
+// the i-th valid entry of BTstack's LE device database (bonds)
+int bondIndex(int nth, int* type, uint8_t addr[6], uint8_t irk[16]) {
+  int k = 0;
+  for (int i = 0; i < le_device_db_max_count(); i++) {
+    int t = BD_ADDR_TYPE_UNKNOWN;
+    bd_addr_t a;
+    sm_key_t key;
+    le_device_db_info(i, &t, a, key);
+    if (t == BD_ADDR_TYPE_UNKNOWN) continue;
+    if (k++ == nth) {
+      *type = t;
+      memcpy(addr, a, 6);
+      if (irk) memcpy(irk, key, 16);
+      return i;
+    }
+  }
+  return -1;
+}
+}  // namespace
+int NimBLEDevice::getNumBonds() {
+  BluetoothLock b;
+  int n = 0, t;
+  uint8_t a[6];
+  while (bondIndex(n, &t, a, nullptr) >= 0) n++;
+  return n;
+}
+NimBLEAddress NimBLEDevice::getBondedAddress(int i) {
+  BluetoothLock b;
+  int t = 0;
+  uint8_t a[6] = {0};
+  NimBLEAddress out;
+  if (bondIndex(i, &t, a, nullptr) >= 0) {
+    memcpy(out.mac_, a, 6);
+    out.type_ = (uint8_t)(t & 1);
+  }
+  return out;
+}
+bool NimBLEDevice::deleteBond(const NimBLEAddress& addr) {
+  BluetoothLock b;
+  bd_addr_t a;
+  memcpy(a, addr.mac_, 6);
+  gap_delete_bonding((bd_addr_type_t)(addr.type_ & 1), a);
+  return true;
+}
+
+// NimBLE's bond store, the part the module reads: a bonded peer's IRK (NimBLE keeps it least significant byte first)
+int ble_store_read_peer_sec(const struct ble_store_key_sec* key, struct ble_store_value_sec* v) {
+  BluetoothLock b;
+  uint8_t want[6];
+  for (int i = 0; i < 6; i++) want[i] = key->peer_addr.val[5 - i];
+  for (int n = 0;; n++) {
+    int t;
+    uint8_t a[6], irk[16];
+    if (bondIndex(n, &t, a, irk) < 0) return -1;
+    if (memcmp(a, want, 6)) continue;
+    memset(v, 0, sizeof *v);
+    v->peer_addr = key->peer_addr;
+    for (int i = 0; i < 16; i++) v->irk[i] = irk[15 - i];
+    v->irk_present = 1;
+    return 0;
+  }
+}
+
+// ---- the server's events from zgw_bt.cpp (a task of its own): a host connected, encrypted, gone -------------------
+void gwPicoServerConnected(uint16_t h, const uint8_t peer[6], uint8_t type) {
+  for (auto& c : g_conns)
+    if (c == 0xFFFF) { c = h; break; }
+  if (!g_srv || !g_srv->cb_) return;
+  ble_gap_conn_desc d;
+  memset(&d, 0, sizeof d);
+  d.conn_handle = h;
+  d.peer_ota_addr.type = type;
+  for (int i = 0; i < 6; i++) d.peer_ota_addr.val[i] = peer[5 - i];
+  d.peer_id_addr = d.peer_ota_addr;
+  g_srv->cb_->onConnect(g_srv, &d);
+}
+void gwPicoServerDisconnected(uint16_t h) {
+  bool mine = false;
+  for (auto& c : g_conns)
+    if (c == h) { c = 0xFFFF; mine = true; }
+  if (!mine || !g_srv || !g_srv->cb_) return;
+  ble_gap_conn_desc d;
+  memset(&d, 0, sizeof d);
+  d.conn_handle = h;
+  g_srv->cb_->onDisconnect(g_srv, &d);
+}
+void gwPicoServerEncrypted(uint16_t h, bool enc, const uint8_t peer[6], uint8_t type) {
+  bool mine = false;
+  for (auto c : g_conns) mine = mine || c == h;
+  if (!mine || !g_srv || !g_srv->cb_) return;
+  ble_gap_conn_desc d;
+  memset(&d, 0, sizeof d);
+  d.conn_handle = h;
+  d.sec_state.encrypted = enc;
+  int idx;
+  {
+    BluetoothLock b;
+    idx = sm_le_device_index(h);
+  }
+  d.sec_state.bonded = idx >= 0;
+  uint8_t id[6];
+  memcpy(id, peer, 6);
+  uint8_t idType = type;
+  if (idx >= 0) {   // its identity address (a phone behind a resolvable private address)
+    BluetoothLock b;
+    int t = 0;
+    bd_addr_t a;
+    sm_key_t k;
+    le_device_db_info(idx, &t, a, k);
+    if (t != BD_ADDR_TYPE_UNKNOWN) {
+      memcpy(id, a, 6);
+      idType = (uint8_t)(t & 1);
+    }
+  }
+  d.peer_id_addr.type = idType;
+  for (int i = 0; i < 6; i++) d.peer_id_addr.val[i] = id[5 - i];
+  g_srv->cb_->onAuthenticationComplete(&d);
 }
