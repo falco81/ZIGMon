@@ -51735,6 +51735,14 @@ function espShModules(sec, g) {
   });
   order.forEach(function (m) { grid.appendChild(espModTile(g, m, m.parent && ids[m.parent])); });
   sec.appendChild(grid);
+  // (Pico, esp32 PROTOCOL.md 27) the modules its board cannot run: said, with why, not left out silently
+  var miss = ((g.hello || {}).unavailable || []);
+  if (miss.length) {
+    espShHead(sec, 'Not on this board', 'Its hardware has no part for these (or they are not ported to it): they are not in its firmware.');
+    var ul = el('div', 'esp-sh-empty');
+    miss.forEach(function (m) { var r = el('div', ''); r.appendChild(el('b', '', m.name + ': ')); r.appendChild(el('span', '', m.why)); ul.appendChild(r); });
+    sec.appendChild(ul);
+  }
 }
 function espModCount(g, m) {
   var ents = m.entities || [], gone = (g.gone || []).filter(function (x) { return x.module === m.id; });

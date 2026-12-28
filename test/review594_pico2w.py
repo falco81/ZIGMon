@@ -118,7 +118,10 @@ check(pb and pb[0]['board'] == 'rpi-pico2w' and (pb[0].get('factory') or {}).get
 check(Z.esp_uf2_problem(e10 + uf2) is None, 'ZIGMon takes the RP2350 UF2: %r' % Z.esp_uf2_problem(e10 + uf2))
 check(Z.esp_uf2_problem(D.make_uf2(prog, family=0xE48BFF56)), 'ZIGMon refuses an RP2040 UF2')
 check(Z.esp_uf2_problem(D.make_uf2(prog.replace(b'rpi-pico2w', b'generic000'))), 'ZIGMon refuses a UF2 of another board')
+clean = Z.esp_unavailable_clean([{'id': 'wifisniff', 'name': 'Wi-Fi sniffer', 'why': 'no monitor mode'}, {'id': 'BAD id'}, 'x'])
+check(clean == [{'id': 'wifisniff', 'name': 'Wi-Fi sniffer', 'why': 'no monitor mode'}], 'ZIGMon keeps the unavailable modules: %r' % clean)
 src = (HERE / 'zigmon.py').read_text()
+check("out['unavailable'] = esp_unavailable_clean(h.get('unavailable'))" in src, 'the hello\'s unavailable list is kept')
 check("'kind': 'uf2' if uf2 else 'esptool'" in src, 'devices/factory says how the image goes on (uf2)')
 
 # ---- the web flasher -------------------------------------------------------------------------------------------------

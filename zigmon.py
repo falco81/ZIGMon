@@ -12841,6 +12841,15 @@ def esp_pico_inspect(data):
             'sha256': hashlib.sha256(data).hexdigest(), 'board': esp_board(board)}
 
 
+def esp_unavailable_clean(v):
+    """(Pico, esp32 PROTOCOL.md 27) A gateway's "unavailable" list as the page may show it: [{id, name, why}], words only."""
+    out = []
+    for x in (v if isinstance(v, list) else [])[:16]:
+        if isinstance(x, dict) and isinstance(x.get('id'), str) and re.match(r'^[a-z][a-z0-9_]{0,31}$', x['id']):
+            out.append({'id': x['id'], 'name': esp_words(x.get('name'), 40) or x['id'], 'why': esp_words(x.get('why'), 160)})
+    return out
+
+
 def esp_uf2_program(data):
     """(Pico) The program a UF2 writes from 0x10000000, or ValueError: whole 512-byte blocks with UF2's magic, the
     RP2350 (ARM) family after picotool's absolute-family workaround blocks, 256-byte payloads in order."""
@@ -13670,8 +13679,11 @@ class EspGateways(object):
                         'modules': modules, 'entities': len(self.esp_entities(r)), 'used': len(self.esp_used(r)),
                         # (5.82.3) things it carries that came after what to use was chosen: waiting for Detect again
                         'new_n': len([e for e in self.esp_entities(r) if e['id'] in (r.get('pending_new') or {})]),
-                        'hello': {k: hello.get(k) for k in ('fw', 'model', 'mac_tail', 'rssi', 'uptime', 'time_set', 'name',
-                                                             'identify', 'board', 'net') if k in hello},
+                        'hello': dict({k: hello.get(k) for k in ('fw', 'model', 'mac_tail', 'rssi', 'uptime', 'time_set', 'name',
+                                                                  'identify', 'board', 'net') if k in hello},
+                                      # (Pico, PROTOCOL.md 27) the modules its board cannot run, and why
+                                      **({'unavailable': esp_unavailable_clean(hello.get('unavailable'))}
+                                         if hello.get('unavailable') else {})),
                         # (5.61) the board it is (hello's "board"; none said: generic)
                         'board': self._esp_board(r), 'board_name': esp_board_name(self._esp_board(r)),
                         'room': r.get('room') or '',                 # (5.62) where it is, for the BLE tags' rooms
@@ -14130,6 +14142,8 @@ class EspGateways(object):
             v = h.get(k)
             if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v):
                 out[k] = int(v)
+        if h.get('unavailable'):                         # (Pico, esp32 PROTOCOL.md 27) the modules its board cannot run
+            out['unavailable'] = esp_unavailable_clean(h.get('unavailable'))
         if 'time_set' in h:
             out['time_set'] = h.get('time_set') is True
         # (PROTOCOL.md 15) its mDNS name, and whether it announces its own address changes (opt-in there)
