@@ -12020,22 +12020,21 @@ function qsTake(i) {
     const usersCard = (users) => {
       const addBtn = h('button.primary', { type: 'button', 'data-act': 'user-new', onclick: () => editUser(null) }, icon('plus'), 'Add a user');
       const list = h('div.pu-list', { role: 'list' });
-      let filter = null;
+      // the shared query search, shown once the list is long enough to need it
+      const box = h('input', { type: 'search', placeholder: 'Filter: name, sudo:yes, keys:0', 'aria-label': 'Filter the users', autocomplete: 'off', spellcheck: 'false', value: qText });
+      const filter = users.length > 6 ? box : null;
       const paint = () => {
         clear(list);
-        const m = filter ? qsCompile(filter.value, USERS_QS(() => users)) : null;
+        const m = filter ? qsCompile(box.value, USERS_QS(() => users)) : null;
         const shown = m ? users.filter(m) : users;
         for (const u of shown) list.appendChild(userRow(u, users));
         if (!users.length) list.appendChild(h('div.help.pu-empty', 'No user of your own yet: add one to log in over SSH.'));
         else if (!shown.length) list.appendChild(h('div.help.pu-empty', 'No user matches the filter.'));
       };
-      if (users.length > 6) {
-        filter = h('input', { type: 'search', placeholder: 'Filter: name, sudo:yes, keys:0', 'aria-label': 'Filter the users', autocomplete: 'off', spellcheck: 'false', value: qText });
-        filter.addEventListener('input', () => { qText = filter.value; paint(); });
-      }
+      box.addEventListener('input', () => { qText = box.value; paint(); });
       paint();
       return h('div.card.pu-card', h('h2', icon('user'), 'Users', h('span.right', badge(users.length + ' user' + (users.length === 1 ? '' : 's'), 'plain'))),
-        filter ? h('label.ws-search.pu-search', icon('search'), qsAttach(filter, USERS_QS(() => users))) : null,
+        filter ? h('label.ws-search.pu-search', icon('search'), qsAttach(box, USERS_QS(() => users))) : null,
         list, h('div.card-foot', addBtn));
     };
     const userRow = (u, users) => {
