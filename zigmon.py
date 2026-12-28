@@ -31,7 +31,7 @@ command line for testing:
 """
 
 # Bumped by hand with every change to this file.
-__version__ = '5.94.0'
+__version__ = '5.94.1'
 # (5.44) the level of the system parts this version needs install.sh to have
 # put in - the same number as SYSTEM_LEVEL in install.sh, which writes it to
 # /etc/zigmon-system.json. Raised by a release whose system parts must be put
@@ -17780,6 +17780,10 @@ class EspGateways(object):
             return self.esp_fw_source(by)                # (5.60) Download source for Arduino IDE
         if act == 'fw_flash_builds':
             return self.esp_fw_flash_builds(by)          # (5.81) Flash a new ESP: what there is to flash
+        if act == 'fw_pi_image':
+            # (5.94.1) the Raspberry Pi Zero 2 W's whole SD card image (Linux, the gateway, first boot): the newest GitHub
+            # release's .img.gz with its SHA-256 - the browser downloads it from GitHub itself, nothing passes through here
+            return self.notifier_pi_image()
         if act == 'fw_factory':
             return self.esp_fw_factory(body.get('chip'), body.get('board'), by)   # (5.81) ... its factory image
         if act == 'fw_slzb_factory':

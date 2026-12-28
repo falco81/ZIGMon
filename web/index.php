@@ -7951,6 +7951,14 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   @keyframes fl-flow{to{background-position:22px 0}}
   .fl-spin{display:inline-flex;animation:fl-pulse 1.4s ease-in-out infinite}
   @keyframes fl-pulse{0%,100%{opacity:.45;transform:scale(.94)}50%{opacity:1;transform:scale(1)}}
+  .fl-kind{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:12px}
+  .fl-kind-c{display:flex;gap:11px;align-items:flex-start;text-align:left;padding:12px 14px;border-radius:12px;background:var(--panel);
+    border:1px solid var(--line);color:inherit;font:inherit;cursor:pointer}
+  .fl-kind-c:hover{border-color:var(--accent)}
+  .fl-kind-c.on{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent) inset;cursor:default}
+  .fl-kind-c b{display:block;margin-bottom:2px}
+  .fl-kind-c span span{display:block;font-size:12px;opacity:.7}
+  @media (max-width:640px){.fl-kind{grid-template-columns:1fr}}
   .fl-tips{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
   /* (5.93.2) USB plugged in and pulled out: the ports this browser was allowed before, or a wait for one */
   .fl-plug{display:flex;flex-direction:column;gap:8px;margin:0 0 14px}
@@ -10302,7 +10310,7 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
     </div>
     <!-- (5.59.4) the ESP32 gateways: paired here, their modules detected, what they carry used -->
     <div class="card full esp-card" data-sec="dev-devices" id="esp-card">
-      <h2>ESP32 gateways <button class="btn cmd primary esp-h-add" id="esp-add" type="button" hidden>Add gateway</button><button class="btn cmd esp-h-add" id="esp-flash" type="button" hidden>Flash a new ESP</button><button class="btn cmd esp-h-add" id="esp-usb" type="button" hidden>Set up over USB</button><button class="btn cmd esp-h-add" id="esp-pisd" type="button" hidden>Raspberry Pi SD card</button></h2>
+      <h2>ESP32 gateways <button class="btn cmd primary esp-h-add" id="esp-add" type="button" hidden>Add gateway</button><button class="btn cmd esp-h-add" id="esp-flash" type="button" hidden>Flash a new ESP / Pico</button><button class="btn cmd esp-h-add" id="esp-usb" type="button" hidden>Set up over USB</button><button class="btn cmd esp-h-add" id="esp-pisd" type="button" hidden>Raspberry Pi SD card</button></h2>
       <p class="note">An ESP32 on the house’s Wi-Fi that carries <b>modules</b> - the first drives <b>Xiaomi Yeelock</b> locks over Bluetooth, several on one gateway. Paired here by comparing its certificate’s fingerprint and typing the 6-digit code it shows; then everything goes over HTTPS pinned to that certificate, each request and each answer signed with a key only ZIGMon and the gateway hold. <b>Detect</b> asks what its modules expose, and each thing becomes a device of the house: on the dashboard, in the history, in rules, scenes, buttons and on a Stream Deck.</p>
       <div id="esp-host"></div>
       <div id="esp-fw-host"></div>
@@ -45160,6 +45168,50 @@ function sbkOrphans(list, busy) {
   box.appendChild(wrap);
   return box;
 }
+// (5.94.1) the Raspberry Pi Zero 2 W's whole SD card image - Raspberry Pi OS with the gateway, set up on its first
+// boot from zigmon-gw.txt on the card: from the newest GitHub release, downloaded by the browser from GitHub itself
+function espFwPiImageBtn() {
+  var b = el('button', 'btn small espfw-sdimg'); b.type = 'button';
+  b.innerHTML = espSvg('download', 13) + ' SD image';
+  b.title = 'The whole SD card image for a Raspberry Pi Zero 2 W (recovery or a new card): from the newest GitHub release, '
+    + 'with its SHA-256. Write it with the desktop app (Devices - Raspberry Pi SD card) or any card writer.';
+  b.onclick = function () {
+    espAsk({action: 'fw_pi_image'}, b).then(function (r) {
+      if (!r || !r.ok) { zoops(new Error((r && r.error) || 'no image')); return; }
+      var a = el('a'); a.href = r.url; a.rel = 'noopener'; a.setAttribute('download', r.name || '');
+      document.body.appendChild(a); a.click(); a.remove();
+      zmodal('SD card image ' + r.version, function (body) {
+        body.appendChild(el('p', '', (r.name || 'The image') + (r.size ? ' (' + sizeText(r.size) + ')' : '')
+          + ' is downloading from GitHub (' + (r.release || 'the newest release') + ').'));
+        var sh = el('p', 'mono small', 'SHA-256 ' + r.sha256); sh.title = 'Click to copy'; sh.style.cursor = 'pointer';
+        sh.onclick = function () { copyText(r.sha256); };
+        body.appendChild(sh);
+        body.appendChild(el('p', 'note', 'Write it with the desktop app (Devices - Raspberry Pi SD card - A file on this computer) '
+          + 'or any card writer; zigmon-gw.txt on the card takes the Wi-Fi for the first boot.'));
+      }, [{words: 'Close', close: true}]);
+    }, zoops);
+  };
+  return b;
+}
+// (5.94.1) the Pico 2 W's UF2: its first install, copied to the RP2350 drive with BOOTSEL held - the same signed file
+// Flash a new device uses, from GitHub through ZIGMon (fw_factory)
+function espFwUf2Btn(f) {
+  var b = el('button', 'btn small espfw-uf2'); b.type = 'button';
+  b.innerHTML = espSvg('download', 13) + ' UF2';
+  b.title = 'The UF2 image for the first install: hold BOOTSEL, plug the Pico 2 W in, copy the file to the RPI-RP2 drive';
+  b.onclick = function () {
+    espAsk({action: 'fw_factory', chip: f.chip, board: f.board}, b).then(function (r) {
+      var bin = atob(r.data || ''), u8 = new Uint8Array(bin.length);
+      for (var i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+      var url = URL.createObjectURL(new Blob([u8], {type: 'application/octet-stream'}));
+      var a = el('a'); a.href = url; a.download = r.file || 'ZigmonGateway.uf2';
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(function () { URL.revokeObjectURL(url); }, 30000);
+      toast((r.file || 'the UF2') + ' (' + sizeText(r.size) + ') - copy it to the Pico\'s drive', true);
+    }, zoops);
+  };
+  return b;
+}
 function sbkOrphanWhat(o) {
   return [o.model || o.app || 'Shelly', o.fw ? 'fw ' + o.fw : '', o.mac ? 'MAC ' + o.mac.toUpperCase().replace(/(..)(?!$)/g, '$1:') : o.dev].filter(Boolean).join(' · ');
 }
@@ -50884,7 +50936,7 @@ function drawEsp() {
     t.appendChild(steps);
     var add = espBtn('Add gateway', 'chip', 'primary');
     add.onclick = function () { espWizard({step: 1}); };
-    var flb = espBtn('Flash a new ESP', 'usb');
+    var flb = espBtn('Flash a new ESP / Pico', 'usb');
     flb.onclick = function () { flashNewEsp(); };
     var row2 = el('div', 'esp-empty-acts');
     var fub = espBtn('Set up over USB', 'console');
@@ -53933,7 +53985,7 @@ function espFwParse(buf) {
   var b = new Uint8Array(buf);
   if (!b.length) return {error: 'The file is empty.'};
   if (b.length > (espFwData().most || 6291456)) return {error: 'The file is ' + sizeText(b.length) + ' - a gateway firmware is at most ' + Math.round((espFwData().most || 6291456) / 1048576) + ' MB.'};
-  if (b[0] === 0x55 && b[1] === 0x46 && b[2] === 0x32 && b[3] === 0x0a) return {error: 'A UF2 is the Pico 2 W’s first install (copied to its RP2350 drive, Flash a new ESP → A Raspberry Pi Pico 2 W). Its update is ZigmonGateway-<version>-rp2350-pico2w.bin.'};
+  if (b[0] === 0x55 && b[1] === 0x46 && b[2] === 0x32 && b[3] === 0x0a) return {error: 'A UF2 is the Pico 2 W’s first install (copied to its RP2350 drive, Flash a new ESP / Pico → A Raspberry Pi Pico 2 W). Its update is ZigmonGateway-<version>-rp2350-pico2w.bin.'};
   if (b[0] === 0x1f && b[1] === 0x8b) return espFwParsePico(b);   // (Pico) the Pico 2 W's update: gzip, the marker in its header
   if (b[0] !== 0xE9 || b.length < 24) return {error: 'Not an ESP32 firmware image: it does not start with the app-image magic 0xE9. Use Sketch → Export Compiled Binary, the ZigmonGateway.ino.bin file.'};
   // (5.61) a board's own image carries its board as a sixth field; none = the generic board
@@ -54186,7 +54238,11 @@ function drawEspFw() {
       dl.href = '?api=esp-fw-file&id=' + encodeURIComponent(f.id) + '&name=' + encodeURIComponent('ZigmonGateway-' + f.version + '-' + f.chip
         + (f.board && f.board !== 'generic' ? '-' + f.board : '') + '.bin');
       dl.setAttribute('download', '');
+      if (f.chip === 'linux') dl.title += ' - the gateway program only, for an update; the SD image beside it is a whole card';
+      if (f.chip === 'rp2350') dl.title += ' - the image for an update; UF2 beside it is the first install';
       acts.appendChild(dl);
+      if (f.chip === 'linux') acts.appendChild(espFwPiImageBtn());     // (5.94.1) the whole SD card
+      if (f.chip === 'rp2350') acts.appendChild(espFwUf2Btn(f));        // (5.94.1) the first install over BOOTSEL
       var del = el('button', 'btn small danger'); del.type = 'button'; del.innerHTML = espSvg('trash', 13);
       del.title = (f.running_on || []).length ? 'Kept while ' + espRunOnWords(f.running_on) + ' run' + (f.running_on.length === 1 ? 's' : '') + ' it' : 'Delete it from the repository';
       del.disabled = !!(f.running_on || []).length;
@@ -54242,7 +54298,7 @@ function espFwGithubRow(g) {
     });
   };
   // (5.81) Flash a new ESP: from this browser over USB, the factory image from the same signed release
-  var fl = espBtn('Flash a new ESP', 'usb', 'espfw-flash');
+  var fl = espBtn('Flash a new ESP / Pico', 'usb', 'espfw-flash');
   fl.title = 'A new ESP32-S3 or ESP32-C5 over USB from this browser (Chrome or Edge): its chip found, a backup if you want one, '
     + 'the gateway firmware written and checked, then its Wi-Fi, admin password and pairing with ZIGMon';
   fl.onclick = function () { flashNewEsp(); };
@@ -55035,7 +55091,7 @@ function espFwUpdateDialog(pre) {
       body.appendChild(el('p', 'note espfw-pico', 'Raspberry Pi Pico 2 W: its 4 MB hold one program, so it cannot go back by itself. '
         + 'It checks the whole image first (size, chip and board, SHA-256, the compressed program end to end) and writes nothing '
         + 'when one check fails. Should an installed firmware not start, recover it over BOOTSEL: hold the BOOTSEL button, plug it in, '
-        + 'and copy the UF2 onto the RP2350 drive (Flash a new ESP → A Raspberry Pi Pico 2 W) - its settings stay.'));
+        + 'and copy the UF2 onto the RP2350 drive (Flash a new ESP / Pico → A Raspberry Pi Pico 2 W) - its settings stay.'));
     }
     redraw = function () {
       var f = repo.filter(function (x) { return x.id === state.fw; })[0];
@@ -56364,6 +56420,8 @@ function flMain(mine, m) {
 function flConnectStep(err) {
   var why = flSupported();
   flShow(1, function (main) {
+    // (5.94.1) what is flashed, chosen first: an ESP over its serial port, or a Pico 2 W through its BOOTSEL drive
+    if (FL.mode === 'flash') main.appendChild(flKindPick('esp'));
     main.appendChild(flHero('usb', 'Connect the ESP to this computer',
       'Over USB, with a cable that carries data. ZIGMon writes its gateway firmware into it from this browser - nothing to install.',
       '<span class="fl-art-usb">' + espSvg('usb', 30) + '</span><span class="fl-art-line"></span><span class="fl-art-chip">' + espSvg('chip', 36) + '</span>'));
@@ -56393,9 +56451,28 @@ function flConnectStep(err) {
   }, why ? [{words: 'Close', icon: 'close', close: true}] : [
     {words: 'Cancel', icon: 'close', close: true},
     {spacer: true},
-    {words: 'A Raspberry Pi Pico 2 W…', icon: 'chip', go: function () { flPicoStart(); }},   // (Pico) UF2, no esptool
     {words: 'My adapter is not listed', icon: 'search', go: function (b) { flPick(b, true); }},
     {words: 'Choose the USB port…', icon: 'next', cls: 'primary', go: function (b) { flPick(b, false); }}]);
+}
+// (5.94.1) the board kind, the flasher's first choice: an ESP (ESP32-S3, ESP32-C5, SLZB, M5Stack Core2 - its serial port,
+// esptool) or a Raspberry Pi Pico 2 W (its UF2 copied to the RP2350 drive) - each a card, the other one click away
+function flKindPick(now) {
+  var w = el('div', 'fl-kind');
+  [['esp', 'chip', 'An ESP32', 'ESP32-S3, ESP32-C5, SLZB-06U / 06Mg26U, M5Stack Core2 - over its USB serial port'],
+   ['pico', 'chip', 'A Raspberry Pi Pico 2 W', 'RP2350 - held in BOOTSEL, its UF2 copied to the drive it shows']].forEach(function (k) {
+    var c = el('button', 'fl-kind-c' + (k[0] === now ? ' on' : '')); c.type = 'button'; c.dataset.kind = k[0];
+    c.appendChild(espIcon(k[1], 22));
+    var t = el('span', '');
+    t.appendChild(el('b', '', k[2]));
+    t.appendChild(el('span', '', k[3]));
+    c.appendChild(t);
+    c.onclick = function () {
+      if (k[0] === now || (FL && FL.busy)) return;
+      if (k[0] === 'pico') flPicoStart(); else flashNewEsp();
+    };
+    w.appendChild(c);
+  });
+  return w;
 }
 function flPick(b, all) {
   var filters = Object.keys(FL_VIDS).map(function (v) { return {usbVendorId: +v}; });
@@ -57826,6 +57903,7 @@ function flPicoStart() {
 function flPicoConnect(err) {
   var mine = FL, why = flPicoSupported();
   flShow(1, function (main) {
+    main.appendChild(flKindPick('pico'));                     // (5.94.1) back to an ESP from here
     main.appendChild(flHero('usb', 'Put the Pico 2 W into its bootloader',
       'Hold the white BOOTSEL button, plug the USB cable in (a cable that carries data), then let go: a drive named RP2350 appears. '
       + 'ZIGMon writes its gateway firmware onto that drive - nothing to install.',
@@ -58564,7 +58642,7 @@ function espDetect(g, inWizard) {
   run(null);
 }
 if ($('esp-add')) { setButtonIcon($('esp-add'), 'add', 'Add gateway'); $('esp-add').onclick = function () { espWizard({step: 1}); }; }
-if ($('esp-flash')) { $('esp-flash').innerHTML = espSvg('usb', 16) + '<span>Flash a new ESP</span>'; $('esp-flash').onclick = function () { flashNewEsp(); }; }
+if ($('esp-flash')) { $('esp-flash').innerHTML = espSvg('usb', 16) + '<span>Flash a new ESP / Pico</span>'; $('esp-flash').onclick = function () { flashNewEsp(); }; }
 if ($('esp-usb')) { $('esp-usb').innerHTML = espSvg('console', 16) + '<span>Set up over USB</span>'; $('esp-usb').onclick = function () { flUsbSetup(); }; }
 if ($('esp-pisd')) { $('esp-pisd').innerHTML = espSvg('chip', 16) + '<span>Raspberry Pi SD card</span>'; $('esp-pisd').onclick = function () { piSdCard(); }; }
 

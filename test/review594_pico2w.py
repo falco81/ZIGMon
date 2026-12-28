@@ -172,7 +172,8 @@ check('verifyImage' in (HERE / 'esp32/pico/ZigmonPico/src/pico_ota.cpp').read_te
 
 # ---- the web flasher -------------------------------------------------------------------------------------------------
 page = (HERE / 'web/index.php').read_text()
-check("A Raspberry Pi Pico 2 W…', icon: 'chip', go: function () { flPicoStart(); }" in page, 'Flash a new ESP offers the Pico')
+check("['pico', 'chip', 'A Raspberry Pi Pico 2 W'," in page and "if (k[0] === 'pico') flPicoStart();" in page,
+      'Flash a new ESP / Pico offers the Pico (5.94.1: a card in its first step)')
 check('FL_VIDS[FL_PICO_VID]' in page and 'var FL_PICO_VID = 0x2e8a;' in page, 'the Pico\'s USB is a known port')
 check("if (st.chip === 'rp2350') return flPicoUsbUpdate(bd, r);" in page, 'update over USB of a Pico goes the UF2 way')
 check('dataTerminalReady: pico' in page, 'its console gets DTR')

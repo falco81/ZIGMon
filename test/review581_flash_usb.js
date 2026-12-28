@@ -215,6 +215,23 @@ export class ESPLoader {
       const s1 = await p.evaluate(() => ({title: document.getElementById('zmodal-title').textContent, tips: document.querySelectorAll('#zmodal .fl-tip').length,
         steps: document.querySelectorAll('#zmodal .fl-stepper li').length, now: document.querySelector('#zmodal .fl-stepper li.now').textContent}));
       ok(/Flash a new ESP · 1 of 6/.test(s1.title) && s1.tips === 3 && s1.steps === 6 && /Connect/.test(s1.now), W + 'step 1: ' + JSON.stringify(s1));
+      // (5.94.1) the first choice: an ESP or a Pico 2 W, each a card; the button says both
+      const kind = await p.evaluate(async () => {
+        const cards = () => Array.from(document.querySelectorAll('#zmodal .fl-kind-c')).map((c) => c.dataset.kind + (c.classList.contains('on') ? '*' : ''));
+        const out = {btn: document.getElementById('esp-flash').textContent, esp: cards()};
+        document.querySelector('#zmodal .fl-kind-c[data-kind="pico"]').click();
+        await new Promise((r) => setTimeout(r, 300));
+        out.pico = cards(); out.picoTitle = document.getElementById('zmodal-title').textContent;
+        document.querySelector('#zmodal .fl-kind-c[data-kind="esp"]').click();
+        await new Promise((r) => setTimeout(r, 300));
+        out.back = cards(); out.backTitle = document.getElementById('zmodal-title').textContent;
+        out.oldFoot = Array.from(document.querySelectorAll('#zmodal-foot .btn')).some((x) => /Pico/.test(x.textContent));
+        return out;
+      });
+      ok(kind.btn === 'Flash a new ESP / Pico' && kind.esp.join() === 'esp*,pico' && kind.pico.join() === 'esp,pico*'
+         && /Pico 2 W/.test(kind.picoTitle) && kind.back.join() === 'esp*,pico' && /Flash a new ESP · 1 of/.test(kind.backTitle) && !kind.oldFoot,
+         W + '(5.94.1) ESP or Pico, chosen first: ' + JSON.stringify(kind));
+      await p.waitForSelector('#zmodal:not([hidden]) .fl-hero');
       await shot('1-connect');
       await p.click('#zmodal-foot .btn.primary');
       // ---- 2. Board ----

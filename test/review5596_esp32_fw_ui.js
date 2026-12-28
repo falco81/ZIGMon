@@ -203,6 +203,38 @@ fs.mkdirSync(cfg.shots, {recursive: true});
     await modalShot('update-all-progress');
     await p.evaluate(() => { if (typeof closeZModal === 'function') closeZModal(); });
     await wait(300);
+    // (5.94.1) the Zero's row offers its whole SD card image (from GitHub, its SHA-256 said), the Pico's its UF2
+    const extra = await p.evaluate(async () => {
+      const keep = ESP.d.firmware.repo, real = window.post, asked = [];
+      const fake = (chip, board, id) => ({id: id, version: '9.9.9', chip: chip, board: board, size: 1000, sha256: 'ab'.repeat(32),
+                                          origin: 'github', running_on: [], notes: ''});
+      ESP.d.firmware.repo = keep.concat([fake('linux', 'rpi-zero2w', 'zz1'), fake('rp2350', 'rpi-pico2w', 'zz2')]);
+      drawEspFw();
+      const rowOf = (id) => Array.from(document.querySelectorAll('#esp-fw-host .espfw-tr')).find((r) => (r.querySelector('.espfw-dl') || {}).href
+                                                                                                   && r.querySelector('.espfw-dl').href.indexOf('id=' + id) > 0);
+      const zr = rowOf('zz1'), pr = rowOf('zz2');
+      const res = {zsd: !!(zr && zr.querySelector('.espfw-sdimg')), zuf: !!(zr && zr.querySelector('.espfw-uf2')),
+                   psd: !!(pr && pr.querySelector('.espfw-sdimg')), puf: !!(pr && pr.querySelector('.espfw-uf2')),
+                   other: document.querySelectorAll('#esp-fw-host .espfw-sdimg').length};
+      window.post = (w, body) => { asked.push(body); return Promise.resolve({ok: true, version: '9.9.9', name: 'zigmon-gw-pi-9.9.9.img.gz',
+        url: 'https://github.com/x/y/releases/download/v1/zigmon-gw-pi-9.9.9.img.gz#nogo', size: 5 << 20, sha256: 'cd'.repeat(32), release: 'v9'}); };
+      const realClick = HTMLAnchorElement.prototype.click; let went = '';
+      HTMLAnchorElement.prototype.click = function () { went = this.href; };
+      if (zr) zr.querySelector('.espfw-sdimg').click();
+      await new Promise((r) => setTimeout(r, 300));
+      HTMLAnchorElement.prototype.click = realClick;
+      res.asked = asked.map((x) => x.action).join();
+      res.went = went;
+      res.modal = (document.querySelector('#zmodal-body') || {}).textContent || '';
+      if (typeof closeZModal === 'function') closeZModal();
+      window.post = real;
+      ESP.d.firmware.repo = keep; drawEspFw();
+      return res;
+    });
+    ok(extra.zsd && !extra.zuf && extra.puf && !extra.psd && extra.other === 1,
+       W + '(5.94.1) the Zero row has SD image, the Pico row UF2, no other row: ' + JSON.stringify(extra));
+    ok(extra.asked === 'fw_pi_image' && /github\.com\/x\/y\/releases\/download/.test(extra.went) && /cdcdcd/.test(extra.modal),
+       W + '(5.94.1) SD image asks fw_pi_image, downloads from GitHub, shows its SHA-256: ' + JSON.stringify(extra).slice(0, 400));
     // (5.88) the Firmware card shows every batch ended in the last 10 minutes at once, not one ended at a time
     const ended = await p.evaluate(() => {
       const now = Math.floor(Date.now() / 1000), keep = ESP.d.firmware.batches;
