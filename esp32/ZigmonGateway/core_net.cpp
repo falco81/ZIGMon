@@ -1,6 +1,7 @@
 // ZIGMon ESP32 Gateway - network: Wi-Fi station, Ethernet (core_eth.h) and which one carries the
 // gateway, addressing, DNS, mDNS, NTP and the time zone.
 #include "core_net.h"
+#include "core_ota.h"
 
 #include <ESPmDNS.h>
 #include <WiFi.h>
@@ -276,7 +277,14 @@ void applyRadio() {
   NetConfig& c = config::net();
   // Modem sleep is required while BLE runs (Wi-Fi/BLE coexistence); off only until then.
   WiFi.setSleep(c.powerSave || g_bleUp);
+  if (ota::gentleStart()) {
+    // (1.15.8) a new firmware on trial, asked to start gently: a low TX power until it is confirmed
+    if (!c.txPower || c.txPower > 34) WiFi.setTxPower((wifi_power_t)34);   // WIFI_POWER_8_5dBm
+    else WiFi.setTxPower((wifi_power_t)c.txPower);
+    return;
+  }
   if (c.txPower) WiFi.setTxPower((wifi_power_t)c.txPower);
+  else WiFi.setTxPower(WIFI_POWER_19_5dBm);   // (1.15.8) auto: back to the default after a gentle start
 }
 
 void bleStarting() {

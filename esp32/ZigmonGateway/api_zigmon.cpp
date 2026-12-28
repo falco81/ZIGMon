@@ -168,6 +168,7 @@ static void hello(https::Response& r) {
   d["hostname"] = config::net().hostname;   // (PROTOCOL.md 15) additive: <hostname>.local, to find it again
   if (announce::enabled()) d["announce"] = true;   // (15) it tells ZIGMon when its address changes
   d["known_max"] = known::capacity();   // (PROTOCOL.md 11.11) POST /known: what ZIGMon already has, at most this many
+  d["ota_gentle"] = true;               // (1.15.8) /firmware/begin {"gentle": true}: a gentle first start
   d["wifi_own"] = 1;                    // (PROTOCOL.md 18.5) POST /wifi-own: your network from ZIGMon (UniFi), format 1
   d["zigbee_names"] = 1;                // (PROTOCOL.md 21, 1.3.5) POST /zigbee-names: the house's Zigbee devices by IEEE
   d["sso"] = 1;                         // (PROTOCOL.md 27, 1.15.5) POST /zigmon/v1/sso: a one-time sign-in to the web page

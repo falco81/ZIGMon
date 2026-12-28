@@ -75,6 +75,9 @@ void beginFw(JsonObjectConst in, ota::By by, https::Response& r) {
   a.version = jstr(in, "version", 17);
   a.downgrade = dg | false;
   a.chip = jstr(in, "chip", 11);
+  JsonVariantConst gs = in["gentle"];
+  if (!gs.isNull() && !gs.is<bool>()) { https::error(r, 400, "gentle: true or false"); return; }
+  a.gentle = gs | false;                         // (1.15.8) the new image's first start at a low Wi-Fi power
   String err;
   bool needDown = false;
   int st = ota::beginUpdate(by, a, err, &needDown);

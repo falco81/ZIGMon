@@ -1684,7 +1684,7 @@ function qsTake(i) {
     const save = h('button.primary', { type: 'submit' }, 'Save and connect');
     const form = h('form.card', h('h2', icon('wifi'), 'Network'),
       h('label.field', h('span', 'Network name (SSID)'), ssid), h('label.field', h('span', 'Password'), pass),
-      h('div.help', { style: 'margin:-6px 0 0' }, 'The address (DHCP or static), DNS and the radio are on the ', h('a', { href: '#/net' }, 'Network'), ' page.'),
+      h('div.help', { style: 'margin:-6px 0 0' }, 'The address (DHCP or static) and DNS are on the ', h('a', { href: '#/net' }, 'Network'), ' page.'),
       foot(save));
     form.addEventListener('submit', (e) => {
       e.preventDefault();
@@ -1703,8 +1703,41 @@ function qsTake(i) {
     add(page, h('div.grid.g2',
       h('div.card', h('h2', icon('wifi'), 'Now', h('span.right', w.connected ? bars(w.rssi) : null)), kv([['Network', w.ssid || 'not set'], ['Status', w.connected ? 'connected' : wm === 'off' ? 'radio off (Ethernet only)' : wm === 'sniffer' ? 'the sniffer has the radio' : 'not connected'], ['IP', w.ip], ['Signal', w.connected ? w.rssi + ' dBm' : ''], ['Name', w.hostname + '.local'], ['Address', w.dhcp ? 'DHCP' : 'static']])),
       form));
+    if (wm !== 'off') add(page, await wifiRadioCard());   // (1.15.8) its TX power and power save, here too
     add(page, [section('Networks around', scanBtn), netsHint, nets]);
     await wifiNetsCard(page);   // (1.3) the fallback networks
+  }
+
+  // (1.15.8) The Wi-Fi radio on the Wi-Fi page: its TX power and power save - the same settings as the Network page's,
+  // saved the same way (POST /net with every other setting as it is, tried first and undone in 60 s if it lost the network)
+  async function wifiRadioCard() {
+    const n = await api('/net').catch(() => null);
+    if (!n || !n.settings) return null;
+    const st = n.status || {}, cfg = n.settings;
+    const tx = h('select', { 'aria-label': 'Wi-Fi TX power' }, (n.tx_steps || []).concat(['auto']).reverse().map((v) => {
+      const o = h('option', { value: v }, v === 'auto' ? 'Automatic (maximum)' : v + ' dBm');
+      if (String(v) === String(cfg.tx_power)) o.selected = true;
+      return o;
+    }));
+    const ps = h('input.toggle', { type: 'checkbox', checked: !!cfg.power_save });
+    const save = h('button.primary', { type: 'button', 'data-act': 'wifi-radio' }, 'Save');
+    save.addEventListener('click', () => withBusy(save, async () => {
+      const body = { mode: cfg.mode, dns_mode: cfg.dns_mode, hostname: cfg.hostname, tx_power: tx.value, power_save: ps.checked,
+                     http_redirect: cfg.http_redirect };
+      if (cfg.mode === 'static') Object.assign(body, { ip: cfg.ip, mask: cfg.mask, gw: cfg.gw });
+      if (cfg.dns_mode === 'manual') Object.assign(body, { dns1: cfg.dns1, dns2: cfg.dns2 });
+      if (String(tx.value) !== String(cfg.tx_power) && !await confirmSheet('Try the new TX power?',
+        'The gateway reconnects with it. If it is not connected again within 60 seconds, it goes back to the current power by itself.', 'Try it')) return;
+      const r = await api('/net', body);
+      if (r.pending && r.pending.active) watchPending(r.pending, null);
+      else { toast('Saved', 'ok'); render(); }
+    }));
+    return h('div.card', h('h2', icon('wifi'), 'Radio', h('span.right', st.tx_dbm ? badge(st.tx_dbm + ' dBm now', 'plain') : null)),
+      fld('TX power', tx, 'Lower it when the router is close, or the gateway is on a weak power supply (its log says the power dipped): '
+        + 'less current at each send. Automatic is the most the chip sends.'),
+      switchFld(ps, 'Power save', n.sleep_forced ? 'Off is stored, but Bluetooth is running: power save stays on until a reboot (Bluetooth needs it).'
+        : 'Wi-Fi modem sleep between beacons: less power, a little more delay. On by itself while Bluetooth runs.'),
+      foot(save));
   }
 
   // (1.3.0) The Wi-Fi mode: Off (= the network priority "Ethernet only"), Client, Sniffer. Off and the sniffer's
@@ -1892,12 +1925,9 @@ function qsTake(i) {
 
     // -- name and radio
     const host = textIn(cfg.hostname, { maxlength: 32 });
-    const tx = h('select', (n.tx_steps || []).concat(['auto']).reverse().map((v) => {
-      const o = h('option', { value: v }, v === 'auto' ? 'Automatic (maximum)' : v + ' dBm');
-      if (String(v) === String(cfg.tx_power)) o.selected = true;
-      return o;
-    }));
-    const ps = h('input', { type: 'checkbox', checked: cfg.power_save });
+    // (1.15.8) the radio's settings sent as they are stored (they are set on the Wi-Fi page)
+    const tx = { value: cfg.tx_power === undefined || cfg.tx_power === null ? 'auto' : String(cfg.tx_power) };
+    const ps = { checked: !!cfg.power_save };
     const rd = h('input', { type: 'checkbox', checked: cfg.http_redirect });
 
     const saveNet = h('button.primary', { type: 'button' }, 'Save network settings');
@@ -1932,12 +1962,12 @@ function qsTake(i) {
         h('div', h('h2', icon('link'), eth ? 'Wi-Fi address and DNS' : 'Address and DNS'),
           h('div.field', h('span.lbl', 'Address'), mode.el), staticBox,
           h('div.field', { style: 'margin-bottom:8px' }, h('span.lbl', 'DNS servers'), dnsMode.el), dnsHelp, dnsBox),
-        h('div', h('h2', icon('chip'), 'Name and radio'),
-          h('div.inline.stack-narrow', fld('Hostname', host, cfg.hostname + '.local - a-z, 0-9 and -'),
-            fld('Wi-Fi TX power', tx, 'Lower only if the router is close.')),
-          switchFld(ps, 'Wi-Fi power save', n.sleep_forced ? 'Off is stored, but BLE is running: power save stays on until a reboot (BLE needs it).' : 'Off answers a little faster but uses more power. BLE turns it on while it runs.'),
-          switchFld(rd, 'Redirect http:// to https://', 'A small server on port 80 that sends browsers to HTTPS. Off frees its memory.'))),
-      h('div.card-foot.between', h('div.help', 'Address, DNS and TX power changes are tried first: the gateway keeps them only if it is connected again within 60 s.'), saveNet))]);
+        h('div', h('h2', icon('chip'), 'Name'),
+          fld('Hostname', host, cfg.hostname + '.local - a-z, 0-9 and -'),
+          switchFld(rd, 'Redirect http:// to https://', 'A small server on port 80 that sends browsers to HTTPS. Off frees its memory.'),
+          // (1.15.8) the Wi-Fi radio (TX power, power save) is on the Wi-Fi page: one place, not two
+          h('div.help', 'The Wi-Fi radio - its TX power and power save - is on the ', h('a', { href: '#/wifi' }, 'Wi-Fi'), ' page.'))),
+      h('div.card-foot.between', h('div.help', 'Address and DNS changes are tried first: the gateway keeps them only if it is connected again within 60 s.'), saveNet))]);
 
     // -- time
     const ts = t.settings || {};

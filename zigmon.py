@@ -31,7 +31,7 @@ command line for testing:
 """
 
 # Bumped by hand with every change to this file.
-__version__ = '5.95.0'
+__version__ = '5.95.1'
 # (5.44) the level of the system parts this version needs install.sh to have
 # put in - the same number as SYSTEM_LEVEL in install.sh, which writes it to
 # /etc/zigmon-system.json. Raised by a release whose system parts must be put
@@ -17882,11 +17882,11 @@ class EspGateways(object):
             return self.esp_fw_slzb_factory(body.get('family'), by)   # (5.83) ... or SMLIGHT's SLZB-OS back
         if act == 'fw_update':
             return self.esp_fw_start(ids() or [gwid], str(body.get('fw') or ''), by or 'the dashboard',
-                                     downgrade=body.get('downgrade') is True)
+                                     downgrade=body.get('downgrade') is True, gentle=body.get('gentle') is True)
         if act in ('fw_update_all', 'fw_update_all_plan'):
             # (5.86) every gateway (or its radio) to the newest firmware for its own hardware, one click
             return self.esp_fw_update_all(body.get('radio') is True, by or 'the dashboard', start=act == 'fw_update_all',
-                                          parallel=body.get('parallel') is True)
+                                          parallel=body.get('parallel') is True, gentle=body.get('gentle') is True)
         if act == 'rmode_switch':
             # (esp32 PROTOCOL.md 14.8) gateways switched to a radio mode image of the repository, one at a time; the typed
             # REPLACE first (it replaces what the EFR32 runs: ZIGMon's radio features stop in another mode)
@@ -18980,7 +18980,7 @@ class EspGateways(object):
     def esp_fw_busy(self):
         return any(not b['done'] for b in self._esp_fwq()['batches'])
 
-    def esp_fw_start(self, gwids, fid, origin, downgrade=False, kind='update', parallel=False):
+    def esp_fw_start(self, gwids, fid, origin, downgrade=False, kind='update', parallel=False, gentle=False):
         """Queue an update (or a roll back) of these gateways: each one checked now, run in turn."""
         fw = None
         if kind == 'update' and any(f['id'] == fid for f in self.esp_rfw_repo()):
@@ -19078,7 +19078,8 @@ class EspGateways(object):
                  'board': fw['board'] if fw else '',
                  'origin': esp_words(origin, 100), 'at': int(time.time()), 'downgrade': bool(lower),
                  'items': items, 'cancel': False, 'done': False,
-                 'parallel': bool(parallel)}   # (5.86.1) Update all, all at once: every gateway of it together
+                 'parallel': bool(parallel),   # (5.86.1) Update all, all at once: every gateway of it together
+                 'gentle': bool(gentle) and kind == 'update'}   # (5.95.1) Gentle start for this update's gateways
         if kind == 'rmode':                                    # (14.8) what the gateways switch to, for the page
             batch.update(mode=fw['mode'], mode_label=ESP_RMODE_LABELS[fw['mode']], variant=fw['variant'],
                          variant_label=fw['variant_label'], product=fw['product'])
@@ -19103,7 +19104,7 @@ class EspGateways(object):
                                                ('all at once' if parallel else 'one at a time') if len(items) > 1
                                                else 'started')}
 
-    def esp_fw_update_all(self, radio, origin, start=True, parallel=False):
+    def esp_fw_update_all(self, radio, origin, start=True, parallel=False, gentle=False):
         """(5.86) Update all: each gateway (radio=False) or its second radio (radio=True) gets the repository's newest
         firmware for its own hardware - its chip and board, or its radio chip and board - when that is newer than what it
         runs. Never a downgrade, never another board's image, never a radio running another mode (that is a switch, chosen
@@ -19156,7 +19157,7 @@ class EspGateways(object):
         batches = []
         for fid, gwids in plan.items():
             batches.append(self.esp_fw_start(gwids, fid, origin, kind='radio' if radio else 'update',
-                                             parallel=parallel)['batch'])
+                                             parallel=parallel, gentle=gentle)['batch'])
         out.update(batches=batches, message='%d %s queued, each with the firmware of its own hardware' % (
             out['count'], ('radio' if radio else 'gateway') + ('' if out['count'] == 1 else 's')))
         return out
@@ -19417,6 +19418,10 @@ class EspGateways(object):
                 return self._esp_fw_end(batch, it, 'failed', 'a downgrade from %s, not confirmed' % cur)
             try:
                 begin = {'size': fw['size'], 'sha256': fw['sha256'], 'version': fw['version'], 'downgrade': bool(down)}
+                if batch.get('gentle'):
+                    # (5.95.1) Gentle start, asked for this update: the new image's Wi-Fi at a low power until it is
+                    # confirmed (a gateway from 1.15.8 keeps it for that start only; an older one ignores it)
+                    begin['gentle'] = True
                 if fw.get('chip') == 'linux' and fw.get('signed_manifest') and fw.get('signed_manifest_sig'):
                     # (5.93.2) the signed firmware.json naming the image: the Pi's root helper checks it itself before
                     # it takes the system files the image carries (esp32/linux/pi/zigmon-gw-helper.py system-update)
@@ -19596,7 +19601,7 @@ class EspGateways(object):
             items.append(one)
         out = {'id': b['id'], 'kind': b['kind'], 'fw': b['fw'], 'version': b['version'], 'chip': b['chip'], 'target': b.get('target') or '',
                'board': b.get('board') or '', 'origin': b['origin'], 'at': b['at'], 'downgrade': b['downgrade'], 'done': b['done'],
-               'ended': b.get('ended'), 'cancel': bool(b['cancel']), 'items': items,
+               'ended': b.get('ended'), 'cancel': bool(b['cancel']), 'items': items, 'gentle': bool(b.get('gentle')),
                # (5.62.2) a finished one an administrator cleared from the page (fw_dismiss)
                'dismissed': bool(b['done'] and (b.get('dismissed') or (dismissed is not None and b['id'] in dismissed)))}
         if b['kind'] == 'rmode':                               # (14.8) a radio mode's image

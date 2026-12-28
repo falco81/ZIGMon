@@ -54478,6 +54478,16 @@ function espFwGithubRow(g) {
   row.appendChild(espDlPick());                       // (5.94.3) ZIGMon's copies or GitHub's, for every download
   return row;
 }
+// (5.95.1) Gentle start: off by default, for this update only - the new firmware starts its Wi-Fi at a low power until
+// it is confirmed (a board on a weak supply browns out at the start's peak current, and a reset on trial goes back)
+function espGentleRow(st) {
+  var sw = zSwitch(!!st.gentle);
+  sw.id = 'espfw-gentle';
+  sw.input.onchange = function () { st.gentle = sw.input.checked; };
+  return zRow('Gentle start', 'For a gateway on a weak power supply (its log says the power dipped, an update went back by '
+    + 'itself): the new firmware starts its Wi-Fi at a low power (8.5 dBm) and takes its own back once it is confirmed. '
+    + 'For this update only; gateways from firmware 1.15.8.', sw);
+}
 function espFwBatchBox(b, inDlg) {
   var w = el('div', 'espfw-batch' + (b.done ? ' done' : ''));
   w.dataset.batch = b.id;
@@ -54485,7 +54495,8 @@ function espFwBatchBox(b, inDlg) {
   h.appendChild(el('b', '', b.kind === 'rollback' ? 'Roll back' : b.kind === 'radio' ? 'Radio firmware ' + b.version + ' · ' + espRfwFor(b)
     : b.kind === 'rmode' ? 'Radio mode · ' + espRimgWords(b) + ' · ' + espBoardName(b.board) : 'Firmware ' + b.version + ' · ' + espFwFor(b)));
   var n = b.items.filter(function (i) { return ESP_FW_STATE[i.state] && ['done', 'failed', 'rolled_back', 'cancelled', 'skipped'].indexOf(i.state) >= 0; }).length;
-  h.appendChild(el('span', 'espfw-ft', (b.done ? 'ended ' + ago(b.ended) : n + ' of ' + b.items.length + ' done') + ' · ' + (b.origin ? (/^the /.test(b.origin) ? 'from ' : 'by ') + b.origin : '')));
+  h.appendChild(el('span', 'espfw-ft', (b.done ? 'ended ' + ago(b.ended) : n + ' of ' + b.items.length + ' done') + ' · ' + (b.origin ? (/^the /.test(b.origin) ? 'from ' : 'by ') + b.origin : '')
+    + (b.gentle ? ' · gentle start' : '')));   // (5.95.1)
   h.appendChild(el('span', 'esp-gap'));
   if (!b.done && b.items.some(function (i) { return ['queued', 'waiting', 'starting', 'sending'].indexOf(i.state) >= 0; })) {
     var c = el('button', 'btn small danger'); c.type = 'button'; c.innerHTML = iconMarkup('close', 13) + ' Cancel';
@@ -55317,12 +55328,13 @@ function espFwUpdateDialog(pre) {
     };
     sel.onchange = function () { state.fw = sel.value; state.confirm = false; redraw(); };
     redraw();
+    if (!pre.radio) body.appendChild(espGentleRow(state));   // (5.95.1) off unless ticked, for this update only
   }, [{words: 'Cancel', close: true}, {words: 'Start the update', cls: 'primary', icon: 'check', go: function (b) {
     var ids = Object.keys(chosen);
     if (!ids.length) { zmodalSaid(new Error('choose the gateways to update'), gen); return; }
     espGo('Update ' + ids.length + ' gateway' + (ids.length === 1 ? '' : 's'), '', function () {
       zbusy(b, true);
-      return post('esp-admin', {action: 'fw_update', ids: ids, fw: state.fw, downgrade: state.confirm}).then(function (r) {
+      return post('esp-admin', {action: 'fw_update', ids: ids, fw: state.fw, downgrade: state.confirm, gentle: !!state.gentle}).then(function (r) {
         zbusy(b, false);
         if (r.gateways) ESP.d = Object.assign({}, ESP.d, {gateways: r.gateways, firmware: r.firmware || ESP.d.firmware});
         espFwProgressDialog(r.batch.id);
@@ -55335,7 +55347,7 @@ function espFwUpdateDialog(pre) {
 }
 /* (5.86) Update all: what each gateway (or its radio) would get - the newest firmware for its own hardware - then one click */
 function espFwUpdateAllDialog(radio) {
-  var gen, plan = null, together = false;   // (5.86.1) all at once: off unless chosen
+  var gen, plan = null, together = false, gentle = {gentle: false};   // (5.86.1) all at once, (5.95.1) gentle start: off unless chosen
   var paint = function (body) {
     body.innerHTML = '';
     body.classList.add('espfw-dlg');
@@ -55362,6 +55374,7 @@ function espFwUpdateAllDialog(radio) {
       body.appendChild(zRow('All at once', 'Every gateway together instead of one after another: quicker, but they are all '
         + (radio ? 'without their radio' : 'restarting') + ' at the same moment. Off: one at a time, each started when the one before is done.', sw));
     }
+    if (!radio && plan.count) body.appendChild(espGentleRow(gentle));
     body.appendChild(el('p', 'note espfw-seq', plan.count ? plan.count + (plan.count === 1 ? ' will be updated' : ' will be updated, ' + (together ? 'all at once' : 'one at a time')) + (radio
       ? '. The gateway stays up; only its radio restarts, and a radio that does not answer gets the one it ran back.'
       : '. Each restarts into its new firmware and goes back to the one it ran if that does not start.') : 'Nothing to update.'));
@@ -55371,7 +55384,7 @@ function espFwUpdateAllDialog(radio) {
       if (!plan || !plan.count) { zmodalSaid(new Error('nothing to update'), gen); return; }
       espGo('Update ' + plan.count + (radio ? ' radio' : ' gateway') + (plan.count === 1 ? '' : 's'), '', function () {
         zbusy(b, true);
-        return post('esp-admin', {action: 'fw_update_all', radio: radio, parallel: together}).then(function (r) {
+        return post('esp-admin', {action: 'fw_update_all', radio: radio, parallel: together, gentle: !radio && !!gentle.gentle}).then(function (r) {
           zbusy(b, false);
           if (r.batches && r.batches.length) espFwProgressDialog(r.batches.map(function (x) { return x.id; }));   // (5.88) every batch of an Update all, not the first
           api('esp-admin').then(function (d) { ESP.d = d; drawEsp(); }, function () {});

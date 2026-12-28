@@ -72,6 +72,7 @@ struct PartInfo {
 };
 
 struct State {
+  bool gentle = false;   // (1.15.8) asked with this update: its first start gently
   St st = St::Idle;
   By by = By::Zigmon;
   esp_ota_handle_t h = 0;
@@ -290,6 +291,17 @@ void abortLocked(const char* why) {
   setLast(false, msg);
 }
 
+// (1.15.8) "Gentle start": asked with the update (kept in NVS for the image's first start), on while it is on trial
+bool g_gentle = false;
+
+void gentleClear() {
+  Preferences p;
+  if (p.begin(NS, false)) {
+    if (p.isKey("gentle")) p.remove("gentle");
+    p.end();
+  }
+}
+
 void confirmNow(const char* who) {
 #if GW_OTA_BOOTLOADER_ROLLBACK || GW_IS_LINUX
   // (Pi) the Linux layer keeps the confirmed slot for its starter's safety net (esp32/linux/src/esp_misc.cpp)
@@ -298,6 +310,12 @@ void confirmNow(const char* who) {
 #endif
   setTry(nullptr, nullptr);
   saveInfo(running(), GW_FW_VERSION, buildUnix(), GW_CHIP_NAME, true);
+  if (g_gentle) {                                  // (1.15.8) confirmed: the Wi-Fi's own power again
+    g_gentle = false;
+    gentleClear();
+    LOGI("ota", "gentle start over: the Wi-Fi sends at its set power again");
+    net::applyRadio();
+  }
   char msg[128];
   snprintf(msg, sizeof msg, "firmware %s confirmed (%s)", GW_FW_VERSION, who);
   setLast(true, msg);
@@ -401,6 +419,21 @@ void begin() {
        GW_OTA_BOOTLOADER_ROLLBACK ? "bootloader" : "NVS", d.verdict == BootVerdict::Pending ? ", pending verify" : "");
 #endif
 
+  // (1.15.8) a gentle start asked with this update: only while this image is on trial, and once
+  {
+    Preferences p;
+    bool asked = false;
+    if (p.begin(NS, true)) {
+      asked = p.getBool("gentle", false);
+      p.end();
+    }
+    if (asked && d.verdict == BootVerdict::Pending) {
+      g_gentle = true;
+      LOGW("ota", "gentle start: the Wi-Fi sends at 8.5 dBm until this version is confirmed");
+    } else if (asked) {
+      gentleClear();                               // rolled back, or confirmed before: not again
+    }
+  }
   if (d.updateFailed) {
     const esp_partition_t* tried = byLabel(tryL);
     PartInfo ti;
@@ -551,6 +584,7 @@ int beginUpdate(By by, const BeginArgs& a, String& err, bool* downgradeRequired)
   copyStr(otas().version, sizeof otas().version, a.version);
   otas().downgrade = a.downgrade;
   otas().by = by;
+  otas().gentle = a.gentle;
   otas().h = h;
   otas().open = true;
   otas().target = target;
@@ -720,6 +754,14 @@ int finish(By by, String& err) {
   const esp_partition_t* run = running();
   saveInfo(target, m.version, m.build, m.chip, true);
   setTry(target->label, run ? run->label : "");
+  {                                                // (1.15.8) the new image's first start: gently, if asked
+    Preferences p;
+    if (p.begin(NS, false)) {
+      if (otas().gentle) p.putBool("gentle", true);
+      else if (p.isKey("gentle")) p.remove("gentle");
+      p.end();
+    }
+  }
   char msg[128];
   snprintf(msg, sizeof msg, "firmware %s installed from %s: restarting into it (on trial for %d s)", m.version,
            byWords(otas().by), GW_OTA_VERIFY_S);
@@ -866,6 +908,8 @@ int bootOther(const char* who, String& err) {
   defer(Deferred::Reboot, 1000);
   return 0;
 }
+
+bool gentleStart() { return g_gentle; }
 
 bool pendingVerify() {
   Guard gd;

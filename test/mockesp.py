@@ -1351,6 +1351,7 @@ class FakeGateway(object):
                 return self.answer(h, 400, {'ok': False, 'error': 'the size is wrong'}, nonce)
             if vkey(version) < vkey(self.fw) and body.get('downgrade') is not True:
                 return self.answer(h, 400, {'ok': False, 'error': 'a downgrade needs downgrade: true'}, nonce)
+            self.begins = getattr(self, 'begins', []) + [dict(body)]   # (5.95.1) what each begin asked (gentle...)
             with self.lock:
                 self.fw_job = {'size': size, 'sha256': digest, 'version': version, 'buf': bytearray()}
                 self.fw_state = 'receiving'

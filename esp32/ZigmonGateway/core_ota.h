@@ -38,6 +38,7 @@ struct BeginArgs {
   const char* version;     // x.y.z
   bool downgrade;
   const char* chip;        // optional ("" or nullptr)
+  bool gentle = false;     // (1.15.8) "Gentle start": the new image starts its Wi-Fi at a low TX power until confirmed
 };
 int beginUpdate(By by, const BeginArgs& a, String& err, bool* downgradeRequired);
 // The raw bytes at offset. On 409 for a wrong offset *expect is set (else UINT32_MAX); on
@@ -59,6 +60,10 @@ void cancelRequest();
 
 bool busy();                         // receiving, verifying or rebooting
 bool pendingVerify();
+// (1.15.8) "Gentle start", asked with the update: while the new image is on trial its Wi-Fi sends at a low power (a
+// board on a weak supply browns out at the start's current peak, and a reset on trial is a rollback); once confirmed,
+// or after a rollback, the set power again - the flag is for that one update only.
+bool gentleStart();
 // (1.1.1) What an app partition holds, for the System page's Storage card (core_storage.cpp):
 // the running one is this firmware; another one what core_ota recorded for it (or, flashed by
 // USB, the ESP-IDF's version text). image: it holds an image (not the one being written now).

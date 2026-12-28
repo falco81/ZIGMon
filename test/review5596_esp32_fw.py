@@ -325,11 +325,16 @@ try:
     d.ESP_FW_NET_RETRIES, d.ESP_FW_NET_PAUSE_S = 3, 0.2
     hall.chunks = []
     hall.fw_drop = {16384: 'before', 49152: 'after'}
-    code, out = esp({'action': 'fw_update', 'ids': [HALL_ID], 'fw': fw_id('1.0.5')}, SJ)
+    hall.begins = []
+    code, out = esp({'action': 'fw_update', 'ids': [HALL_ID], 'fw': fw_id('1.0.5'), 'gentle': True}, SJ)
+    check(out.get('batch', {}).get('gentle') is True, '(5.95.1) the batch keeps Gentle start: %r' % out.get('batch', {}).get('gentle'))
     b = batch_done(out['batch']['id'])
     it = (b or {}).get('items', [{}])[0]
     size5 = len(IMG[('1.0.5', 'esp32s3')])
     check(it.get('state') == 'done' and it.get('to') == '1.0.5', 'two dropped connections, still done: %r' % it)
+    check(hall.begins and all(x.get('gentle') is True for x in hall.begins), '(5.95.1) begin asked a gentle start: %r'
+          % [x.get('gentle') for x in hall.begins])
+    hall.begins = []
     check([o for o, _n in hall.chunks] == list(range(0, size5, 16384)) and len(hall.fw_drop) == 0,
           'each piece written once, in order: %r' % hall.chunks)
     # (5.85.0) a drop on the kept connection is sent again at once on a new one, so single drops no longer fail an
@@ -338,6 +343,7 @@ try:
     code, out = esp({'action': 'fw_update', 'ids': [HALL_ID], 'fw': fw_id('1.0.4'), 'downgrade': True}, SJ)
     b = batch_done(out['batch']['id'])
     it = (b or {}).get('items', [{}])[0]
+    check(not any('gentle' in x for x in hall.begins), '(5.95.1) gentle sent without being asked: %r' % hall.begins)
     check(it.get('state') == 'failed' and 'was refused' in (it.get('error') or '') and hall.fw == '1.0.5',
           'more drops than retries: failed, the old firmware kept: %r' % it)
     hall.fw_drop = {}
