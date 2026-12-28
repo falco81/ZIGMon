@@ -7651,6 +7651,22 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .esp-deck-tile b{font-size:13px;line-height:1.2}
   .esp-deck-tile .dim{font-size:11px}
   .esp-deck-tile.empty{border-style:dashed;background:transparent}
+  .esp-deck-tile{position:relative;overflow:hidden;padding:0;min-height:0}
+  .esp-deck-tile .esp-deck-cv{position:absolute;inset:0;width:100%;height:100%;display:block}
+  .esp-deck-tile .esp-deck-nm{position:absolute;left:0;right:0;bottom:0;font-size:10px;padding:2px 4px;background:rgba(3,6,11,.55);color:var(--tx-dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;opacity:0;transition:opacity .15s}
+  .esp-deck-tile:hover .esp-deck-nm{opacity:1}
+  .esp-deck-tile .esp-deck-warn,.esp-deck-tile .esp-deck-ro{position:absolute;top:4px;left:4px;right:4px;font-size:10px;padding:1px 6px;border-radius:999px;background:rgba(3,6,11,.75);text-align:center}
+  .esp-deck-tile[draggable=true]{cursor:grab}
+  .esp-deck-tile.dragging{opacity:.4}
+  .esp-deck-tile.over{outline:2px solid var(--info);outline-offset:-2px}
+  .esp-deck-ed{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.25fr);gap:18px;min-height:0}
+  .esp-deck-ed-l,.esp-deck-ed-r{display:flex;flex-direction:column;gap:10px;min-width:0}
+  .esp-deck-ed .esp-deck-list{max-height:420px;overflow:auto}
+  .esp-deck-li.on{border-color:var(--info);background:rgba(88,166,255,.08)}
+  .esp-deck-pv{display:flex;justify-content:center;padding:10px;background:#0D1117;border-radius:12px;border:1px solid var(--line)}
+  .esp-deck-pvcv{width:170px;height:130px;display:block}
+  .esp-deck-looks .esp-ps-look canvas{aspect-ratio:4/3}
+  @media (max-width:760px){.esp-deck-ed{grid-template-columns:1fr}.esp-deck-ed .esp-deck-list{max-height:240px}}
   .esp-deck-tile .plus{font-size:22px;color:#8B94A3}
   .esp-deck-warn{font-size:10px;color:#D29922}
   .esp-deck-ro{font-size:10px;color:#8B94A3;border:1px solid #33405a;border-radius:999px;padding:0 7px;margin-top:2px}
@@ -51816,6 +51832,7 @@ function espShDeck(sec, g) {
 }
 function espDeckItem(id) { return ((ESP_DECK.d || {}).catalog || []).filter(function (it) { return it.id === id; })[0]; }
 function espDeckDraw(host, g) {
+  host = espDeckHost(host);   // (5.93.6) a click after the sheet redrew: the section's box now, not the one it was drawn in
   host.textContent = '';
   var d = ESP_DECK.d, pages = ESP_DECK.pages;
   host.appendChild(espDeckFacts(d, pages));
@@ -51848,21 +51865,41 @@ function espDeckDraw(host, g) {
     card.appendChild(head);
     var screen = el('div', 'esp-deck-screen');
     screen.style.gridTemplateColumns = 'repeat(' + pg.cols + ', 1fr)';
+    screen.style.gridTemplateRows = 'repeat(' + pg.rows + ', 1fr)';
     for (var i = 0; i < pg.cols * pg.rows; i++) (function (i) {
-      var id = pg.tiles[i], it = id ? espDeckItem(id) : null;
-      var t = el('button', 'esp-deck-tile' + (it ? '' : ' empty'));
+      var slot = espDeckSlot(pg.tiles[i]), it = slot ? espDeckItem(slot.id) : null;
+      var t = el('button', 'esp-deck-tile' + (slot ? '' : ' empty'));
       t.type = 'button';
-      if (it) {
-        t.appendChild(el('b', '', it.name));
-        t.appendChild(el('span', 'dim', [it.room, it.kind].filter(Boolean).join(' \u00b7 ')));
-        if (!it.visible) t.appendChild(el('span', 'esp-deck-warn', 'not granted'));
+      t.dataset.page = pi; t.dataset.slot = i;
+      if (slot) {
+        // (5.93.6) drawn as the screen draws it: its look, its colour, its name and its state now
+        var cv = el('canvas', 'esp-deck-cv');
+        t.appendChild(cv);
+        setTimeout(function () { espDeckTileDraw(cv, slot, it, pg); }, 0);
+        t.appendChild(el('span', 'esp-deck-nm', (slot.label || (it && it.name) || slot.id)));
+        if (!it) t.appendChild(el('span', 'esp-deck-warn', 'gone'));
+        else if (!it.visible) t.appendChild(el('span', 'esp-deck-warn', 'not granted'));
         else if (it.ro) t.appendChild(el('span', 'esp-deck-ro', 'shows only'));
-        else if (it.allowed === false) t.appendChild(el('span', 'esp-deck-warn', 'not granted to run'));   // (5.93.4)   // (5.93.3) a reading: nothing to run
-        t.title = 'Change or clear this tile';
+        else if (it.allowed === false) t.appendChild(el('span', 'esp-deck-warn', 'not granted to run'));   // (5.93.4)
+        t.title = 'Change the tile, its look and its name - or drag it to another place';
+        t.draggable = true;
+        t.ondragstart = function (e) { ESP_DECK.drag = {p: pi, s: i}; t.classList.add('dragging');
+          try { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', pi + ':' + i); } catch (x) {} };
+        t.ondragend = function () { ESP_DECK.drag = null; t.classList.remove('dragging'); };
       } else {
         t.appendChild(el('span', 'plus', '+'));
         t.title = 'Put an item here';
       }
+      // (5.93.6) a tile dropped here: the two change places (an empty one too) - across pages as well
+      t.ondragover = function (e) { if (ESP_DECK.drag) { e.preventDefault(); t.classList.add('over'); } };
+      t.ondragleave = function () { t.classList.remove('over'); };
+      t.ondrop = function (e) {
+        e.preventDefault(); t.classList.remove('over');
+        var dr = ESP_DECK.drag; ESP_DECK.drag = null;
+        if (!dr || (dr.p === pi && dr.s === i)) return;
+        espDeckSwap(pages, dr.p, dr.s, pi, i);
+        espDeckDirty(host); espDeckDraw(host, g);
+      };
       t.onclick = function () { espDeckPick(host, g, pg, i); };
       screen.appendChild(t);
     })(i);
@@ -51877,7 +51914,12 @@ function espDeckDraw(host, g) {
   var save = el('button', 'btn primary esp-deck-save', 'Save and send'); save.type = 'button'; save.disabled = !ESP_DECK.dirty;
   save.onclick = function () {
     save.disabled = true;
-    var clean = pages.map(function (p) { return {name: p.name || '', cols: p.cols, rows: p.rows, tiles: p.tiles.filter(Boolean)}; });
+    // (5.93.6) every slot where it was put: an empty one stays empty, the next tile stays in its place
+    var clean = pages.map(function (p) {
+      var t = p.tiles.slice(0, p.cols * p.rows).map(function (x) { return espDeckSlot(x); });
+      while (t.length && !t[t.length - 1]) t.pop();
+      return {name: p.name || '', cols: p.cols, rows: p.rows, tiles: t};
+    });
     espAsk({action: 'deck_set', id: g.id, pages: clean}, null).then(function (r) {
       toast('The deck is sent to ' + g.name + ' (rev ' + r.rev + ')', true);
       ESP_DECK.d = null; espShDeckReload(host, g);
@@ -51967,37 +52009,129 @@ function espShDeckReload(host, g) {
   }, zoops);
 }
 function espDeckDirty(host) {
+  host = espDeckHost(host);
   ESP_DECK.dirty = true;
   var b = host.querySelector('.esp-deck-save');
   if (b) b.disabled = false;
 }
+// (5.93.6) a slot as kept: null, or {id, style?, accent?, label?} (an id alone before 5.93.6)
+function espDeckSlot(x) {
+  if (!x) return null;
+  if (typeof x === 'string') return x === '-' ? null : {id: x};
+  return x.id ? JSON.parse(JSON.stringify(x)) : null;
+}
+function espDeckSwap(pages, p1, s1, p2, s2) {
+  var a = pages[p1].tiles, b = pages[p2].tiles, x = a[s1] || null;
+  while (a.length <= s1) a.push(null);
+  while (b.length <= s2) b.push(null);
+  a[s1] = b[s2] || null; b[s2] = x;
+}
+// one tile drawn as the display draws it: the screens' "lamp and state" widget in the tile's look and colour
+function espDeckTileDraw(cv, slot, it, pg) {
+  if (!cv.isConnected && !cv.parentNode) return;
+  var r = cv.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
+  var W = Math.max(60, Math.round(r.width || 120)), H = Math.max(50, Math.round(r.height || 90));
+  cv.width = W * dpr; cv.height = H * dpr;
+  var c = cv.getContext('2d');
+  c.setTransform(dpr, 0, 0, dpr, 0, 0);
+  c.fillStyle = ESP_PS_P.BG; c.fillRect(0, 0, W, H);
+  var byId = {};
+  if (it) byId[it.id] = it;
+  var w = {type: 'state', item: slot.id, label: slot.label || (it ? it.name : slot.id), at: [0, 0, 1, 1]};
+  if (slot.style) w.style = slot.style;
+  if (slot.accent) w.accent = slot.accent;
+  try { espPsDrawWidget(c, w, 3, 3, W - 6, H - 6, byId); } catch (e) { /* a look the page does not know: left blank */ }
+}
+// (5.93.6) a tile as a Stream Deck key is set up: what it runs, its look, its colour, a name of your own
 function espDeckPick(host, g, pg, slot) {
-  var box = el('div', 'esp-deck-pick');
+  var cur = espDeckSlot(pg.tiles[slot]) || {id: null};
+  var box = el('div', 'esp-deck-ed');
+  var left = el('div', 'esp-deck-ed-l');
+  var right = el('div', 'esp-deck-ed-r');
+  box.appendChild(left); box.appendChild(right);
+  left.appendChild(el('div', 'ntf-flabel', 'What it runs'));
   var q = el('input', 'esp-deck-q');
   q.type = 'search'; q.placeholder = 'Find an item';
   ESP_DECK_QS.all = (ESP_DECK.d.catalog || []).slice();
-  box.appendChild(qsAttach(q, ESP_DECK_QS));
+  left.appendChild(qsAttach(q, ESP_DECK_QS));
   var list = el('div', 'esp-deck-list');
-  box.appendChild(list);
+  left.appendChild(list);
+  // the preview and the look
+  var pv = el('div', 'esp-deck-pv');
+  var pcv = el('canvas', 'esp-deck-pvcv');
+  pv.appendChild(pcv);
+  right.appendChild(pv);
+  var nmf = el('input', 'esp-deck-lab');
+  nmf.type = 'text'; nmf.maxLength = 23; nmf.value = cur.label || '';
+  var looks = el('div', 'esp-ps-looks esp-deck-looks');
+  var acc = el('div', 'esp-ps-accents');
+  var redraw = function () {
+    var it = cur.id ? espDeckItem(cur.id) : null;
+    nmf.placeholder = it ? it.name : 'Its own name';
+    espDeckTileDraw(pcv, cur.id ? cur : {id: '', label: 'Pick an item'}, it, pg);
+    Array.prototype.forEach.call(looks.querySelectorAll('.esp-ps-look'), function (b) {
+      b.classList.toggle('on', (cur.style || 'classic') === b.dataset.look);
+      var one = JSON.parse(JSON.stringify(cur.id ? cur : {id: '', label: 'Item'}));
+      if (b.dataset.look === 'classic') delete one.style; else one.style = b.dataset.look;
+      espDeckTileDraw(b.querySelector('canvas'), one, it, pg);
+    });
+    Array.prototype.forEach.call(acc.querySelectorAll('.esp-ps-sw'), function (b) {
+      b.classList.toggle('on', b.classList.contains('auto') ? !cur.accent : cur.accent === b.title);
+    });
+    Array.prototype.forEach.call(list.querySelectorAll('.esp-deck-li'), function (b) { b.classList.toggle('on', b.dataset.id === cur.id); });
+  };
   var fill = function () {
     list.textContent = '';
     var want = qsCompile(String(q.value || '').trim(), ESP_DECK_QS);
     ESP_DECK_QS.all.filter(function (it) { return !want || want(it); }).slice(0, 200).forEach(function (it) {
-      var r = el('button', 'esp-deck-li' + (it.visible ? '' : ' off'));
-      r.type = 'button';
+      var r = el('button', 'esp-deck-li' + (it.visible ? '' : ' off') + (it.id === cur.id ? ' on' : ''));
+      r.type = 'button'; r.dataset.id = it.id;
       r.appendChild(el('b', '', it.name));
-      r.appendChild(el('span', 'dim', [it.room, it.kind, it.visible ? '' : 'not granted', it.ro ? 'shows only' : ''].filter(Boolean).join(' \u00b7 ')));
-      r.onclick = function () { pg.tiles[slot] = it.id; espDeckDirty(host); closeZModal(); espDeckDraw(host, g); };
+      r.appendChild(el('span', 'dim', [it.room, it.kind, it.visible ? '' : 'not granted', it.ro ? 'shows only' : it.allowed === false ? 'not granted to run' : ''].filter(Boolean).join(' \u00b7 ')));
+      r.onclick = function () { cur.id = it.id; redraw(); };
       list.appendChild(r);
     });
   };
   q.oninput = fill;
   fill();
-  var clear = el('button', 'btn ghost', 'Clear this tile'); clear.type = 'button';
-  clear.onclick = function () { pg.tiles[slot] = null; espDeckDirty(host); closeZModal(); espDeckDraw(host, g); };
-  box.appendChild(clear);
-  zmodal('Tile ' + (slot + 1) + (pg.name ? ' on ' + pg.name : ''), box);
-  setTimeout(function () { try { q.focus(); } catch (e) {} }, 30);
+  ESP_PS_LOOKS.forEach(function (lk) {
+    var b = el('button', 'esp-ps-look'); b.type = 'button'; b.dataset.look = lk[0]; b.title = lk[2];
+    var c = el('canvas'); b.appendChild(c);
+    b.appendChild(el('span', '', lk[1]));
+    b.onclick = function () { if (lk[0] === 'classic') delete cur.style; else cur.style = lk[0]; redraw(); };
+    looks.appendChild(b);
+  });
+  var sw0 = el('button', 'esp-ps-sw auto'); sw0.type = 'button'; sw0.title = 'By its state: green when on, red when alerting'; sw0.textContent = 'State';
+  sw0.onclick = function () { delete cur.accent; redraw(); };
+  acc.appendChild(sw0);
+  ESP_PS_ACCENTS.forEach(function (hx) {
+    var b = el('button', 'esp-ps-sw'); b.type = 'button'; b.style.background = hx; b.title = hx;
+    b.onclick = function () { cur.accent = hx; redraw(); };
+    acc.appendChild(b);
+  });
+  var pc = el('input', 'esp-ps-color'); pc.type = 'color'; pc.value = cur.accent || '#58a6ff'; pc.title = 'Any colour';
+  pc.oninput = function () { cur.accent = pc.value.toLowerCase(); redraw(); };
+  acc.appendChild(pc);
+  nmf.oninput = function () { if (nmf.value.trim()) cur.label = nmf.value; else delete cur.label; redraw(); };
+  right.appendChild(espPsField('Name', nmf, true));
+  right.appendChild(espPsField('Look', looks, true));
+  right.appendChild(espPsField('Colour', acc, true));
+  right.appendChild(el('p', 'esp-ps-hint', 'The looks of the Stream Deck plugin\u2019s keys. A gateway before firmware 1.15.4 draws every tile classic.'));
+  zmodal('Tile ' + (slot + 1) + (pg.name ? ' on ' + pg.name : ''), box, [
+    {words: 'Clear this tile', icon: 'trash', go: function () { pg.tiles[slot] = null; espDeckDirty(host); closeZModal(); espDeckDraw(host, g); }},
+    {spacer: true},
+    {words: 'Cancel', close: true},
+    {words: 'Done', cls: 'primary', icon: 'check', go: function () {
+      if (!cur.id) { toast('Pick what the tile runs first', false); return; }
+      while (pg.tiles.length <= slot) pg.tiles.push(null);
+      var keep = {id: cur.id};
+      if (cur.style) keep.style = cur.style;
+      if (cur.accent) keep.accent = cur.accent;
+      if (cur.label && cur.label.trim()) keep.label = cur.label.trim();
+      pg.tiles[slot] = Object.keys(keep).length > 1 ? keep : cur.id;
+      espDeckDirty(host); closeZModal(); espDeckDraw(host, g);
+    }}], 'large');
+  setTimeout(function () { redraw(); try { q.focus(); } catch (e) {} }, 30);
 }
 /* (5.93, esp32 PROTOCOL.md 26) The Raspberry Pi's Pirate Audio display: screens laid out here - a name over a 6 x 6
    grid of widgets fed by the deck's catalogue (the same items, the same grants as a deck) and by ZIGMon itself (the

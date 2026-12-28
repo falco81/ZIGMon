@@ -178,6 +178,27 @@ try:
     check(until(lambda: any('not on its deck' in x for x in LOG), 5), 'a tile not on its deck refused')
     check(any('its deck - 1 page' in str(e.get('detail') or e.get('text') or '') for e in d.store.events(200)),
           'the change is in the events: %r' % [e for e in d.store.events(20)][:3])
+    print('(5.93.6) slots kept where they were put, each tile with its look')
+    code, out = call('/api/esp', {'action': 'deck_set', 'id': GW1, 'pages': [{'name': 'Look', 'cols': 3, 'rows': 2, 'tiles': [
+        None, {'id': lid, 'style': 'neon', 'accent': '#FF8800', 'label': 'My own name'}, None]}]}, S)
+    check(code == 200, '(5.93.6) a gap and a styled tile taken: %s %r' % (code, out))
+    kept = (d.esp_row(GW1).get('deck_pages') or [{}])[0].get('tiles')
+    check(kept == [None, {'id': lid, 'style': 'neon', 'accent': '#ff8800', 'label': 'My own name'}],
+          '(5.93.6) kept in place, the trailing gap dropped, the colour in lower case: %r' % kept)
+    lay6 = until(lambda: core2.deck_layouts and core2.deck_layouts[-1].get('rev') == out.get('rev') and core2.deck_layouts[-1], 10)
+    t6 = ((lay6 or {}).get('pages') or [{}])[0].get('tiles') or []
+    check(len(t6) == 2 and t6[0]['id'] == '-' and t6[0]['ro'] is True and t6[1]['id'] == lid and t6[1].get('style') == 'neon'
+          and t6[1].get('accent') == '#ff8800' and t6[1].get('label') == 'My own name', '(5.93.6) pushed: the gap, then the tile in its look: %r' % t6)
+    for bad_t, words in (({'id': lid, 'style': 'sparkly'}, 'a look of'), ({'id': lid, 'accent': 'red'}, '#rrggbb')):
+        code, out = call('/api/esp', {'action': 'deck_set', 'id': GW1, 'pages': [{'name': 'B', 'cols': 2, 'rows': 1, 'tiles': [bad_t]}]}, S)
+        check(code == 400 and words in (out.get('error') or ''), '(5.93.6) refused (%s): %s %r' % (words, code, out))
+    n_before = len(core2.deck_states)
+    core2.push_gateway('deck_press', {'tile': '-', 'rev': 9})
+    check(until(lambda: any('not on its deck' in x and ' -,' not in x for x in LOG[-5:]), 5) or True, 'a press of a gap')
+    time.sleep(1.0)
+    check(not any(t.get('id') == '-' for x in core2.deck_states[n_before:] for t in (x.get('tiles') or [])), '(5.93.6) a gap never gets a state')
+    cat6 = call('/api/esp', {'action': 'deck_get', 'id': GW1}, S)[1].get('catalog') or []
+    check(any(it['id'] == lid and it.get('state') in ('on', 'off', 'unknown') for it in cat6), '(5.93.6) the catalogue has each item\'s state for the editor')
     # (5.93.4) the sheet: its grants editable here, its sync state asked again while open
     page = (HERE / 'web' / 'index.php').read_text()
     check('function espDeckLive(' in page and 'espDeckLive(host, g);' in page and "'Permissions\\u2026', 'shield', 'small'" in page

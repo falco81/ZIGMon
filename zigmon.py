@@ -16139,6 +16139,17 @@ class EspGateways(object):
                 # (5.93.4) also one this deck's grants do not let it run (seen through "See the house" alone)
                 'ro': not item.get('actions') or not self.deck_allowed(caps, item)}
 
+    ESP_DECK_GAP = {'id': '-', 'label': '', 'icon': 'dot', 'state': 'unknown', 'value': '', 'hold': False, 'ro': True}
+
+    def esp_deck_slot(self, slot):
+        """(5.93.6) One slot of a page as kept: None (empty), or {id, style?, accent?, label?} - an id alone was a slot
+        before 5.93.6."""
+        if isinstance(slot, str):
+            return {'id': slot} if slot and slot != '-' else None
+        if isinstance(slot, dict) and isinstance(slot.get('id'), str) and slot['id'] and slot['id'] != '-':
+            return slot
+        return None
+
     def esp_deck_layout(self, row):
         """The layout pushed to the gateway: each page with its tiles, looked up in the deck's catalogue now - a tile
         whose item went (or that its grants no longer show) is left out."""
@@ -16150,12 +16161,27 @@ class EspGateways(object):
             if not isinstance(pg, dict):
                 continue
             tiles = []
-            for iid in pg.get('tiles') or []:
-                it = items.get(iid)
+            for slot in (pg.get('tiles') or [])[:pg['cols'] * pg['rows']]:
+                one = self.esp_deck_slot(slot)
+                it = items.get(one['id']) if one else None
                 if it is not None and self.deck_visible(caps, it):
-                    tiles.append(self._esp_deck_tile(caps, it))
+                    t = self._esp_deck_tile(caps, it)
+                    # (5.93.6) its look, as a Stream Deck key's: the style, the colour, a name of the user's own
+                    if one.get('label'):
+                        t['label'] = esp_words(one['label'], 23)
+                    if one.get('style'):
+                        t['style'] = one['style']
+                    if one.get('accent'):
+                        t['accent'] = one['accent']
+                    tiles.append(t)
+                else:
+                    # (5.93.6) an empty slot keeps its place: the next tile stays where it was put (gateway 1.15.4
+                    # draws nothing there; an older one, which takes "-" as an id, an empty tile that only shows)
+                    tiles.append(dict(self.ESP_DECK_GAP))
+            while tiles and tiles[-1]['id'] == '-':
+                tiles.pop()
             pages.append({'name': esp_words(pg.get('name') or '', 23), 'cols': pg['cols'], 'rows': pg['rows'],
-                          'tiles': tiles[:pg['cols'] * pg['rows']]})
+                          'tiles': tiles})
         return {'rev': int(row.get('deck_rev') or 0), 'pages': pages}
 
     def esp_deck_view(self, gwid):
@@ -16170,7 +16196,9 @@ class EspGateways(object):
                 'icon': it.get('icon'), 'cap': it.get('cap'), 'visible': self.deck_visible(caps, it),
                 'ro': not it.get('actions'),   # (5.93.3) shows only: the editor says so
                 # (5.93.4) whether its grants let a press run it ("not granted to run" in the editor)
-                'allowed': bool(it.get('actions')) and self.deck_allowed(caps, it)}
+                'allowed': bool(it.get('actions')) and self.deck_allowed(caps, it),
+                # (5.93.6) its state now, so the editor draws each tile as the screen will
+                'state': self._esp_deck_tile(caps, it)['state'], 'value': self._esp_deck_tile(caps, it)['value']}
                for it in self.deck_items()]
         return {'ok': True, 'board': self.esp_deck_board(row, rt), 'pages': row.get('deck_pages') or [],
                 'caps': caps, 'catalog': cat, 'rev': int(row.get('deck_rev') or 0),
@@ -16197,11 +16225,30 @@ class EspGateways(object):
                 raise ValueError('page %d: at most %d tiles' % (i + 1, cols * rows))
             ids = []
             for t in tiles:
-                if not isinstance(t, str) or t not in known:
-                    raise ValueError('page %d: %s is not in the catalogue' % (i + 1, esp_words(str(t), 40)))
-                if len(t) > 47 or not self.DECK_ID.match(t):
-                    raise ValueError('page %d: %s cannot be a tile (its id is too long)' % (i + 1, esp_words(t, 40)))
-                ids.append(t)
+                # (5.93.6) a slot: empty (null) or an item, with its look - each kept where it was put
+                if t is None or t == '' or t == '-':
+                    ids.append(None)
+                    continue
+                look = t if isinstance(t, dict) else {}
+                tid = look.get('id') if isinstance(t, dict) else t
+                if not isinstance(tid, str) or tid not in known:
+                    raise ValueError('page %d: %s is not in the catalogue' % (i + 1, esp_words(str(tid), 40)))
+                if len(tid) > 47 or not self.DECK_ID.match(tid):
+                    raise ValueError('page %d: %s cannot be a tile (its id is too long)' % (i + 1, esp_words(tid, 40)))
+                one = {'id': tid}
+                if look.get('style') not in (None, '', 'classic'):
+                    if look['style'] not in self.ESP_PS_STYLES:
+                        raise ValueError('page %d: a look of %s' % (i + 1, ', '.join(self.ESP_PS_STYLES)))
+                    one['style'] = look['style']
+                if look.get('accent') not in (None, ''):
+                    if not isinstance(look['accent'], str) or not self.ESP_PS_ACCENT.match(look['accent']):
+                        raise ValueError('page %d: a colour is #rrggbb' % (i + 1))
+                    one['accent'] = look['accent'].lower()
+                if isinstance(look.get('label'), str) and look['label'].strip():
+                    one['label'] = esp_words(look['label'].strip(), 23)
+                ids.append(one if len(one) > 1 else tid)
+            while ids and ids[-1] is None:
+                ids.pop()
             clean.append({'name': esp_words(str(pg.get('name') or ''), 23), 'cols': cols, 'rows': rows, 'tiles': ids})
         fields = {'deck_pages': clean, 'deck_rev': int(row.get('deck_rev') or 0) + 1}
         if caps is not None:
@@ -16261,10 +16308,10 @@ class EspGateways(object):
                 row.get('name'), lay['rev'], len(lay['pages']), '' if len(lay['pages']) == 1 else 's',
                 sum(len(p['tiles']) for p in lay['pages']),
                 '' if sum(len(p['tiles']) for p in lay['pages']) == 1 else 's', why), 'info')
-            rt['deck_states'] = {t['id']: (t['state'], t['value']) for p in lay['pages'] for t in p['tiles']}
+            rt['deck_states'] = {t['id']: (t['state'], t['value']) for p in lay['pages'] for t in p['tiles'] if t['id'] != '-'}
             return
         was = rt.get('deck_states') or {}
-        now = {t['id']: (t['state'], t['value']) for p in lay['pages'] for t in p['tiles']}
+        now = {t['id']: (t['state'], t['value']) for p in lay['pages'] for t in p['tiles'] if t['id'] != '-'}
         diff = [{'id': k, 'state': v[0], 'value': v[1]} for k, v in now.items() if was.get(k) != v]
         if diff:
             self._esp_call(row, 'POST', '/m/deck/state', {'rev': lay['rev'], 'tiles': diff[:48]})
@@ -16278,7 +16325,7 @@ class EspGateways(object):
         gateway's grants; the tile's new state goes back at once."""
         tile = str(one.get('tile') or '')[:47]
         lay = self.esp_deck_layout(row)
-        if not any(t['id'] == tile for p in lay['pages'] for t in p['tiles']):
+        if tile == '-' or not any(t['id'] == tile for p in lay['pages'] for t in p['tiles']):
             log('ESP32 gateway %s: a press of %s, not on its deck' % (row.get('name'), esp_words(tile, 40)), 'info')
             return 404, {'ok': False}
         inst = self._esp_deck_inst(row)

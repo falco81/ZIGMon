@@ -168,6 +168,47 @@ const look = () => {
         await p.waitForFunction(() => { const f = Array.from(document.querySelectorAll('#esp-sheet .esp-sh-sec[data-sec="pscreens"] .esp-fact .v')).map((x) => x.textContent); return f.some((t) => /rev \d+, in sync|waiting to send/.test(t)) && !ESP_PS.dirty; }, null, {timeout: 15000});
         ok(true, W + 'sent');
       }
+      // (5.93.6) the deck editor: a page, a tile set up as a Stream Deck key (item, look, colour, its own name) after the sheet
+      // redrew; dragged to another slot; saved with the empty slot before it kept
+      await p.evaluate((g) => { espGwOpen(g, 'deck'); }, cfg.gw);
+      await p.waitForFunction(() => document.querySelector('#esp-sheet .esp-deck .esp-deck-bar'), null, {timeout: 20000});
+      // an empty page to start from: the pages there are removed first
+      for (let k = 0; k < 9; k++) {
+        const gone = await p.evaluate(() => { const r = Array.from(document.querySelectorAll('#esp-sheet .esp-deck-page .esp-deck-ph button')).filter((x) => /Remove/.test(x.textContent))[0]; if (r) r.click(); return !!r; });
+        if (!gone) break;
+        await wait(100);
+      }
+      await p.evaluate(() => Array.from(document.querySelectorAll('#esp-sheet .esp-deck-bar button')).filter((x) => /Add a page/.test(x.textContent))[0].click());
+      await p.waitForFunction(() => document.querySelectorAll('#esp-sheet .esp-deck .esp-deck-tile').length >= 6, null, {timeout: 5000});
+      await p.evaluate(() => { document.querySelectorAll('#esp-sheet .esp-deck .esp-deck-page')[0].querySelectorAll('.esp-deck-tile')[0].click(); });
+      await p.waitForFunction(() => { const z = document.getElementById('zmodal'); return z && !z.hidden && z.querySelector('.esp-deck-li'); }, null, {timeout: 5000});
+      await p.evaluate(() => espSheetDraw());   // the sheet redraws while the editor is open
+      await wait(200);
+      const picked = await p.evaluate(() => { const li = Array.from(document.querySelectorAll('#zmodal .esp-deck-li')).filter((x) => !x.classList.contains('off'))[0];
+        li.click(); return li.dataset.id; });
+      await p.evaluate(() => { document.querySelector('#zmodal .esp-ps-look[data-look="neon"]').click(); document.querySelectorAll('#zmodal .esp-ps-sw:not(.auto)')[3].click();
+        const n = document.querySelector('#zmodal .esp-deck-lab'); n.value = 'Made-up name'; n.dispatchEvent(new Event('input')); });
+      await wait(300);
+      const looksInk = await p.evaluate(() => Array.from(document.querySelectorAll('#zmodal .esp-deck-looks canvas')).map((c) => {
+        const x = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let n = 0; for (let i = 0; i < x.length; i += 4) if (x[i] + x[i + 1] + x[i + 2] > 120) n++; return n; }));
+      ok(looksInk.length === 10 && looksInk.every((n) => n > 20), W + 'the ten looks drawn with the item: ' + JSON.stringify(looksInk));
+      if (vw[2] === 'desktop') await p.screenshot({path: cfg.shots + '/zigmon-desktop-deck-tile-editor.png'});
+      await p.evaluate(() => Array.from(document.querySelectorAll('#zmodal-foot button')).filter((x) => /Done/.test(x.textContent))[0].click());
+      await wait(300);
+      let t0 = await p.evaluate(() => ({nm: Array.from(document.querySelectorAll('#esp-sheet .esp-deck .esp-deck-nm')).map((x) => x.textContent),
+        slot: JSON.stringify(ESP_DECK.pages[0].tiles[0]), save: !document.querySelector('#esp-sheet .esp-deck-save').disabled}));
+      ok(t0.nm.indexOf('Made-up name') >= 0 && /"style":"neon"/.test(t0.slot) && /"accent":"#/.test(t0.slot) && t0.save,
+        W + 'the tile set up shows at once, Save on: ' + JSON.stringify(t0));
+      // dragged from slot 1 to slot 5: slot 1 empty, slot 5 the tile
+      await p.dragAndDrop('#esp-sheet .esp-deck-page .esp-deck-tile[data-slot="0"]', '#esp-sheet .esp-deck-page .esp-deck-tile[data-slot="4"]');
+      await wait(300);
+      t0 = await p.evaluate(() => ESP_DECK.pages[0].tiles.map((x) => x ? (x.id || x) : null));
+      ok(!t0[0] && t0[4] === picked, W + 'dragged to slot 5: ' + JSON.stringify(t0));
+      if (vw[2] === 'desktop') await p.screenshot({path: cfg.shots + '/zigmon-desktop-deck-dragged.png'});
+      await p.evaluate(() => document.querySelector('#esp-sheet .esp-deck-save').click());
+      await p.waitForFunction(() => !ESP_DECK.dirty && ESP_DECK.d && ESP_DECK.d.pages && ESP_DECK.d.pages[0], null, {timeout: 15000});
+      t0 = await p.evaluate(() => ESP_DECK.d.pages[0].tiles.map((x) => x ? (x.id || x) : null));
+      ok(t0.length === 5 && !t0[0] && t0[4] === picked, W + 'saved where it was put (four empty slots before it): ' + JSON.stringify(t0));
       // (5.93.5) the Deck section's grants: the Stream Deck's chips and its Permissions dialog, which opens and saves
       await p.evaluate((g) => { espGwOpen(g, 'deck'); }, cfg.gw);
       await p.waitForFunction(() => document.querySelector('#esp-sheet .esp-deck-grants .esp-deck-perm'), null, {timeout: 20000});
@@ -193,7 +234,7 @@ const look = () => {
       try { await p.screenshot({path: cfg.shots + '/zigmon-' + vw[2] + '-fail.png'}); } catch (e3) { /* the page went */ }
       let dbg = '';
       try { dbg = await p.evaluate(() => JSON.stringify({chips: Array.from(document.querySelectorAll('#esp-sheet .esp-deck-grants .dk-chip')).map((c) => c.textContent),
-        caps: ((ESP_DECK.d || {}).caps || {}).switch, sent: (ESP_DECK.d || {}).sent, rev: (ESP_DECK.d || {}).rev, err: (ESP_DECK.d || {}).error, facts: Array.from(document.querySelectorAll('#esp-sheet .esp-deck .esp-fact .v')).map((x) => x.textContent), sec: (document.querySelector('#esp-sheet .esp-sh-nav .on') || {}).textContent})); } catch (e4) { /* */ }
+        caps: ((ESP_DECK.d || {}).caps || {}).switch, toast: (document.getElementById('toast') || {}).textContent, pages: (ESP_DECK.pages || []).length, sent: (ESP_DECK.d || {}).sent, rev: (ESP_DECK.d || {}).rev, err: (ESP_DECK.d || {}).error, facts: Array.from(document.querySelectorAll('#esp-sheet .esp-deck .esp-fact .v')).map((x) => x.textContent), sec: (document.querySelector('#esp-sheet .esp-sh-nav .on') || {}).textContent})); } catch (e4) { /* */ }
       if (dbg) out.bad.push(W + 'the deck then: ' + dbg);
       let said = '';
       try { said = await p.evaluate(() => { const z = document.getElementById('zmodal'); return z && !z.hidden ? (z.querySelector('.zm-said, .said, .err, .warn') || {}).textContent || z.textContent.slice(-300) : ''; }); } catch (e2) { /* the page went */ }
