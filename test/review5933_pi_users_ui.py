@@ -55,6 +55,7 @@ H = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(H)
 root = W / 'root'
 (root / 'etc').mkdir(parents=True)
+(root / 'root').mkdir(mode=0o700)   # (helper 4) root's home, for its keys
 pw = ['root:x:0:0:root:/root:/bin/bash', 'zigmon-gw:x:999:985::/var/lib/zigmon-gw:/usr/sbin/nologin',
       'admin:x:1000:1000::/home/admin:/bin/bash']
 for i, n in enumerate(NAMES):

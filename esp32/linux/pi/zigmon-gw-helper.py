@@ -39,7 +39,7 @@ import sys
 
 DATA = '/var/lib/zigmon-gw'
 # (1.15.0) asked for by the gateway (verb version): firmware that needs a newer helper says to run install.sh
-HELPER_VERSION = 3
+HELPER_VERSION = 4
 # (helper 3) the ZIGMon release keys (deploy/release-keys): firmware.json signed by one of them names the program a
 # system update may take files from
 RELEASE_KEYS = {
@@ -370,7 +370,8 @@ def ssh_status(root, run_out):
     users = [{'name': u['name'], 'uid': u['uid'], 'sudo': u['name'] in sudo, 'keys': keys_of(root, u['home'])} for u in login_users(root)]
     st = sshd_settings(root)
     st.update({'enabled': run_out(['systemctl', 'is-active', 'ssh']).strip() == 'active', 'users': users,
-               'root_password': root_has_password(root), 'root_keys': keys_of(root, '/root')})
+               'root_password': root_has_password(root), 'root_keys': keys_of(root, '/root'),
+               'root_keys_edit': True})   # (helper 4) root's own SSH keys: root-key-add, root-key-del
     return st
 
 
@@ -429,6 +430,8 @@ def ssh_verb(verb, args, root, run, run_in):
             return False, 'password: 8-128 characters, no ":" or line break', None
         rc = run_in(['chpasswd'], 'root:%s\n' % pw)
         return rc == 0, '' if rc == 0 else 'chpasswd refused it', None
+    if verb in ('root-key-add', 'root-key-del'):
+        return root_key_edit(verb, args, root)       # (helper 4) root's own keys: no user name
     if not isinstance(name, str) or not USER_RE.fullmatch(name) or name in PROTECTED:
         return False, 'name: a user name (a-z, 0-9, _ and -), not root or zigmon-gw', None
     if verb == 'user-add':
@@ -510,8 +513,63 @@ def ssh_verb(verb, args, root, run, run_in):
     return False, 'not something the helper does', None
 
 
+def root_key_edit(verb, args, root):
+    """(helper 4) root's own SSH keys, for "Root login: with an SSH key only": one OpenSSH public key line added, or one
+    removed by its fingerprint, in /root/.ssh/authorized_keys. Written as root, so nothing in the way may be a link:
+    /root/.ssh must be a directory of root's (made 0700 when missing), the file is never followed through a link and is
+    replaced whole (a new file, then renamed over it). Other lines (options, comments) stay as they are."""
+    key, fp = args.get('key'), args.get('fp')
+    if verb == 'root-key-add' and not key_parse(key):
+        return False, 'key: one OpenSSH public key line (ssh-ed25519 AAAA... comment)', None
+    if verb == 'root-key-del' and not (isinstance(fp, str) and 0 < len(fp) <= 80):
+        return False, 'fp: the key\'s fingerprint', None
+    home = os.path.join(root, 'root')
+    d = os.path.join(home, '.ssh')
+    try:
+        st = os.lstat(d)
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+            return False, '/root/.ssh is not a plain directory - not touched', None
+        if os.path.realpath(root) == '/' and st.st_uid != 0:
+            return False, '/root/.ssh is not root\'s - not touched', None
+    except FileNotFoundError:
+        try:
+            os.mkdir(d, 0o700)
+        except OSError as e:
+            return False, '/root/.ssh could not be made: %s' % (e.strerror or e), None
+    ak = os.path.join(d, 'authorized_keys')
+    lines = []
+    try:
+        fd = os.open(ak, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_CLOEXEC', 0))
+        with os.fdopen(fd, encoding='utf-8', errors='replace') as f:
+            lines = f.read(256 * 1024).splitlines()
+    except FileNotFoundError:
+        pass
+    except OSError:
+        return False, '/root/.ssh/authorized_keys could not be read (a link?) - not touched', None
+    if verb == 'root-key-add':
+        k = key_parse(key)
+        if any((key_parse(ln) or (0, 0, 0, None))[3] == k[3] for ln in lines):
+            return False, 'that key is there already', None
+        lines.append('%s %s %s' % (k[0], k[1], k[2]) if k[2] else '%s %s' % (k[0], k[1]))
+    else:
+        keep = [ln for ln in lines if (key_parse(ln) or (0, 0, 0, None))[3] != fp]
+        if len(keep) == len(lines):
+            return False, 'no key with that fingerprint', None
+        lines = keep
+    tmp = ak + '.zgw-tmp'
+    try:
+        os.unlink(tmp)
+    except FileNotFoundError:
+        pass
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0), 0o600)
+    with os.fdopen(fd, 'w', encoding='utf-8') as f:
+        f.write('\n'.join(lines) + ('\n' if lines else ''))
+    os.replace(tmp, ak)
+    return True, '', None
+
+
 SSH_VERBS = ('ssh-status', 'ssh-enable', 'sshd-config', 'root-password', 'user-add', 'user-del', 'user-sudo', 'user-password',
-             'key-add', 'key-del')
+             'key-add', 'key-del', 'root-key-add', 'root-key-del')
 
 
 def handle(req, root='/', boot=None, run=None, run_in=None, run_out=None):

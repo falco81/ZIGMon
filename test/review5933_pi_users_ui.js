@@ -83,6 +83,20 @@ async function admin(p) {   // the gateway's admin password asked by every chang
       await admin(p);
       for (let i = 0; i < 60 && !out.posts.some((x) => x.action === 'root-password'); i++) await wait(250);
       await wait(800);
+      // (1.15.6, helper 4) root's own SSH keys: a box under root login, a key added through the admin password
+      const blob = Buffer.concat([Buffer.from([0, 0, 0, 11]), Buffer.from('ssh-ed25519'), Buffer.from([0, 0, 0, 32]), Buffer.alloc(32, 7)]);
+      const rkey = 'ssh-ed25519 ' + blob.toString('base64') + ' me@laptop';
+      await p.waitForSelector('.root-keys textarea');
+      await p.fill('.root-keys textarea', rkey);
+      await p.click('.root-keys button[data-act=root-key-add]');
+      await admin(p);
+      for (let i = 0; i < 60 && !out.posts.some((x) => x.action === 'root-key-add'); i++) await wait(250);
+      await p.waitForSelector('.root-keys .pu-key', {timeout: 15000}).catch(() => {});
+      const rk = await p.evaluate(() => ({keys: Array.from(document.querySelectorAll('.root-keys .pu-kc')).map((x) => x.textContent),
+        del: !!document.querySelector('.root-keys button[data-act=root-key-del]')}));
+      ok(out.posts.some((x) => x.action === 'root-key-add' && x.args && x.args.key === rkey) && rk.keys.join() === 'me@laptop' && rk.del,
+         W + "root's key added and listed with its remove button: " + JSON.stringify(rk));
+      await p.screenshot({path: cfg.shots + '/users-rootkey-' + vw[2] + '.png'});
       // Add a user: the sheet in its "new" form, the pair there too
       await p.click('button[data-act=user-new]');
       await p.waitForSelector('#sheet:not([hidden]) button[data-act=user-add]');

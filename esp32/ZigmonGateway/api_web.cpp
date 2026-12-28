@@ -632,7 +632,8 @@ void systemShutdown(Ctx& c) {
 // travels only in the request to the helper (a 0600 file it deletes at once) and on to chpasswd's stdin, never logged.
 void systemSsh(Ctx& c) {
   static const char* const kActions[] = {"ssh-enable", "sshd-config", "root-password", "user-add", "user-del", "user-sudo",
-                                         "user-password", "key-add", "key-del"};
+                                         "user-password", "key-add", "key-del",
+                                         "root-key-add", "root-key-del"};   // (1.15.6, helper 4) root's own SSH keys
   const char* verb = "ssh-status";
   if (c.post) {
     const char* a = jstr(c.in, "action", 24);

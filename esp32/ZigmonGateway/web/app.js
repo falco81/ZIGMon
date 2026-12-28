@@ -12091,8 +12091,31 @@ function qsTake(i) {
           switchFld(pwSw, 'Password login', 'Off: only SSH keys (safer).'),
           fld('Root login', root, 'Who may log in as root over SSH.'),
           rootPw.el, h('div.card-foot', rootGo),
-          (st.root_keys || []).length ? h('div.help', 'root\'s own keys: ' + st.root_keys.map((k) => k.type + ' ' + k.fp).join(', ')) : null),
+          rootKeys()),
         usersCard(users)));
+    };
+    // (1.15.6) root's own SSH keys, for "Root login: with an SSH key only": listed, one added, one removed (helper 4)
+    const rootKeys = () => {
+      const ks = st.root_keys || [];
+      const rows = ks.map((k) => h('div.pu-key',
+        h('span.badge.plain.mono', String(k.type || '').replace('ssh-', '')),
+        h('span.pu-kc', k.comment || '(no comment)'), h('span.mono.dim.pu-fp', String(k.fp || '').replace(/^SHA256:/, '').slice(0, 12) + '…'),
+        st.root_keys_edit ? h('button.icon', { type: 'button', 'data-act': 'root-key-del', title: 'Remove this key', 'aria-label': 'Remove root\'s key ' + (k.comment || k.fp),
+          onclick: (e) => act('root-key-del', { fp: k.fp }, 'Remove this key from root?', st.root_login === 'prohibit-password' && ks.length === 1 ? 'It is root\'s only key: root cannot log in over SSH without it.' : '', e.currentTarget).then(draw) }, icon('x')) : null));
+      const wrap = h('div.root-keys', h('div.pu-sub', 'Root\'s SSH keys'),
+        rows.length ? h('div.pu-keys', rows) : h('div.help', st.root_login === 'prohibit-password' ? 'None yet: with "With an SSH key only" root cannot log in over SSH until a key is added here.' : 'None.'));
+      if (!st.root_keys_edit) {
+        wrap.appendChild(h('div.help', 'Adding a key for root needs the newer root helper: it comes with the next firmware update from ZIGMon (System - Root helper).'));
+        return wrap;
+      }
+      const key = h('textarea', { rows: 2, placeholder: 'ssh-ed25519 AAAA... you@pc', spellcheck: 'false', 'aria-label': 'A new SSH key for root' });
+      const addKey = h('button', { type: 'button', 'data-act': 'root-key-add', onclick: (e) => {
+        const v = key.value.trim(); if (!v) return;
+        act('root-key-add', { key: v }, 'Add this key for root?', 'Whoever has its private key can then log in as root where root login allows a key.', e.currentTarget).then((ok) => { if (ok) key.value = ''; draw(); });
+      } }, icon('key'), 'Add key');
+      wrap.appendChild(h('div.field', key));
+      wrap.appendChild(h('div.pu-line', addKey));
+      return wrap;
     };
     // (1.15.3) the users as one list - one compact row each, edited in a sheet - not a card each (ten users were ten cards)
     const USERS_QS = (rows) => ({ rows,

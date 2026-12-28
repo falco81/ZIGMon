@@ -151,6 +151,33 @@ for bad_key in ('ssh-ed25519 notbase64!!', 'ssh-dss AAAAB3NzaC1kc3M= x', blob_li
 check(h('key-del', name='admin', fp=fp1)['ok'] and fp1 not in json.dumps(h('ssh-status')['data']), 'a key removed by fingerprint')
 check(not h('key-del', name='admin', fp='SHA256:nope')['ok'], 'an unknown fingerprint removed')
 
+print('root\'s keys')   # (helper 4)
+rk = root / 'root/.ssh/authorized_keys'
+check(not h('root-key-add', key=k1)['ok'], 'a key for root without a /root')   # said, not a crash
+(root / 'root').mkdir(mode=0o700, exist_ok=True)
+check(h('ssh-status')['data'].get('root_keys_edit') is True, 'the status says root\'s keys can be edited')
+a = h('root-key-add', key=k1)
+check(a['ok'] and rk.read_text().strip() == k1 and stat.S_IMODE(rk.stat().st_mode) == 0o600
+      and stat.S_IMODE((root / 'root/.ssh').stat().st_mode) == 0o700, 'a key for root (0600 in 0700): %r' % a)
+check([k['fp'] for k in a['data']['root_keys']] == [fp1], 'root\'s key in the status: %r' % a['data'].get('root_keys'))
+check(not h('root-key-add', key=k1)['ok'], 'a duplicate root key taken')
+check(not h('root-key-add', key='ssh-ed25519 notbase64!!')['ok'], 'a bad root key taken')
+rk.write_text('# kept\n' + rk.read_text())
+check(h('root-key-add', key=k2)['ok'] and h('root-key-del', fp=fp1)['ok'], 'a second root key, the first removed')
+check(rk.read_text().splitlines() == ['# kept', k2], 'root\'s file after: %r' % rk.read_text())
+check(not h('root-key-del', fp='SHA256:nope')['ok'], 'an unknown root fingerprint removed')
+# a link where root's .ssh or its file would be: never followed
+evil = root / 'etc/evil'
+evil.write_text('x\n')
+rk.unlink()
+rk.symlink_to(evil)
+check(not h('root-key-add', key=k1)['ok'] and evil.read_text() == 'x\n', 'root\'s authorized_keys followed through a link')
+rk.unlink()
+(root / 'root/.ssh').rmdir()
+(root / 'root/.ssh').symlink_to(root / 'etc')
+check(not h('root-key-add', key=k1)['ok'] and evil.read_text() == 'x\n', 'root\'s .ssh followed through a link')
+(root / 'root/.ssh').unlink()
+
 print('sshd')
 a = h('sshd-config', password_auth=False, root_login='no')
 drop = root / H.SSHD_DROPIN
