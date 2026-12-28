@@ -3,6 +3,7 @@
 
 #include <ArduinoJson.h>
 
+#include "core_auth.h"
 #include "core_authlogic.h"
 #include "core_cert.h"
 #include "core_config.h"
@@ -44,6 +45,7 @@ void unpair(const char* why) {
   zbnames::forget(); // (PROTOCOL.md 21) and its Zigbee names
   wifisniffOwnForget();   // (PROTOCOL.md 18.5) the network that ZIGMon described
   fallback::forget();     // (PROTOCOL.md 20) the fallback rules that ZIGMon sent
+  auth::ssoClear();       // (PROTOCOL.md 27) its sign-ins not yet used
   LOGW("pair", "ZIGMon forgotten (%s)", why);
 }
 

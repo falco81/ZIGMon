@@ -142,6 +142,8 @@
 #define GW_FIRSTRUN_WINDOW_S     600      // first-run page: 10 minutes from boot / `webinit`
 #define GW_PASSWORD_MIN          8
 #define GW_PASSWORD_MAX          64
+#define GW_SSO_TTL_S             30       // (1.15.5, PROTOCOL.md 27) a sign-in from ZIGMon: valid 30 s, used once
+#define GW_SSO_MAX               4        // at most this many outstanding; a new one evicts the oldest
 
 #define GW_EVENTS_RING           32       // events kept for /zigmon/v1/events
 #define GW_EVENT_STATE_MAX       384      // bytes of serialized STATE kept per event

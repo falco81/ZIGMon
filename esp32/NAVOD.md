@@ -157,6 +157,9 @@ nebo na úvodní stránce webu, která je otevřená jen **10 minut po startu** 
    **porovnejte otisk**: příkaz `fingerprint` v konzoli a otisk SHA-256 v detailu certifikátu v
    prohlížeči (klik na varování / zámek > certifikát). Shodují-li se, přijměte.
 3. Přihlaste se. Po 5 chybných heslech je přihlášení zablokované 60 s, pak dvojnásobně až na hodinu.
+4. (1.15.5, ZIGMon 5.94.0) Ze ZIGMonu heslo nepotřebujete: tlačítko **Web page** u spárované brány (dlaždice i její
+   detail, jen pro správce) otevře tuto stránku rovnou přihlášenou – jednorázovým přihlášením platným 30 s. Když
+   adresu brány zadáte sami, heslo se chce dál (PROTOCOL.md, oddíl 27).
 
 Stránky: **Přehled** (Wi-Fi, čas, ZIGMon, moduly, poslední akce), **Wi-Fi** (hledání sítí),
 **Network** (adresa, DNS, hostname, rádio, čas, testy sítě: kap. 8b), **ZIGMon** (párování,

@@ -84,6 +84,10 @@ import webmock_console  # noqa: E402  (PROTOCOL.md 11.12) the web console
 WEB = Path(os.environ.get('WEB_DIR') or Path(__file__).resolve().parent.parent / 'ZigmonGateway' / 'web').resolve()
 PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 8099
 MODE = sys.argv[2] if len(sys.argv) > 2 else 'app'
+# (1.15.5, PROTOCOL.md 27) the one-time sign-in from ZIGMon: open /#sso=<SSO_GOOD> in the "login" state - it works once,
+# then the page is signed in; any other token (or the same again) is refused as expired
+SSO_GOOD = 'G' * 43
+SSO = {'used': False, 'in': False}
 gen.setup(MODE)
 # With WEB_DIR (the unpacked web_assets.h), index.html carries its script inline: send the CSP the
 # firmware sends (WEB_INDEX_CSP), so a wrong script hash shows up as a blank page here too.
@@ -2390,10 +2394,15 @@ class H(BaseHTTPRequestHandler):
         if p == '/session':
             fw_status()                                   # a restart may just have finished
             return self.send(200, {'ok': True, 'v': 1, 'password_set': MODE != 'setup', 'setup_open': True, 'setup_left': 540,
-                                   'logged_in': MODE not in ('login', 'setup'), 'csrf': 'c' * 32, 'lockout': 0,
+                                   'logged_in': MODE not in ('login', 'setup') or SSO['in'], 'csrf': 'c' * 32, 'lockout': 0,
                                    'name': 'Hall gateway', 'fw': FW['running']['version'], 'fmt': {'date': TIME['date'], 'h12': TIME['h12'], 'tz_off': TZ_OFF}})
         if p in ('/login', '/setup'):
             return self.send(200, {'ok': True, 'csrf': 'c' * 32})
+        if p == '/sso':   # (1.15.5) the sign-in from ZIGMon
+            if (body or {}).get('token') == SSO_GOOD and not SSO['used'] and MODE != 'setup':
+                SSO.update(used=True, **{'in': True})
+                return self.send(200, {'ok': True, 'csrf': 'c' * 32})
+            return self.send(401, {'ok': False, 'error': 'the sign-in from ZIGMon expired or was already used', 'wait': 0})
         r = webmock_console.api(p, body, self.headers, MODE not in ('login', 'setup'))   # (PROTOCOL.md 11.12)
         if r is not None:
             return self.send(*r)

@@ -50998,14 +50998,42 @@ function espGwWebLink(g, cls, words) {
   if (!u) return null;
   var a = el('a', cls);
   a.href = u; a.target = '_blank'; a.rel = 'noopener noreferrer';
-  a.title = 'Open ' + g.name + '\u2019s own web page (' + u + ') in a new tab';
+  a.title = 'Open ' + g.name + '\u2019s own web page signed in (new tab)';
   a.setAttribute('aria-label', a.title);
   a.innerHTML = espSvg('extlink', 14);
   if (words) a.appendChild(el('span', '', words));
   // the card opens the details when clicked: this link does not
-  a.addEventListener('click', function (ev) { ev.stopPropagation(); });
+  a.addEventListener('click', function (ev) {
+    ev.stopPropagation();
+    // (5.94.0, PROTOCOL.md 27) a plain click opens it signed in; a middle, Ctrl or Shift click keeps the plain address
+    if (ev.defaultPrevented || ev.button || ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.altKey) return;
+    espGwWebOpen(g, u, ev);
+  });
   a.addEventListener('keydown', function (ev) { if (ev.key === 'Enter' || ev.key === ' ') ev.stopPropagation(); });
   return a;
+}
+/* (5.94.0, PROTOCOL.md 27) the gateway's own web page, signed in: the tab is opened at once, in the click (a popup
+   blocker lets that one through), then ZIGMon asks the gateway for a one-time sign-in (valid 30 s) and the tab goes to
+   https://<address>/#sso=<token> - the fragment never reaches a server log or a Referer. When it cannot be had (not
+   paired, offline, a firmware before 1.15.5, not an administrator, the call failed) the tab gets the plain address,
+   the gateway's password page, and a toast says why. */
+function espGwWebOpen(g, plain, ev) {
+  var w = null;
+  try { w = window.open('', '_blank'); } catch (e) { w = null; }
+  if (!w) return;                          // no tab could be opened: the link's own plain address goes ahead
+  ev.preventDefault();
+  try { w.opener = null; } catch (e) {}    // as rel=noopener: the gateway's page cannot reach this one
+  try { w.document.title = g.name + ' \u2014 signing in\u2026'; } catch (e) {}
+  var go = function (url, why) {
+    if (why) toast(g.name + ': ' + why + ' \u2014 its web page asks for its password', false);
+    try { w.location.replace(url); } catch (e) { w.location.href = url; }
+  };
+  post('esp-admin', {action: 'sso', id: g.id}).then(function (r) {
+    var url = r && typeof r.url === 'string' && r.url.indexOf(plain) === 0 ? r.url : plain;
+    go(url, r && r.signed_in ? '' : (r && r.why) || 'the sign-in could not be asked for');
+  }, function (e) {
+    go(plain, (e && e.message) || 'the sign-in could not be asked for');
+  });
 }
 /* (5.86) the hardware, as a tile shows it whole: the board's name, else the chip ("ESP32-S3") */
 function espGwModel(g) {

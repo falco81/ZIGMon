@@ -1,7 +1,7 @@
 // ZIGMon ESP32 Gateway - the web UI's API (/api/*): session cookie + CSRF header.
 //
-// Unauthenticated: GET /api/session, POST /api/setup (first run only), POST /api/login.
-// Those two POSTs still need an X-Gw-Csrf header (any value): a custom header can't be sent
+// Unauthenticated: GET /api/session, POST /api/setup (first run only), POST /api/login, (1.15.5) POST /api/sso.
+// Those POSTs still need an X-Gw-Csrf header (any value): a custom header can't be sent
 // cross-site without a CORS preflight, which this server never grants. Everything else needs
 // a live session, and every POST the session's own CSRF token.
 #include "api.h"
@@ -131,6 +131,40 @@ void login(Ctx& c) {
       d["error"] = res == auth::Login::Locked ? "too many attempts: wait" : "wrong password";
       d["wait"] = wait;
       c.r->status = res == auth::Login::Locked ? 429 : 401;
+      serializeJson(d, c.r->body);
+      break;
+    }
+  }
+  secureZero(tok, sizeof tok);
+}
+
+// (1.15.5, PROTOCOL.md 27) POST /api/sso {"token"}: the one-time sign-in ZIGMon asked for (POST /zigmon/v1/sso)
+// becomes the same session a password login makes; a wrong, used or expired one counts as a wrong password.
+void sso(Ctx& c) {
+  char tok[33], csrf[33];
+  uint32_t wait = 0;
+  auth::Sso res = auth::ssoLogin(jstr(c.in, "token", 64), tok, csrf, &wait);
+  switch (res) {
+    case auth::Sso::Ok: {
+      c.r->cookie = auth::cookieFor(tok);
+      JsonDocument d(jsonAlloc());
+      d["csrf"] = csrf;
+      ok(*c.r, d);
+      break;
+    }
+    case auth::Sso::NotPaired:
+      https::error(*c.r, 409, "not paired with ZIGMon: log in with the password");
+      break;
+    case auth::Sso::NoPassword:
+      https::error(*c.r, 409, "no password is set yet");
+      break;
+    case auth::Sso::Locked:
+    case auth::Sso::Bad: {
+      JsonDocument d(jsonAlloc());
+      d["ok"] = false;
+      d["error"] = res == auth::Sso::Locked ? "too many attempts: wait" : "the sign-in from ZIGMon expired or was already used";
+      d["wait"] = wait;
+      c.r->status = res == auth::Sso::Locked ? 429 : 401;
       serializeJson(d, c.r->body);
       break;
     }
@@ -891,9 +925,11 @@ esp_err_t web(httpd_req_t* req) {
     Ctx c{req, route, post, in.as<JsonObjectConst>(), &r, auth::session(tok)};
 
     if (strcmp(route, "/session") == 0 && !post) { sessionInfo(c); goto done; }
-    if (post && (strcmp(route, "/setup") == 0 || strcmp(route, "/login") == 0)) {
+    if (post && (strcmp(route, "/setup") == 0 || strcmp(route, "/login") == 0 || strcmp(route, "/sso") == 0)) {
       if (!haveCsrf) { https::error(r, 403, "missing X-Gw-Csrf header"); goto done; }
-      if (route[1] == 's') setup(c); else login(c);
+      if (strcmp(route, "/setup") == 0) setup(c);
+      else if (strcmp(route, "/login") == 0) login(c);
+      else sso(c);   // (1.15.5)
       goto done;
     }
     if (c.slot < 0) {

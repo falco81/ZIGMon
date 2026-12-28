@@ -60,6 +60,38 @@ class LoginThrottle {
   uint32_t fails_, lockedUntil_, lockS_;
 };
 
+// ---- (1.15.5, PROTOCOL.md 27) single sign-on from ZIGMon: one-time tokens, in RAM only ------------
+// ZIGMon asks for a token over its signed API (POST /zigmon/v1/sso) and opens the web page with it in the URL's
+// fragment; the page trades it for a session (POST /api/sso). A token is 32 random bytes as base64url (43 characters,
+// no padding), valid GW_SSO_TTL_S, used once; at most GW_SSO_MAX are outstanding (a new one evicts the oldest).
+class SsoTokens {
+ public:
+  static const size_t TOKEN_LEN = 43;
+  SsoTokens() { clear(); }
+  void clear();
+  // A new token from `random32` (32 bytes the caller drew from the RNG); writes 43 characters and the NUL.
+  void issue(uint32_t now, const uint8_t random32[32], char out[TOKEN_LEN + 1]);
+  // true once for a live token, which is spent; false for anything else. Compares every slot (constant time) and
+  // wipes the expired ones.
+  bool consume(const char* token, uint32_t now);
+  int count(uint32_t now) const;
+
+ private:
+  struct Slot {
+    char tok[TOKEN_LEN + 1];
+    uint32_t created;
+    uint32_t seq;   // 0 = free; the order they were issued in (the oldest is evicted)
+  };
+  bool live(const Slot& s, uint32_t now) const { return s.seq != 0 && now - s.created < GW_SSO_TTL_S; }
+  Slot s_[GW_SSO_MAX];
+  uint32_t seq_;
+};
+
+// base64url without padding (RFC 4648 section 5); `out` holds 4 * ceil(n / 3) + 1 bytes at least.
+size_t base64url(const uint8_t* in, size_t n, char* out);
+// A string that may be an SSO token: 43 characters of the base64url alphabet.
+bool ssoTokenShape(const char* s);
+
 // ---- Pairing: 6-digit code, 10 min, single use; 5 wrong proofs lock 15 min --------------
 class PairGate {
  public:

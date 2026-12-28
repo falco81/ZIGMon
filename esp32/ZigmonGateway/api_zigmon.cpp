@@ -4,6 +4,7 @@
 #include <WiFi.h>
 
 #include "core_announce.h"
+#include "core_auth.h"
 #include "core_board.h"
 
 #include "core_config.h"
@@ -162,6 +163,7 @@ static void hello(https::Response& r) {
   d["known_max"] = known::capacity();   // (PROTOCOL.md 11.11) POST /known: what ZIGMon already has, at most this many
   d["wifi_own"] = 1;                    // (PROTOCOL.md 18.5) POST /wifi-own: your network from ZIGMon (UniFi), format 1
   d["zigbee_names"] = 1;                // (PROTOCOL.md 21, 1.3.5) POST /zigbee-names: the house's Zigbee devices by IEEE
+  d["sso"] = 1;                         // (PROTOCOL.md 27, 1.15.5) POST /zigmon/v1/sso: a one-time sign-in to the web page
   d["module_calls"] = 1;                // (PROTOCOL.md 24, 1.12.0) /zigmon/v1/m/<module>/<call>: a module's own signed calls
   fallback::hello(d.as<JsonObject>());  // (PROTOCOL.md 20) POST /fallback-rules: format 1, the set's hash, what they did
   if (datafs::mounted()) {          // (1.3.0, PROTOCOL.md 5.2) store-and-forward: events waiting
@@ -295,6 +297,7 @@ static const struct {
     {"/zigmon/v1/ti-radio/reset", true},   {"/zigmon/v1/ti-radio/check", true},
     // (1.3.8) the Zigbee router image's network, as its page reads it (PROTOCOL.md 14.9)
     {"/zigmon/v1/radio-router", false},
+    {"/zigmon/v1/sso", true},              // (1.15.5) PROTOCOL.md 27
 };
 
 // (1.3.8, PROTOCOL.md 14.9) GET /zigmon/v1/radio-router: what the router image's console said at its last refresh -
@@ -579,6 +582,18 @@ esp_err_t zigmon(httpd_req_t* req) {
     } else if (strcmp(route, "/zigmon/v1/command") == 0 && post) {
       if (!body.length()) https::error(r, 400, "empty body");
       else command(in.as<JsonObjectConst>(), r);
+    } else if (strcmp(route, "/zigmon/v1/sso") == 0 && post) {      // (1.15.5) PROTOCOL.md 27
+      char tok[44];
+      if (!auth::ssoIssue(tok)) {
+        https::error(r, 409, "no admin password is set on the gateway");
+      } else {
+        JsonDocument d(jsonAlloc());
+        d["ok"] = true;
+        d["token"] = (const char*)tok;
+        d["ttl"] = GW_SSO_TTL_S;
+        serializeJson(d, r.body);
+        secureZero(tok, sizeof tok);
+      }
     } else if (strcmp(route, "/zigmon/v1/identify") == 0 && post) {
       identify(body.length() ? in.as<JsonObjectConst>() : JsonObjectConst(), r);
     } else if (strcmp(route, "/zigmon/v1/unpair") == 0 && post) {

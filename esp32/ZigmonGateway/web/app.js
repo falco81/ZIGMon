@@ -944,7 +944,7 @@ function qsTake(i) {
     try { r = await fetch('/api' + path, opts); } catch (e) { throw new ApiError(0, { error: 'the gateway does not answer' }); }
     let j = null;
     try { j = await r.json(); } catch (e) { j = null; }
-    if (r.status === 401 && path !== '/login' && path !== '/session') { S.csrf = ''; setTimeout(boot, 0); }
+    if (r.status === 401 && path !== '/login' && path !== '/session' && path !== '/sso') { S.csrf = ''; setTimeout(boot, 0); }
     if (!r.ok) throw new ApiError(r.status, j);
     return j || {};
   }
@@ -1346,9 +1346,44 @@ function qsTake(i) {
           }
         });
       });
-      add(c, [h('div.logo'), h('h1', S.session ? S.session.name : 'ZIGMon Gateway'), h('p', 'Log in to manage this gateway.'), form]);
+      // (1.15.5, PROTOCOL.md 27) a sign-in from ZIGMon that did not work: said once, above the password
+      const ssoNote = S.ssoNote ? banner('warn', 'alert', S.ssoNote) : null;
+      S.ssoNote = '';
+      add(c, [h('div.logo'), h('h1', S.session ? S.session.name : 'ZIGMon Gateway'), h('p', 'Log in to manage this gateway.'), ssoNote, form]);
       setTimeout(() => pw.focus(), 50);
     });
+  }
+
+  // ---- (1.15.5, PROTOCOL.md 27) single sign-on from ZIGMon ----------------------------------------------
+  // ZIGMon opens https://<gateway>/#sso=<token>[&to=<route>]: the token is in the fragment, so it never reaches a server
+  // log or a Referer. It leaves the address bar at once (history.replaceState), is traded for a session (POST /api/sso)
+  // and the page asked for is shown; when it does not work, the password login says why.
+  function ssoTake() {
+    const hs = location.hash || '';
+    if (!/^#sso=/.test(hs)) return null;
+    let tok = '', to = '/';
+    try {
+      const q = new URLSearchParams(hs.slice(1));
+      tok = q.get('sso') || '';
+      to = q.get('to') || '/';
+    } catch (e) { tok = ''; }
+    if (!/^\/[A-Za-z0-9_\/-]{0,80}$/.test(to) || to.indexOf('//') >= 0) to = '/';
+    try { history.replaceState(null, '', location.pathname + location.search + '#' + to); } catch (e) { location.hash = '#' + to; }
+    return { tok, to };
+  }
+  async function ssoBoot() {
+    const x = ssoTake();
+    if (x) {
+      const expired = 'The sign-in from ZIGMon expired; log in with the password';
+      if (!/^[A-Za-z0-9_-]{43}$/.test(x.tok)) S.ssoNote = expired;
+      else {
+        try { S.csrf = (await api('/sso', { token: x.tok })).csrf; } catch (e) {
+          S.ssoNote = e.status === 429 ? 'Too many sign-in attempts: wait, then log in with the password' : expired;
+        }
+      }
+      x.tok = '';
+    }
+    return boot();
   }
 
   // ---- boot ---------------------------------------------------------------------------------------------
@@ -1362,6 +1397,7 @@ function qsTake(i) {
     setFmt(s.fmt);
     if (!s.password_set) return s.setup_open ? setupView() : closedView();
     if (!s.logged_in) return loginView(s.lockout);
+    S.ssoNote = '';   // (1.15.5) still logged in from before: a failed sign-in from ZIGMon needs no words
     S.csrf = s.csrf;
     const g = $('#gate');
     if (g) g.remove();
@@ -12131,6 +12167,9 @@ function qsTake(i) {
     draw();
   }
 
-  window.addEventListener('hashchange', () => { if (!$('#app').hidden) render(); });
-  boot();
+  window.addEventListener('hashchange', () => {
+    if (/^#sso=/.test(location.hash || '')) { ssoBoot(); return; }   // (1.15.5) opened again from ZIGMon in this tab
+    if (!$('#app').hidden) render();
+  });
+  ssoBoot();
 })();
