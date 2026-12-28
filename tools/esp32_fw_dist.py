@@ -828,7 +828,8 @@ def zip_problems(path, sketch=SKETCH):
     with zipfile.ZipFile(path) as z:
         if sorted(n for n in z.namelist() if not is_pico_mbedtls(n)) != sorted(n for n, _d in want):
             return ['the names are not README.txt and a folder per board with the sketch\'s files']
-        if not any(is_pico_mbedtls(n) and n.endswith('/ssl_tls.c') for n in z.namelist()):
+        # (the release machine has Mbed TLS: esp32/pico/build.sh fetched it into the same place pico_mbedtls_dir() looks)
+        if pico_mbedtls_dir() and not any(is_pico_mbedtls(n) and n.endswith('/ssl_tls.c') for n in z.namelist()):
             return ['the Pico 2 W folder\'s ZigmonPico library has no Mbed TLS (esp32/pico/build.sh fetches it)']
         bad = [n for n, d in want if d is not None and z.read(n) != d]
     return ['%s differs from the sketch' % n for n in bad[:5]]
