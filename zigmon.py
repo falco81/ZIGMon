@@ -12224,6 +12224,14 @@ class _EspKeepStale(Exception):
 
 # (5.85.0) a kept connection the gateway closed meanwhile: these are what the next request on it meets - it is signed
 # and sent again once on a new connection (a chunk that did arrive is then answered 409 with where the gateway is)
+def esp_ssl_eof(e):
+    """(5.94.2) Whether a TLS error is the peer closing the connection (no TLS alert), however Python names it."""
+    if isinstance(e, (ssl.SSLEOFError, ssl.SSLZeroReturnError)):
+        return True
+    words = ('%s %s' % (getattr(e, 'reason', '') or '', e)).upper()
+    return 'UNEXPECTED_EOF' in words or 'EOF OCCURRED IN VIOLATION' in words
+
+
 _ESP_KEEP_GONE = (http.client.RemoteDisconnected, http.client.CannotSendRequest, http.client.ResponseNotReady,
                   BrokenPipeError, ConnectionResetError, ConnectionAbortedError, ssl.SSLEOFError, ssl.SSLZeroReturnError)
 
@@ -12256,6 +12264,13 @@ def _esp_https_kept(keep, host, port, method, path, body, headers, pin, timeout)
     except _ESP_KEEP_GONE:
         keep.close()
         if reused:
+            raise _EspKeepStale()
+        raise
+    except ssl.SSLError as e:
+        # (5.94.2) a kept connection the gateway closed while it was asked: OpenSSL 3 says UNEXPECTED_EOF_WHILE_READING,
+        # which some Pythons raise as a plain SSLError, not SSLEOFError - made again on a new connection, as above
+        keep.close()
+        if reused and esp_ssl_eof(e):
             raise _EspKeepStale()
         raise
     except BaseException:
@@ -16841,6 +16856,10 @@ class EspGateways(object):
             t.start()
         try:
             self._esp_deck_push(row, rt, force)
+            if rt.get('deck_error'):
+                # (5.94.2) a later push went through: the problem before is over, not the deck's last word
+                log('ESP32 gateway %s: its deck sends again (was: %s)' % (row.get('name'), rt['deck_error']), 'debug')
+                rt['deck_error'] = ''
         except EspError as e:
             rt['deck_error'] = e.words or e.kind or 'no answer'
             log('ESP32 gateway %s: its deck could not be sent: %s' % (row.get('name'), rt['deck_error']), 'info')
