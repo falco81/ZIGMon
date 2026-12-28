@@ -437,6 +437,10 @@ try:
     # changed copy is asked only once that is gone - and refused
     code, out = esp({'action': 'fw_source'})
     check(code == 200 and base64.b64decode(out.get('data') or '') == SRC_ZIP.read_bytes(), 'the zip kept in ZIGMon: %s' % code)
+    # (5.94.3) Clear all: every finished card at once; nothing finished - said so
+    code, out = esp({'action': 'fw_dismiss_all'})
+    check(code == 200 and out.get('ok') and 'firmware' in out, 'clear all: %s %r' % (code, {k: v for k, v in out.items() if k != 'firmware'}))
+    check(not any(b.get('done') and not b.get('dismissed') for b in out['firmware'].get('batches') or []), 'a finished card left after Clear all')
     # (5.94.3) Downloads from: GitHub - the release file's own address, found in the signed firmware.json by its SHA-256
     code, out = esp({'action': 'fw_gh_link', 'kind': 'source'})
     check(code == 200 and out.get('url', '').startswith('https://') and out['url'].endswith('.zip') and out.get('sha256'),

@@ -228,6 +228,9 @@ export class ESPLoader {
         out.oldFoot = Array.from(document.querySelectorAll('#zmodal-foot .btn')).some((x) => /Pico/.test(x.textContent));
         return out;
       });
+      // (5.94.3) where the image comes from: two cards under the kind, ZIGMon by default
+      const src = await p.evaluate(() => Array.from(document.querySelectorAll('#zmodal .fl-src-c')).map((c) => c.dataset.src + (c.classList.contains('on') ? '*' : '')).join());
+      ok(src === 'zigmon*,github', W + '(5.94.3) Image from ZIGMon / GitHub in step 1: ' + src);
       ok(kind.btn === 'Flash a new ESP / Pico' && kind.esp.join() === 'esp*,pico' && kind.pico.join() === 'esp,pico*'
          && /Pico 2 W/.test(kind.picoTitle) && kind.back.join() === 'esp*,pico' && /Flash a new ESP · 1 of/.test(kind.backTitle) && !kind.oldFoot,
          W + '(5.94.1) ESP or Pico, chosen first: ' + JSON.stringify(kind));

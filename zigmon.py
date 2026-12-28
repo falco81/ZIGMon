@@ -17863,6 +17863,10 @@ class EspGateways(object):
             return self.esp_fw_source(by)                # (5.60) Download source for Arduino IDE
         if act == 'fw_flash_builds':
             return self.esp_fw_flash_builds(by)          # (5.81) Flash a new ESP: what there is to flash
+        if act == 'fw_gh_dismiss':
+            return self.esp_gh_dismiss(by)               # (5.94.3) the Get latest card cleared
+        if act == 'fw_dismiss_all':
+            return self.esp_fw_dismiss_all(by)           # (5.94.3) every finished card cleared at once
         if act == 'fw_gh_link':
             return self.esp_gh_link(body)                # (5.94.3) a release file's address on GitHub, for the browser
         if act == 'fw_pi_fetch':
@@ -18427,8 +18431,39 @@ class EspGateways(object):
                         it.update(state='failed', note=pi['error'])
                     else:
                         it.update(state='new', size=k.get('size'), note='SD card image %s' % (k.get('version') or ''))
-        return {'started': job['started'], 'ended': job.get('ended') or 0, 'running': bool(job.get('running')) or bool(pi.get('fetching')),
-                'error': job.get('error') or '', 'version': job.get('version') or '', 'items': items}
+        return {'id': 'gh-%d' % int(job['started']), 'started': job['started'], 'ended': job.get('ended') or 0,
+                'running': bool(job.get('running')) or bool(pi.get('fetching')), 'dismissed': bool(job.get('dismissed')),
+                'by': job.get('by') or '', 'error': job.get('error') or '', 'version': job.get('version') or '', 'items': items}
+
+    def _esp_gh_busy(self):
+        job = self.__dict__.get('_esp_gh_job') or {}
+        return bool(job.get('running')) or bool((self.esp_pi_image_state() or {}).get('fetching'))
+
+    def esp_gh_dismiss(self, by=''):
+        """(5.94.3) Clear the card of a finished Get latest from GitHub (what it fetched stays)."""
+        job = self.__dict__.get('_esp_gh_job') or {}
+        if not job.get('started'):
+            raise ValueError('nothing fetched from GitHub to clear')
+        if self._esp_gh_busy():
+            raise EspRefusal('it is still fetching - let it end', 409)
+        job['dismissed'] = True
+        self.bump()
+        return {'ok': True, 'message': 'Cleared', 'firmware': self.esp_fw_view()}
+
+    def esp_fw_dismiss_all(self, by=''):
+        """(5.94.3) Clear all: every finished card - firmware and radio updates, radio mode switches, Get latest from
+        GitHub - in one go; the ones still running stay."""
+        n = 0
+        for b in list(self._esp_fwq()['batches']):
+            if b['done'] and not b.get('dismissed'):
+                self.esp_fw_dismiss(b['id'], by)
+                n += 1
+        job = self.__dict__.get('_esp_gh_job') or {}
+        if job.get('started') and not job.get('dismissed') and not self._esp_gh_busy():
+            job['dismissed'] = True
+            n += 1
+        self.bump()
+        return {'ok': True, 'message': 'Cleared %d' % n if n else 'Nothing finished to clear', 'firmware': self.esp_fw_view()}
 
     def esp_fw_github_start(self, by=''):
         """(5.94.3) Get latest from GitHub for the page: started in the background, its progress in esp_fw_view."""
@@ -18436,7 +18471,7 @@ class EspGateways(object):
         if job.get('running'):
             return {'ok': True, 'message': 'fetching from GitHub already', 'job': self.esp_gh_job_view()}
         job.clear()
-        job.update(running=True, started=time.time(), items=[], error='')
+        job.update(running=True, started=time.time(), items=[], error='', by=esp_words(by, 60) or '')
 
         def go():
             try:
@@ -19731,7 +19766,7 @@ class EspGateways(object):
         return {'github_job': self.esp_gh_job_view(),     # (5.94.3) Get latest from GitHub's progress
                 'pi_image': self.esp_pi_image_state(),   # (5.94.2) the Zero's SD card image kept here
                 'repo': repo, 'radio': radio, 'radio_targets': dict(ESP_RADIO_TARGETS), 'radio_names': dict(ESP_RADIO_NAMES),
-                'radio_most': ESP_RADIO_MOST, 'settings': self.esp_fw_settings(), 'busy': self.esp_fw_busy(), 'requests': requests,
+                'radio_most': ESP_RADIO_MOST, 'settings': self.esp_fw_settings(), 'busy': self.esp_fw_busy() or self._esp_gh_busy(), 'requests': requests,
                 'github': {'at': gh.get('at'), 'ok': gh.get('ok'), 'error': gh.get('error') or '',
                            'version': gh.get('version'), 'signed_by': gh.get('signed_by'), 'base': gh_base,
                            'radio': gh.get('radio') if isinstance(gh.get('radio'), list) else [],

@@ -7971,15 +7971,20 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   @keyframes fl-flow{to{background-position:22px 0}}
   .fl-spin{display:inline-flex;animation:fl-pulse 1.4s ease-in-out infinite}
   @keyframes fl-pulse{0%,100%{opacity:.45;transform:scale(.94)}50%{opacity:1;transform:scale(1)}}
+  .espfw-clearall{display:flex;align-items:center;justify-content:flex-end;gap:10px}
+  .espfw-gh-list{display:flex;flex-direction:column;gap:6px;margin-top:8px}
   .espfw-dlfrom{display:flex;align-items:center;gap:5px;flex-wrap:wrap;flex:1 1 100%;justify-content:flex-end}
   .espfw-dlfrom-l{font-size:12px;font-weight:650;color:var(--tx-dim);margin-right:3px}
   .espfw-dlfrom-b{padding:4px 11px;border-radius:999px;border:1px solid var(--line);background:var(--panel);color:inherit;font:inherit;font-size:12px;cursor:pointer}
   .espfw-dlfrom-b.on{border-color:var(--accent);color:var(--accent);box-shadow:0 0 0 1px var(--accent) inset}
-  .fl-src{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:10px 0 2px}
-  .fl-src-l{font-size:12px;font-weight:650;color:var(--tx-dim);margin-right:4px}
-  .fl-src-b{padding:5px 12px;border-radius:999px;border:1px solid var(--line);background:var(--panel);color:inherit;font:inherit;font-size:12.5px;cursor:pointer}
-  .fl-src-b.on{border-color:var(--accent);color:var(--accent);box-shadow:0 0 0 1px var(--accent) inset}
-  .fl-src-n{font-size:11.5px;opacity:.65;margin-left:6px}
+  .fl-src{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:-2px 0 12px}
+  .fl-src-c{display:flex;gap:11px;align-items:flex-start;text-align:left;padding:9px 13px;border-radius:12px;background:var(--panel);
+    border:1px solid var(--line);color:inherit;font:inherit;cursor:pointer}
+  .fl-src-c:hover{border-color:var(--accent)}
+  .fl-src-c.on{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent) inset;cursor:default}
+  .fl-src-c b{display:block;margin-bottom:2px;font-size:13px}
+  .fl-src-c span span{display:block;font-size:12px;opacity:.7}
+  @media (max-width:640px){.fl-src{grid-template-columns:1fr}}
   .fl-kind{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:12px}
   .fl-kind-c{display:flex;gap:11px;align-items:flex-start;text-align:left;padding:12px 14px;border-radius:12px;background:var(--panel);
     border:1px solid var(--line);color:inherit;font:inherit;cursor:pointer}
@@ -54321,8 +54326,29 @@ function drawEspFw() {
   var live = (fw.batches || []).filter(function (b) { return !b.done || (!b.dismissed && b.ended && Date.now() / 1000 - b.ended < 600); });
   // (5.88) every batch that runs and every one that ended in the last 10 minutes and was not cleared, all at once - an
   // Update all makes one batch per chip and board; showing one ended at a time made the next appear only after a Clear
+  // (5.94.3) Get latest from GitHub's card among them, and one Clear all for every finished card
+  var ghj = fw.github_job;
+  var ghShow = ghj && !ghj.dismissed && (ghj.running || (ghj.ended && Date.now() / 1000 - ghj.ended < 600));
+  var nDone = live.filter(function (b) { return b.done && !b.dismissed; }).length + (ghShow && !ghj.running ? 1 : 0);
+  if (nDone >= 2) {
+    var ca = el('div', 'espfw-clearall');
+    ca.appendChild(el('span', 'espfw-ft', nDone + ' finished'));
+    var cb = el('button', 'btn small espfw-clear'); cb.type = 'button'; cb.dataset.act = 'clear-all';
+    cb.innerHTML = iconMarkup('close', 13) + ' Clear all';
+    cb.title = 'Clear every finished card - updates, radio updates, Get latest from GitHub; the ones still running stay';
+    cb.onclick = function () {
+      espAsk({action: 'fw_dismiss_all'}, cb).then(function (r) {
+        if (r && r.firmware) ESP.d = Object.assign({}, ESP.d || {}, {firmware: r.firmware});
+        ESP.fwSig = ''; drawEspFw();
+      }, zoops);
+    };
+    ca.appendChild(cb);
+    box.appendChild(ca);
+  }
+  if (ghShow && ghj.running) box.appendChild(espGhBox(ghj));
   live.filter(function (b) { return !b.done; }).concat(live.filter(function (b) { return b.done; }))
     .forEach(function (b) { box.appendChild(espFwBatchBox(b)); });
+  if (ghShow && !ghj.running) box.appendChild(espGhBox(ghj));
   // (5.60) the firmware every ZIGMon release carries, from GitHub; the drop zone, and the preview of a file picked
   box.appendChild(espFwGithubRow(fw.github || {}));
   box.appendChild(espFwDrop());
@@ -56163,14 +56189,11 @@ function espTplApplyDialog(C, t) {
 // the SD card image with its MB, a bar over the whole; asked of ZIGMon every second while the dialog is open
 var ESP_GH_WORDS = {queued: ['Waiting', 'dim'], fetching: ['Fetching', 'busy'], checked: ['Checked', 'busy'], 'new': ['New', 'ok'],
                     same: ['Already here', 'ok'], failed: ['Failed', 'crit'], skipped: ['Not fetched', 'warn']};
-function espGhDialog() {
-  var timer = null, open = true;
-  function paint(body) {
-    var job = (ESP.d && ESP.d.firmware && ESP.d.firmware.github_job) || null;
-    body.innerHTML = '';
-    if (!job) { body.appendChild(el('p', 'note', 'Asking GitHub…')); return; }
-    var items = job.items || [], done = items.filter(function (it) { return /^(new|same|failed|skipped)$/.test(it.state); }).length;
-    var over = !job.running;
+// the job's lines, for the dialog and for its card in the Firmware section (one drawing)
+function espGhLines(job, into, onCard) {
+  var items = job.items || [], done = items.filter(function (it) { return /^(new|same|failed|skipped)$/.test(it.state); }).length;
+  var over = !job.running;
+  if (!onCard) {
     var head = el('div', 'espfw-item ' + (job.error ? 'crit' : over ? 'ok' : 'busy'));
     var hh = el('div', 'espfw-item-h');
     hh.appendChild(espIcon('cloud', 16));
@@ -56178,31 +56201,75 @@ function espGhDialog() {
     var w = job.error ? ['Failed', 'crit'] : over ? ['Done', 'ok'] : ['Fetching ' + done + ' of ' + (items.length || '…'), 'busy'];
     var st = el('span', 'espfw-st ' + w[1]); st.appendChild(el('i')); st.appendChild(document.createTextNode(w[0])); hh.appendChild(st);
     head.appendChild(hh);
-    var bar = el('div', 'espfw-bar'), fill = el('span'); fill.style.width = (items.length ? Math.round(100 * done / items.length) : 3) + '%';
-    if (!over && !items.length) fill.classList.add('pulse');
-    bar.appendChild(fill); head.appendChild(bar);
+    if (!over) {                                      // (5.94.3) the bar while it runs; once over, what came of it
+      var bar = el('div', 'espfw-bar'), fill = el('span'); fill.style.width = (items.length ? Math.round(100 * done / items.length) : 3) + '%';
+      if (!items.length) fill.classList.add('pulse');
+      bar.appendChild(fill); head.appendChild(bar);
+    } else if (!job.error) head.appendChild(el('div', 'espfw-say', espGhSum(items)));
     if (job.error) head.appendChild(el('div', 'espfw-say', job.error));
-    body.appendChild(head);
-    items.forEach(function (it) {
-      var ww = ESP_GH_WORDS[it.state] || [it.state, 'dim'];
-      var box = el('div', 'espfw-item espfw-gh-it ' + (ww[1] === 'dim' ? '' : ww[1]));
-      box.dataset.key = it.key;
-      var h = el('div', 'espfw-item-h');
-      h.appendChild(espIcon(it.key === 'sd' ? 'disk' : it.key === 'radio' ? 'radio' : 'chip', 15));
-      h.appendChild(el('b', '', it.label));
-      if (it.size) h.appendChild(el('span', 'espfw-ft', sizeText(it.size)));
-      var s2 = el('span', 'espfw-st ' + ww[1]); s2.appendChild(el('i')); s2.appendChild(document.createTextNode(ww[0])); h.appendChild(s2);
-      box.appendChild(h);
-      if (it.state === 'fetching' || it.state === 'checked') {
-        var b2 = el('div', 'espfw-bar'), f2 = el('span');
-        if (it.got && it.size) f2.style.width = Math.min(100, Math.round(100 * it.got / it.size)) + '%';
-        else { f2.style.width = '100%'; f2.classList.add('pulse'); }
-        b2.appendChild(f2); box.appendChild(b2);
-        if (it.got && it.size) box.appendChild(el('div', 'espfw-say', sizeText(it.got) + ' of ' + sizeText(it.size)));
-      }
-      if (it.note && it.state !== 'fetching') box.appendChild(el('div', 'espfw-say', it.note));
-      body.appendChild(box);
-    });
+    into.appendChild(head);
+  }
+  items.forEach(function (it) {
+    var ww = ESP_GH_WORDS[it.state] || [it.state, 'dim'];
+    var box = el('div', 'espfw-item espfw-gh-it ' + (ww[1] === 'dim' ? '' : ww[1]));
+    box.dataset.key = it.key;
+    var h = el('div', 'espfw-item-h');
+    h.appendChild(espIcon(it.key === 'sd' ? 'disk' : it.key === 'radio' ? 'radio' : 'chip', 15));
+    h.appendChild(el('b', '', it.label));
+    if (it.size) h.appendChild(el('span', 'espfw-ft', sizeText(it.size)));
+    var s2 = el('span', 'espfw-st ' + ww[1]); s2.appendChild(el('i')); s2.appendChild(document.createTextNode(ww[0])); h.appendChild(s2);
+    box.appendChild(h);
+    if (it.state === 'fetching' || it.state === 'checked') {
+      var b2 = el('div', 'espfw-bar'), f2 = el('span');
+      if (it.got && it.size) f2.style.width = Math.min(100, Math.round(100 * it.got / it.size)) + '%';
+      else { f2.style.width = '100%'; f2.classList.add('pulse'); }
+      b2.appendChild(f2); box.appendChild(b2);
+      if (it.got && it.size) box.appendChild(el('div', 'espfw-say', sizeText(it.got) + ' of ' + sizeText(it.size)));
+    }
+    if (it.note && it.state !== 'fetching') box.appendChild(el('div', 'espfw-say', it.note));
+    into.appendChild(box);
+  });
+}
+function espGhSum(items) {
+  var c = {}; items.forEach(function (it) { c[it.state] = (c[it.state] || 0) + 1; });
+  return [c['new'] ? c['new'] + ' new' : '', c.same ? c.same + ' already here' : '', c.failed ? c.failed + ' failed' : '',
+          c.skipped ? c.skipped + ' not fetched' : ''].filter(Boolean).join(' · ') || 'nothing to fetch';
+}
+// (5.94.3) its card among the firmware updates' on the Firmware section, with its own Clear
+function espGhBox(job) {
+  var w = el('div', 'espfw-batch espfw-gh-card' + (job.running ? '' : ' done'));
+  w.dataset.batch = job.id;
+  var h = el('div', 'espfw-batch-h');
+  h.appendChild(el('b', '', 'Get latest from GitHub' + (job.version ? ' · release ' + job.version : '')));
+  var items = job.items || [], n = items.filter(function (it) { return /^(new|same|failed|skipped)$/.test(it.state); }).length;
+  h.appendChild(el('span', 'espfw-ft', (job.running ? n + ' of ' + items.length + ' done' : (job.error ? 'failed' : espGhSum(items)) + ' · ended ' + ago(job.ended))
+    + (job.by ? ' · by ' + job.by : '')));
+  h.appendChild(el('span', 'esp-gap'));
+  if (!job.running) {
+    var x = el('button', 'btn small espfw-clear'); x.type = 'button'; x.innerHTML = iconMarkup('close', 13) + ' Clear';
+    x.title = 'Clear this card - what was fetched stays in ZIGMon';
+    x.onclick = function () {
+      espAsk({action: 'fw_gh_dismiss'}, x).then(function (r) {
+        if (r && r.firmware) ESP.d = Object.assign({}, ESP.d || {}, {firmware: r.firmware});
+        ESP.fwSig = ''; drawEspFw();
+      }, zoops);
+    };
+    h.appendChild(x);
+  }
+  w.appendChild(h);
+  if (job.error) w.appendChild(el('div', 'espfw-say', job.error));
+  var list = el('div', 'espfw-gh-list');
+  espGhLines(job, list, true);
+  w.appendChild(list);
+  return w;
+}
+function espGhDialog() {
+  var timer = null, open = true;
+  function paint(body) {
+    var job = (ESP.d && ESP.d.firmware && ESP.d.firmware.github_job) || null;
+    body.innerHTML = '';
+    if (!job) { body.appendChild(el('p', 'note', 'Asking GitHub…')); return; }
+    espGhLines(job, body, false);
   }
   function tick() {
     if (!open) return;
@@ -56219,8 +56286,8 @@ function espGhDialog() {
   zmodal('Get latest from GitHub', function (body) {
     body.classList.add('espfw-dlg', 'espfw-gh-dlg');
     paint(body);
-  }, [{words: 'Close', close: true, go: function () { open = false; if (timer) clearTimeout(timer); }}], 'medium');
-  ZM.onClose = function () { open = false; if (timer) clearTimeout(timer); };
+  }, [{words: 'Close', close: true, go: function () { open = false; if (timer) clearTimeout(timer); espFwBusyPoll(); }}], 'medium');
+  ZM.onClose = function () { open = false; if (timer) clearTimeout(timer); espFwBusyPoll(); };
   timer = setTimeout(tick, 600);
 }
 function espGo(title, text, fn) {
@@ -56625,7 +56692,7 @@ function flConnectStep(err) {
   var why = flSupported();
   flShow(1, function (main) {
     // (5.94.1) what is flashed, chosen first: an ESP over its serial port, or a Pico 2 W through its BOOTSEL drive
-    if (FL.mode === 'flash') main.appendChild(flKindPick('esp'));
+    if (FL.mode === 'flash') { main.appendChild(flKindPick('esp')); main.appendChild(flSrcPick(FL, function () { flConnectStep(err); })); }
     main.appendChild(flHero('usb', 'Connect the ESP to this computer',
       'Over USB, with a cable that carries data. ZIGMon writes its gateway firmware into it from this browser - nothing to install.',
       '<span class="fl-art-usb">' + espSvg('usb', 30) + '</span><span class="fl-art-line"></span><span class="fl-art-chip">' + espSvg('chip', 36) + '</span>'));
@@ -56665,14 +56732,18 @@ function flConnectStep(err) {
 function flSrcPick(mine, redraw) {
   var now = mine.src === 'github' ? 'github' : 'zigmon';
   var w = el('div', 'fl-src');
-  w.appendChild(el('span', 'fl-src-l', 'Image from'));
-  [['zigmon', 'ZIGMon', 'kept in ZIGMon by Get latest from GitHub'], ['github', 'GitHub', 'fetched from the release now']].forEach(function (o) {
-    var b = el('button', 'fl-src-b' + (o[0] === now ? ' on' : ''), o[1]); b.type = 'button'; b.dataset.src = o[0]; b.title = o[2];
-    b.setAttribute('aria-pressed', o[0] === now ? 'true' : 'false');
-    b.onclick = function () { if (mine.src === o[0] || (!mine.src && o[0] === 'zigmon')) return; mine.src = o[0]; redraw(); };
-    w.appendChild(b);
+  [['zigmon', 'cloud', 'Image from ZIGMon', 'The copy kept in ZIGMon by Get latest from GitHub - no internet needed'],
+   ['github', 'download', 'Image from GitHub', 'The signed release\'s own file, fetched now']].forEach(function (k) {
+    var c = el('button', 'fl-src-c' + (k[0] === now ? ' on' : '')); c.type = 'button'; c.dataset.src = k[0];
+    c.setAttribute('aria-pressed', k[0] === now ? 'true' : 'false');
+    c.appendChild(espIcon(k[1], 20));
+    var t = el('span', '');
+    t.appendChild(el('b', '', k[2]));
+    t.appendChild(el('span', '', k[3] + ' · checked against the signed SHA-256'));
+    c.appendChild(t);
+    c.onclick = function () { if (now === k[0]) return; mine.src = k[0]; redraw(); };
+    w.appendChild(c);
   });
-  w.appendChild(el('span', 'fl-src-n', 'checked against the signed SHA-256 either way'));
   return w;
 }
 function flKindPick(now) {
@@ -56965,7 +57036,6 @@ function flBoardStep() {
         tg.appendChild(tchoice('own', 'upload', 'Your own image', 'A full image from your computer - a build to try before it is '
           + 'released, or another firmware - written at 0x0. Not signed by ZIGMon: checked for this chip, its SHA-256 shown.', ''));
         main.appendChild(tg);
-        if (mine.target === 'zigmon' && builds.length) main.appendChild(flSrcPick(mine, draw));
       }
       if (mine.target === 'slzbos') return;
       if (mine.target === 'own') return flOwnPicker(main, mine, draw);

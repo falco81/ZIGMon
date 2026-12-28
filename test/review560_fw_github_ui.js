@@ -66,7 +66,20 @@ fs.mkdirSync(cfg.shots, {recursive: true});
          && dlg.lines.some((l) => /^files:/.test(l)) && dlg.lines.some((l) => /^sd:/.test(l)),
          W + '(5.94.3) Get latest shows its progress, file by file: ' + JSON.stringify(dlg));
       await p.screenshot({path: cfg.shots + '/' + vw[2] + '-github-progress.png'});
+      const noBar = await p.evaluate(() => { const h = document.querySelector('#zmodal-body.espfw-gh-dlg > .espfw-item');
+        return h && !h.querySelector('.espfw-bar') && /already here|new/.test(h.textContent); });
+      ok(noBar, W + '(5.94.3) once done, the head says what came of it, no bar left');
       await p.evaluate(() => closeZModal());
+      // (5.94.3) its card among the updates' on the section, cleared with its own Clear
+      await p.waitForSelector('#esp-fw-host .espfw-gh-card', {timeout: 8000}).catch(() => {});
+      const card = await p.evaluate(() => { const c = document.querySelector('#esp-fw-host .espfw-gh-card');
+        return c ? {lines: c.querySelectorAll('.espfw-gh-it').length, clear: !!c.querySelector('.espfw-clear')} : null; });
+      ok(card && card.lines >= 3 && card.clear, W + '(5.94.3) the Get latest card on the section: ' + JSON.stringify(card));
+      if (card) {
+        await p.click('#esp-fw-host .espfw-gh-card .espfw-clear');
+        await p.waitForFunction(() => !document.querySelector('#esp-fw-host .espfw-gh-card'), null, {timeout: 8000}).catch(() => {});
+        ok(await p.evaluate(() => !document.querySelector('#esp-fw-host .espfw-gh-card')), W + '(5.94.3) Clear took the card away');
+      }
       // (5.94.3) Downloads from: ZIGMon by default; GitHub sends the browser to the release's own file
       const from = await p.evaluate(() => Array.from(document.querySelectorAll('#esp-fw-host .espfw-dlfrom-b')).map((b) => b.dataset.from + (b.classList.contains('on') ? '*' : '')).join());
       ok(from === 'zigmon*,github', W + '(5.94.3) Downloads from: ' + from);
