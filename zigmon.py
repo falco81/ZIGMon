@@ -13783,6 +13783,56 @@ class EspGateways(object):
         return {'parts': out, 'pin': attrs.get('pin'), 'identify_left': attrs.get('identify') or 0,
                 'available': any(p['available'] for p in out.values())}
 
+    # (PROTOCOL.md 27) the gateway's own web page, signed in: the address as the dashboard's link checks it
+    ESP_WEB_ADDR_RE = re.compile(r'^(\[[0-9A-Fa-f:.%]{2,64}\]|[A-Za-z0-9.-]{1,253})(:\d{1,5})?$')
+    ESP_SSO_TOKEN_RE = re.compile(r'^[A-Za-z0-9_-]{43}$')
+
+    def esp_sso(self, gwid, by=''):
+        """(5.94.0, PROTOCOL.md 27, firmware 1.15.5) The gateway's own web page opened signed in: a one-time sign-in from
+        its signed POST /sso (valid 30 s, used once), carried in the URL's fragment (#sso=...), which never reaches a
+        server log or a Referer. When that cannot be had - not paired, switched off, offline, a firmware before 1.15.5,
+        the call failed - the plain address (its password page) and why. The token is never logged nor kept."""
+        row = self.esp_row(gwid)
+        if row is None:
+            raise ValueError('no such gateway')
+        name = row.get('name') or gwid
+        addr = str(row.get('address') or '')
+        if not self.ESP_WEB_ADDR_RE.match(addr):
+            raise ValueError('%s has no address to open' % name)
+        plain = 'https://%s/' % addr
+
+        def password_page(why):
+            return {'ok': True, 'url': plain, 'signed_in': False, 'why': why,
+                    'message': '%s: its web page asks for its password - %s' % (name, why)}
+
+        if not row.get('key'):
+            return password_page('it is not paired with ZIGMon')
+        if row.get('enabled', True) is False:
+            return password_page('it is switched off in ZIGMon')
+        rt = self._esp_rt_of(gwid)
+        if rt.get('online') is False:
+            return password_page('it is offline')
+        hello = dict(row.get('hello') or {}, **(rt.get('hello') or {}))
+        k = esp_version_key(hello.get('fw'))
+        old = 'its firmware %s cannot sign in from ZIGMon (1.15.5 can)' % (hello.get('fw') or '?')
+        if not hello.get('sso') and k is not None and k < (1, 15, 5):
+            return password_page(old)
+        try:
+            _, ans = self._esp_call(row, 'POST', '/sso', {}, timeout=8.0)
+        except EspError as e:
+            if e.status in (404, 405):
+                return password_page(old)
+            return password_page('the sign-in could not be asked for (%s)' % e.words)
+        tok = str((ans or {}).get('token') or '') if isinstance(ans, dict) else ''
+        if not self.ESP_SSO_TOKEN_RE.match(tok):
+            return password_page('its answer carried no sign-in')
+        who = esp_words(by or '', 80) or 'someone'
+        log('ESP32 gateway %s: web page opened signed in by %s' % (name, who), 'info')
+        self.store.add_event('device', 'ESP32 gateway %s: web page opened signed in by %s' % (name, who), 'info',
+                             self.esp_device_id(gwid))
+        return {'ok': True, 'url': plain + '#sso=' + tok, 'signed_in': True,
+                'ttl': (ans or {}).get('ttl') if isinstance((ans or {}).get('ttl'), int) else 30}
+
     ESP_IDENT_MAX_S = 240     # (5.82.0, firmware 1.7.3) Identify as a toggle: on until pressed again, 4 min at most
 
     def esp_identify(self, gwid, seconds=None, origin='the dashboard'):
@@ -14022,6 +14072,9 @@ class EspGateways(object):
         out['announce'] = h.get('announce') is True
         # (firmware 1.0.1, PROTOCOL.md 9.1) it can blink its LED: POST /identify
         out['identify'] = h.get('identify') is True
+        # (5.94.0, firmware 1.15.5, PROTOCOL.md 27) it gives a one-time sign-in to its web page: POST /sso
+        if h.get('sso') == 1 and not isinstance(h.get('sso'), bool):
+            out['sso'] = 1
         # (5.62, firmware 1.3, PROTOCOL.md 17) its configuration backup (format 1), its fallback Wi-Fi networks
         # and recovery (restarts, safe mode) sections, and safe mode
         if isinstance(h.get('backup'), int) and not isinstance(h.get('backup'), bool) and 1 <= h['backup'] <= 9:
@@ -17695,6 +17748,8 @@ class EspGateways(object):
         if act == 'delete':
             self._esp_forget(row, 'forgotten here (the gateway still holds its key until it is unpaired there)', by)
             return {'ok': True, 'message': '%s forgotten' % name}
+        if act == 'sso':
+            return self.esp_sso(gwid, by)                                                           # (PROTOCOL.md 27)
         if act == 'identify':
             ok, words = self.esp_identify(gwid, body.get('seconds'), origin=by or 'the dashboard')
             if not ok:
@@ -17751,7 +17806,7 @@ class EspGateways(object):
         if act == 'log':
             return self.esp_log(gwid, body.get('lines') or 200)
         raise ValueError('action is one of probe, pair, detect, use, forget_entity, room, tag_rooms, rename, enable, disable, unpair, delete, '
-                         'reconnect, address, refind, identify, module, fw_update, fw_cancel, fw_dismiss, fw_rollback, fw_delete, fw_notes, fw_settings, rmode_switch, '
+                         'reconnect, address, refind, identify, sso, module, fw_update, fw_cancel, fw_dismiss, fw_rollback, fw_delete, fw_notes, fw_settings, rmode_switch, '
                          'req_send, req_ignore, '
                          'config_get, config_set, config_bulk, template_save, template_apply, template_import, '
                          'template_export, template_delete, reboot, ntp_sync, factory_reset, password, log, '
@@ -78458,6 +78513,8 @@ class ApiHandler(BaseHTTPRequestHandler):
                     return self._send(e.status, dict(e.extra, ok=False, error=str(e)[:400]))
                 except ValueError as e:
                     return self._error(400, str(e)[:300])
+                if str(body.get('action') or '').strip().lower() == 'sso':
+                    return self._send(200, out)      # (PROTOCOL.md 27) the web page's URL only: never the whole view
                 view = d.esp_admin_view()
                 out = dict(out, ok=out.get('ok', True), gateways=view['gateways'], firmware=view['firmware'],
                            templates=view['templates'])
