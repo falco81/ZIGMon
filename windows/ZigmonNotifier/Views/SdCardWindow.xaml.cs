@@ -61,12 +61,13 @@ public partial class SdCardWindow : Window
 
     // the first-start settings: made once, kept across the steps
     private readonly ComboBox _ssid;
-    private readonly PasswordBox _wifiPw = new() { MaxLength = 63 };
-    private readonly TextBox _wifiPwShown = new() { MaxLength = 63, Visibility = Visibility.Collapsed };
+    // (1.13.3) every new password typed twice: the Wi-Fi's and the admin's, each a shared PasswordPair
+    private readonly PasswordPair _wifiPw = new("Wi-Fi password", 8, 63, true);
     private readonly ComboBox _country;
     private readonly TextBox _gwName = new() { MaxLength = 40 };
     private readonly TextBox _host = new() { MaxLength = 32 };
-    private readonly PasswordBox _adminPw = new() { MaxLength = 128 };
+    private readonly PasswordPair _adminPw = new("admin password", 0, 128, true);
+    private Button? _nextButton;
     private readonly CheckBox _ssh = new();
     private readonly TextBox _confirm = new() { MaxLength = 16 };
     private readonly TextBlock _strength = new() { FontSize = 11.5, Margin = new Thickness(150, 0, 0, 4), TextWrapping = TextWrapping.Wrap };
@@ -94,11 +95,8 @@ public partial class SdCardWindow : Window
         _country = new ComboBox { IsEditable = true, Style = (Style)FindResource("Drop"), Text = "CZ" };
         foreach (var c in Countries) _country.Items.Add(c);
         _country.Text = "CZ";
-        _wifiPw.Style = (Style)FindResource("SecretField");
-        _wifiPwShown.Style = (Style)FindResource("Field");
         _gwName.Style = (Style)FindResource("Field");
         _host.Style = (Style)FindResource("Field");
-        _adminPw.Style = (Style)FindResource("SecretField");
         _confirm.Style = (Style)FindResource("Field");
         _ssh.Style = (Style)FindResource("Switch");
         _ssh.Content = new TextBlock { TextWrapping = TextWrapping.Wrap,
@@ -110,7 +108,8 @@ public partial class SdCardWindow : Window
             if (c != _host.Text) { int at = _host.CaretIndex; _host.Text = c; _host.CaretIndex = Math.Min(at, c.Length); }
         };
         _confirm.TextChanged += (_, _) => UpdateGo();
-        _adminPw.PasswordChanged += (_, _) => Score();
+        _adminPw.Changed += () => { Score(); NextOn(); };
+        _wifiPw.Changed += NextOn;
         AutomationProperties.SetName(_confirm, "Confirmation: the card's size or ERASE");
 
         SourceInitialized += (_, _) => { Native.DarkTitleBar(this); HookDeviceChanges(); };
@@ -120,7 +119,7 @@ public partial class SdCardWindow : Window
         Closed += (_, _) =>
         {
             _poll.Stop(); _soon.Stop(); _cts?.Cancel();
-            _wifiPw.Clear(); _wifiPwShown.Clear(); _adminPw.Clear();
+            _wifiPw.Clear(); _adminPw.Clear();
             if (_devNotify != IntPtr.Zero) { UnregisterDeviceNotification(_devNotify); _devNotify = IntPtr.Zero; }
         };
         Loaded += async (_, _) => { _ = AskGitHub(); await AskZigmon(); _ = LoadNetworks(); };
@@ -313,6 +312,7 @@ public partial class SdCardWindow : Window
             DockPanel.SetDock(b, Dock.Right);
             Foot.Children.Add(b);
             if (kind == "danger") _goButton = b;
+            if (kind == "primary") _nextButton = b;
         }
     }
 
@@ -585,30 +585,15 @@ public partial class SdCardWindow : Window
         Body.Children.Add(Heading("\uE713", "Its first start", "Written into zigmon-gw.txt on the card only - never sent anywhere. Everything here can be changed later on the gateway's own pages."));
         Body.Children.Add(Note("Leave the Wi-Fi empty to fill zigmon-gw.txt on the card yourself (it has every setting, with an example each).", "InfoBrush", "\uE946"));
 
-        var pwHost = new Grid();
-        pwHost.ColumnDefinitions.Add(new ColumnDefinition());
-        pwHost.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        if (_wifiPw.Parent is Panel p1) p1.Children.Remove(_wifiPw);
-        if (_wifiPwShown.Parent is Panel p2) p2.Children.Remove(_wifiPwShown);
-        pwHost.Children.Add(_wifiPw);
-        pwHost.Children.Add(_wifiPwShown);
-        var eye = new Button { Style = (Style)FindResource("IconButton"), Content = new TextBlock { Text = "\uE7B3", FontFamily = (FontFamily)FindResource("IconFont") }, Margin = new Thickness(6, 0, 0, 0), ToolTip = "Show or hide the password" };
-        AutomationProperties.SetName(eye, "Show the Wi-Fi password");
-        eye.Click += (_, _) =>
-        {
-            bool show = _wifiPwShown.Visibility != Visibility.Visible;
-            if (show) _wifiPwShown.Text = _wifiPw.Password; else _wifiPw.Password = _wifiPwShown.Text;
-            _wifiPwShown.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
-            _wifiPw.Visibility = show ? Visibility.Collapsed : Visibility.Visible;
-            if (!show) _wifiPwShown.Clear();
-        };
-        Grid.SetColumn(eye, 1);
-        pwHost.Children.Add(eye);
+        _wifiPw.Detach();
+        _adminPw.Detach();
 
         string ssidHint = _ssid.Items.Count > 0 ? "Choose one Windows sees, or type its name" : "Type the network's name (this PC sees no Wi-Fi networks)";
         Body.Children.Add(Group("\uE701", "Wi-Fi",
             Row("Network", _ssid, ssidHint),
-            Row("Password", pwHost, "8 to 63 characters; empty for an open network"),
+            Row("Password", _wifiPw.First, "8 to 63 characters; empty for an open network"),
+            Row("Again", _wifiPw.Again),
+            Indent(_wifiPw.Status),
             Row("Country", _country, "Its two-letter code, for the channels allowed there")));
 
         Body.Children.Add(Group("\uE977", "The gateway",
@@ -617,7 +602,9 @@ public partial class SdCardWindow : Window
 
         Score();
         var sec = new StackPanel();
-        sec.Children.Add(Row("Admin password", _adminPw));
+        sec.Children.Add(Row("Admin password", _adminPw.First));
+        sec.Children.Add(Row("Again", _adminPw.Again));
+        sec.Children.Add(Indent(_adminPw.Status));
         if (_strength.Parent is Panel ps) ps.Children.Remove(_strength);
         sec.Children.Add(_strength);
         if (_ssh.Parent is Panel p3) p3.Children.Remove(_ssh);
@@ -626,6 +613,23 @@ public partial class SdCardWindow : Window
         Body.Children.Add(Group("\uE72E", "Security", sec));
 
         Buttons(("Back", "ghost", () => { _step = 1; Draw(); }), ("Next: write", "primary", _chosen is not null ? () => { _step = 3; Draw(); } : null));
+        NextOn();
+    }
+
+    // (1.13.3) the step's Next only once each password typed twice matches (an empty one, where allowed, needs no repeat)
+    private void NextOn()
+    {
+        if (_nextButton is null || _step != 2) return;
+        string? why = _wifiPw.Problem ?? _adminPw.Problem;
+        _nextButton.IsEnabled = _chosen is not null && !_busy && why is null;
+        _nextButton.ToolTip = why;
+    }
+
+    // a line under a row's field, where the field starts
+    private static UIElement Indent(FrameworkElement e)
+    {
+        e.Margin = new Thickness(150, 0, 0, 4);
+        return e;
     }
 
     private void Score()
@@ -741,7 +745,7 @@ public partial class SdCardWindow : Window
     private Dictionary<string, string> GwValues()
     {
         var v = new Dictionary<string, string> { ["wifi_ssid"] = (_ssid.Text ?? "").Trim() };
-        string pw = _wifiPwShown.Visibility == Visibility.Visible ? _wifiPwShown.Text : _wifiPw.Password;
+        string pw = _wifiPw.Password;
         if (pw.Length > 0) v["wifi_password"] = pw;
         if ((_country.Text ?? "").Trim().Length > 0) v["wifi_country"] = (_country.Text ?? "").Trim().ToUpperInvariant();
         if (_gwName.Text.Trim().Length > 0) v["name"] = _gwName.Text.Trim();
@@ -930,7 +934,6 @@ public partial class SdCardWindow : Window
                 catch (Exception x) when (x is IOException || x is UnauthorizedAccessException) { words += " The old backup is kept as " + aside + "."; }
             }
             _wifiPw.Clear();
-            _wifiPwShown.Clear();
             _adminPw.Clear();
             values?.Clear();
             _busy = false;
