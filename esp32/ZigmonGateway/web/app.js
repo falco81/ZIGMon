@@ -6817,6 +6817,7 @@ function qsTake(i) {
   function hidStatusWords(st) {
     const host = (st.hosts || []).find((x) => x.connected);
     if (!st.on) return ['plain', 'Off', 'Switch it on above.'];
+    if (st.server_error) return ['crit', 'Failed', 'The GATT server did not start: ' + st.server_error + '.'];
     if (!st.server) return ['info', 'Starting', 'The GATT server starts with the next free moment of the BLE task.'];
     if (st.pairing_left) return ['info', 'Pairing · ' + st.pairing_left + ' s', 'Visible as “' + st.name + '”: pick it in the TV’s or computer’s Bluetooth settings now.'];
     if (host) return ['ok', 'Connected', host.name + ' holds the link' + (host.last_key ? ' · last key: ' + host.last_key : '') + '.'];

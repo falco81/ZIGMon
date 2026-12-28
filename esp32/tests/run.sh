@@ -237,6 +237,21 @@ echo
   "$here/test_ble.cpp" "$sketch/ble_adv.cpp" "$sketch/blesense_parse.cpp" "$sketch/blepresence_logic.cpp" \
   "$sketch/core_aesccm.cpp" "$sketch/core_bleduty.cpp" -o "$out/ble"
 "$out/ble"
+# (Pico) the Bluetooth remote's GATT database on the Pico 2 W: its exact size, and BTstack's own att_db_util.c building
+# it (BTSTACK_SRC, default arduino-pico's copy in the Pico build's cache; without it the counted size only)
+echo
+bt="${BTSTACK_SRC:-$(ls -d "${ZIGMON_PICO_CACHE:-$HOME/.cache/zigmon-fw-pico}"/data/packages/rp2040/hardware/rp2040/*/pico-sdk/lib/btstack/src 2>/dev/null | sort -V | tail -n 1)}"
+if [ -n "$bt" ] && [ -f "$bt/ble/att_db_util.c" ]; then
+  mkdir -p "$out/btcfg"
+  printf '#pragma once\n#define MAX_ATT_DB_SIZE 512\n#define ENABLE_BLE\n' > "$out/btcfg/btstack_config.h"
+  "${CC:-gcc}" -O1 -c -I"$out/btcfg" -I"$bt" -I"$bt/ble" "$bt/ble/att_db_util.c" -o "$out/att_db_util.o"
+  "${CC:-gcc}" -O1 -c -I"$out/btcfg" -I"$bt" "$bt/btstack_util.c" -o "$out/btstack_util.o"
+  "$CXX" -std=gnu++17 -O1 $WARN -Werror -g -DWITH_BTSTACK -I"$out/btcfg" -I"$bt" "$here/test_pico_hiddb.cpp" \
+    "$out/att_db_util.o" "$out/btstack_util.o" -o "$out/pico_hiddb"
+else
+  "$CXX" -std=gnu++17 -O1 $WARN -Werror -g "$here/test_pico_hiddb.cpp" -o "$out/pico_hiddb"
+fi
+"$out/pico_hiddb"
 # (1.4.0) Tuya BLE locks: MD5, AES-CBC, the frames, a connection played against vectors from the Tuya lock kit
 echo
 "$CXX" -std=gnu++17 -O1 $WARN -Werror -g $SAN \

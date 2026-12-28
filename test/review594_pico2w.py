@@ -163,6 +163,11 @@ check('recover it over BOOTSEL' in page0, 'ZIGMon\'s update dialog says how a Pi
 check('recover over BOOTSEL' in (HERE / 'esp32/ZigmonGateway/web/app.js').read_text(), 'the gateway\'s Firmware page says it too')
 check('#    define GW_WITH_BLEHID 1' in (HERE / 'esp32/ZigmonGateway/gw_config.h').read_text() and 'att_server_init' in (HERE / 'esp32/pico/ZigmonPico/src/nimble_btstack.cpp').read_text() and '"blehid"' not in brd0,
       'the Bluetooth remote is built on the Pico (HID over GATT on BTstack) and not listed as missing')
+hid = (HERE / 'esp32/ZigmonGateway/mod_blehid.cpp').read_text()
+check(hid.count('hidIn(g_hid, ') == 2 and hid.count('hidOut(g_hid, ') == 1 and 'hidBootIn(g_hid' in hid and 'hidBootOut(g_hid' in hid
+      and 'zgwhid::moduleLayout' in (HERE / 'esp32/tests/test_pico_hiddb.cpp').read_text(),
+      'the GATT database test builds the module\'s real layout (two inputs, one output, boot in and out)')
+check('gwPicoGattProblem' in hid and 'LOGE(MOD, "GATT server not started' in hid, 'a database that does not fit is an error, never "GATT server up"')
 check('verifyImage' in (HERE / 'esp32/pico/ZigmonPico/src/pico_ota.cpp').read_text(), 'the whole image is checked before the copy')
 
 # ---- the web flasher -------------------------------------------------------------------------------------------------

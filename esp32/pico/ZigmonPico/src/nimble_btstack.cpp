@@ -16,6 +16,7 @@
 #include <BluetoothLock.h>
 #include <btstack.h>
 #include "host/ble_store.h"
+#include "zgw_hid_db.h"
 #include "att_client.h"
 #include "zgw_bt.h"
 #include "zgw_thread.h"
@@ -423,7 +424,6 @@ char g_devName[33] = "ZIGMon Remote";
 NimBLECharacteristic g_nameChr;
 const uint8_t kAppearance[2] = {0xC1, 0x03};   // 0x03C1 keyboard
 uint8_t g_refs[8][2];                          // the Report Reference descriptors' values: {id, 1 input / 2 output}
-uint8_t g_nRefs = 0;
 uint16_t g_conns[4] = {0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF};
 
 NimBLECharacteristic* byHandle(uint16_t h) {
@@ -446,54 +446,88 @@ int writeCb(hci_con_handle_t, uint16_t h, uint16_t mode, uint16_t offset, uint8_
   return 0;
 }
 
-uint16_t add(NimBLECharacteristic& c, uint16_t uuid, uint16_t props, uint8_t rd, uint8_t wr) {
-  c.uuid_ = uuid;
-  c.handle_ = att_db_util_add_characteristic_uuid16(uuid, props | ATT_PROPERTY_DYNAMIC, rd, wr, nullptr, 0);
-  if (c.handle_) g_chars.push_back(&c);
-  return c.handle_;
-}
-void addRef(uint8_t id, uint8_t type) {
-  if (g_nRefs >= 8) return;
-  g_refs[g_nRefs][0] = id;
-  g_refs[g_nRefs][1] = type;
-  att_db_util_add_descriptor_uuid16(0x2908, ATT_PROPERTY_READ, ATT_SECURITY_ENCRYPTED, ATT_SECURITY_NONE, g_refs[g_nRefs], 2);
-  g_nRefs++;
+// BTstack's builder for zgwhid::build(): each value bound to the module's characteristic it stands for
+struct BtBuilder {
+  NimBLEHIDDevice* d;
+  NimBLECharacteristic* mapChr;
+  NimBLECharacteristic* chrOf(zgwhid::Value v, uint8_t i) {
+    switch (v) {
+      case zgwhid::V_NAME: return &g_nameChr;
+      case zgwhid::V_MAKER: return &d->maker_;
+      case zgwhid::V_PNP: return &d->pnp_;
+      case zgwhid::V_BATTERY: return &d->battery_;
+      case zgwhid::V_INFO: return &d->info_;
+      case zgwhid::V_MAP: return mapChr;
+      case zgwhid::V_CONTROL: return &d->control_;
+      case zgwhid::V_MODE: return &d->mode_;
+      case zgwhid::V_IN: return i < d->in_.size() ? d->in_[i].second : nullptr;
+      case zgwhid::V_OUT: return i < d->out_.size() ? d->out_[i].second : nullptr;
+      case zgwhid::V_BOOT_IN: return &d->bootIn_;
+      case zgwhid::V_BOOT_OUT: return &d->bootOut_;
+      default: return nullptr;
+    }
+  }
+  void addService(uint16_t u) { att_db_util_add_service_uuid16(u); }
+  uint16_t addChar(zgwhid::Value v, uint8_t i, uint16_t uuid, uint16_t props, uint8_t rd, uint8_t wr, const uint8_t* data,
+                   uint16_t len) {
+    uint16_t h = att_db_util_add_characteristic_uuid16(uuid, props, rd, wr, (uint8_t*)data, len);
+    NimBLECharacteristic* c = (props & zgwhid::P_DYNAMIC) ? chrOf(v, i) : nullptr;
+    if (c) {
+      c->uuid_ = uuid;
+      c->handle_ = h;
+      g_chars.push_back(c);
+    }
+    return h;
+  }
+  void addDesc(uint16_t uuid, uint16_t props, uint8_t rd, uint8_t slot, uint8_t id, uint8_t type) {
+    if (slot >= 8) return;
+    g_refs[slot][0] = id;
+    g_refs[slot][1] = type;
+    att_db_util_add_descriptor_uuid16(uuid, props, rd, ATT_SECURITY_NONE, g_refs[slot], 2);
+  }
+};
+
+zgwhid::Layout layoutOf(NimBLEHIDDevice* d) {
+  zgwhid::Layout l{};
+  for (auto& x : d->in_)
+    if (l.nIn < 4) l.inIds[l.nIn++] = x.first;
+  for (auto& x : d->out_)
+    if (l.nOut < 4) l.outIds[l.nOut++] = x.first;
+  l.bootIn = d->hasBootIn_;
+  l.bootOut = d->hasBootOut_;
+  return l;
 }
 
+char g_dbProblem[96] = "";
+
+// The database: its exact size first (zgwhid::dbSize, the same layout code), refused before anything is built when it
+// would not fit MAX_ATT_DB_SIZE; then built and checked to be exactly that size (att_db_util drops what does not fit
+// without a word)
 bool buildDb(NimBLEHIDDevice* d) {
-  const uint8_t ENC = ATT_SECURITY_ENCRYPTED, NONE = ATT_SECURITY_NONE;
-  const uint16_t R = ATT_PROPERTY_READ, N = ATT_PROPERTY_NOTIFY, W = ATT_PROPERTY_WRITE, WN = ATT_PROPERTY_WRITE_WITHOUT_RESPONSE;
   g_chars.clear();
-  g_nRefs = 0;
-  att_db_util_init();
-  att_db_util_add_service_uuid16(0x1800);
-  g_nameChr.v_.assign((const uint8_t*)g_devName, (const uint8_t*)g_devName + strlen(g_devName));
-  add(g_nameChr, 0x2A00, R, NONE, NONE);
-  att_db_util_add_characteristic_uuid16(0x2A01, R, NONE, NONE, (uint8_t*)kAppearance, 2);
-  att_db_util_add_service_uuid16(0x180A);
-  add(d->maker_, 0x2A29, R, NONE, NONE);
-  add(d->pnp_, 0x2A50, R, NONE, NONE);
-  att_db_util_add_service_uuid16(0x180F);
-  add(d->battery_, 0x2A19, R | N, NONE, NONE);
-  att_db_util_add_service_uuid16(0x1812);
-  add(d->info_, 0x2A4A, R, ENC, NONE);
+  g_dbProblem[0] = 0;
+  zgwhid::Layout l = layoutOf(d);
+  uint32_t want = zgwhid::dbSize(l);
+  if (want > zgwhid::DB_MAX) {
+    snprintf(g_dbProblem, sizeof g_dbProblem, "the GATT database needs %lu bytes, BTstack has %u", (unsigned long)want,
+             (unsigned)zgwhid::DB_MAX);
+    return false;
+  }
   static NimBLECharacteristic mapChr;
   mapChr.v_ = d->map_;
-  add(mapChr, 0x2A4B, R, ENC, NONE);
-  add(d->control_, 0x2A4C, WN, ENC, ENC);
-  add(d->mode_, 0x2A4E, R | WN, ENC, ENC);
-  for (auto& in : d->in_) {
-    add(*in.second, 0x2A4D, R | N, ENC, ENC);
-    addRef(in.first, 1);
+  g_nameChr.v_.assign((const uint8_t*)g_devName, (const uint8_t*)g_devName + strlen(g_devName));
+  att_db_util_init();
+  BtBuilder b{d, &mapChr};
+  zgwhid::build(b, l);
+  uint16_t got = att_db_util_get_size();
+  bool handles = true;
+  for (auto* c : g_chars) handles = handles && c->handle_;
+  if (got != want || !handles) {
+    snprintf(g_dbProblem, sizeof g_dbProblem, "the GATT database came out %u bytes, %lu expected (BTstack has %u)",
+             (unsigned)got, (unsigned long)want, (unsigned)zgwhid::DB_MAX);
+    g_chars.clear();
+    return false;
   }
-  for (auto& out : d->out_) {
-    add(*out.second, 0x2A4D, R | W | WN, ENC, ENC);
-    addRef(out.first, 2);
-  }
-  if (d->hasBootIn_) add(d->bootIn_, 0x2A22, R | N, ENC, ENC);
-  if (d->hasBootOut_) add(d->bootOut_, 0x2A32, R | W | WN, ENC, ENC);
-  for (auto* c : g_chars)
-    if (!c->handle_) return false;   // the database is full (MAX_ATT_DB_SIZE)
   return true;
 }
 }  // namespace
@@ -532,6 +566,12 @@ size_t NimBLEServer::getConnectedCount() {
 void NimBLEServer::setCallbacks(NimBLEServerCallbacks* cb, bool) { cb_ = cb; }
 void NimBLEServer::start() {
   if (g_hidDev && !g_hidDev->started_) g_hidDev->startServices();
+}
+// (Pico) why the GATT server did not start ("" when it did): the module reports it instead of "GATT server up"
+const char* gwPicoGattProblem() {
+  if (g_dbProblem[0]) return g_dbProblem;
+  if (g_hidDev && !g_hidDev->started_) return "the GATT database was not built";
+  return "";
 }
 int NimBLEServer::disconnect(uint16_t h, uint8_t) {
   BluetoothLock b;
