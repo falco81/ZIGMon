@@ -101,6 +101,9 @@ done
 "$CXX" -std=gnu++17 -O1 $WARN -Werror -g $SAN "$here/test_pirate.cpp" -o "$out/unit_pirate"
 "$out/unit_pirate"
 "$out/unit_core2"
+# (1.15.5) a deck tile's picture from ZIGMon: the rows in pieces, raw and packed, per tile; the blit (deck_image.h)
+"$CXX" -std=gnu++17 -O1 $WARN -Werror -g $SAN "$here/test_deckimg.cpp" -o "$out/unit_deckimg"
+"$out/unit_deckimg"
 # (Ethernet) the board profiles, Ethernet, the marker's board field: once per board profile
 for b in GW_BOARD_GENERIC_S3 GW_BOARD_SLZB06MG26U GW_BOARD_SLZB06U GW_BOARD_WS_C5KIT GW_BOARD_M5CORE2; do
   "$CXX" -std=gnu++17 -O1 $WARN -Werror -g $SAN -DGW_BOARD=$b \

@@ -24,6 +24,10 @@ g++ -std=gnu++17 -O1 -g -pthread ${SAN:--fsanitize=address} $DEFS -I"$here/inclu
   -x c++ -include Arduino.h "$here/tests/pirate_screens_draw.cpp" "$here/../ZigmonGateway/pirate_screens.cpp" \
   "$here/src/pi_gfx.cpp" "$here/src/arduino.cpp" -o "$out/pirate_screens_draw"
 "$out/pirate_screens_draw"
+# (1.15.5) a deck tile's picture from ZIGMon blitted on the Pirate Audio canvas, the cursor's ring over it
+g++ -std=gnu++17 -O1 -g -pthread ${SAN:--fsanitize=address} $DEFS -I"$here/include" -I"$MB/include" -I"$AJ" -I"$here/../ZigmonGateway" \
+  -x c++ -include Arduino.h "$here/tests/deck_image_blit.cpp" "$here/src/pi_gfx.cpp" "$here/src/arduino.cpp" -o "$out/deck_image_blit"
+"$out/deck_image_blit"
 # (1.15.2) a nameless Bluetooth device named by its maker (the Audio page's scan)
 g++ -std=gnu++17 -O1 -g -pthread ${SAN:--fsanitize=address} $DEFS -I"$here/include" -I"$AJ" -I"$here/../ZigmonGateway" \
   -x c++ -include Arduino.h "$here/tests/bt_vendor.cpp" "$here/src/bt_vendor.cpp" "$here/../ZigmonGateway/ble_ident.cpp" \

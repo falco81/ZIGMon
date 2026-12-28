@@ -185,6 +185,19 @@ inline void drawTile(M5Canvas& c, const core2::Rect& r, const char* label, const
   }
 }
 
+// (1.15.5) over a tile drawn from ZIGMon's picture: the finger on it (a ring in the highlight colour) and a hold's
+// progress, as drawTile draws them
+inline void drawTileOver(M5Canvas& c, const core2::Rect& r, bool pressed, int holdPct, bool hold) {
+  if (pressed) {
+    c.drawRoundRect(r.x, r.y, r.w, r.h, 10, C_INFO);
+    c.drawRoundRect(r.x + 1, r.y + 1, r.w - 2, r.h - 2, 9, C_INFO);
+  }
+  if (hold && pressed && holdPct > 0) {
+    int rr = (r.h < r.w ? r.h : r.w) / 2 - 4;
+    c.drawArc(r.x + r.w / 2, r.y + r.h / 2, rr, rr - 3, 270, 270 + holdPct * 360 / 100, C_WARN);
+  }
+}
+
 }  // namespace screen
 }  // namespace gw
 

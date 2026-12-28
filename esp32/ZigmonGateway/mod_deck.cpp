@@ -5,6 +5,8 @@
 // (after a 0.7 s hold for a tile that wants one) is a gateway event "deck_press" {"tile","rev"}: ZIGMon runs the
 // item with the deck's grants for this gateway, and sends the new state back. Nothing is kept across a restart:
 // ZIGMon pushes the layout again when it finds the gateway (its describe), until then the screen says it waits.
+// (1.15.5, PROTOCOL.md 25.4) ZIGMon may send each tile's picture too - the Stream Deck plugin's key drawn for it:
+// POST .../image, kept per tile (deck_image.h) and shown in the tile's place; without one the tile is drawn as before.
 #include "mod_deck.h"
 
 #include <Arduino.h>
@@ -17,7 +19,11 @@
 #include "core_module.h"
 #include "core_sys.h"
 #include "core_util.h"
+#include "backup_logic.h"
+#include "deck_image.h"
 #include "irrf_common.h"
+
+#include <mutex>
 
 #if GW_WITH_SCREEN
 #include <M5GFX.h>
@@ -40,6 +46,26 @@ volatile bool g_on = false;
 uint32_t g_changes = 1;   // read by the screen's loop, written under g_mux
 uint32_t g_presses = 0;
 portMUX_TYPE g_mux = portMUX_INITIALIZER_UNLOCKED;   // the screen's task reads while a call writes
+
+// (1.15.5) the tiles' pictures from ZIGMon: under their own lock (a blit takes a while; never under g_mux)
+std::mutex g_imx;
+deckimg::Store* g_img = nullptr;
+uint32_t g_imgsIn = 0;      // pictures completed since the start
+#if GW_IS_LINUX
+constexpr size_t IMG_BUDGET = 8u << 20;
+#else
+size_t imgBudget() { return havePsram() ? (1536u << 10) : (48u << 10); }
+#endif
+deckimg::Store* imgStore() {   // under g_imx
+  if (!g_img) {
+#if GW_IS_LINUX
+    g_img = bigNew<deckimg::Store>(&bigAlloc, &bigFree, IMG_BUDGET);
+#else
+    g_img = bigNew<deckimg::Store>(&bigAlloc, &bigFree, imgBudget());
+#endif
+  }
+  return g_img;
+}
 
 Deck* deckBuf() {
   if (!g_deck) g_deck = bigNew<Deck>();
@@ -94,7 +120,7 @@ class DeckMod : public Module {
  public:
   const char* id() const override { return MOD; }
   const char* name() const override { return "Deck"; }
-  const char* version() const override { return "1.2.0"; }
+  const char* version() const override { return "1.3.0"; }
   const char* icon() const override { return "grid"; }
   const char* description() const override {
     return "Touch tiles on the screen that run what you choose in ZIGMon (Settings -> Devices -> this gateway -> Deck "
@@ -159,6 +185,7 @@ class DeckMod : public Module {
       }
       out["rev"] = d ? d->rev : 0;
       out["changes"] = g_changes;
+      imgStatus(out["img"].to<JsonObject>());   // (1.15.5) the tiles' pictures from ZIGMon
       JsonArray pa = out["pages"].to<JsonArray>();
       for (int p = 0; d && p < d->nPages; p++) {
         const Page& pg = d->pages[p];
@@ -202,14 +229,21 @@ class DeckMod : public Module {
       out["rev"] = g_have ? deckBuf()->rev : 0;
       out["pages"] = g_have ? deckBuf()->nPages : 0;
       out["presses"] = g_presses;
+      imgStatus(out["img"].to<JsonObject>());   // (1.15.5)
       return 200;
     }
     if (!post) { err = "POST"; return 405; }
+    if (!strcmp(call, "image")) return imageCall(in, out, err);   // (1.15.5)
     if (!deckBuf()) { err = "no memory for the deck"; return 503; }
     if (!strcmp(call, "layout")) {
       Deck* d = bigNew<Deck>();
       if (!d) { err = "no memory for the deck"; return 503; }
       if (!parseLayout(in, *d, err)) { bigFree(d); return 400; }
+      {
+        // (1.15.5) a new layout: the pictures were for the old one's tiles - ZIGMon sends them again
+        std::lock_guard<std::mutex> g(g_imx);
+        if (imgStore()) imgStore()->clearAll();
+      }
       portENTER_CRITICAL(&g_mux);
       memcpy(deckBuf(), d, sizeof *d);
       g_have = true;
@@ -253,6 +287,97 @@ class DeckMod : public Module {
   }
 
  private:
+  // (1.15.5) what the pictures take: how many tiles have one, their memory and the most there is
+  static void imgStatus(JsonObject o) {
+    std::lock_guard<std::mutex> g(g_imx);
+    deckimg::Store* st = imgStore();
+    o["fmt"].to<JsonArray>().add("rgb565le");
+    o["fmt"].as<JsonArray>().add("rgb565le-rle");
+    o["tiles"] = st ? st->count() : 0;
+    o["kb"] = st ? (uint32_t)(st->bytes() / 1024) : 0;
+#if GW_IS_LINUX
+    o["max_kb"] = (uint32_t)(IMG_BUDGET / 1024);
+#else
+    o["max_kb"] = (uint32_t)(imgBudget() / 1024);
+#endif
+    o["in"] = g_imgsIn;
+  }
+
+  // (1.15.5, PROTOCOL.md 25.4) POST image: {rev, page, tile, id, img, w, h, y, rows, fmt, data} - rows of a tile's
+  // picture; or {rev, page, tile, clear: true} - the tile drawn its own way again.
+  static int imageCall(JsonObjectConst in, JsonObject out, String& err) {
+    long rev = -1, page = -1, tile = -1;
+    if (!jsonLong(in["rev"], &rev) || !jsonLong(in["page"], &page) || !jsonLong(in["tile"], &tile)) {
+      err = "rev, page, tile: numbers";
+      return 400;
+    }
+    const char* id = in["id"] | "";
+    {
+      // only for a tile of the layout shown, at that place: else ZIGMon sends the layout first
+      bool match = false;
+      portENTER_CRITICAL(&g_mux);
+      Deck* d = deckBuf();
+      if (g_have && d && (uint32_t)rev == d->rev && page >= 0 && page < d->nPages && tile >= 0 && tile < d->pages[page].n)
+        match = in["clear"] == true || !strcmp(d->pages[page].tiles[tile].id, id);
+      portEXIT_CRITICAL(&g_mux);
+      if (!match) {
+        err = "not a tile of the layout shown (send the layout first)";
+        return 409;
+      }
+    }
+    if (in["clear"] == true) {
+      std::lock_guard<std::mutex> g(g_imx);
+      if (imgStore()) imgStore()->clear((int)page, (int)tile);
+      portENTER_CRITICAL(&g_mux);
+      g_changes++;
+      portEXIT_CRITICAL(&g_mux);
+      out["ok"] = true;
+      return 200;
+    }
+    long img = 0, w = 0, h = 0, y = 0, rows = 0;
+    if (!jsonLong(in["img"], &img) || !jsonLong(in["w"], &w) || !jsonLong(in["h"], &h) || !jsonLong(in["y"], &y) ||
+        !jsonLong(in["rows"], &rows)) {
+      err = "img, w, h, y, rows: numbers";
+      return 400;
+    }
+    deckimg::Fmt fmt = deckimg::fmtOf(in["fmt"] | "rgb565le");
+    const char* b64 = in["data"] | "";
+    size_t n = strlen(b64);
+    size_t cap = n / 4 * 3 + 3;
+    uint8_t* bin = (uint8_t*)bigAlloc(cap);
+    if (!bin) { err = "no memory for the rows"; return 503; }
+    size_t len = 0;
+    if (!backup::b64Decode(b64, n, bin, cap, &len)) {
+      bigFree(bin);
+      err = "data: base64";
+      return 400;
+    }
+    const char* why = "";
+    bool done = false;
+    int st;
+    {
+      std::lock_guard<std::mutex> g(g_imx);
+      deckimg::Store* s = imgStore();
+      st = s ? s->put((int)page, (int)tile, id, (uint32_t)img, (int)w, (int)h, (int)y, (int)rows, fmt, bin, len, &why, &done)
+             : 507;
+      if (!s) why = "no memory for the pictures";
+    }
+    bigFree(bin);
+    if (st) {
+      err = why;
+      return st;
+    }
+    if (done) {
+      g_imgsIn++;
+      portENTER_CRITICAL(&g_mux);
+      g_changes++;
+      portEXIT_CRITICAL(&g_mux);
+    }
+    out["ok"] = true;
+    out["done"] = done;
+    return 200;
+  }
+
   void entState(JsonObject o) {
     o["value"] = g_presses;
     o["available"] = (bool)g_on;
@@ -332,6 +457,22 @@ bool pageCopy(int page, core2::Page* out) {
   return true;
 }
 
+// (1.15.5) a tile's picture from ZIGMon, under its lock: fn(image, ctx) when there is one for the tile shown there
+bool withImage(int page, int tile, void (*fn)(const deckimg::Image&, void*), void* ctx) {
+  if (page < 0 || page >= pages() || tile < 0) return false;
+  char id[core2::DECK_ID];
+  portENTER_CRITICAL(&g_mux);
+  bool in = tile < g_deck->pages[page].n && !g_deck->pages[page].tiles[tile].gap;
+  if (in) memcpy(id, g_deck->pages[page].tiles[tile].id, sizeof id);
+  portEXIT_CRITICAL(&g_mux);
+  if (!in) return false;
+  std::lock_guard<std::mutex> g(g_imx);
+  const deckimg::Image* im = g_img ? g_img->image(page, tile, id) : nullptr;
+  if (!im) return false;
+  fn(*im, ctx);
+  return true;
+}
+
 #if GW_WITH_SCREEN
 void draw(m5gfx::M5Canvas& c, int page, int pressed, int holdPct) {
   if (page < 0 || page >= pages()) return;
@@ -343,6 +484,15 @@ void draw(m5gfx::M5Canvas& c, int page, int pressed, int holdPct) {
     core2::Rect r = core2::tileRect(snap.cols, snap.rows, i);
     const Tile& t = snap.tiles[i];
     if (t.gap) continue;   // (1.15.4) an empty slot: nothing drawn
+    // (1.15.5) the Stream Deck key ZIGMon drew for it, when it sent one; the press and its hold ring on top
+    struct Ctx { m5gfx::M5Canvas* c; core2::Rect r; } cx{&c, r};
+    if (withImage(page, i, [](const deckimg::Image& im, void* p) {
+          Ctx* k = (Ctx*)p;
+          deckimg::blit(im, k->r.x, k->r.y, k->r.w, k->r.h, [k](int x, int y, uint16_t v) { k->c->drawPixel(x, y, v); });
+        }, &cx)) {
+      screen::drawTileOver(c, r, i == pressed, i == pressed ? holdPct : 0, t.hold);
+      continue;
+    }
     screen::drawTile(c, r, t.label, t.icon, t.value, t.state, i == pressed, i == pressed ? holdPct : 0, t.hold, t.style,
                      t.haveAccent, t.accent, t.ro);
   }

@@ -89,7 +89,7 @@ class Screen : public Module {
  public:
   const char* id() const override { return MOD; }
   const char* name() const override { return "Screen"; }
-  const char* version() const override { return "1.1.0"; }
+  const char* version() const override { return "1.2.0"; }
   const char* icon() const override { return "monitor"; }
   const char* description() const override {
     return "The M5Stack Core2's display and touch panel: the clock, the gateway's state, the deck's tiles, the audio "

@@ -96,7 +96,7 @@ class Pirate : public Module {
  public:
   const char* id() const override { return MOD; }
   const char* name() const override { return "Pirate Audio"; }
-  const char* version() const override { return "1.5.0"; }
+  const char* version() const override { return "1.6.0"; }
   const char* icon() const override { return "monitor"; }
   const char* description() const override {
     return "The Pimoroni Pirate Audio HAT: its 240x240 display shows the clock, what plays, the deck's tiles and the "
@@ -1056,7 +1056,17 @@ class Pirate : public Module {
       int x = x0 + (i % cols) * (cw + gap), y = top + (i / cols) * (ch + gap);
       bool sel = i == cursor_;
       bool flash = sel && millis() - flashAt_ < 250;
-      if (tl.style != core2::TS_CLASSIC || tl.haveAccent) {
+      // (1.15.5) the Stream Deck key ZIGMon drew for this tile, when it sent one: blitted in its place, the cursor's
+      // ring (and a press's flash) over it; without one the tile is drawn as before
+      struct Ctx { gfx::Canvas* cv; int x, y, w, h; } bc{&cv_, x, y, cw, ch};
+      if (!flash && deck::withImage(dp, i, [](const deckimg::Image& im, void* c) {
+            Ctx* k = (Ctx*)c;
+            deckimg::blit(im, k->x, k->y, k->w, k->h, [k](int px, int py, uint16_t v) {
+              if (px >= 0 && py >= 0 && px < gfx::W && py < gfx::H) k->cv->px[py * gfx::W + px] = v;
+            });
+          }, &bc)) {
+        if (sel) { cv_.roundLine(x - 1, y - 1, cw + 2, ch + 2, 12, gfx::INFO); cv_.roundLine(x - 2, y - 2, cw + 4, ch + 4, 13, gfx::INFO); }
+      } else if (tl.style != core2::TS_CLASSIC || tl.haveAccent) {
         // (1.15.4) a look of the Stream Deck plugin's, drawn as the screens' lamp widget; the cursor's ring over it
         if (flash) cv_.round(x, y, cw, ch, 12, gfx::INFO);
         else pscr::drawLook(cv_, x, y, cw, ch, tl.label, tl.value, tl.ro ? pscr::C_DIM : lookCol(tl.state), tl.style,

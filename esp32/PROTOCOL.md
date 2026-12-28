@@ -2870,6 +2870,35 @@ a capability's hold is the tile's `hold`), then sends the tile's new state with 
 
 `deck.presses` (sensor, the presses since boot).
 
+### 25.4 Each tile's picture: the Stream Deck key ZIGMon drew for it (firmware 1.15.5, the ZIGMon after 5.93.6, additive)
+
+ZIGMon draws each tile as the Stream Deck plugin draws a key - the same code (the plugin's own renderer, in a Node
+helper beside ZIGMon), the same looks (all 60), the same options (colours, label, what it shows, text and element
+sizes...) - at the tile's exact size in pixels, and sends the pixels:
+
+| Call | Body / answer |
+|---|---|
+| `POST image` | `{"rev":N,"page":P,"tile":T,"id":"<the tile's id>","img":K,"w":W,"h":H,"y":Y,"rows":R,"fmt":"rgb565le"\|"rgb565le-rle","data":"<base64>"}` -> `{"ok":true,"done":bool}` |
+| `POST image` (clear) | `{"rev":N,"page":P,"tile":T,"clear":true}` -> `{"ok":true}`: the tile drawn the gateway's own way again |
+
+`page`/`tile` are the tile's place in the layout (from 0; an empty slot counts). A picture comes in pieces of whole rows
+(a body is at most 8 KB on an ESP32): the piece with `y` 0 starts picture `img` (a number ZIGMon counts up), the next
+ones carry the rows from where the last ended, all with the same `img`, `w`, `h` and `id`; the one that ends at row `h`
+makes it the tile's picture, whole and at once (the old one stays shown until then). `fmt` `rgb565le`: 2 bytes a pixel,
+low byte first, row by row; `rgb565le-rle`: the same pixels PackBits-packed, each piece on its own - a byte c, then c <
+128: c + 1 pixels as they are, c >= 128: c - 126 times the next pixel (2..129). 409: `rev` is not the layout shown, the
+place holds another tile, or a piece came out of order (start again at `y` 0); 400: a piece that is wrong; 507: no room
+(an ESP32 keeps 1.5 MB of pictures in PSRAM, a Pi 8 MB). A new layout drops every picture: ZIGMon sends them again.
+
+The picture is centred in the tile's place and cut to it; the Core2 draws a finger's press and a hold's ring over it, the
+Pirate Audio HAT its cursor's ring and a press's flash. A tile with no picture is drawn as in 25.1. `GET status` and
+`x/layout` add `"img":{"fmt":[...],"tiles":n,"kb":n,"max_kb":n,"in":n}` (`in`: pictures completed since the start).
+
+The tiles' sizes ZIGMon draws at: the Core2 - `w = (320 - 6 (cols + 1)) / cols`, `h = (208 - 6 (rows - 1)) / rows`
+(the grid under the status bar, 6 px apart); the Pirate Audio HAT's tiles page - at most 3 x 3, `w = (224 - 6 (cols -
+1)) / cols`, `h = (176 - 6 (rows - 1)) / rows`. The key is square: ZIGMon draws it in the largest square the tile holds,
+centred, the rest in the screen's background (#0d1117). A gateway before 1.15.5 answers 404 to `image` and is never sent one.
+
 
 ## 26. Screens laid out in ZIGMon for the Raspberry Pi's Pirate Audio display (module `pirateaudio`, firmware 1.14.0 on the Pi, ZIGMon 5.93, additive)
 
