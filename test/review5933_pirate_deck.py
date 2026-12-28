@@ -169,6 +169,41 @@ try:
     code, r = web('/m/deck/x/state', {'tiles': [{'id': 'made-up:reading', 'ro': True}]})
     check(code == 200, 'ro in a state update taken: %s %r' % (code, r))
 
+    print('(1.15.4) an empty slot and the tiles\' looks')
+    GAP = {'id': '-'}
+    NEON = dict(PLUG2, style='neon', accent='#a371f7')
+    LIGHT = dict(PLUG, style='light')
+    code, r = web('/m/deck/x/layout', {'rev': 11, 'pages': [{'name': 'Shed', 'cols': 3, 'rows': 1, 'tiles': [NEON, GAP, LIGHT]}]})
+    check(code == 200 and r.get('rev') == 11, 'a layout with an empty slot taken: %s %r' % (code, r))
+    code, L = web('/m/deck/x/layout')
+    tl = ((L.get('pages') or [{}])[0].get('tiles') or [])
+    check(len(tl) == 3 and tl[1].get('id') == '-' and tl[1].get('gap') is True and tl[1].get('ro') is True
+          and tl[0].get('id') == 'made-up:plug2' and tl[2].get('id') == 'made-up:plug', 'the slot kept in place: %r' % tl)
+    check(len(tl) == 3 and tl[0].get('style') == 'neon' and tl[0].get('accent') == '#a371f7' and tl[2].get('style') == 'light'
+          and 'accent' not in tl[2], 'the looks read back: %r' % tl)
+    check(until(lambda: st().get('cursor') in (0, 2), 5), 'the cursor on a tile: %r' % st().get('cursor'))
+    seen = set()
+    for _ in range(4):
+        press('x 1', 'x 0')
+        time.sleep(0.25)
+        seen.add(st().get('cursor'))
+    check(seen == {0, 2}, 'X goes round the two tiles, never the empty slot: %r' % seen)
+    web('/m/deck/x/layout', {'rev': 12, 'pages': [{'name': 'Shed', 'cols': 2, 'rows': 1, 'tiles': [GAP, dict(GAP)]}]})
+    check(until(lambda: st().get('cursor') == -1, 5), 'a page of empty slots: no cursor: %r' % st().get('cursor'))
+    p0 = presses()
+    press('y 1', 'y 0')
+    check(until(lambda: st().get('last_run') == 'nothing', 5), 'Y on it ran nothing: %r' % st())
+    check('No tiles' in (st().get('toast') or ''), 'and says there are no tiles: %r' % st().get('toast'))
+    time.sleep(0.4)
+    check(presses() == p0, 'no press counted on an empty slot: %r -> %r' % (p0, presses()))
+    code, r = web('/m/deck/x/layout', {'rev': 13, 'pages': [{'name': 'Shed', 'cols': 2, 'rows': 1,
+                                                              'tiles': [dict(PLUG, style='sparkly', accent='blue'), GAP]}]})
+    code, L = web('/m/deck/x/layout')
+    t0 = ((L.get('pages') or [{}])[0].get('tiles') or [{}])[0]
+    check(code == 200 and 'style' not in t0 and 'accent' not in t0, 'an unknown look is classic, a bad accent none: %r' % t0)
+    # the page half below draws the reading alone (rev 10), as before
+    web('/m/deck/x/layout', {'rev': 10, 'pages': [{'name': 'Shed', 'cols': 1, 'rows': 1, 'tiles': [READING]}]})
+
     print('the page')
     got = subprocess.run(['node', str(HERE / 'test' / 'review5933_pirate_deck.js')], capture_output=True, text=True, timeout=600,
                          env=dict(os.environ, H_CFG=json.dumps({'base': 'https://127.0.0.1:%d' % GW, 'password': 'admin pass 12', 'shots': SHOTS})))

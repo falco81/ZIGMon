@@ -78,6 +78,11 @@ bool parseLayout(JsonObjectConst in, Deck& d, String& err) {
       t.state = core2::tileStateOf(to["state"] | "");
       t.hold = to["hold"] | false;
       t.ro = to["ro"] | false;   // (1.15.3) shows only: the HAT's cursor passes it by, a press runs nothing
+      // (1.15.4) "-": an empty slot keeping the grid's positions (never selected, pressed or drawn); the tile's look
+      t.gap = core2::isGapId(t.id);
+      if (t.gap) { t.ro = true; t.hold = false; t.label[0] = t.icon[0] = t.value[0] = 0; }
+      t.style = core2::tileStyleOf(to["style"] | "classic");
+      t.haveAccent = core2::tileAccentOf(to["accent"] | "", &t.accent);
       p.n++;
     }
     d.nPages++;
@@ -89,7 +94,7 @@ class DeckMod : public Module {
  public:
   const char* id() const override { return MOD; }
   const char* name() const override { return "Deck"; }
-  const char* version() const override { return "1.1.0"; }
+  const char* version() const override { return "1.2.0"; }
   const char* icon() const override { return "grid"; }
   const char* description() const override {
     return "Touch tiles on the screen that run what you choose in ZIGMon (Settings -> Devices -> this gateway -> Deck "
@@ -172,6 +177,13 @@ class DeckMod : public Module {
           to["state"] = core2::tileStateName((core2::TileState)t.state);
           to["hold"] = t.hold;
           to["ro"] = t.ro;
+          if (t.gap) to["gap"] = true;                                      // (1.15.4)
+          if (t.style) to["style"] = core2::tileStyleName(t.style);
+          if (t.haveAccent) {
+            char a[8];
+            snprintf(a, sizeof a, "#%06lx", (unsigned long)(t.accent & 0xFFFFFF));
+            to["accent"] = String(a);
+          }
         }
       }
       if (d) bigFree(d);
@@ -216,7 +228,7 @@ class DeckMod : public Module {
       size_t hit = 0;
       for (JsonObjectConst to : tiles) {
         const char* id = to["id"] | "";
-        if (!core2::validTileId(id)) continue;
+        if (!core2::validTileId(id) || core2::isGapId(id)) continue;   // (1.15.4) an empty slot has no state
         portENTER_CRITICAL(&g_mux);
         Deck* d = deckBuf();
         for (int p = 0; p < d->nPages; p++)
@@ -276,7 +288,7 @@ int tileAt(int page, int x, int y) {
   if (page < 0 || page >= pages()) return -1;
   const Page& p = g_deck->pages[page];
   int i = core2::tileAt(p.cols, p.rows, x, y);
-  return i >= 0 && i < p.n ? i : -1;
+  return i >= 0 && i < p.n && !p.tiles[i].gap ? i : -1;   // (1.15.4) a touch on an empty slot is no tile
 }
 
 bool tileRo(int page, int tile) {
@@ -294,7 +306,7 @@ bool press(int page, int tile) {
   char json[96];
   portENTER_CRITICAL(&g_mux);
   Tile& t = g_deck->pages[page].tiles[tile];
-  if (t.ro) {   // (1.15.3) a reading or a status: nothing to run, nothing sent
+  if (!core2::tileRuns(t)) {   // (1.15.3) a reading or a status, (1.15.4) an empty slot: nothing to run, nothing sent
     portEXIT_CRITICAL(&g_mux);
     return false;
   }
@@ -330,7 +342,9 @@ void draw(m5gfx::M5Canvas& c, int page, int pressed, int holdPct) {
   for (int i = 0; i < snap.n; i++) {
     core2::Rect r = core2::tileRect(snap.cols, snap.rows, i);
     const Tile& t = snap.tiles[i];
-    screen::drawTile(c, r, t.label, t.icon, t.value, t.state, i == pressed, i == pressed ? holdPct : 0, t.hold);
+    if (t.gap) continue;   // (1.15.4) an empty slot: nothing drawn
+    screen::drawTile(c, r, t.label, t.icon, t.value, t.state, i == pressed, i == pressed ? holdPct : 0, t.hold, t.style,
+                     t.haveAccent, t.accent, t.ro);
   }
 }
 #endif

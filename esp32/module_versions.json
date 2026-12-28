@@ -76,8 +76,8 @@
   "files": [
    "mod_deck.cpp"
   ],
-  "sha": "beb2ccebcdef68ab",
-  "version": "1.1.0"
+  "sha": "57d7864a3002b76c",
+  "version": "1.2.0"
  },
  "efr32radio": {
   "files": [
@@ -179,8 +179,8 @@
   "files": [
    "mod_pirateaudio.cpp"
   ],
-  "sha": "12efb0fda1b56535",
-  "version": "1.4.1"
+  "sha": "04891b8d28d6f3d3",
+  "version": "1.5.0"
  },
  "radiohist": {
   "files": [
@@ -219,8 +219,8 @@
    "mod_screen.cpp",
    "screen_draw.h"
   ],
-  "sha": "fc97dbfd5694810c",
-  "version": "1.0.0"
+  "sha": "6c25e1d9d2f6f686",
+  "version": "1.1.0"
  },
  "tiradio": {
   "files": [

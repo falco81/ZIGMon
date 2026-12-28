@@ -130,8 +130,59 @@ static void testHoldAndMic() {
   CHECK(c.step(30000) == 32767 && c.step(-30000) == -32768);       // clipped, not wrapped
 }
 
+// (1.15.4) empty slots, the tile's look and its accent
+static void testLooks() {
+  CHECK(isGapId("-") && !isGapId("--") && !isGapId("") && !isGapId(nullptr) && validTileId("-"));
+  Tile t{};
+  t.gap = true;
+  CHECK(!tileRuns(t));
+  t.gap = false;
+  CHECK(tileRuns(t));
+  t.ro = true;
+  CHECK(!tileRuns(t));
+  CHECK(tileStyleOf("neon") == TS_NEON && tileStyleOf("contrast") == TS_CONTRAST && tileStyleOf("classic") == TS_CLASSIC);
+  CHECK(tileStyleOf("sparkly") == TS_CLASSIC && tileStyleOf(nullptr) == TS_CLASSIC && tileStyleOf("") == TS_CLASSIC);
+  for (int i = 0; i < TS_STYLES; i++) CHECK(tileStyleOf(tileStyleName(i)) == i);
+  CHECK(strcmp(tileStyleName(99), "classic") == 0);
+  uint32_t a = 0;
+  CHECK(tileAccentOf("#3fB950", &a) && a == 0x3FB950);
+  CHECK(!tileAccentOf("3fb950", &a) && !tileAccentOf("#3fb95", &a) && !tileAccentOf("#3fb95g", &a) && !tileAccentOf(nullptr, &a));
+  // each look differs from classic and the state still reads
+  Tile on{};
+  on.state = T_ON;
+  TileLook classic = tileLook(on);
+  CHECK(classic.border == 0x3FB950 && classic.bar == 0x3FB950 && classic.bg == 0x161B22);   // today's tile
+  for (int s = 1; s < TS_STYLES; s++) {
+    Tile x = on;
+    x.style = (uint8_t)s;
+    TileLook k = tileLook(x);
+    CHECK(k.bg != classic.bg || k.border != classic.border || k.bar != classic.bar || k.band != classic.band
+          || k.dot != classic.dot || k.bigLabel != classic.bigLabel);
+    Tile off = x;
+    off.state = T_OFF;
+    TileLook ko = tileLook(off);
+    CHECK(ko.bg != k.bg || ko.border != k.border || ko.bar != k.bar || ko.band != k.band || ko.dot != k.dot);   // on vs off
+    Tile al = x;
+    al.state = T_ALERT;
+    al.haveAccent = true;
+    al.accent = 0x123456;
+    TileLook ka = tileLook(al);   // an alert stays red whatever the accent
+    CHECK(ka.border == 0xF85149 || ka.bar == 0xF85149 || ka.band != LOOK_NONE || ka.dot == 0xF85149 || s == TS_CONTRAST
+          || s == TS_FILL);
+  }
+  Tile acc = on;
+  acc.style = TS_NEON;
+  acc.haveAccent = true;
+  acc.accent = 0xA371F7;
+  CHECK(tileLook(acc).border == 0xA371F7);   // the accent replaces the look's colour
+  Tile ro = on;
+  ro.ro = true;
+  CHECK(tileLook(ro).bg != classic.bg);   // shows only: quieter
+}
+
 int main() {
   printf("== the M5Stack Core2 (core2_logic.h)\n");
+  testLooks();
   testPmic();
   testBattery();
   testScreen();

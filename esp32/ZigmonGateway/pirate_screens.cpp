@@ -451,8 +451,8 @@ void arrow(gfx::Canvas& cv, float cx, float cy, float sz, int dir, uint16_t c) {
   }
 }
 
-void drawWidget(gfx::Canvas& cv, const Widget& w, uint32_t nowUnix, int localMinute, int localSecond) {
-  int x = GX + w.x * CW + 2, y = GY + w.y * CH + 2, ww = w.w * CW - 4, hh = w.h * CH - 4;
+void drawWidgetAt(gfx::Canvas& cv, const Widget& w, int x, int y, int ww, int hh, uint32_t nowUnix, int localMinute,
+                  int localSecond) {
   Pal p = card(cv, w, x, y, ww, hh);
   uint16_t c = p.val;
   bool bigLabel = w.style == S_LABEL;
@@ -654,7 +654,27 @@ void drawWidget(gfx::Canvas& cv, const Widget& w, uint32_t nowUnix, int localMin
     }
   }
 }
+
+void drawWidget(gfx::Canvas& cv, const Widget& w, uint32_t nowUnix, int localMinute, int localSecond) {
+  drawWidgetAt(cv, w, GX + w.x * CW + 2, GY + w.y * CH + 2, w.w * CW - 4, w.h * CH - 4, nowUnix, localMinute, localSecond);
+}
 }  // namespace
+
+// (1.15.4) a deck tile in one of the looks: drawn as the screens' "Lamp + state" widget (the lamp lit in the state's
+// colour or the accent, the name and its value), in (x, y, w, h)
+void drawLook(gfx::Canvas& cv, int x, int y, int w, int h, const char* label, const char* value, int col, int style,
+              bool haveAccent, uint16_t accent) {
+  static Widget wd;   // the drawing task only; large (the values and the QR buffer)
+  memset(&wd, 0, sizeof wd);
+  wd.kind = K_STATE;
+  wd.col = (uint8_t)(col >= 0 && col < C_COLS ? col : C_DIM);
+  wd.style = (uint8_t)(style >= 0 && style < S_STYLES ? style : S_CLASSIC);
+  wd.haveAccent = haveAccent;
+  wd.accent = accent;
+  copyText(wd.label, sizeof wd.label, label);
+  copyText(wd.value, sizeof wd.value, value);
+  drawWidgetAt(cv, wd, x, y, w, h, 0, 0, 0);
+}
 
 void draw(gfx::Canvas& cv, const Screen& s, uint32_t nowUnix, int localMinute, int localSecond) {
   cv.text(120, 22, s.name, 14, gfx::TEXT, gfx::CENTER, true, 150);

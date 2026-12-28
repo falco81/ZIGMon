@@ -96,7 +96,7 @@ class Pirate : public Module {
  public:
   const char* id() const override { return MOD; }
   const char* name() const override { return "Pirate Audio"; }
-  const char* version() const override { return "1.4.1"; }
+  const char* version() const override { return "1.5.0"; }
   const char* icon() const override { return "monitor"; }
   const char* description() const override {
     return "The Pimoroni Pirate Audio HAT: its 240x240 display shows the clock, what plays, the deck's tiles and the "
@@ -676,12 +676,13 @@ class Pirate : public Module {
   // (1.15.3) the tiles X stops on: those that do something, not a reading or a status (ZIGMon's "ro"); "one big value"
   // shows every tile in turn, so there it stops on all of them. Returns how many.
   int runnable(const core2::Page& p, bool* ok) const {
-    for (int i = 0; i < p.n && i < core2::DECK_MAX_TILES; i++) ok[i] = set_.deckStyle == 2 || !p.tiles[i].ro;
+    // (1.15.4) never an empty slot, in any style
+    for (int i = 0; i < p.n && i < core2::DECK_MAX_TILES; i++) ok[i] = !p.tiles[i].gap && (set_.deckStyle == 2 || !p.tiles[i].ro);
     return cursorRunnable(ok, p.n);
   }
   static int runCount(const core2::Page& p) {
     int c = 0;
-    for (int i = 0; i < p.n; i++) c += p.tiles[i].ro ? 0 : 1;
+    for (int i = 0; i < p.n; i++) c += core2::tileRuns(p.tiles[i]) ? 1 : 0;
     return c;
   }
   // the X and Y corners of a deck page: X only when it has somewhere to go, Y what a press does here
@@ -690,10 +691,21 @@ class Pirate : public Module {
     bool ok[core2::DECK_MAX_TILES];
     int stops = runnable(p, ok);
     if (stops >= 2) hint(2, "next");
-    if (!p.n) return;
+    if (!shown(p)) return;
     if (cursor_ >= 0 && cursor_ < p.n && p.tiles[cursor_].ro) hint(3, runs ? "shows only" : "only readings");
     else hint(3, !runs ? "only readings" : cursor_ >= 0 && cursor_ < p.n && p.tiles[cursor_].hold ? "hold: run" : "run");
   }
+  // (1.15.4) the tiles a page shows: not its empty slots
+  static int shown(const core2::Page& p) {
+    int c = 0;
+    for (int i = 0; i < p.n; i++) c += p.tiles[i].gap ? 0 : 1;
+    return c;
+  }
+  // (1.15.4) the tile's state as the screens' colour (pscr::Col): lit on, an alert, busy; off and unknown dim
+  static int lookCol(uint8_t st) {
+    return st == core2::T_ON ? pscr::C_OK : st == core2::T_ALERT ? pscr::C_CRIT : st == core2::T_BUSY ? pscr::C_INFO : pscr::C_DIM;
+  }
+  static uint16_t accent565(uint32_t v) { return gfx::rgb((uint8_t)(v >> 16), (uint8_t)(v >> 8), (uint8_t)v); }
   void handle(const Ev& e, uint32_t now) {
     if (e.kind == EV_NONE) return;
     if (e.kind != EV_COMBO && e.btn < NBTN && swallow_[e.btn]) return;   // held after waking the screen
@@ -712,7 +724,7 @@ class Pirate : public Module {
         core2::Page p;
         if (deck::pageCopy(r.deck, &p)) {
           bool ok[core2::DECK_MAX_TILES];
-          if (!runnable(p, ok)) toast(p.n ? "Nothing to run: only readings" : "No tiles on this page", now);
+          if (!runnable(p, ok)) toast(shown(p) ? "Nothing to run: only readings" : "No tiles on this page", now);
           cursor_ = cursorStep(cursor_, ok, p.n, a == A_TILE_PREV ? -1 : 1);
         }
         break;
@@ -722,8 +734,8 @@ class Pirate : public Module {
         core2::Page p;
         p.n = 0;
         bool ok[core2::DECK_MAX_TILES];
-        if (!deck::pageCopy(r.deck, &p) || !runnable(p, ok) || cursor_ < 0 || cursor_ >= p.n || p.tiles[cursor_].ro) {
-          toast(!p.n ? "No tiles on this page" : runCount(p) ? "Only a reading" : "Nothing to run: only readings", now);
+        if (!deck::pageCopy(r.deck, &p) || !runnable(p, ok) || cursor_ < 0 || cursor_ >= p.n || !core2::tileRuns(p.tiles[cursor_])) {
+          toast(!shown(p) ? "No tiles on this page" : runCount(p) ? "Only a reading" : "Nothing to run: only readings", now);
           lastRun_ = "nothing";
           break;
         }
@@ -1040,25 +1052,35 @@ class Pirate : public Module {
     int cw = (224 - gap * (cols - 1)) / cols, ch = (bottom - top - gap * (rows - 1)) / rows;
     for (int i = 0; i < p.n && i < cols * rows; i++) {
       const core2::Tile& tl = p.tiles[i];
+      if (tl.gap) continue;   // (1.15.4) an empty slot: its place kept, nothing drawn
       int x = x0 + (i % cols) * (cw + gap), y = top + (i / cols) * (ch + gap);
-      uint16_t bg = tl.state == core2::T_ON ? gfx::rgb(0x1F, 0x4D, 0x2B) : tl.state == core2::T_ALERT ? gfx::rgb(0x5C, 0x1E, 0x1E)
-                    : tl.state == core2::T_BUSY ? gfx::rgb(0x1E, 0x33, 0x52) : gfx::PANEL;
       bool sel = i == cursor_;
       bool flash = sel && millis() - flashAt_ < 250;
-      if (tl.ro) bg = gfx::rgb(0x11, 0x15, 0x1B);   // (1.15.3) shows only: quieter, never ringed
-      cv_.round(x, y, cw, ch, 12, flash ? gfx::INFO : bg);
-      if (sel) cv_.roundLine(x, y, cw, ch, 12, gfx::INFO);
-      uint16_t dot = tl.state == core2::T_ON ? gfx::OK : tl.state == core2::T_ALERT ? gfx::CRIT : tl.state == core2::T_BUSY ? gfx::INFO : gfx::LINE2;
-      cv_.disc(x + 13, y + 13, 4, dot);
-      float ls = ch > 60 ? 14 : 12;
-      cv_.text(x + cw / 2, y + ch / 2 + (tl.value[0] ? 0 : 5), tl.label, ls, gfx::TEXT, gfx::CENTER, true, cw - 12);
-      if (tl.value[0]) cv_.text(x + cw / 2, y + ch / 2 + 18, tl.value, 12, gfx::DIM, gfx::CENTER, false, cw - 12);
+      if (tl.style != core2::TS_CLASSIC || tl.haveAccent) {
+        // (1.15.4) a look of the Stream Deck plugin's, drawn as the screens' lamp widget; the cursor's ring over it
+        if (flash) cv_.round(x, y, cw, ch, 12, gfx::INFO);
+        else pscr::drawLook(cv_, x, y, cw, ch, tl.label, tl.value, tl.ro ? pscr::C_DIM : lookCol(tl.state), tl.style,
+                            tl.haveAccent, accent565(tl.accent));
+        if (tl.ro && !flash) for (int yy = y; yy < y + ch; yy++) for (int xx = x; xx < x + cw; xx++) cv_.blend(xx, yy, gfx::BG, 90);
+        if (sel) { cv_.roundLine(x - 1, y - 1, cw + 2, ch + 2, 12, gfx::INFO); cv_.roundLine(x - 2, y - 2, cw + 4, ch + 4, 13, gfx::INFO); }
+      } else {
+        uint16_t bg = tl.state == core2::T_ON ? gfx::rgb(0x1F, 0x4D, 0x2B) : tl.state == core2::T_ALERT ? gfx::rgb(0x5C, 0x1E, 0x1E)
+                      : tl.state == core2::T_BUSY ? gfx::rgb(0x1E, 0x33, 0x52) : gfx::PANEL;
+        if (tl.ro) bg = gfx::rgb(0x11, 0x15, 0x1B);   // (1.15.3) shows only: quieter, never ringed
+        cv_.round(x, y, cw, ch, 12, flash ? gfx::INFO : bg);
+        if (sel) cv_.roundLine(x, y, cw, ch, 12, gfx::INFO);
+        uint16_t dot = tl.state == core2::T_ON ? gfx::OK : tl.state == core2::T_ALERT ? gfx::CRIT : tl.state == core2::T_BUSY ? gfx::INFO : gfx::LINE2;
+        cv_.disc(x + 13, y + 13, 4, dot);
+        float ls = ch > 60 ? 14 : 12;
+        cv_.text(x + cw / 2, y + ch / 2 + (tl.value[0] ? 0 : 5), tl.label, ls, gfx::TEXT, gfx::CENTER, true, cw - 12);
+        if (tl.value[0]) cv_.text(x + cw / 2, y + ch / 2 + 18, tl.value, 12, gfx::DIM, gfx::CENTER, false, cw - 12);
+      }
       if (sel && tl.hold && btns_.down(BY)) {
         int pct = (int)(btns_.heldFor(BY, millis()) * 100 / HOLD_MS);
         cv_.arc(x + cw - 15, y + 15, 9, 3, 0, 360.0f * (pct > 100 ? 100 : pct) / 100, gfx::WARN);
       }
     }
-    if (!p.n) cv_.text(120, 120, "No tiles on this page", 13, gfx::DIM, gfx::CENTER);
+    if (!shown(p)) cv_.text(120, 120, "No tiles on this page", 13, gfx::DIM, gfx::CENTER);
   }
   // ---- (Pi) more screens: a clock face, the network, the system; the deck's pages as a list or one big value ----------
   void clockPage() {
@@ -1147,9 +1169,16 @@ class Pirate : public Module {
     cursor_ = cursorKeep(cursor_, okT, p.n);
     cv_.text(120, 22, p.name, 14, gfx::TEXT, gfx::CENTER, true, 150);
     deckHints(p);
-    int rows = p.n < 6 ? p.n : 6, first = cursor_ >= rows ? cursor_ - rows + 1 : 0;
+    // (1.15.4) the rows: the tiles it shows (an empty slot is no row), the cursor's row kept in sight
+    int idx[core2::DECK_MAX_TILES], n = 0, at = 0;
+    for (int i = 0; i < p.n && n < core2::DECK_MAX_TILES; i++) {
+      if (p.tiles[i].gap) continue;
+      if (i == cursor_) at = n;
+      idx[n++] = i;
+    }
+    int rows = n < 6 ? n : 6, first = at >= rows ? at - rows + 1 : 0;
     for (int k = 0; k < rows; k++) {
-      int i = first + k;
+      int i = idx[first + k];
       const core2::Tile& tl = p.tiles[i];
       int y = 34 + k * 30;
       bool sel = i == cursor_;
@@ -1159,7 +1188,7 @@ class Pirate : public Module {
       cv_.text(36, y + 18, tl.label, 13, gfx::TEXT, gfx::LEFT, true, tl.value[0] ? 110 : 180);
       if (tl.value[0]) cv_.text(222, y + 18, tl.value, 13, gfx::DIM, gfx::RIGHT, false, 80);
     }
-    if (!p.n) cv_.text(120, 120, "No tiles on this page", 13, gfx::DIM, gfx::CENTER);
+    if (!n) cv_.text(120, 120, "No tiles on this page", 13, gfx::DIM, gfx::CENTER);
   }
   void deckBig(int dp) {   // one tile at a time, big: its value (or state), its label; X the next, Y runs it
     core2::Page p;
@@ -1171,7 +1200,9 @@ class Pirate : public Module {
     const core2::Tile& tl = p.tiles[cursor_];
     deckHints(p);
     char t[32];
-    snprintf(t, sizeof t, "%s \xC2\xB7 %d/%d", p.name, cursor_ + 1, p.n);
+    int nth = 0;   // (1.15.4) its place among the tiles shown (empty slots not counted)
+    for (int i = 0; i <= cursor_ && i < p.n; i++) nth += p.tiles[i].gap ? 0 : 1;
+    snprintf(t, sizeof t, "%s \xC2\xB7 %d/%d", p.name, nth, shown(p));
     cv_.text(120, 40, t, 12, gfx::DIM, gfx::CENTER, false, 200);
     uint16_t c = tileColour(tl.state);
     cv_.round(20, 56, 200, 132, 22, gfx::PANEL);

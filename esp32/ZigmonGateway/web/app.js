@@ -6983,7 +6983,7 @@ function qsTake(i) {
         h('div.dim', 'Lay it out in ZIGMon \u2192 the gateway \u2192 Deck; it arrives here by itself. ' + (L.on ? '' : 'This module is off: switch it on above.')))));
       return;
     }
-    const runs = (L.pages || []).reduce((n, p) => n + (p.tiles || []).filter((t) => !t.ro).length, 0);
+    const runs = (L.pages || []).reduce((n, p) => n + (p.tiles || []).filter((t) => !t.ro && !t.gap).length, 0);
     add(ctx.dk, h('div.dk-head',
       h('div.dk-stat', h('span.dim', 'Revision'), h('b', String(L.rev))),
       h('div.dk-stat', h('span.dim', 'Pages'), h('b', String(L.pages.length))),
@@ -6993,11 +6993,16 @@ function qsTake(i) {
     (L.pages || []).forEach((p, pi2) => {
       const g = h('div.dk-grid', { style: 'grid-template-columns: repeat(' + Math.max(1, p.cols || 2) + ', minmax(0, 1fr))' });
       (p.tiles || []).forEach((t) => {
-        add(g, h('div.dk-tile.' + (t.state || 'unknown') + (t.ro ? '.ro' : ''), { title: t.id },
+        // (1.15.4) an empty slot keeps its place; a tile in its look (a class per look) and accent (its border and dot)
+        if (t.gap || t.id === '-') { add(g, h('div.dk-tile.dk-gap', { 'aria-hidden': 'true' })); return; }
+        const look = /^[a-z]+$/.test(t.style || '') ? '.lk-' + t.style : '';
+        const acc = /^#[0-9a-fA-F]{6}$/.test(t.accent || '') ? { '--dk-acc': t.accent } : null;
+        add(g, h('div.dk-tile.' + (t.state || 'unknown') + (t.ro ? '.ro' : '') + look, { title: t.id + (t.style ? ' \u00b7 ' + t.style : ''),
+            style: acc ? '--dk-acc:' + t.accent : '' },
           h('div.dk-top', h('i.dk-dot'), t.ro ? h('span.dk-tag', 'shows only') : t.hold ? h('span.dk-tag.hold', 'hold to run') : null),
           h('div.dk-label', t.label || t.id), t.value ? h('div.dk-val', t.value) : null));
       });
-      if (!(p.tiles || []).length) add(g, h('div.dim.dk-none', 'No tiles on this page'));
+      if (!(p.tiles || []).filter((t) => !(t.gap || t.id === '-')).length) add(g, h('div.dim.dk-none', 'No tiles on this page'));
       add(ctx.dk, h('div.card.dk-page', h('div.dk-ph', h('b', p.name || ('Page ' + (pi2 + 1))), h('span.dim', (p.cols || 0) + ' \u00d7 ' + (p.rows || 0))), g));
     });
   }

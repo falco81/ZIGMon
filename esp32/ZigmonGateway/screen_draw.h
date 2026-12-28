@@ -126,18 +126,42 @@ inline void bar(M5Canvas& c, int x, int y, int w, int h, int pct, uint16_t col) 
 }
 
 // A deck tile: its panel, a state stripe, the icon, the label, the value; pressed = lit; a hold ring.
+inline uint16_t rgb24(uint32_t v) { return rgb((uint8_t)(v >> 16), (uint8_t)(v >> 8), (uint8_t)v); }
+// a tile in its look (1.15.4: the Stream Deck plugin's looks, core2::tileLook): its card, the state's bar or band or
+// dot, the icon, the label (large in "label") and the value; pressed lights it, a hold fills a ring round it
 inline void drawTile(M5Canvas& c, const core2::Rect& r, const char* label, const char* iconName, const char* value,
-                     uint8_t st, bool pressed, int holdPct, bool hold) {
-  uint16_t sc = stateColor(st);
-  uint16_t bg = pressed ? C_LINE2 : C_PANEL;
+                     uint8_t st, bool pressed, int holdPct, bool hold, uint8_t style = core2::TS_CLASSIC,
+                     bool haveAccent = false, uint32_t accent = 0, bool ro = false) {
+  core2::Tile t{};
+  t.state = st;
+  t.style = style;
+  t.haveAccent = haveAccent;
+  t.accent = accent;
+  t.ro = ro;
+  core2::TileLook k = core2::tileLook(t);
+  uint16_t bg = pressed ? C_LINE2 : rgb24(k.bg);
   c.fillRoundRect(r.x, r.y, r.w, r.h, 10, bg);
-  c.drawRoundRect(r.x, r.y, r.w, r.h, 10, st == core2::T_ON ? C_OK : C_LINE);
-  c.fillRoundRect(r.x + 8, r.y + 6, r.w - 16, 3, 1, sc);
-  int is = r.h >= 90 ? 30 : r.h >= 64 ? 24 : 18;
-  icon(c, iconName, r.x + (r.w - is) / 2, r.y + 14, is, st == core2::T_ON ? C_OK : st == core2::T_ALERT ? C_CRIT : C_TEXT);
-  c.setTextDatum(lgfx::bottom_center);
-  c.setTextColor(C_TEXT, bg);
-  c.setFont(r.w >= 90 ? fontText() : fontSmall());
+  if (k.band != core2::LOOK_NONE) {   // "split": a coloured band on top
+    int band = r.h / 4 < 12 ? 12 : r.h / 4;
+    c.fillRoundRect(r.x, r.y, r.w, band + 8, 10, rgb24(k.band));
+    c.fillRect(r.x, r.y + band, r.w, 8, bg);
+  }
+  if (k.border != core2::LOOK_NONE) {
+    c.drawRoundRect(r.x, r.y, r.w, r.h, 10, rgb24(k.border));
+    if (style == core2::TS_NEON || style == core2::TS_CONTRAST) c.drawRoundRect(r.x + 1, r.y + 1, r.w - 2, r.h - 2, 9, rgb24(k.border));
+  }
+  if (k.bar != core2::LOOK_NONE) c.fillRoundRect(r.x + 8, r.y + 6, r.w - 16, 3, 1, rgb24(k.bar));
+  if (k.dot != core2::LOOK_NONE) c.fillCircle(r.x + r.w - 10, r.y + 10, 4, rgb24(k.dot));
+  uint16_t fg = rgb24(k.fg), dim = rgb24(k.dim);
+  if (!k.bigLabel) {
+    int is = r.h >= 90 ? 30 : r.h >= 64 ? 24 : 18;
+    uint16_t ic = st == core2::T_ALERT ? C_CRIT : style == core2::TS_CLASSIC && st == core2::T_ON ? C_OK
+                  : st == core2::T_ON && k.bar != core2::LOOK_NONE ? rgb24(k.bar) : fg;
+    icon(c, iconName, r.x + (r.w - is) / 2, r.y + 14, is, ic);
+  }
+  c.setTextDatum(k.bigLabel ? lgfx::middle_center : lgfx::bottom_center);
+  c.setTextColor(fg, bg);
+  c.setFont(k.bigLabel || r.w >= 90 ? fontText() : fontSmall());
   // a label wider than the tile: cut at a character (UTF-8 kept whole)
   char buf[core2::DECK_LABEL];
   strncpy(buf, label ? label : "", sizeof buf - 1);
@@ -147,11 +171,12 @@ inline void drawTile(M5Canvas& c, const core2::Rect& r, const char* label, const
     do { n--; } while (n && ((unsigned char)buf[n] & 0xC0) == 0x80);
     buf[n] = 0;
   }
-  int ly = r.y + r.h - (value && *value ? 22 : 8);
+  int ly = k.bigLabel ? r.y + r.h / 2 - (value && *value ? 8 : 0) : r.y + r.h - (value && *value ? 22 : 8);
   c.drawString(buf, r.x + r.w / 2, ly);
   if (value && *value) {
+    c.setTextDatum(lgfx::bottom_center);
     c.setFont(fontSmall());
-    c.setTextColor(C_DIM, bg);
+    c.setTextColor(dim, bg);
     c.drawString(value, r.x + r.w / 2, r.y + r.h - 6);
   }
   if (hold && pressed && holdPct > 0) {

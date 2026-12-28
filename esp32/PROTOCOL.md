@@ -2843,6 +2843,18 @@ TILE: `{"id"` (ZIGMon's item id, `[A-Za-z0-9:._-]`, 1-47), `"label"` (23 bytes o
 be held 0.7 s), `"ro"` (1.15.3, true: it shows only - a reading or a status, nothing to run; the Pirate Audio HAT's
 cursor passes it by, a press on it is not sent; older gateways ignore it)`}`. `m/deck/state` may carry `"ro"` too.
 
+(1.15.4, additive) **An empty slot and each tile's look.** A tile whose `"id"` is `"-"` is an empty slot: it keeps the
+grid's positions (a tile laid in the fifth place of a 3 x 2 page stays there). Firmware 1.15.4 draws nothing there, the
+Pirate Audio HAT's X cursor and the Core2's touch pass it by, a press on it is never sent and `m/deck/state` never
+updates it; `x/layout` gives it back with `"gap": true` (and `"ro": true`). An older gateway takes `"-"` as an ordinary
+id and draws an empty "shows only" tile - the fallback. Two optional fields give a tile its look: `"style"` - one of
+`classic` (the default, the tile as before), `minimal`, `fill`, `neon`, `split`, `glass`, `label`, `dot`, `light`,
+`contrast`, the Stream Deck plugin's looks by the names the Pi display's widgets take (section 26; one not known is
+`classic`) - and `"accent"` (`"#rrggbb"`, the look's colour; anything else is ignored and the state's colours stay).
+The state still reads in every look (an alert stays red), the HAT's cursor ring shows on every look and "shows only"
+tiles stay quieter. `"label"` may be the user's own name for the tile. `x/layout` gives `"style"` (when not classic)
+and `"accent"` (when set) back.
+
 (1.15.3) The gateway's own web page reads the layout back: `GET /api/m/deck/x/layout` (`on`, `have`, `rev`, `presses`,
 `pages` with their tiles as above); its admin may also `POST /api/m/deck/x/layout` / `x/state` (a layout tried by hand,
 ZIGMon's next push replaces it).

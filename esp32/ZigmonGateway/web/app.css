@@ -2225,6 +2225,20 @@ input.bad { border-color: var(--crit); }
 .dk-tile.alert { background: rgba(248, 81, 73, .14); border-color: rgba(248, 81, 73, .5); }
 .dk-tile.busy { border-color: var(--info); }
 .dk-tile.ro { background: var(--bg); border-style: dashed; border-color: var(--line); }
+/* (1.15.4) an empty slot, and the Stream Deck plugin's looks (the accent, when one is given, as --dk-acc) */
+.dk-tile.dk-gap { background: transparent; border: 1px dashed rgba(255, 255, 255, .06); }
+.dk-tile[class*="lk-"] { --dk-c: var(--dk-acc, var(--info)); }
+.dk-tile.on[class*="lk-"] { --dk-c: var(--dk-acc, var(--ok)); }
+.dk-tile.lk-minimal { background: transparent; border-color: transparent; }
+.dk-tile.lk-fill.on, .dk-tile.lk-fill.busy { background: color-mix(in srgb, var(--dk-c) 75%, var(--panel)); color: #fff; }
+.dk-tile.lk-neon { background: #05070a; border-color: var(--dk-c); box-shadow: 0 0 10px color-mix(in srgb, var(--dk-c) 45%, transparent); }
+.dk-tile.lk-split { border-top: 10px solid var(--dk-c); }
+.dk-tile.lk-glass { background: linear-gradient(180deg, rgba(255, 255, 255, .07), transparent 45%), color-mix(in srgb, var(--dk-c) 12%, var(--panel2)); }
+.dk-tile.lk-label .dk-label { font-size: 16px; }
+.dk-tile.lk-dot .dk-dot { background: var(--dk-c); }
+.dk-tile.lk-light { background: #e9edf2; color: #14181f; border-color: #c9d0da; }
+.dk-tile.lk-light .dk-val { color: #5b6370; }
+.dk-tile.lk-contrast { background: #000; color: #fff; border: 2px solid #fff; }
 .dk-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
 .dk-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--line2); flex: none; }
 .dk-tile.on .dk-dot { background: var(--ok); } .dk-tile.alert .dk-dot { background: var(--crit); } .dk-tile.busy .dk-dot { background: var(--info); }
