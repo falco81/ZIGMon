@@ -114,6 +114,9 @@ try:
     check(until(lambda: 'ZIGMon Gateway CLI' in out(), 15), 'no start: ' + out()[-500:])
     code, s = web('/setup', {'password': 'admin pass 12'})
     CSRF[0] = s.get('csrf') or 'x'
+    # (5.94) a clean flash starts with every module off: the HAT's switched on first
+    code, _ = web('/m/pirateaudio/enabled', {'enabled': True})
+    check(code == 200, 'the Pirate Audio module on: %s' % code)
     code, _ = web('/m/deck/enabled', {'enabled': True})
     check(code == 200, 'the deck module on: %s' % code)
     # only the deck among the HAT's screens: A / B stay on it

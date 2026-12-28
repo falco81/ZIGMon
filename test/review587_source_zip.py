@@ -72,7 +72,8 @@ if check('def esp_gh_manifest' in old_src, 'ZIGMon 5.86.1 is not in git (11ff9c2
         try:
             om = old.esp_gh_manifest(raw)
             # (5.92) builds over 4 MB are in "large_builds", which 5.86.1 skips (and must, not refuse the manifest)
-            small = [b for b in got['builds'] if b.get('size', 0) <= 4 * 1024 * 1024]
+            # (5.94) and the Pico 2 W too, small as it is: a chip 5.86.1 does not know
+            small = [b for b in got['builds'] if b.get('size', 0) <= 4 * 1024 * 1024 and b.get('chip') != 'rp2350']
             check(len(om['builds']) == len(small), 'ZIGMon 5.86.1 builds: %r' % om['builds'])
             check(om['source'] is None or om['source']['size'] <= 8 * 1024 * 1024, 'ZIGMon 5.86.1 source: %r' % om['source'])
         except ValueError as e:

@@ -45,8 +45,13 @@ cfg = src['gw_config.h']
 check(re.search(r'#ifndef GW_WITH_BT_CLASSIC\s*\n#  define GW_WITH_BT_CLASSIC (0|GW_IS_CORE2)', cfg) is not None,
       'Bluetooth Classic audio stays in the sources, off by default (1.14.0: on the M5Stack Core2 only)')
 check('GW_WITH_BT_CLASSIC' in src['mod_audio.cpp'], "the audio module's Bluetooth Classic code is kept (built out)")
-bt_on = [f for f, t in src.items() if re.search(r'#\s*define\s+GW_WITH_BT_CLASSIC\s+1', t)]
-check(not bt_on, 'no board enables GW_WITH_BT_CLASSIC (%s)' % bt_on)
+# (5.94) the Raspberry Pi Pico 2 W enables it: its audio rides BTstack's A2DP source behind Bluedroid's calls
+# (esp32/pico), inside its own #if GW_IS_PICO block - no ESP32 board does
+def _bt_on(t):
+    t = re.sub(r'#if GW_IS_PICO\n.*?\n#endif', '', t, flags=re.S)   # the Pico's block
+    return re.search(r'#\s*define\s+GW_WITH_BT_CLASSIC\s+1', t) is not None
+bt_on = [f for f, t in src.items() if _bt_on(t)]
+check(not bt_on, 'no ESP32 board enables GW_WITH_BT_CLASSIC (%s)' % bt_on)
 check(re.search(r'#define GW_FW_VERSION\s+"1\.1[3-9]\.\d+"', cfg) is not None, 'gateway firmware 1.13.0 or later')
 
 bf = read('tools/build-firmware.sh')

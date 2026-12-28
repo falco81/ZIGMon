@@ -129,6 +129,9 @@ try:
     check(until(lambda: 'ZIGMon Gateway CLI' in out(), 15), 'no start: ' + out()[-500:])
     code, s = web('/setup', {'password': 'admin pass 12'})
     CSRF[0] = s.get('csrf') or 'x'
+    # (5.94) a clean flash starts with every module off: the HAT's switched on first
+    code, _ = web('/m/pirateaudio/enabled', {'enabled': True})
+    check(code == 200, 'the Pirate Audio module on: %s' % code)
     print('the brightness')
     web('/m/pirateaudio/settings', {'brightness': 60, 'dark_after_s': 0, 'night_from': 0, 'night_to': 0, 'off_in_silent': False})
     check(until(lambda: bl() == '1 60', 5), 'saved 60 %% applied: %r' % bl())

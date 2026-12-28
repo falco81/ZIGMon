@@ -41,6 +41,9 @@ inner |= {'done', 'work'}
 # (5.89) the search query (qs_sql) turns its tree into SQL in a function of its
 # own, as the blocked-history search builds its pieces in theirs
 inner |= {'build'}
+# (5.94) the deck tile renderer (DeckRender) asks its Node helper in a method of its own, as the root helper's
+# question is asked in a function of its own
+inner |= {'ask'}
 dupes = [n for n, c in Counter(names).items() if c > 1 and n not in inner]
 print('%-16s %3d methods%s' % ('classes', len(names), '' if not dupes else '  <-- defined twice: ' + ', '.join(dupes)))
 if bad or dupes:
