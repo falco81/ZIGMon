@@ -51909,7 +51909,7 @@ function espDeckDraw(host, g) {
   gr.appendChild(gt);
   var gb = el('button', 'btn');
   gb.type = 'button';
-  gb.appendChild(icon('shield')); gb.appendChild(document.createTextNode(' Grants\u2026'));
+  setButtonIcon(gb, 'shield', 'Grants\u2026');
   gb.onclick = function () {
     dkCapsEdit({title: 'What ' + (g.name || 'this gateway') + '\u2019s deck may do', items: d.catalog || [], caps: d.caps,
       save: function (out, b, gen) {
