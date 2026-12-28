@@ -97,7 +97,8 @@ static void registerModules() {
   gw::registry::add(gw::blesenseModule());     // (1.1.0) off by default
   gw::registry::add(gw::blepresenceModule());  // (1.1.0) off by default
 #endif
-#if !GW_IS_LINUX   // (Pi) not on the Raspberry Pi build: no RMT/CC1101, no board button, no monitor mode
+#if !GW_IS_LINUX && !GW_IS_PICO   // (Pi) not on the Raspberry Pi build: no RMT/CC1101, no board button, no monitor mode
+  // (Pico) nor on the Pico 2 W: listed as not available there (board::unavailable)
   gw::registry::add(gw::irModule());      // (1.1.0) off by default
   gw::registry::add(gw::rf433Module());   // (1.1.0) off by default
 #endif
@@ -127,7 +128,7 @@ static void registerModules() {
   gw::registry::add(gw::buttonModule());   // (1.3.0) off by default
 #endif
   gw::registry::add(gw::healthModule());   // (1.3.0) off by default
-#if !GW_IS_LINUX   // (Pi) not on the Raspberry Pi build: no RMT/CC1101, no board button, no monitor mode
+#if !GW_IS_LINUX && !GW_IS_PICO   // (Pi) not on the Raspberry Pi build; (Pico) the CYW43439 has no monitor mode
   gw::registry::add(gw::wifisniffModule());   // (1.3.0) the Wi-Fi sniffer: its switch is the Wi-Fi mode, off by default
 #endif
 #if GW_WITH_BLESCAN

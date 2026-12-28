@@ -55,6 +55,8 @@ int settingsSet(JsonObjectConst in, const char* source, String& err);
 // Everything the System page shows: id, name, what the board has, the PSRAM it should have, the pins
 // and where they come from, the settings.
 void infoJson(JsonObject o);
+// (Pico) board::unavailable() of this board as [{id, name, why}]
+void unavailableJson(JsonArray a);
 
 // CLI: `board`, `board radio reset|run`, `board rj45 on|off`, `board link <gpio|-1>`,
 // `board eth <sck> <miso> <mosi> <cs> [int] [rst]`.

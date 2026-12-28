@@ -272,6 +272,27 @@ void say(char* buf, size_t cap, const char* what, const char* why) { snprintf(bu
 
 }  // namespace
 
+// (Pico) what the Raspberry Pi Pico 2 W cannot run (esp32/README.md section 31)
+static const Unavailable kPicoMissing[] = {
+    {"wifisniff", "Wi-Fi sniffer", "the CYW43439's Wi-Fi firmware on the Pico 2 W has no monitor (promiscuous) mode"},
+    {"ir", "Infrared", "IRremoteESP8266 drives the ESP32's RMT peripheral; the RP2350 has none (not ported)"},
+    {"rf433", "433 MHz", "rc-switch and the CC1101 driver are built for the ESP32 here; not ported to the RP2350"},
+    {"lightremote", "Light remotes", "BLE advertising and the nRF24 are not in the Pico build (BTstack has no NimBLE server)"},
+    {"blehid", "Bluetooth remote", "the BLE GATT server (HID over GATT) is NimBLE's; BTstack's is not wired in the Pico build"},
+    {"efr32radio", "Second radio", "the Pico 2 W has no EFR32 or CC2652 radio chip"},
+    {"screen", "Screen", "the Pico 2 W has no display or touch panel"},
+    {"deck", "Deck", "the Pico 2 W has no display or touch panel"},
+};
+
+const Unavailable* unavailable(const Profile& p, size_t* n) {
+  if (isPico(p)) {
+    *n = sizeof kPicoMissing / sizeof kPicoMissing[0];
+    return kPicoMissing;
+  }
+  *n = 0;
+  return nullptr;
+}
+
 const char* radioName(uint8_t r) { return r == RADIO_RUN ? "run" : "reset"; }
 
 bool parseRadio(const char* s, uint8_t* out) {

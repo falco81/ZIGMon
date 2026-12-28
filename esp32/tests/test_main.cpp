@@ -1433,6 +1433,33 @@ static void testVersions() {
   CHECK(!ota::isDowngrade("junk", "1.0.3") && !ota::isDowngrade("1.0.3", "junk"));
 }
 
+// (Pico) the Raspberry Pi Pico 2 W's update: a gzip with the ZGWFW1 marker as its header comment
+static void testPicoImage() {
+  printf("Pico 2 W update image (gzip, marker in FCOMMENT)\n");
+  const char mk[] = "ZGWFW1|1.15.3|rp2350|1|1764400000|rpi-pico2w|";
+  uint8_t g[96] = {0x1f, 0x8b, 8, 0x10, 0, 0, 0, 0, 2, 0xff};
+  memcpy(g + 10, mk, sizeof mk);   // with its NUL
+  size_t n = 10 + sizeof mk + 8;
+  CHECK(ota::picoImageProblem(g, n) == nullptr);
+  CHECK(ota::imageProblem(g, n, "rp2350") == nullptr);
+  CHECK(ota::imageProblem(g, n, "esp32s3") != nullptr);            // an ESP never takes it
+  uint8_t e[40] = {0xE9, 4, 2, 0x4F};
+  CHECK(strstr(ota::imageProblem(e, 40, "rp2350"), "Pico 2 W") != nullptr);   // nor the Pico an ESP image
+  CHECK(strstr(ota::imageProblem((const uint8_t*)"UF2\nWQ]\x9e", 8, "rp2350"), "Pico 2 W") != nullptr);
+  g[3] = 0;   // no comment: no marker
+  CHECK(strstr(ota::picoImageProblem(g, n), "marker") != nullptr);
+  g[3] = 0x18;   // FNAME then FCOMMENT: the name skipped
+  uint8_t h2[96] = {0x1f, 0x8b, 8, 0x18, 0, 0, 0, 0, 2, 0xff, 'a', '.', 'b', 0};
+  memcpy(h2 + 14, mk, sizeof mk);
+  CHECK(ota::picoImageProblem(h2, 14 + sizeof mk + 8) == nullptr);
+  h2[14] = 'X';
+  CHECK(ota::picoImageProblem(h2, 14 + sizeof mk + 8) != nullptr);
+  g[3] = 0x10;
+  g[2] = 7;
+  CHECK(ota::picoImageProblem(g, n) != nullptr);
+  CHECK(ota::picoImageProblem(g, 10) != nullptr);
+}
+
 static void testImageAndUpload() {
   printf("firmware image header, chunk offsets, rate limit\n");
   uint8_t h[40] = {0xE9, 4, 2, 0x4F};
@@ -2015,6 +2042,7 @@ int main() {
   testMarker();
   testVersions();
   testImageAndUpload();
+  testPicoImage();
   testRollback();
   testSignedChunk();
   testConfigFields();

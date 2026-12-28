@@ -426,6 +426,17 @@ int settingsSet(JsonObjectConst in, const char* source, String& err) {
   return 0;
 }
 
+void unavailableJson(JsonArray a) {
+  size_t n = 0;
+  const Unavailable* u = unavailable(current(), &n);
+  for (size_t i = 0; i < n; i++) {
+    JsonObject o = a.add<JsonObject>();
+    o["id"] = u[i].id;
+    o["name"] = u[i].name;
+    o["why"] = u[i].why;
+  }
+}
+
 void infoJson(JsonObject o) {
   load();
   const Profile& p = current();

@@ -29,6 +29,7 @@
 // #define GW_BOARD GW_BOARD_SLZB06U
 // #define GW_BOARD GW_BOARD_WS_C5KIT
 // #define GW_BOARD GW_BOARD_M5CORE2
+// #define GW_BOARD GW_BOARD_PICO2W
 
 // The board ids (core_board.h has the profiles). Here so that the switches below can follow the board.
 #define GW_BOARD_GENERIC_S3 1

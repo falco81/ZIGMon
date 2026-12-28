@@ -226,8 +226,32 @@ const char* linuxImageProblem(const uint8_t* head, size_t n, int machine) {
   return nullptr;
 }
 
+// (Pico) the Raspberry Pi Pico 2 W's update: gzip (the program compressed, arduino-pico's OTA bootloader inflates it
+// over the flash at the next start) whose header comment (FLG.FCOMMENT) carries the ZGWFW1 marker in plain text
+const char* picoImageProblem(const uint8_t* head, size_t n) {
+  if (!head || n < 18 || head[0] != 0x1f || head[1] != 0x8b)
+    return "not a Pico 2 W update: use ZigmonGateway-<version>-rp2350-pico2w.bin of a release (the .uf2 is for the "
+           "RP2350 drive, not for an update)";
+  if (head[2] != 8) return "not a deflate stream (gzip method 8)";
+  uint8_t flg = head[3];
+  if (!(flg & 0x10)) return "the update carries no marker in its gzip header (not built by tools/esp32_fw_dist.py)";
+  if (flg & 0xE0) return "the gzip header has reserved flags set";
+  size_t at = 10;
+  if (flg & 0x04) {   // FEXTRA
+    if (at + 2 > n) return "the gzip header is cut short";
+    at += 2 + (size_t)(head[at] | (head[at + 1] << 8));
+  }
+  if (flg & 0x08) {   // FNAME
+    while (at < n && head[at]) at++;
+    at++;
+  }
+  if (at + 7 > n || memcmp(head + at, "ZGWFW1|", 7) != 0) return "the gzip header's comment is not a ZGWFW1 marker";
+  return nullptr;
+}
+
 const char* imageProblem(const uint8_t* head, size_t n, const char* chip) {
   if (chip && strcmp(chip, "linux") == 0) return linuxImageProblem(head, n, kLinuxMachine);
+  if (chip && strcmp(chip, "rp2350") == 0) return picoImageProblem(head, n);
   if (n < IMAGE_HEAD_MIN || !head || head[0] != 0xE9)
     return "not an ESP32 app image (no 0xE9 magic): use ZigmonGateway.ino.bin from Export Compiled Binary";
   int id = head[12] | (head[13] << 8);

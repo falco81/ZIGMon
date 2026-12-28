@@ -1,8 +1,12 @@
 #!/usr/bin/env bash
 # (Pico) Build the gateway for the Raspberry Pi Pico 2 W (RP2350 + CYW43439) on Earle Philhower's arduino-pico core.
 #
-#   esp32/pico/build.sh            the UF2 (a fresh install: copied to the RP2350 drive) and the OTA .bin in $OUT
-#                                  (default: ${TMPDIR:-/tmp}/zigmon-gw-pico)
+#   esp32/pico/build.sh            in $OUT (default: ${TMPDIR:-/tmp}/zigmon-gw-pico):
+#     ZigmonGateway-<ver>-rp2350-pico2w.uf2   the first install: copied to the RP2350's BOOTSEL drive
+#     ZigmonGateway-<ver>-rp2350-pico2w.bin   the update over the air: the program as gzip, the ZGWFW1 marker in its
+#                                             header (tools/esp32_fw_dist.py pico-ota); arduino-pico's OTA bootloader
+#                                             writes it over the program at the next start
+#   The last line printed is the .bin's path.
 #
 # Needs arduino-cli (ARDUINO_CLI, default the firmware build's), the rp2040:rp2040 core (PICO_CORE_VERSION) and
 # ArduinoJson 7 (ARDUINOJSON=<its library folder>). The sketch's own .cpp files are compiled unchanged with
@@ -18,7 +22,7 @@ PCACHE="${ZIGMON_PICO_CACHE:-$CACHE-pico}"
 CLI="${ARDUINO_CLI:-$(ls "$CACHE"/bin/arduino-cli-* 2>/dev/null | sort -V | tail -n 1)}"
 [ -x "$CLI" ] || { echo "no arduino-cli: ARDUINO_CLI=<path> (tools/build-firmware.sh fetches one)"; exit 1; }
 PICO_CORE_VERSION="${PICO_CORE_VERSION:-6.5.0}"
-FQBN="rp2040:rp2040:rpipico2w:os=freertos,ipbtstack=ipv4btcble,flash=4194304_1048576,opt=Small,usbstack=picosdk"
+FQBN="rp2040:rp2040:rpipico2w:os=freertos,ipbtstack=ipv4btcble,flash=4194304_2097152,opt=Small,usbstack=picosdk"
 MBEDTLS_VER=3.6.7
 mkdir -p "$PCACHE"/{data,staging,user} "$OUT"
 CFG="$PCACHE/arduino-cli.yaml"
@@ -61,4 +65,15 @@ nice -n "${NICE:-19}" "$CLI" --config-file "$CFG" compile --fqbn "$FQBN" -j "$JO
   --build-path "$OUT/build" --output-dir "$OUT/out" "$OUT/src/ZigmonGateway" 2>&1 | tee "$OUT/compile.log" | \
   grep -E "error|Sketch uses|Global variables" | head -n "${MAXERR:-200}"
 [ "${PIPESTATUS[0]}" = 0 ] || { echo "the compile failed ($OUT/compile.log)"; exit 1; }
-echo "$OUT/out/ZigmonGateway.ino.uf2"
+V="$(sed -n 's/^#define GW_FW_VERSION *"\([0-9.]*\)".*/\1/p' "$sketch/gw_config.h" | head -n 1)"
+tools="$here/../../tools"
+uf2="$OUT/ZigmonGateway-$V-rp2350-pico2w.uf2"
+ota="$OUT/ZigmonGateway-$V-rp2350-pico2w.bin"
+cp "$OUT/out/ZigmonGateway.ino.uf2" "$uf2"
+python3 -I "$tools/esp32_fw_dist.py" pico-ota "$OUT/out/ZigmonGateway.ino.bin" "$ota"
+python3 -I "$tools/esp32_fw_dist.py" pico-check "$ota" "$uf2" || { echo "the UF2 and the update image differ"; exit 1; }
+# the size report: flash and static RAM of the program (the heap is what is left of the 520 KB, less the stacks)
+SIZE="$(ls "$PCACHE"/data/packages/rp2040/tools/pqt-gcc/*/bin/arm-none-eabi-size | head -n 1)"
+"$SIZE" -A "$OUT/out/ZigmonGateway.ino.elf" | awk '$1==".text"||$1==".rodata"||$1==".data"||$1==".bss"||$1==".heap"||$1==".uninitialized_data"{print "  "$1, $2}'
+echo "  program $(stat -c %s "$OUT/out/ZigmonGateway.ino.bin") bytes (2 MB slot), update image $(stat -c %s "$ota") bytes"
+echo "$ota"

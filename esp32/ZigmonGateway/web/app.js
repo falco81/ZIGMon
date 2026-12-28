@@ -2356,6 +2356,13 @@ function qsTake(i) {
   }
 
   // ---- System ---------------------------------------------------------------------------------------------------
+  // (Pico) the modules this board cannot run (compiled out of its image), each with why: GET /system "unavailable"
+  function unavailableCard(list) {
+    if (!list || !list.length) return null;
+    return [section('Not on this board'), h('div.card', h('h2', icon('box'), 'Modules this board cannot run'),
+      h('div.help', 'They are not in this board\'s firmware: the hardware has no part for them, or it is not ported.'),
+      kv(list.map((m) => [m.name, m.why])))];
+  }
   async function systemPage(page, token) {
     const s = await api('/system');
     setTitle('System');
@@ -2441,7 +2448,7 @@ function qsTake(i) {
           ['Last reset', s.last_reset || ''], ['Clock', s.time_set ? fmtDT(s.now) : 'not set'], ['ID', h('span.mono', s.id)], ['Console', conStatus(s.console)]])
         : [['Model', s.model.toUpperCase() + ' rev ' + s.revision + ', ' + s.cores + ' core' + (s.cores > 1 ? 's' : '')],
         ['Flash', bytes(s.flash)], ['PSRAM', s.psram ? bytes(s.psram) : 'none'], ['Free heap', bytes(s.heap) + ' (min ' + bytes(s.heap_min) + ')'],
-        ['Up', dur(s.uptime)], ['Last reset', s.last_reset || ''], ['Clock', s.time_set ? fmtDT(s.now) : 'not set'], ['ESP-IDF', s.sdk], ['ID', h('span.mono', s.id)],
+        ['Up', dur(s.uptime)], ['Last reset', s.last_reset || ''], ['Clock', s.time_set ? fmtDT(s.now) : 'not set'], [s.model === 'rp2350' ? 'SDK' : 'ESP-IDF', s.sdk], ['ID', h('span.mono', s.id)],
         ['Console', conStatus(s.console)]]),
         h('div.card-foot', h('a', { href: '#/firmware' }, 'Firmware and updates \u203a'))),
       s.host ? piMemCard(s.host) : memCard(s.mem || {}),
@@ -2452,6 +2459,7 @@ function qsTake(i) {
       s.host ? piStorageCard(s.host, s.storage) : s.storage ? storageCard(s.storage, s) : null,
       s.host ? null : coredumpCard(s.coredump),
       s.board ? [section('Board'), s.host ? piBoardCard(s.host) : boardCard(s.board)] : null,
+      unavailableCard(s.unavailable),
       section('Settings'), h('div.grid.g2', names, pwForm),
       h('div#recovery13'),
       section('Log', h('span.row', logInfo, logSave, logClear, lvl)), log,
