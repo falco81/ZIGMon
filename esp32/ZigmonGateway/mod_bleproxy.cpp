@@ -37,7 +37,11 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
-#include "lwip/sockets.h"
+#if GW_IS_PICO
+#  include "zgw_sockets.h"   // (Pico) arduino-pico builds lwIP without its socket layer: esp32/pico has one
+#else
+#  include "lwip/sockets.h"
+#endif
 
 namespace gw {
 namespace {
@@ -374,7 +378,7 @@ class Proxy : public Module, public bleproxy::Backend, public blescan::Listener 
  public:
   const char* id() const override { return MOD; }
   const char* name() const override { return "Bluetooth proxy"; }
-  const char* version() const override { return "1.0.2"; }
+  const char* version() const override { return "1.0.3"; }
   const char* icon() const override { return "bluetooth"; }
   const char* description() const override {
     return "The gateway as a Bluetooth proxy for Home Assistant (ESPHome API, port 6053): Home Assistant sees what "

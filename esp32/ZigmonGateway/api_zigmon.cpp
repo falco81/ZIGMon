@@ -6,6 +6,7 @@
 #include "core_announce.h"
 #include "core_auth.h"
 #include "core_board.h"
+#include "core_board_hw.h"
 
 #include "core_config.h"
 #include "core_datafs.h"
@@ -153,6 +154,11 @@ static void hello(https::Response& r) {
   d["ti_radio"] = tiradio::available();   // (1.8.0) the SLZB-06U's CC2652P: /zigmon/v1/ti-radio*
 #endif
   d["board"] = board::key();        // (Ethernet) additive: "generic" | "slzb-06mg26u"
+  {   // (Pico) additive: the modules this board cannot run, and why (ZIGMon shows them as not available)
+    size_t n = 0;
+    board::unavailable(board::current(), &n);
+    if (n) board::unavailableJson(d["unavailable"].to<JsonArray>());
+  }
   d["net"] = net::activeName();     // (Ethernet) additive: "eth" | "wifi"
   d["backup"] = 1;                  // (1.3) PROTOCOL.md 17: /backup/*, format 1
   d["wifinets"] = true;             // (1.3) the config section "wifinets"

@@ -11,7 +11,12 @@ using System.Text.Json;
 
 namespace ZigmonNotifier.Core.Esp;
 
-public sealed record FactoryBuild(string Chip, string Board, string BoardName, string File, long Size, string Sha256);
+public sealed record FactoryBuild(string Chip, string Board, string BoardName, string File, long Size, string Sha256)
+{
+    /// <summary>(Pico) how it goes onto the board: "esptool" (the ESPs) or "uf2" (the Pico 2 W's BOOTSEL drive).</summary>
+    public string Kind { get; init; } = "esptool";
+    public bool IsUf2 => Kind == "uf2";
+}
 
 public sealed record FirmwareCatalog(string Version, string SignedBy, IReadOnlyList<FactoryBuild> Builds)
 {
@@ -54,13 +59,15 @@ public sealed record FirmwareCatalog(string Version, string SignedBy, IReadOnlyL
             {
                 string chip = Str(b, "chip"), board = Str(b, "board");
                 if (board.Length == 0) board = "generic";
-                if (EspChip.ByKey(chip) == null) continue;                  // the Raspberry Pi's package, a chip this app cannot flash
-                if (!b.TryGetProperty("factory", out var f) || f.ValueKind != JsonValueKind.Object) continue;
+                bool pico = chip == "rp2350";                               // (Pico) the Pico 2 W: its UF2
+                if (EspChip.ByKey(chip) == null && !pico) continue;         // the Raspberry Pi's package, a chip this app cannot flash
+                if (!b.TryGetProperty(pico ? "uf2" : "factory", out var f) || f.ValueKind != JsonValueKind.Object) continue;
                 string sha = Str(f, "sha256").ToLowerInvariant(), file = Str(f, "file");
                 long size = f.TryGetProperty("size", out var s) && s.TryGetInt64(out long z) ? z : 0;
                 if (sha.Length != 64 || size <= 0 || file.Length == 0 || !seen.Add(chip + "/" + board)) continue;
                 string name = EspImage.Boards.TryGetValue(chip + "/" + board, out var w) ? w.Name : board;
-                list.Add(new FactoryBuild(chip, board, name, file, size, sha));
+                if (pico && !file.EndsWith(".uf2", StringComparison.OrdinalIgnoreCase)) continue;
+                list.Add(new FactoryBuild(chip, board, name, file, size, sha) { Kind = pico ? "uf2" : "esptool" });
             }
         }
         return new FirmwareCatalog(ver, signedBy, list);
@@ -77,7 +84,7 @@ public sealed record FirmwareCatalog(string Version, string SignedBy, IReadOnlyL
         string got = Convert.ToHexStringLower(SHA256.HashData(data));
         if (data.LongLength != want.Size || got != want.Sha256)
             throw new EspException("the firmware that arrived is not the one firmware.json describes (SHA-256 " + got[..16] + "…) - nothing written");
-        string? why = EspImage.CheckOwn(data, want.Chip, null).Error;
+        string? why = want.IsUf2 ? Uf2.Problem(data) : EspImage.CheckOwn(data, want.Chip, null).Error;
         if (why != null) throw new EspException(want.File + ": " + why);
         return data;
     }

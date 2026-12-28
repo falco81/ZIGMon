@@ -444,7 +444,13 @@ ZGWFW1|<version>|<chip>|<protocol>|<build unix>|
 
 For example, `ZGWFW1|1.0.3|esp32s3|1|1764400000|`.
 
-- `chip` is `esp32`, `esp32s3` or `esp32c3`.
+- `chip` is `esp32`, `esp32s3` or `esp32c3` (later `esp32c5`, `linux` for the Raspberry Pi build, `rp2350` for the
+  Raspberry Pi Pico 2 W).
+- (Pico 2 W) The `rp2350` update is not the program itself but gzip (deflate) of it, whose header carries the marker as its
+  comment (gzip FLG.FCOMMENT, so it is read without inflating): `1f 8b 08 10 <mtime 4> 02 ff ZGWFW1|...|rp2350|...|rpi-pico2w| 00
+  <deflate> <crc32> <isize>`. The gateway refuses anything else for that chip before writing (`picoImageProblem`), ZIGMon
+  inflates it and checks the CRC, the size (at most 2 MB) and that the program carries the same marker. Its first install
+  is a UF2 (firmware.json `large_builds[].uf2`), never sent over the network.
 - ZIGMon and the gateway find the marker by scanning the `.bin`, which is the app image that
   Arduino IDE's *Sketch → Export Compiled Binary* writes as `ZigmonGateway.ino.bin`.
 - An image without the marker, for another chip, or not starting with the ESP app-image magic
@@ -2995,3 +3001,11 @@ browser still asks for the admin password.
    off in ZIGMon, offline, a firmware before 1.15.5 (hello without `sso`, or a 404), the call failed - it answers the
    plain `https://<address>/` with `"signed_in":false` and `"why"`. The dashboard opens the tab in the click (popup
    blockers), without an opener, then sends it to the URL, and says why in a toast when it is the plain one.
+
+## 28. Modules a board cannot run (firmware 1.15.5 on the Raspberry Pi Pico 2 W, additive)
+
+A board whose image leaves modules out because its hardware has no part for them (or they are not ported) says so instead
+of omitting them silently: GET `/api/v1/system` and GET `/api/v1/modules` carry `"unavailable": [{"id", "name", "why"}]`, and
+the hello (`/zigmon/v1/hello`) carries the same list when it is not empty. Ids are module ids (`wifisniff`, `ir`, `rf433`,
+`blehid`, `lightremote`, `efr32radio`, `screen`, `deck` on the Pico 2 W); `why` is a sentence for people. Readers that do not
+know the key skip it; the list never names a module the gateway does register.

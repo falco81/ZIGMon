@@ -1,5 +1,6 @@
 // ZIGMon ESP32 Gateway - the flash and its partitions (see core_storage.h).
 #include "core_storage.h"
+#include "gw_config.h"
 
 #include <Arduino.h>
 

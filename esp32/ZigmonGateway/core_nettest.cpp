@@ -7,8 +7,13 @@
 #include <stdarg.h>
 #include <time.h>
 
-#include "lwip/netdb.h"
-#include "lwip/sockets.h"
+#include "gw_config.h"
+#if GW_IS_PICO
+#  include "zgw_sockets.h"   // (Pico) arduino-pico builds lwIP without its socket layer: esp32/pico has one
+#else
+#  include "lwip/netdb.h"
+#  include "lwip/sockets.h"
+#endif
 #include <unistd.h>
 #if __has_include("esp_crt_bundle.h")
 #  include "esp_crt_bundle.h"

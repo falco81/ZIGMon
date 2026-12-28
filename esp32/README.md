@@ -2704,3 +2704,56 @@ Reboot restarts the whole Pi; Restart the gateway service and Shut down are on t
 file `zigmon-gw.txt` and SD image: `esp32/linux/pi/`. Not yet: the BLE modules and the locks, the 40-pin header's
 GPIO/I2C/1-Wire, updates (a signed package). The Wi-Fi sniffer cannot run on the Pi's stock Wi-Fi driver.
 Tests: `test/review593_pizero*.py` (the real program paired with ZIGMon's real code), `tests/test_pirate.cpp`.
+
+## 31. Raspberry Pi Pico 2 W: the gateway on the RP2350 (arduino-pico)
+
+The same sketch, `-DGW_BOARD=GW_BOARD_PICO2W` (board id `rpi-pico2w`, chip `rp2350`), built on Earle Philhower's
+arduino-pico core (`rp2040:rp2040` 6.5.0, FQBN `rp2040:rp2040:rpipico2w:os=freertos,ipbtstack=ipv4btcble,flash=4194304_2097152`).
+`esp32/pico/ZigmonPico` is an Arduino library with the ESP-IDF calls the gateway makes - BSD sockets over lwIP's raw API
+(`zgw_sockets`), the HTTP(S) server and TLS client on Mbed TLS 3.6.7 (`esp32/pico/build.sh` fetches it and `stage.py` puts it
+into the library), NVS/Preferences in LittleFS, the OTA slots, mDNS on lwIP's responder, Wi-Fi and Wire facades, NimBLE's
+client and scan on BTstack with the Pi's own ATT client, I2S on the PIO. `esp32/pico/build.sh` makes:
+
+- `ZigmonGateway-<ver>-rp2350-pico2w.uf2` - the first install: hold BOOTSEL, plug the Pico in, the RP2350 drive appears, the UF2
+  is copied onto it. ZIGMon (Settings → Devices → Flash a new ESP → *A Raspberry Pi Pico 2 W…*, Chrome/Edge) and the desktop
+  app write it only onto a drive whose `INFO_UF2.TXT` names the RP2350 and which holds nothing but the bootloader's files,
+  checked again right before the write. Then the same Wi-Fi/name/password/pairing setup over its USB serial console (VID 2E8A).
+- `ZigmonGateway-<ver>-rp2350-pico2w.bin` - the update over the air (ZIGMon, Update all, GitHub, upload from file): the
+  program as gzip whose header comment (FLG.FCOMMENT) is the `ZGWFW1` marker. The gateway stores it in LittleFS
+  (`/fw/appN.gz`) and arduino-pico's OTA bootloader writes it over the program at the next start (SHA-256 checked before).
+  Update over USB: a 1200-baud touch restarts it into BOOTSEL, then the UF2.
+
+Flash layout: 2 MB program (1.98 MB used by 1.15.5) + 2 MB LittleFS (settings, the update image ~1.42 MB). **Rollback:** the
+previous image is kept as `/fw/appN.gz` only while LittleFS holds both (it does not with 4 MB: 2 × 1.42 MB), so an update
+that does not come up is not rolled back by itself - core_ota's NVS trial reports it; recovery is the UF2 over BOOTSEL,
+which a Pico can always do (its ROM bootloader cannot be overwritten).
+
+Memory (1.15.5 build, with Bluetooth audio, the Light remotes and the Bluetooth remote): flash 1 978 504 of 2 088 960 bytes
+(94%; Mbed TLS trimmed to TLS 1.2 and the ciphers in use: no PSA, TLS 1.3, DTLS, DES, ARIA, Camellia, ChaCha);
+static RAM 140 564 bytes (.bss 130 KB incl. lwIP, CYW43 and BTstack pools); heap at start 383 720 bytes of the 520 KB.
+Estimated, not measured on a board: three HTTPS sessions ~140 KB (a TLS session ~30 KB with 16 KB in / 4 KB out records,
+each connection's task 16 KB of stack), BLE scanning and one GATT link a few KB of BTstack's pools, A2DP streaming ~20 KB
+(A2DPSource's 8 KB PCM ring, the SBC encoder, the pump and callback tasks' stacks) - about 165 KB together, leaving
+some 220 KB. The audio module refuses to start below 90 KB free (fitsToStart: "not enough internal RAM for Bluetooth
+Classic ..."), and core_memwatch keeps its reserve for every module start. `mem` on the console and the System page's
+bars give the real figures on hardware.
+
+| Works on the Pico 2 W | Not available (listed on the System page, "Not on this board", with why) |
+| --- | --- |
+| Web UI, users/password, HTTPS, pairing, events, console (USB CDC), mDNS, NTP, network tests, backups, OTA from ZIGMon/GitHub/file | Wi-Fi sniffer: the CYW43439's firmware has no monitor mode |
+| BLE sensors, presence, Bluetooth sniffer (BTstack scan), Yeelock and Tuya locks, Bluetooth proxy (GATT client over ATT) | IR, 433 MHz: their libraries drive ESP peripherals (RMT), not ported |
+| Light remotes: its BLE lamps (BTstack's LE advertising; no nRF24 on this build) | |
+| Bluetooth remote (HID over GATT): BTstack's GATT server built at start (GAP, Device Information, Battery, HID with the module's report map, Report References, boot keyboard), connectable advertising, pairing "just works" with secure connections and bonds in BTstack's LE device database (a phone's IRK for presence), the same page and ZIGMon behaviour. Its GATT database is exactly 409 of BTstack's fixed 512 bytes (`zgw_hid_db.h`: one layout for counting and building; `tests/test_pico_hiddb.cpp` builds it with BTstack's own att_db_util.c); one that would not fit is refused before it is built and the module shows Failed with why | |
+| Audio: a Bluetooth speaker exactly as on the M5Stack Core2 - scan with names, pair, forget, connect now, reconnect by itself, ZIGMon's sounds, the volume live (the module's gain; the speaker's AVRCP absolute volume is not used). ESP-IDF's Bluedroid calls on BTstack (`pico_bluedroid.cpp`, arduino-pico's A2DPSource) | Audio: no A2DP sink (no "headphones" role for a TV) and no I2S amplifier/microphone in this build (the Bluetooth build of the module has no I2S pins, as on the ESP32 with Bluetooth Classic) |
+| GPIO, I2C (Wire/Wire1 by pins), 1-Wire, local rules, health, LED (the green LED on the CYW43439: status, identify, silent mode) | Display/deck, second radio (EFR32, CC2652), Ethernet: no such hardware |
+
+Updates are checked whole before the OTA bootloader is told to copy them (`pico_ota.cpp` verifyImage, again right before
+the copy): the gzip header's marker for rp2350 / rpi-pico2w, the program inflated end to end with gzip's CRC-32 and size,
+at most the 2 MB slot, an RP2350 vector table at its start, the same marker inside; the SHA-256 ZIGMon (or the signed
+firmware.json) announced is checked as the bytes come, as on every board. A refused image is deleted and nothing is
+written. The Firmware page and ZIGMon's update dialog say how to recover a Pico whose new firmware does not start: BOOTSEL.
+
+What a first hardware test should check, in this order: the UF2 boots and the console answers (`status`); Wi-Fi joins
+(`wifi set`), the HTTPS page loads (certificate generation takes a while on the first start); pairing with ZIGMon; `mem`
+after one and three browser sessions; an update over the air (the image lands in LittleFS, the OTA bootloader rewrites the
+program, the version changes, settings kept); BLE scan (blesense with a sensor), then a lock connection; the LED; I2S.

@@ -177,7 +177,7 @@ names = z.namelist()
 assert names[0] == 'README.txt' and sorted(names) == d.expected_zip_names(sys.argv[2]) and not d.zip_problems(sys.argv[3], sys.argv[2])
 folders = [v[0] for v in d.VARIANTS]
 assert folders == ['ESP32-S3-N16R8', 'SMLIGHT-SLZB-06Mg26U', 'SMLIGHT-SLZB-06U', 'Waveshare-ESP32-C5-WIFI6-KIT', 'M5Stack-Core2',
-                   'ESP32-C5-N16R8'], folders
+                   'ESP32-C5-N16R8', 'Raspberry-Pi-Pico-2-W'], folders   # (Pico) the Raspberry Pi Pico 2 W
 files = d.sketch_files(sys.argv[2])
 cfg = open(os.path.join(sys.argv[2], 'gw_config.h'), 'rb').read()
 for folder, chip, board, define, ide in d.VARIANTS:
@@ -186,6 +186,8 @@ for folder, chip, board, define, ide in d.VARIANTS:
                                                                                       if not f.startswith('web/')]
     if board == 'm5stack-core2':   # (1.14.0) its linker script step, the tool beside its sketch
         want.append(folder + '/esp32_iram_ld.py')
+    if chip == 'rp2350':           # (Pico) the ZigmonPico library beside its sketch (and Mbed TLS in it, when fetched)
+        want += [n for n, _d in d.pico_lib_entries(folder + '/')]
     for root, dirs, _f in os.walk(sys.argv[2]):
         for x in dirs:
             rel = os.path.relpath(os.path.join(root, x), sys.argv[2]).replace(os.sep, '/')
@@ -205,6 +207,9 @@ for folder, chip, board, define, ide in d.VARIANTS:
     if define is None:
         assert g == cfg
     txt = z.read(folder + '/ARDUINO-IDE.txt').decode()
+    if chip == 'rp2350':   # (Pico) arduino-pico's Tools menu: no partition scheme, the flash split instead
+        assert ide['board'] in txt and 'Flash Size:' in txt and 'Operating System:' in txt and 'ZigmonPico' in txt, txt
+        continue
     assert ide['board'] in txt and 'Partition Scheme:' in txt and folder + '/ZigmonGateway/ZigmonGateway.ino' in txt, txt
     # (5.62) the sketch's own partition table (2 x 6 MB app slots), next to the .ino where core 3.x looks for it
     assert z.read(folder + '/ZigmonGateway/partitions.csv') == open(os.path.join(sys.argv[2], 'partitions.csv'), 'rb').read()
@@ -232,6 +237,21 @@ echo
   "$here/test_ble.cpp" "$sketch/ble_adv.cpp" "$sketch/blesense_parse.cpp" "$sketch/blepresence_logic.cpp" \
   "$sketch/core_aesccm.cpp" "$sketch/core_bleduty.cpp" -o "$out/ble"
 "$out/ble"
+# (Pico) the Bluetooth remote's GATT database on the Pico 2 W: its exact size, and BTstack's own att_db_util.c building
+# it (BTSTACK_SRC, default arduino-pico's copy in the Pico build's cache; without it the counted size only)
+echo
+bt="${BTSTACK_SRC:-$(ls -d "${ZIGMON_PICO_CACHE:-$HOME/.cache/zigmon-fw-pico}"/data/packages/rp2040/hardware/rp2040/*/pico-sdk/lib/btstack/src 2>/dev/null | sort -V | tail -n 1)}"
+if [ -n "$bt" ] && [ -f "$bt/ble/att_db_util.c" ]; then
+  mkdir -p "$out/btcfg"
+  printf '#pragma once\n#define MAX_ATT_DB_SIZE 512\n#define ENABLE_BLE\n' > "$out/btcfg/btstack_config.h"
+  "${CC:-gcc}" -O1 -c -I"$out/btcfg" -I"$bt" -I"$bt/ble" "$bt/ble/att_db_util.c" -o "$out/att_db_util.o"
+  "${CC:-gcc}" -O1 -c -I"$out/btcfg" -I"$bt" "$bt/btstack_util.c" -o "$out/btstack_util.o"
+  "$CXX" -std=gnu++17 -O1 $WARN -Werror -g -DWITH_BTSTACK -I"$out/btcfg" -I"$bt" "$here/test_pico_hiddb.cpp" \
+    "$out/att_db_util.o" "$out/btstack_util.o" -o "$out/pico_hiddb"
+else
+  "$CXX" -std=gnu++17 -O1 $WARN -Werror -g "$here/test_pico_hiddb.cpp" -o "$out/pico_hiddb"
+fi
+"$out/pico_hiddb"
 # (1.4.0) Tuya BLE locks: MD5, AES-CBC, the frames, a connection played against vectors from the Tuya lock kit
 echo
 "$CXX" -std=gnu++17 -O1 $WARN -Werror -g $SAN \

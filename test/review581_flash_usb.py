@@ -98,6 +98,11 @@ check('arduino-cli lib install ' + ' '.join('"%s@%s"' % x for x in pins['libs'])
 check('Flash a new ESP' in readme, 'README.txt: the first flash from ZIGMon')
 for folder, chip, board, define, ide in esp32_fw_dist.VARIANTS:
     t = esp32_fw_dist.ide_text(folder, chip, board, define, ide).decode()
+    if chip == 'rp2350':   # (Pico) the Raspberry Pi Pico 2 W: arduino-pico, ArduinoJson and the ZigmonPico library beside it
+        pp = esp32_fw_dist.pico_pins()
+        check(pp['core_version'] in t and pp['core_index'] in t and all('%s %s' % x in t for x in pp['libs']) and 'ZigmonPico' in t,
+              '%s/ARDUINO-IDE.txt does not name what to install' % folder)
+        continue
     check('esp32 by Espressif Systems %s' % pins['core_version'] in t and all('%s %s' % x in t for x in pins['libs']),
           '%s/ARDUINO-IDE.txt does not name what to install' % folder)
 names = [n for n, _d in esp32_fw_dist.src_zip_entries(esp32_fw_dist.SKETCH)]

@@ -216,6 +216,18 @@ if command -v aarch64-linux-gnu-g++ >/dev/null 2>&1; then
 else
     echo "== no aarch64-linux-gnu-g++: the Raspberry Pi build is left out (apt install g++-aarch64-linux-gnu)"
 fi
+# (Pico) the Raspberry Pi Pico 2 W build: the same sketch on arduino-pico (esp32/pico/build.sh): its update image (gzip,
+# the marker in its header) and its UF2 (the first install, copied to the RP2350's BOOTSEL drive)
+if [[ "${ZIGMON_NO_PICO:-}" != 1 ]]; then
+    echo "== building $V for the Raspberry Pi Pico 2 W (rp2350, arduino-pico)"
+    pico="$(OUT="$WORK/pico" ARDUINO_CLI="$CLI" ZIGMON_FW_CACHE="$CACHE" ARDUINOJSON="$CACHE/user/libraries/ArduinoJson" \
+        bash "$HERE/esp32/pico/build.sh" | tail -n 1)" || { echo "the Pico 2 W build failed"; exit 1; }
+    cp "$pico" "$NEW/ZigmonGateway-$V-rp2350-pico2w.bin"
+    cp "${pico%.bin}.uf2" "$NEW/ZigmonGateway-$V-rp2350-pico2w.uf2"
+    specs+=("rp2350|rpi-pico2w|$NEW/ZigmonGateway-$V-rp2350-pico2w.bin|$NEW/ZigmonGateway-$V-rp2350-pico2w.uf2|rp2040:rp2040:rpipico2w:os=freertos,ipbtstack=ipv4btcble,flash=4194304_2097152|$(python3 -I -c 'import sys, json; sys.path.insert(0, sys.argv[1]); import esp32_fw_dist as d; print(json.dumps([v[4] for v in d.VARIANTS if v[1] == "rp2350"][0]))' "$HERE/tools")")
+else
+    echo "== ZIGMON_NO_PICO=1: the Raspberry Pi Pico 2 W build is left out"
+fi
 python3 -I "$HERE/tools/esp32_fw_dist.py" src-zip "$SKETCH" "$NEW/ZigmonGateway-$V.zip"
 # (1.3.0) the radio image beside them (radio_builds)
 for g in "$HERE"/efr32/dist/zigmon-radio-*.gbl; do

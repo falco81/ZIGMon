@@ -298,7 +298,7 @@ public partial class EspWindow : Window
         IReadOnlyList<SerialPortInfo> ports;
         try { ports = WinSerialPort.List(); } catch (Exception) { ports = Array.Empty<SerialPortInfo>(); }
         if (_portInfo != null && !ports.Any(p => p.Name == _portInfo.Name)) _portInfo = null;
-        _portInfo ??= ports.FirstOrDefault(p => p.IsEspLike);
+        _portInfo ??= ports.FirstOrDefault(p => _mode == Mode.Flash ? p.IsEspLike : p.IsGatewayLike);
         Show("Connect", b =>
         {
             b.Tag = "connect";
@@ -326,7 +326,159 @@ public partial class EspWindow : Window
                 : "Its console is on the USB port marked UART or COM (on the SLZB-06Mg26U: its only USB-C). Opening the port leaves the gateway running; only an update over USB restarts it.",
                 "InfoBrush", "\uE946"));
         }, ("Close", "left", Close), ("Look again", "ghost", () => ConnectStep(null)),
+           // (Pico) the Raspberry Pi Pico 2 W: a UF2 onto its BOOTSEL drive, no serial bootloader
+           (_mode == Mode.Flash ? "A Raspberry Pi Pico 2 W\u2026" : "", _mode == Mode.Flash ? "ghost" : "spacer", _mode == Mode.Flash ? PicoStep : null),
            (_mode == Mode.Flash ? "Talk to its bootloader" : "Open its console", "primary", _portInfo == null ? null : (_mode == Mode.Flash ? Talk : UsbRead)));
+    }
+
+    // ---- (Pico) the Raspberry Pi Pico 2 W: hold BOOTSEL, plug it in, the RP2350 drive appears, the UF2 copied onto it ----
+    // Only a drive the guard takes (PicoDrive.Check: removable, INFO_UF2.TXT naming the RP2350, nothing but the
+    // bootloader's files) is offered, and it is checked again right before the write (PicoDrive.Write).
+
+    private System.Windows.Threading.DispatcherTimer? _picoTimer;
+    private (DriveSeen Drive, string Info)? _picoDrive;
+
+    private static IEnumerable<DriveSeen> PicoDrives() => DriveInfo.GetDrives().Select(d =>
+    {
+        string label = "";
+        try { if (d.IsReady) label = d.VolumeLabel; } catch (IOException) { }
+        return new DriveSeen(d.RootDirectory.FullName, d.DriveType == DriveType.Removable, label);
+    });
+
+    private void PicoStep() => PicoStep(null);
+
+    private void PicoStep(string? err)
+    {
+        ClosePort();
+        _picoTimer?.Stop();
+        IReadOnlyList<(DriveSeen Drive, string Info)> found;
+        try { found = PicoDrive.Find(PicoDrives(), PicoDrive.ListRoot, PicoDrive.ReadInfo); } catch (Exception) { found = Array.Empty<(DriveSeen, string)>(); }
+        if (_picoDrive is { } had && !found.Any(f => f.Drive.Root == had.Drive.Root)) _picoDrive = null;
+        _picoDrive ??= found.Count > 0 ? found[0] : null;
+        Show("Connect", b =>
+        {
+            b.Children.Add(Hero("\uE88E", "Put the Pico 2 W into its bootloader",
+                "Hold the white BOOTSEL button, plug the USB cable in, then let go: the RP2350 drive appears and shows here by itself. The signed UF2 comes from ZIGMon (or GitHub) and is copied onto that drive only."));
+            if (err != null) b.Children.Add(Note(err, "CritBrush"));
+            b.Children.Add(H("RP2350 drive"));
+            if (found.Count == 0)
+                b.Children.Add(Hero("\uE88E", "Waiting for the RP2350 drive\u2026", "Only the Pico's bootloader drive is taken: INFO_UF2.TXT naming the RP2350 and nothing else on it.", spin: true));
+            foreach (var f in found)
+            {
+                var model = System.Text.RegularExpressions.Regex.Match(f.Info, @"Model:\s*(.+)");
+                b.Children.Add(Choice("\uE88E", f.Drive.Root + " " + f.Drive.Label, model.Success ? model.Groups[1].Value.Trim() : "RP2350 bootloader",
+                    "the Pico's bootloader drive", _picoDrive?.Drive.Root == f.Drive.Root, () => { _picoDrive = f; PicoStep(null); }));
+            }
+            b.Children.Add(H("Tips"));
+            b.Children.Add(Note("The Pico runs the gateway (or another program) already? Choose its port in Set up over USB and update it there, or restart it into BOOTSEL from here: ZIGMon opens its USB port at 1200 baud, which arduino-pico takes as that sign.", "InfoBrush", "\uE946"));
+        }, ("Back", "left", () => { _picoTimer?.Stop(); ConnectStep(null); }),
+           ("Restart a running Pico into BOOTSEL", "ghost", () => PicoTouch(WinSerialPort.List().FirstOrDefault(p => p.IsPico))),
+           ("Flash it", "primary", _picoDrive == null ? null : PicoFlash));
+        _picoTimer ??= new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+        _picoTimer.Tick -= PicoTick;
+        _picoTimer.Tick += PicoTick;
+        _picoTimer.Start();
+    }
+
+    private int _picoSeen = -1;
+    private void PicoTick(object? sender, EventArgs e)
+    {
+        if (_shown != "Connect" || _busy) return;
+        int n;
+        try { n = PicoDrive.Find(PicoDrives(), PicoDrive.ListRoot, PicoDrive.ReadInfo).Count; } catch (Exception) { n = 0; }
+        if (n != _picoSeen) { _picoSeen = n; PicoStep(null); }
+    }
+
+    private void PicoTouch(SerialPortInfo? p)
+    {
+        if (p == null) { PicoStep("No Pico's USB serial port (Raspberry Pi, VID 2E8A) is plugged in: hold BOOTSEL while plugging it in instead."); return; }
+        try { using var t = WinSerialPort.Open(p.Name, 1200); Thread.Sleep(200); }
+        catch (EspException ex) { PicoStep(p.Name + ": " + ex.Message); return; }
+        PicoStep("It restarts into its bootloader: the RP2350 drive shows here in a moment.");
+    }
+
+    private async void PicoFlash()
+    {
+        _picoTimer?.Stop();
+        var drive = _picoDrive!.Value.Drive;
+        var cat = _catalog ?? _gh;
+        var bd = cat?.Builds.FirstOrDefault(x => x.IsUf2 && x.Chip == "rp2350" && x.Board == "rpi-pico2w");
+        if (cat == null || bd == null) { PicoStep(_catalog == null && _gh == null ? "Neither ZIGMon nor GitHub has said what there is to flash yet (" + (_catalogErr.Length > 0 ? _catalogErr : _ghErr) + ")." : "The firmware " + cat!.Version + " has no build for the Pico 2 W."); return; }
+        var bar = new ProgressBar { Height = 8, Minimum = 0, Maximum = 1000, Margin = new Thickness(0, 6, 0, 6) };
+        var say = new TextBlock { Foreground = B("TextDimBrush") };
+        Show("Flash", b =>
+        {
+            b.Children.Add(Hero("\uE896", "Flashing the Pico 2 W\u2026", "Firmware " + cat.Version + " (" + (ReferenceEquals(cat, _gh) ? "from GitHub" : "from ZIGMon, signed by " + cat.SignedBy) + ") onto " + drive.Root, spin: true));
+            b.Children.Add(bar);
+            b.Children.Add(say);
+        });
+        var before = WinSerialPort.List().Select(p => p.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        bool ok = await Work(ct =>
+        {
+            Dispatcher.Invoke(() => say.Text = "Fetching the UF2…");
+            var uf2 = ImageFor(cat, bd, ct);
+            Dispatcher.Invoke(() => say.Text = "Copying it onto " + drive.Root + "…");
+            PicoDrive.Write(drive, uf2, PicoDrive.ListRoot, PicoDrive.ReadInfo, PicoDrive.WriteFile,
+                f => Dispatcher.BeginInvoke(() => { bar.Value = f * 1000; say.Text = "Copying… " + (int)(f * 100) + " %"; }));
+            Log("UF2 written onto " + drive.Root + ": the Pico restarts into the gateway");
+            Dispatcher.Invoke(() => say.Text = "Waiting for its USB serial port…");
+            SerialPortInfo? port = null;
+            for (int i = 0; i < 40 && port == null; i++)
+            {
+                ct.ThrowIfCancellationRequested();
+                Thread.Sleep(500);
+                port = WinSerialPort.List().FirstOrDefault(p => p.IsPico);
+            }
+            _portInfo = port ?? throw new EspException("the UF2 is on it, but its USB serial port did not show within 20 s: plug it in again and use Set up over USB");
+        }, w => Show("Flash", b =>
+        {
+            b.Children.Add(Hero("\uE7BA", "Not flashed", "", tone: "CritBrush"));
+            b.Children.Add(Note(w, "CritBrush"));
+        }, ("Close", "left", Close), ("Start again", "primary", () => PicoStep(null))));
+        if (!ok) return;
+        SetupStart();
+    }
+
+    // (Pico) Update over USB: restarted into BOOTSEL (1200 baud), the UF2 onto the RP2350 drive (its settings stay: the UF2
+    // writes only the program), its port back
+    private async void PicoUsbUpdate(FactoryBuild bd)
+    {
+        string from = _status!.Fw;
+        var say = new TextBlock { Foreground = B("TextDimBrush") };
+        Show("Check", b =>
+        {
+            b.Children.Add(Hero("\uE896", "Updating the Pico 2 W over USB\u2026", "Firmware " + SetupCat!.Version + ": into its bootloader, the UF2 onto the RP2350 drive. Its settings stay.", spin: true));
+            b.Children.Add(say);
+        });
+        var info = _portInfo!;
+        bool ok = await Work(ct =>
+        {
+            var uf2 = ImageFor(SetupCat!, bd, ct);
+            Dispatcher.Invoke(() => say.Text = "Into its bootloader…");
+            ClosePort();
+            using (WinSerialPort.Open(info.Name, 1200)) Thread.Sleep(200);
+            (DriveSeen Drive, string Info)? d = null;
+            for (int i = 0; i < 30 && d == null; i++)
+            {
+                ct.ThrowIfCancellationRequested();
+                Thread.Sleep(500);
+                var f = PicoDrive.Find(PicoDrives(), PicoDrive.ListRoot, PicoDrive.ReadInfo);
+                if (f.Count > 0) d = f[0];
+            }
+            if (d == null) throw new EspException("its RP2350 drive did not show within 15 s: hold BOOTSEL while plugging it in, then Flash a new ESP → A Raspberry Pi Pico 2 W");
+            Dispatcher.Invoke(() => say.Text = "Copying the UF2 onto " + d.Value.Drive.Root + "…");
+            PicoDrive.Write(d.Value.Drive, uf2, PicoDrive.ListRoot, PicoDrive.ReadInfo, PicoDrive.WriteFile);
+            Dispatcher.Invoke(() => say.Text = "Restarting into " + SetupCat!.Version + "…");
+            OpenConsole(null, ct);
+            _con!.Hello(40000);
+            _status = _con.Status();
+        }, w => Show("Check", b =>
+        {
+            b.Children.Add(Hero("\uE7BA", "The update did not finish", "", tone: "CritBrush"));
+            b.Children.Add(Note(w + ". Until a UF2 is copied it keeps the firmware it had (" + from + ").", "CritBrush"));
+        }, ("Close", "left", Close), ("Back", "primary", () => ConnectStep(null))));
+        if (!ok) return;
+        CheckDraw();
     }
 
     private async void Talk()
@@ -740,7 +892,8 @@ public partial class EspWindow : Window
         string name = _portInfo!.Name;
         if (_port != null)
         {
-            try { _port.BaudRate = 115200; _port.Dtr = false; _port.Rts = false; _con = new GatewayConsole(_port, Log); return; }
+            // (Pico) the RP2350's own USB CDC sends nothing until DTR is set; an ESP's lines are let go
+            try { _port.BaudRate = 115200; _port.Dtr = _portInfo.IsPico; _port.Rts = _portInfo.IsPico; _con = new GatewayConsole(_port, Log); return; }
             catch (EspException) { ClosePort(); }
         }
         for (int i = 0; i < 12; i++)
@@ -749,6 +902,7 @@ public partial class EspWindow : Window
             try
             {
                 _port = WinSerialPort.Open(name);
+                if (_portInfo!.IsPico) { _port.Dtr = true; _port.Rts = true; }   // (Pico) its CDC console wants DTR
                 _con = new GatewayConsole(_port, Log);
                 _unplugged = false;   // a re-enumeration seen on the way is not an unplug
                 return;
@@ -1102,6 +1256,7 @@ public partial class EspWindow : Window
     /// <summary>An update over USB that keeps every setting: into its bootloader, the app into the slot it is not running, otadata pointed at it.</summary>
     private async void UsbUpdate(FactoryBuild bd)
     {
+        if (bd.IsUf2) { PicoUsbUpdate(bd); return; }   // (Pico) through BOOTSEL and its drive, not esptool
         var info = _portInfo!;
         string from = _status!.Fw;
         var bar = new ProgressBar { Height = 8, Minimum = 0, Maximum = 1000, Margin = new Thickness(0, 6, 0, 6) };

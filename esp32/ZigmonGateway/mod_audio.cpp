@@ -48,7 +48,7 @@
 #include "core_util.h"
 #include "irrf_common.h"
 
-#if defined(ESP_PLATFORM)
+#if defined(ESP_PLATFORM) || GW_IS_PICO
 #  include "esp_heap_caps.h"
 #endif
 
@@ -344,12 +344,14 @@ class Audio : public Module {
  public:
   const char* id() const override { return MOD; }
   const char* name() const override { return "Audio"; }
-  const char* version() const override { return "1.2.0"; }
+  const char* version() const override { return "1.2.1"; }
   const char* icon() const override { return "speaker"; }
   const char* description() const override {
 #if GW_IS_LINUX
     return "Audio on the Raspberry Pi: ZIGMon's sounds, sirens and music on a paired Bluetooth speaker or the headphone "
            "DAC (a HAT), recordings from a Bluetooth headset or a USB microphone";
+#elif GW_IS_PICO
+    return "Bluetooth audio: plays ZIGMon's sounds, sirens and music on a paired Bluetooth speaker (A2DP)";
 #elif GW_WITH_BT_CLASSIC
     return "Bluetooth audio: plays ZIGMon's sounds, sirens and music on a paired speaker, or takes a TV's sound for "
            "recordings and live listening";
@@ -364,6 +366,9 @@ class Audio : public Module {
     if (!g_mx) g_mx = xSemaphoreCreateMutex();
     set_ = defaults();
     caps_ = capsFor(GW_WITH_BT_CLASSIC != 0);
+#if GW_IS_PICO
+    caps_.a2dpSink = false;   // (Pico) BTstack's A2DP source only: a speaker, not a TV's headphones
+#endif
     load();
 #if GW_IS_CORE2
     // (1.14.0) the M5Stack Core2's built-in speaker (an NS4168 on BCLK 12, LRCK 0, DATA 2) beside Bluetooth

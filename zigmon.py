@@ -67,6 +67,7 @@ import ssl
 import sys
 import threading
 import time
+import zlib
 from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -12637,7 +12638,18 @@ def esp_clean_state(raw):
 ESP_FW_MAGIC = 0xE9
 ESP_FW_MOST = 6 * 1024 * 1024       # (5.92) a 6 MB app slot (partitions.csv, esp32_fw_dist.OTA_MAX): the Core2 image is over 4 MB
 ESP_FW_MOST_LINUX = 32 * 1024 * 1024   # (Pi) the Raspberry Pi build: the zigmon-gw program (an arm64 ELF, ~4 MB stripped)
-ESP_FW_CHIPS = ('esp32', 'esp32s3', 'esp32c3', 'esp32c5', 'linux')   # (5.80) the ESP32-C5; (Pi) "linux": the Raspberry Pi build
+ESP_FW_CHIPS = ('esp32', 'esp32s3', 'esp32c3', 'esp32c5', 'linux', 'rp2350')   # (5.80) the ESP32-C5; (Pi) "linux": the
+# Raspberry Pi build; (Pico) "rp2350": the Raspberry Pi Pico 2 W (arduino-pico)
+# (Pico) the Pico 2 W's files: its update is gzip (the program compressed, the ZGWFW1 marker as the gzip header's comment:
+# esp32/pico, tools/esp32_fw_dist.py make_pico_ota), its first install a UF2 for the RP2350's BOOTSEL drive; the program
+# takes at most the 2 MB of flash its build gives it
+ESP_FW_PICO_CHIP = 'rp2350'
+ESP_FW_PICO_BOARD = 'rpi-pico2w'
+ESP_FW_MOST_PICO = 2 * 1024 * 1024
+ESP_UF2_MAGIC = (0x0A324655, 0x9E5D5157, 0x0AB16F30)
+ESP_UF2_FAMILY_RP2350 = 0xE48BFF59          # RP2350, ARM secure
+ESP_UF2_FAMILY_ABSOLUTE = 0xE48BFF57        # picotool's RP2350-E10 workaround blocks before the program
+ESP_UF2_MOST = 2 * ESP_FW_MOST_PICO + 64 * 1024   # 512 bytes a block for 256 of program
 # esp_image_header_t.chip_id (bytes 12-13, little-endian) - only to catch a marker that lies
 ESP_FW_CHIP_IDS = {0x0000: 'esp32', 0x0002: 'esp32s2', 0x0005: 'esp32c3', 0x0009: 'esp32s3', 0x000C: 'esp32c2',
                    0x000D: 'esp32c6', 0x0010: 'esp32h2', 0x0017: 'esp32c5'}
@@ -12652,7 +12664,8 @@ ESP_FW_BOARD_NAMES = {'generic': 'ESP32 board (generic)', 'slzb-06mg26u': 'SMLIG
                       'ws-c5-wifi6-kit': 'Waveshare ESP32-C5-WIFI6-KIT',   # (5.80)
                       'slzb-06u': 'SMLIGHT SLZB-06U',                      # (5.83) the same board with a TI CC2652P
                       'm5stack-core2': 'M5Stack Core2',                    # (5.92) display, touch, speaker, deck
-                      'rpi-zero2w': 'Raspberry Pi Zero 2 W'}               # (Pi) the gateway built for Linux
+                      'rpi-zero2w': 'Raspberry Pi Zero 2 W',               # (Pi) the gateway built for Linux
+                      'rpi-pico2w': 'Raspberry Pi Pico 2 W'}               # (Pico) RP2350 + CYW43439, arduino-pico
 
 
 def esp_board(v):
@@ -12742,6 +12755,11 @@ def esp_fw_inspect(data):
     in words. PROTOCOL.md 10.1: the ESP app-image magic, one ZGWFW1 marker, a known chip."""
     if not isinstance(data, (bytes, bytearray)) or not data:
         raise ValueError('the file is empty')
+    if bytes(data[:2]) == b'\x1f\x8b':   # (Pico) the Raspberry Pi Pico 2 W's update image
+        return esp_pico_inspect(bytes(data))
+    if bytes(data[:4]) == b'UF2\n':
+        raise ValueError('a UF2 is the Pico 2 W\'s first install (copied to its RP2350 drive), not an update: take '
+                         'ZigmonGateway-<version>-rp2350-pico2w.bin')
     elf = bytes(data[:4]) == b'\x7fELF'   # (Pi) the Raspberry Pi build
     most = ESP_FW_MOST_LINUX if elf else ESP_FW_MOST
     if len(data) > most:
@@ -12760,7 +12778,10 @@ def esp_fw_inspect(data):
     if esp_version_key(version) is None:
         raise ValueError('its marker gives the version %r - a version is like 1.0.3' % esp_words(version, 24))
     if chip not in ESP_FW_CHIPS:
-        raise ValueError('its marker names the chip %r - a gateway is an esp32, esp32s3, esp32c3, esp32c5 or linux (Raspberry Pi)' % esp_words(chip, 16))
+        raise ValueError('its marker names the chip %r - a gateway is an esp32, esp32s3, esp32c3, esp32c5, linux (Raspberry Pi) or rp2350 (Pico 2 W)' % esp_words(chip, 16))
+    if chip == ESP_FW_PICO_CHIP:
+        raise ValueError('its marker says rp2350, but a Pico 2 W update is the gzip image (ZigmonGateway-<version>-rp2350-pico2w.bin '
+                         'of a release, or tools/esp32_fw_dist.py pico-ota of ZigmonGateway.ino.bin)')
     if elf != (chip == 'linux'):
         raise ValueError('its marker says %s, but the file is %s - refused' % (chip, 'a program (ELF)' if elf else 'an ESP image'))
     if not proto.isdigit() or not build.isdigit():
@@ -12770,6 +12791,103 @@ def esp_fw_inspect(data):
         raise ValueError('its marker says %s, but the image is built for %s - refused' % (chip, head_chip))
     return {'version': version, 'chip': chip, 'protocol': int(proto), 'build': int(build), 'size': len(data),
             'sha256': hashlib.sha256(bytes(data)).hexdigest(), 'board': esp_board(board)}
+
+
+def esp_pico_inspect(data):
+    """(Pico) What a Pico 2 W update image is: {version, chip, protocol, build, size, sha256, board} - or ValueError in
+    words. gzip (deflate) whose header comment (FLG.FCOMMENT) is the ZGWFW1 marker; the program inflates to at most 2 MB,
+    its CRC-32 and size are gzip's own, and the marker is also the program's own."""
+    data = bytes(data)
+    if len(data) > ESP_FW_MOST_PICO + 65536:
+        raise ValueError('the file is %.1f MB - a Pico 2 W update is at most 2 MB' % (len(data) / 1048576.0))
+    if len(data) < 18 or data[2] != 8:
+        raise ValueError('a gzip file, but not a deflate stream')
+    flg = data[3]
+    if not flg & 0x10:
+        raise ValueError('a gzip file without the ZGWFW1 marker in its header: not a Pico 2 W update of a release')
+    at = 10
+    try:
+        if flg & 0x04:
+            at += 2 + (data[at] | data[at + 1] << 8)
+        if flg & 0x08:
+            at = data.index(b'\x00', at) + 1
+        end = data.index(b'\x00', at)
+    except (ValueError, IndexError):
+        raise ValueError('the gzip header is cut short')
+    mk = ESP_FW_MARKER_RE.fullmatch(data[at:end])
+    if not mk:
+        raise ValueError('the gzip header\'s comment is not a ZGWFW1 marker')
+    at = end + 1 + (2 if flg & 0x02 else 0)
+    d = zlib.decompressobj(-15)
+    try:
+        prog = d.decompress(data[at:], ESP_FW_MOST_PICO + 1)
+    except zlib.error as e:
+        raise ValueError('the compressed program does not inflate (%s)' % e)
+    if len(prog) > ESP_FW_MOST_PICO or d.unconsumed_tail:
+        raise ValueError('the program is over 2 MB - more than the Pico 2 W build has room for')
+    if not d.eof or len(d.unused_data) < 8:
+        raise ValueError('the compressed program is cut short')
+    crc, size = struct.unpack('<II', d.unused_data[:8])
+    if crc != zlib.crc32(prog) & 0xFFFFFFFF or size != len(prog):
+        raise ValueError('the compressed program does not match its CRC-32 or size')
+    if {m.group(0) for m in ESP_FW_MARKER_RE.finditer(prog)} != {mk.group(0)}:
+        raise ValueError('the marker in the gzip header is not the program\'s own')
+    version, chip, proto, build, board = [x.decode('ascii', 'replace') if x is not None else None for x in mk.groups()]
+    if chip != ESP_FW_PICO_CHIP:
+        raise ValueError('a gzip update whose marker says %s - only the Pico 2 W (rp2350) updates are gzip' % esp_words(chip, 16))
+    if esp_version_key(version) is None or not proto.isdigit() or not build.isdigit():
+        raise ValueError('its marker is not well formed')
+    return {'version': version, 'chip': chip, 'protocol': int(proto), 'build': int(build), 'size': len(data),
+            'sha256': hashlib.sha256(data).hexdigest(), 'board': esp_board(board)}
+
+
+def esp_unavailable_clean(v):
+    """(Pico, esp32 PROTOCOL.md 28) A gateway's "unavailable" list as the page may show it: [{id, name, why}], words only."""
+    out = []
+    for x in (v if isinstance(v, list) else [])[:16]:
+        if isinstance(x, dict) and isinstance(x.get('id'), str) and re.match(r'^[a-z][a-z0-9_]{0,31}$', x['id']):
+            out.append({'id': x['id'], 'name': esp_words(x.get('name'), 40) or x['id'], 'why': esp_words(x.get('why'), 160)})
+    return out
+
+
+def esp_uf2_program(data):
+    """(Pico) The program a UF2 writes from 0x10000000, or ValueError: whole 512-byte blocks with UF2's magic, the
+    RP2350 (ARM) family after picotool's absolute-family workaround blocks, 256-byte payloads in order."""
+    data = bytes(data or b'')
+    if not data or len(data) % 512 or len(data) > ESP_UF2_MOST:
+        raise ValueError('not a UF2 for the Pico 2 W (its size)')
+    blocks = [data[i:i + 512] for i in range(0, len(data), 512)]
+    for i, b in enumerate(blocks):
+        if struct.unpack('<II', b[:8]) != ESP_UF2_MAGIC[:2] or struct.unpack('<I', b[508:])[0] != ESP_UF2_MAGIC[2]:
+            raise ValueError('block %d is not a UF2 block' % i)
+    while blocks and struct.unpack('<I', blocks[0][28:32])[0] == ESP_UF2_FAMILY_ABSOLUTE:
+        blocks = blocks[1:]
+    out = bytearray()
+    for i, b in enumerate(blocks):
+        _a, _b, flags, addr, size, no, total, fam = struct.unpack('<IIIIIIII', b[:32])
+        if not flags & 0x2000 or fam != ESP_UF2_FAMILY_RP2350:
+            raise ValueError('the UF2 is not for the RP2350 (family 0x%08x)' % fam)
+        if size != 256 or no != i or total != len(blocks) or addr != 0x10000000 + 256 * i:
+            raise ValueError('the UF2\'s blocks are out of order')
+        out += b[32:288]
+    if not out:
+        raise ValueError('the UF2 holds no program')
+    return bytes(out)
+
+
+def esp_uf2_problem(data):
+    """(Pico) None when data is a UF2 of a ZIGMon gateway for the Pico 2 W, else why in words."""
+    try:
+        prog = esp_uf2_program(data)
+    except ValueError as e:
+        return str(e)
+    found = {m.groups() for m in ESP_FW_MARKER_RE.finditer(prog)}
+    if len(found) != 1:
+        return 'not a ZIGMon gateway program (%d ZGWFW1 markers)' % len(found)
+    _v, chip, _p, _b, board = found.pop()
+    if chip != b'rp2350' or board != b'rpi-pico2w':
+        return 'its program is for %s / %s, not the Pico 2 W' % (chip.decode('ascii', 'replace'), (board or b'generic').decode('ascii', 'replace'))
+    return None
 
 
 # (5.60) The gateway firmware from GitHub: every ZIGMon release carries esp32/dist/ - the compiled
@@ -12930,7 +13048,8 @@ def esp_gh_manifest(data):
         if not isinstance(b, dict) or b.get('chip') not in ESP_FW_CHIPS:
             continue                                     # a chip this ZIGMon does not know: left out
         board = esp_board(None if isinstance(b.get('board'), dict) else b.get('board'))
-        most = ESP_FW_MOST_LINUX if b.get('chip') == 'linux' else ESP_FW_MOST
+        most = ESP_FW_MOST_LINUX if b.get('chip') == 'linux' else ESP_FW_MOST_PICO + 65536 if b.get('chip') == ESP_FW_PICO_CHIP \
+            else ESP_FW_MOST
         if not (isinstance(b.get('file'), str) and ESP_GH_FILE_RE.match(b['file']) and isnum(b.get('size'), most)
                 and sha(b.get('sha256')) and board):
             raise ValueError('firmware.json: the build for %s is not well formed' % b['chip'])
@@ -12939,13 +13058,20 @@ def esp_gh_manifest(data):
                 b['chip'], '' if board == ESP_FW_BOARD else ', board %s' % board))
         seen.add((b['chip'], board))
         fac = b.get('factory') if isinstance(b.get('factory'), dict) else None
-        if fac is not None:
+        uf2 = b.get('uf2') if b['chip'] == ESP_FW_PICO_CHIP and isinstance(b.get('uf2'), dict) else None
+        if uf2 is not None:
+            # (Pico) its first install: the UF2 for the RP2350's BOOTSEL drive (Flash a new device), as its "factory"
+            if not (isinstance(uf2.get('file'), str) and ESP_GH_FILE_RE.match(uf2['file']) and uf2['file'].endswith('.uf2')
+                    and isnum(uf2.get('size'), ESP_UF2_MOST) and sha(uf2.get('sha256'))):
+                raise ValueError('firmware.json: the UF2 for %s is not well formed' % b['chip'])
+            fac = {'file': uf2['file'], 'size': uf2['size'], 'sha256': uf2['sha256'].lower(), 'kind': 'uf2'}
+        elif fac is not None:
             # (5.81) its factory image for the first flash over USB (Flash a new ESP): written at 0x0
             if not (isinstance(fac.get('file'), str) and ESP_GH_FILE_RE.match(fac['file'])
                     and isnum(fac.get('size'), ESP_FW_MOST + ESP_FACTORY_HEAD) and sha(fac.get('sha256'))
                     and fac.get('offset', 0) == 0):
                 raise ValueError('firmware.json: the factory image for %s is not well formed' % b['chip'])
-            fac = {'file': fac['file'], 'size': fac['size'], 'sha256': fac['sha256'].lower()}
+            fac = {'file': fac['file'], 'size': fac['size'], 'sha256': fac['sha256'].lower(), 'kind': 'esptool'}
         builds.append({'chip': b['chip'], 'board': board, 'file': b['file'], 'size': b['size'],
                        'sha256': b['sha256'].lower(), 'build': b.get('build') if isinstance(b.get('build'), int) else None,
                        'factory': fac})
@@ -13553,8 +13679,11 @@ class EspGateways(object):
                         'modules': modules, 'entities': len(self.esp_entities(r)), 'used': len(self.esp_used(r)),
                         # (5.82.3) things it carries that came after what to use was chosen: waiting for Detect again
                         'new_n': len([e for e in self.esp_entities(r) if e['id'] in (r.get('pending_new') or {})]),
-                        'hello': {k: hello.get(k) for k in ('fw', 'model', 'mac_tail', 'rssi', 'uptime', 'time_set', 'name',
-                                                             'identify', 'board', 'net') if k in hello},
+                        'hello': dict({k: hello.get(k) for k in ('fw', 'model', 'mac_tail', 'rssi', 'uptime', 'time_set', 'name',
+                                                                  'identify', 'board', 'net') if k in hello},
+                                      # (Pico, PROTOCOL.md 28) the modules its board cannot run, and why
+                                      **({'unavailable': esp_unavailable_clean(hello.get('unavailable'))}
+                                         if hello.get('unavailable') else {})),
                         # (5.61) the board it is (hello's "board"; none said: generic)
                         'board': self._esp_board(r), 'board_name': esp_board_name(self._esp_board(r)),
                         'room': r.get('room') or '',                 # (5.62) where it is, for the BLE tags' rooms
@@ -14063,6 +14192,8 @@ class EspGateways(object):
             v = h.get(k)
             if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v):
                 out[k] = int(v)
+        if h.get('unavailable'):                         # (Pico, esp32 PROTOCOL.md 28) the modules its board cannot run
+            out['unavailable'] = esp_unavailable_clean(h.get('unavailable'))
         if 'time_set' in h:
             out['time_set'] = h.get('time_set') is True
         # (PROTOCOL.md 15) its mDNS name, and whether it announces its own address changes (opt-in there)
@@ -18284,7 +18415,9 @@ class EspGateways(object):
         its factory image: chip, board, its name, version, size."""
         base, man, key = self._esp_gh_manifest()
         out = [{'chip': b['chip'], 'board': b['board'], 'board_name': ESP_FW_BOARD_NAMES.get(b['board'], b['board']),
-                'size': b['factory']['size'], 'sha256': b['factory']['sha256']}
+                'size': b['factory']['size'], 'sha256': b['factory']['sha256'],
+                # (Pico) how it is written: esptool over Web Serial, or (uf2) copied to the RP2350's BOOTSEL drive
+                'kind': b['factory'].get('kind') or 'esptool', 'file': b['factory']['file']}
                for b in man['builds'] if b.get('factory')]
         return {'ok': True, 'version': man['version'], 'signed_by': key, 'builds': out}
 
@@ -18304,15 +18437,16 @@ class EspGateways(object):
         if not fac:
             raise ValueError('firmware %s carries no factory image for %s, board %s (from 1.7.2 every build has one)'
                              % (man['version'], chip, board))
+        uf2 = fac.get('kind') == 'uf2'
         try:
-            data = esp_gh_get(base + fac['file'], ESP_FW_MOST + ESP_FACTORY_HEAD)
+            data = esp_gh_get(base + fac['file'], ESP_UF2_MOST if uf2 else ESP_FW_MOST + ESP_FACTORY_HEAD)
         except Exception as e:                           # noqa: BLE001
             code = getattr(e, 'code', None)
             raise ValueError('%s: %s' % (fac['file'], ('HTTP %d' % code) if isinstance(code, int)
                                          else _webproxy_error(getattr(e, 'reason', None) or e)))
         if len(data) != fac['size'] or hashlib.sha256(data).hexdigest() != fac['sha256']:
             raise ValueError('%s is not the file firmware.json describes (its size or SHA-256 differs) - refused' % fac['file'])
-        why = esp_factory_problem(data, chip)
+        why = esp_uf2_problem(data) if uf2 else esp_factory_problem(data, chip)
         if why:
             raise ValueError('%s: %s - refused' % (fac['file'], why))
         self.store.add_event('device', 'ESP32 gateway firmware %s for %s (%s) fetched from GitHub by %s to flash an ESP '
@@ -18320,7 +18454,8 @@ class EspGateways(object):
                                            esp_words(by, 60) or 'somebody'), 'info')
         return {'ok': True, 'file': fac['file'], 'version': man['version'], 'chip': chip, 'board': board,
                 'board_name': ESP_FW_BOARD_NAMES.get(board, board), 'size': len(data), 'sha256': fac['sha256'],
-                'signed_by': key, 'data': base64.b64encode(data).decode('ascii')}
+                'signed_by': key, 'data': base64.b64encode(data).decode('ascii'),
+                'kind': 'uf2' if uf2 else 'esptool'}   # (Pico) uf2: the browser copies it to the RP2350 drive
 
     def esp_fw_slzb_factory(self, family, by=''):
         """(5.83) Flash an SLZB back to SMLIGHT's own firmware over USB: the newest SLZB-OS full image for the family

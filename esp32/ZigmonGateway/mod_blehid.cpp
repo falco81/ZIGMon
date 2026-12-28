@@ -17,6 +17,9 @@
 #if GW_WITH_BLEHID
 
 #include <NimBLEDevice.h>
+#if GW_IS_PICO
+const char* gwPicoGattProblem();   // esp32/pico/ZigmonPico/src/nimble_btstack.cpp
+#endif
 #if __has_include(<NimBLEHIDDevice.h>)
 #  include <NimBLEHIDDevice.h>   // 2.x: not included by NimBLEDevice.h
 #endif
@@ -189,6 +192,7 @@ NimBLECharacteristic* g_inCons = nullptr;
 NimBLECharacteristic* g_bootIn = nullptr;
 NimBLECharacteristic* g_mode = nullptr;
 volatile bool g_serverUp = false;
+char g_srvFail[96] = "";                 // (Pico) why the GATT server could not start ("" = no problem)
 volatile bool g_setupQueued = false;
 volatile uint16_t g_link = NO_CONN;      // the accepted host's link: the sender's
 volatile bool g_typing = false;
@@ -333,7 +337,7 @@ class Hid : public Module, public ble::Peripheral {
  public:
   const char* id() const override { return MOD; }
   const char* name() const override { return "Bluetooth remote"; }
-  const char* version() const override { return "1.0.0"; }
+  const char* version() const override { return "1.0.1"; }
   const char* icon() const override { return "remote"; }
   const char* description() const override {
     return "The gateway as a Bluetooth LE keyboard and remote (HID): arrows, OK, Back, Home, volume, media keys, text - "
@@ -568,7 +572,8 @@ class Hid : public Module, public ble::Peripheral {
     char t[96];
     const char* lvl = "ok";
     uint32_t left = pairLeftS();
-    if (!g_serverUp) snprintf(t, sizeof t, "Starting");
+    if (g_srvFail[0]) { snprintf(t, sizeof t, "Failed: %s", g_srvFail); lvl = "crit"; }
+    else if (!g_serverUp) snprintf(t, sizeof t, "Starting");
     else if (left) snprintf(t, sizeof t, "Pairing as \"%s\": %lu s left", set_.name, (unsigned long)left);
     else if (connIdx_ >= 0) snprintf(t, sizeof t, "%s connected", store_.at(connIdx_).name);
     else if (store_.count()) snprintf(t, sizeof t, "%u host%s paired, none connected", (unsigned)store_.count(), store_.count() == 1 ? "" : "s");
@@ -951,6 +956,7 @@ class Hid : public Module, public ble::Peripheral {
   void status(JsonObject out) {
     out["on"] = running_ && enabled();
     out["server"] = (bool)g_serverUp;
+    if (g_srvFail[0]) out["server_error"] = g_srvFail;   // (Pico) the GATT server did not start: why
     out["name"] = set_.name;
     out["advertising"] = advNow();
     out["pairing_left"] = pairLeftS();
@@ -1237,7 +1243,7 @@ class Hid : public Module, public ble::Peripheral {
 };
 
 void SetupJob::run() {
-  if (!g_self || g_serverUp) { g_setupQueued = false; return; }
+  if (!g_self || g_serverUp || g_srvFail[0]) { g_setupQueued = false; return; }   // (a failed one is not tried again)
   char nm[ADV_NAME_MAX + 1];
   {
     Guard g;
@@ -1268,6 +1274,17 @@ void SetupJob::run() {
   g_hid->setBatteryLevel(100);
   g_srv->start();
   mem::costAfter(memwatch::C_HIDSERVER, memBefore);
+#if GW_IS_PICO
+  // (Pico) BTstack's GATT database has a fixed size: one that does not fit is said, never "up"
+  if (const char* why = gwPicoGattProblem(); why && *why) {
+    LOGE(MOD, "GATT server not started: %s", why);
+    Guard g;
+    copyStr(g_srvFail, sizeof g_srvFail, why);
+    g_setupQueued = false;
+    g_self->emitAll("state");
+    return;
+  }
+#endif
   // the hosts against NimBLE's bonds (one forgotten on the host's side alone is still bonded here)
   int nb = NimBLEDevice::getNumBonds();
   uint8_t bonded[hidbond::MAX_HOSTS + 2][6], types[hidbond::MAX_HOSTS + 2];

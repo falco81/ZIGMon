@@ -7,7 +7,12 @@
 #include <WiFiClient.h>
 #include <WiFiClientSecure.h>
 
-#include "lwip/sockets.h"
+#include "gw_config.h"
+#if GW_IS_PICO
+#  include "zgw_sockets.h"   // (Pico) arduino-pico builds lwIP without its socket layer: esp32/pico has one
+#else
+#  include "lwip/sockets.h"
+#endif
 
 #include "core_announce_logic.h"
 #include "core_config.h"

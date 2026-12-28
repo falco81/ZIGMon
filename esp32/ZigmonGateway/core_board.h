@@ -47,8 +47,12 @@
 #endif
 
 #if GW_BOARD != GW_BOARD_GENERIC_S3 && GW_BOARD != GW_BOARD_SLZB06MG26U && GW_BOARD != GW_BOARD_WS_C5KIT && \
-    GW_BOARD != GW_BOARD_SLZB06U && GW_BOARD != GW_BOARD_M5CORE2 && GW_BOARD != GW_BOARD_RPIZERO2W
-#  error "GW_BOARD: GW_BOARD_GENERIC_S3, GW_BOARD_SLZB06MG26U, GW_BOARD_SLZB06U, GW_BOARD_WS_C5KIT, GW_BOARD_M5CORE2 or GW_BOARD_RPIZERO2W"
+    GW_BOARD != GW_BOARD_SLZB06U && GW_BOARD != GW_BOARD_M5CORE2 && GW_BOARD != GW_BOARD_RPIZERO2W && \
+    GW_BOARD != GW_BOARD_PICO2W
+#  error "GW_BOARD: GW_BOARD_GENERIC_S3, GW_BOARD_SLZB06MG26U, GW_BOARD_SLZB06U, GW_BOARD_WS_C5KIT, GW_BOARD_M5CORE2, GW_BOARD_RPIZERO2W or GW_BOARD_PICO2W"
+#endif
+#if GW_BOARD == GW_BOARD_PICO2W && defined(ESP_PLATFORM)
+#  error "GW_BOARD_PICO2W is the arduino-pico build (esp32/pico/build.sh, Tools > Board > Raspberry Pi Pico 2W), not an ESP image"
 #endif
 #if GW_BOARD == GW_BOARD_RPIZERO2W && defined(ESP_PLATFORM)
 #  error "GW_BOARD_RPIZERO2W is the Linux build (esp32/linux/build.sh), not an ESP image"
@@ -112,6 +116,8 @@
 #  define GW_BOARD_KEY "m5stack-core2"
 #elif GW_BOARD == GW_BOARD_RPIZERO2W
 #  define GW_BOARD_KEY "rpi-zero2w"
+#elif GW_BOARD == GW_BOARD_PICO2W
+#  define GW_BOARD_KEY "rpi-pico2w"
 #else
 #  define GW_BOARD_KEY "generic"
 #endif
@@ -186,6 +192,18 @@ inline bool isSlzbU(const Profile& p) { return p.id == GW_BOARD_SLZB06MG26U || p
 inline bool isCore2(const Profile& p) { return p.id == GW_BOARD_M5CORE2; }
 // (Pi) the Raspberry Pi Zero 2 W: the Linux build
 inline bool isPi(const Profile& p) { return p.id == GW_BOARD_RPIZERO2W; }
+// (Pico) the Raspberry Pi Pico 2 W: the arduino-pico build (RP2350, no PSRAM, BTstack)
+inline bool isPico(const Profile& p) { return p.id == GW_BOARD_PICO2W; }
+
+// (Pico) The modules a board cannot run at all, and why (compiled out of its image): the gateway lists them in GET
+// /system, GET /modules and hello ("unavailable": [{id, name, why}]) so its page and ZIGMon show them as not
+// available instead of leaving them out silently. Empty (n = 0) on a board that has them all.
+struct Unavailable {
+  const char* id;
+  const char* name;
+  const char* why;
+};
+const Unavailable* unavailable(const Profile& p, size_t* n);
 
 // A board id as a reader takes it: "" / missing means "generic" (old gateways, old manifests).
 // nullptr when it is not a valid id ([a-z][a-z0-9-]{2,15}).

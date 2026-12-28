@@ -23,6 +23,9 @@
 #include "core_sys.h"
 #include "core_util.h"
 #include "gw_config.h"
+#if GW_IS_PICO
+#  include "pico_platform.h"
+#endif
 
 #if defined(CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE) || defined(CONFIG_APP_ROLLBACK_ENABLE)
 #  define GW_OTA_BOOTLOADER_ROLLBACK 1
@@ -705,6 +708,11 @@ int finish(By by, String& err) {
   if (e != ESP_OK) {
     err = e == ESP_ERR_OTA_VALIDATE_FAILED ? "the image does not verify: damaged, or not an app image for this chip"
                                            : String("could not finish the update: ") + esp_err_to_name(e);
+#if GW_IS_PICO
+    // (Pico) what the whole-image check found (pico_ota.cpp): the flash was not touched, the old program runs on
+    if (e == ESP_ERR_OTA_VALIDATE_FAILED && gwPicoOtaLastProblem)
+      err = String("the image does not verify (") + gwPicoOtaLastProblem + "): nothing was written, the firmware it runs stays";
+#endif
     otas().st = St::Receiving;   // so abortLocked() ends it (the handle is already closed)
     abortLocked(err.c_str());
     return 400;

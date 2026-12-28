@@ -440,6 +440,7 @@ void systemGet(Ctx& c) {
   d["identify_left"] = signal::identifyLeftS();   // (1.7.3) its overview's button shows it running
   d["sdk"] = ESP.getSdkVersion();
   board::infoJson(d["board"].to<JsonObject>());   // (Ethernet) the board profile, its pins and settings
+  board::unavailableJson(d["unavailable"].to<JsonArray>());   // (Pico) the modules this board cannot run, and why
   JsonObject m = d["mem"].to<JsonObject>();
   mem::toJson(m);
   m["psram_expected"] = board::current().psramBytes;   // what the board has (0: it depends)
@@ -718,6 +719,7 @@ void modulesList(Ctx& c) {
     clashJson(m, o);
     moduleOverview(m, o);
   }
+  board::unavailableJson(d["unavailable"].to<JsonArray>());   // (Pico) the modules this board cannot run, and why
   ok(*c.r, d);
 }
 

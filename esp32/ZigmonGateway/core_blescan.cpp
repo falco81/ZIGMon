@@ -2,7 +2,7 @@
 #include "core_blescan.h"
 
 #include "gw_config.h"
-#if GW_WITH_NIMBLE
+#if GW_WITH_NIMBLE || GW_IS_PICO   // (Pico) NimBLE's scan API on BTstack (esp32/pico/ZigmonPico/src/nimble_btstack.cpp)
 #include <NimBLEDevice.h>
 #include "core_nimble.h"
 

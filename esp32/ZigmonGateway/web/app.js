@@ -2407,6 +2407,13 @@ function qsTake(i) {
   }
 
   // ---- System ---------------------------------------------------------------------------------------------------
+  // (Pico) the modules this board cannot run (compiled out of its image), each with why: GET /system "unavailable"
+  function unavailableCard(list) {
+    if (!list || !list.length) return null;
+    return [section('Not on this board'), h('div.card', h('h2', icon('box'), 'Modules this board cannot run'),
+      h('div.help', 'They are not in this board\'s firmware: the hardware has no part for them, or it is not ported.'),
+      kv(list.map((m) => [m.name, m.why])))];
+  }
   async function systemPage(page, token) {
     const s = await api('/system');
     setTitle('System');
@@ -2492,7 +2499,7 @@ function qsTake(i) {
           ['Last reset', s.last_reset || ''], ['Clock', s.time_set ? fmtDT(s.now) : 'not set'], ['ID', h('span.mono', s.id)], ['Console', conStatus(s.console)]])
         : [['Model', s.model.toUpperCase() + ' rev ' + s.revision + ', ' + s.cores + ' core' + (s.cores > 1 ? 's' : '')],
         ['Flash', bytes(s.flash)], ['PSRAM', s.psram ? bytes(s.psram) : 'none'], ['Free heap', bytes(s.heap) + ' (min ' + bytes(s.heap_min) + ')'],
-        ['Up', dur(s.uptime)], ['Last reset', s.last_reset || ''], ['Clock', s.time_set ? fmtDT(s.now) : 'not set'], ['ESP-IDF', s.sdk], ['ID', h('span.mono', s.id)],
+        ['Up', dur(s.uptime)], ['Last reset', s.last_reset || ''], ['Clock', s.time_set ? fmtDT(s.now) : 'not set'], [s.model === 'rp2350' ? 'SDK' : 'ESP-IDF', s.sdk], ['ID', h('span.mono', s.id)],
         ['Console', conStatus(s.console)]]),
         h('div.card-foot', h('a', { href: '#/firmware' }, 'Firmware and updates \u203a'))),
       s.host ? piMemCard(s.host) : memCard(s.mem || {}),
@@ -2503,6 +2510,7 @@ function qsTake(i) {
       s.host ? piStorageCard(s.host, s.storage) : s.storage ? storageCard(s.storage, s) : null,
       s.host ? null : coredumpCard(s.coredump),
       s.board ? [section('Board'), s.host ? piBoardCard(s.host) : boardCard(s.board)] : null,
+      unavailableCard(s.unavailable),
       section('Settings'), h('div.grid.g2', names, pwForm),
       h('div#recovery13'),
       section('Log', h('span.row', logInfo, logSave, logClear, lvl)), log,
@@ -3159,6 +3167,12 @@ function qsTake(i) {
     const newest = mine.find((o) => vcmp(o.version, run.version) > 0);
     setTitle('Firmware', fwStateBadge(f, newest));
     const busy = f.state !== 'idle';
+    // (Pico) one program in its 4 MB: no slot to go back to - what is checked, and the way back over BOOTSEL
+    if (run.board === 'rpi-pico2w') page.appendChild(h('div.card', h('h2', icon('shield'), 'Updates on the Pico 2 W'),
+      h('div.help', 'An update is checked whole before anything is written: its chip and board, its SHA-256, the compressed program end to end ' +
+        '(size, CRC-32, the program\'s start). Then the OTA bootloader writes it at the restart. Its 4 MB hold one program, so there is no ' +
+        'automatic way back: should a firmware not start, recover over BOOTSEL - hold the BOOTSEL button, plug it in and copy the UF2 onto the ' +
+        'RP2350 drive (ZIGMon: Flash a new ESP → A Raspberry Pi Pico 2 W). Its settings stay.')));
 
     // ---- the trial, the last outcome, an update in progress ----
     if (f.state === 'pending_verify') {
@@ -6860,6 +6874,7 @@ function qsTake(i) {
   function hidStatusWords(st) {
     const host = (st.hosts || []).find((x) => x.connected);
     if (!st.on) return ['plain', 'Off', 'Switch it on above.'];
+    if (st.server_error) return ['crit', 'Failed', 'The GATT server did not start: ' + st.server_error + '.'];
     if (!st.server) return ['info', 'Starting', 'The GATT server starts with the next free moment of the BLE task.'];
     if (st.pairing_left) return ['info', 'Pairing · ' + st.pairing_left + ' s', 'Visible as “' + st.name + '”: pick it in the TV’s or computer’s Bluetooth settings now.'];
     if (host) return ['ok', 'Connected', host.name + ' holds the link' + (host.last_key ? ' · last key: ' + host.last_key : '') + '.'];

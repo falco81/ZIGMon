@@ -74,6 +74,8 @@ const char* chipOfId(int id);            // "chip id N" style names are not made
 const char* imageProblem(const uint8_t* head, size_t n, const char* chip);
 // (Pi) the same for the Raspberry Pi build ("linux"): a 64-bit ELF program for `machine` (183 arm64; 0 = any)
 const char* linuxImageProblem(const uint8_t* head, size_t n, int machine);
+// (Pico) the same for the Raspberry Pi Pico 2 W ("rp2350"): a gzip whose header comment is the ZGWFW1 marker
+const char* picoImageProblem(const uint8_t* head, size_t n);
 
 // ---- the upload ------------------------------------------------------------------------------------
 // Chunks come in order (POST /firmware/chunk?offset=N): this keeps the count.

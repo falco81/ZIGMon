@@ -51039,7 +51039,8 @@ function espGwWebOpen(g, plain, ev) {
 function espGwModel(g) {
   if (g.board && g.board !== 'generic') return g.board_name || espBoardName(g.board);
   var chip = String((g.fw && g.fw.chip) || '').toLowerCase();
-  var names = {esp32: 'ESP32', esp32s3: 'ESP32-S3', esp32c3: 'ESP32-C3', esp32c5: 'ESP32-C5', linux: 'Raspberry Pi'};   // (Pi) the Raspberry Pi build
+  var names = {esp32: 'ESP32', esp32s3: 'ESP32-S3', esp32c3: 'ESP32-C3', esp32c5: 'ESP32-C5', linux: 'Raspberry Pi',   // (Pi) the Raspberry Pi build
+               rp2350: 'Raspberry Pi Pico 2 W'};   // (Pico)
   return names[chip] ? names[chip] + ' (generic board)' : 'ESP32 gateway';
 }
 function espGwSub(g) {
@@ -51762,6 +51763,14 @@ function espShModules(sec, g) {
   });
   order.forEach(function (m) { grid.appendChild(espModTile(g, m, m.parent && ids[m.parent])); });
   sec.appendChild(grid);
+  // (Pico, esp32 PROTOCOL.md 28) the modules its board cannot run: said, with why, not left out silently
+  var miss = ((g.hello || {}).unavailable || []);
+  if (miss.length) {
+    espShHead(sec, 'Not on this board', 'Its hardware has no part for these (or they are not ported to it): they are not in its firmware.');
+    var ul = el('div', 'esp-sh-empty');
+    miss.forEach(function (m) { var r = el('div', ''); r.appendChild(el('b', '', m.name + ': ')); r.appendChild(el('span', '', m.why)); ul.appendChild(r); });
+    sec.appendChild(ul);
+  }
 }
 function espModCount(g, m) {
   var ents = m.entities || [], gone = (g.gone || []).filter(function (x) { return x.module === m.id; });
@@ -53924,6 +53933,8 @@ function espFwParse(buf) {
   var b = new Uint8Array(buf);
   if (!b.length) return {error: 'The file is empty.'};
   if (b.length > (espFwData().most || 6291456)) return {error: 'The file is ' + sizeText(b.length) + ' - a gateway firmware is at most ' + Math.round((espFwData().most || 6291456) / 1048576) + ' MB.'};
+  if (b[0] === 0x55 && b[1] === 0x46 && b[2] === 0x32 && b[3] === 0x0a) return {error: 'A UF2 is the Pico 2 W’s first install (copied to its RP2350 drive, Flash a new ESP → A Raspberry Pi Pico 2 W). Its update is ZigmonGateway-<version>-rp2350-pico2w.bin.'};
+  if (b[0] === 0x1f && b[1] === 0x8b) return espFwParsePico(b);   // (Pico) the Pico 2 W's update: gzip, the marker in its header
   if (b[0] !== 0xE9 || b.length < 24) return {error: 'Not an ESP32 firmware image: it does not start with the app-image magic 0xE9. Use Sketch → Export Compiled Binary, the ZigmonGateway.ino.bin file.'};
   // (5.61) a board's own image carries its board as a sixth field; none = the generic board
   var text = '', found = {}, m, re = /ZGWFW1\|([^|\x00]{1,24})\|([^|\x00]{1,16})\|([^|\x00]{1,8})\|([^|\x00]{1,16})\|(?:([a-z][a-z0-9-]{2,15})\|)?/g;
@@ -53937,6 +53948,21 @@ function espFwParse(buf) {
   if ((espFwData().chips || ['esp32', 'esp32s3', 'esp32c3', 'esp32c5']).indexOf(chip) < 0) return {error: 'Its marker names the chip “' + chip + '” - a gateway is an esp32, esp32s3, esp32c3 or esp32c5.'};
   if (head && head !== chip) return {error: 'Its marker says ' + chip + ', but the image is built for ' + head + '.'};
   return {version: f[0], chip: chip, protocol: +f[2], build: +f[3], size: b.length, board: f[4] || 'generic'};
+}
+/* (Pico) the Pico 2 W's update: gzip whose header comment (FCOMMENT) is the ZGWFW1 marker - the daemon inflates and checks it */
+function espFwParsePico(b) {
+  if (b.length < 18 || b[2] !== 8 || !(b[3] & 0x10)) return {error: 'A gzip file, but not a Pico 2 W update: it carries no ZGWFW1 marker in its header.'};
+  var at = 10;
+  if (b[3] & 0x04) at += 2 + (b[at] | (b[at + 1] << 8));
+  if (b[3] & 0x08) { while (at < b.length && b[at]) at++; at++; }
+  var end = at;
+  while (end < b.length && end - at < 80 && b[end]) end++;
+  var mk = String.fromCharCode.apply(null, b.subarray(at, end));
+  var m = /^ZGWFW1\|([^|]{1,24})\|([^|]{1,16})\|([^|]{1,8})\|([^|]{1,16})\|(?:([a-z][a-z0-9-]{2,15})\|)?$/.exec(mk);
+  if (!m) return {error: 'A gzip file whose header is not a ZGWFW1 marker: not a Pico 2 W update.'};
+  if (m[2] !== 'rp2350') return {error: 'Its marker says ' + m[2] + ': only the Pico 2 W (rp2350) updates are gzip.'};
+  if (!/^\d{1,4}\.\d{1,4}\.\d{1,4}$/.test(m[1])) return {error: 'Its marker gives the version “' + m[1] + '” - a version is like 1.0.3.'};
+  return {version: m[1], chip: 'rp2350', protocol: +m[3], build: +m[4], size: b.length, board: m[5] || 'generic'};
 }
 /* (5.61) the board a firmware is for: 'generic' (every image and gateway from before) or a board profile */
 function espBoardName(b) { var n = (espFwData().boards || {})[b || 'generic']; return n || b || 'generic'; }
@@ -55004,6 +55030,13 @@ function espFwUpdateDialog(pre) {
     var note = el('p', 'note espfw-seq', pre.radio ? 'One gateway at a time, with a pause between them. The gateway stays up; only its radio restarts. A radio that does not answer with the new version gets the one it ran written back.'
       : 'One gateway at a time, with a pause between them. Each restarts into the new firmware and must say so in a signed hello within its rollback window - a gateway whose new firmware does not start goes back to the one it ran.');
     body.appendChild(note);
+    // (Pico) a Raspberry Pi Pico 2 W has room for one program only: what it checks, and the way back if all else fails
+    if (gws.some(function (g) { return g.board === 'rpi-pico2w'; }) || (pre.chip === 'rp2350')) {
+      body.appendChild(el('p', 'note espfw-pico', 'Raspberry Pi Pico 2 W: its 4 MB hold one program, so it cannot go back by itself. '
+        + 'It checks the whole image first (size, chip and board, SHA-256, the compressed program end to end) and writes nothing '
+        + 'when one check fails. Should an installed firmware not start, recover it over BOOTSEL: hold the BOOTSEL button, plug it in, '
+        + 'and copy the UF2 onto the RP2350 drive (Flash a new ESP → A Raspberry Pi Pico 2 W) - its settings stay.'));
+    }
     redraw = function () {
       var f = repo.filter(function (x) { return x.id === state.fw; })[0];
       list.innerHTML = '';
@@ -56360,6 +56393,7 @@ function flConnectStep(err) {
   }, why ? [{words: 'Close', icon: 'close', close: true}] : [
     {words: 'Cancel', icon: 'close', close: true},
     {spacer: true},
+    {words: 'A Raspberry Pi Pico 2 W…', icon: 'chip', go: function () { flPicoStart(); }},   // (Pico) UF2, no esptool
     {words: 'My adapter is not listed', icon: 'search', go: function (b) { flPick(b, true); }},
     {words: 'Choose the USB port…', icon: 'next', cls: 'primary', go: function (b) { flPick(b, false); }}]);
 }
@@ -57177,7 +57211,9 @@ function flOpenConsole() {
       mine.port = port;
       mine.unplugged = false;     // (5.93.2) a re-enumeration on the way is not an unplug
       // both lines let go: a held RTS keeps an ESP behind a USB-serial chip in reset; a held DTR sends its next reset to the bootloader
-      return Promise.resolve(port.setSignals ? port.setSignals({dataTerminalReady: false, requestToSend: false}) : null).catch(function () {});
+      // (Pico) the RP2350's own USB CDC is the other way round: it sends nothing until the host sets DTR
+      var pico = flPortInfo(port).usbVendorId === FL_PICO_VID;
+      return Promise.resolve(port.setSignals ? port.setSignals({dataTerminalReady: pico, requestToSend: pico}) : null).catch(function () {});
     }).then(function () {
       mine.reader = port.readable.getReader();
       var dec = new TextDecoder();
@@ -57680,6 +57716,258 @@ function flDoneStep() {
   }, [{words: 'Close', icon: 'check', cls: 'primary', close: true}]);
 }
 
+/* ---- (Pico) the Raspberry Pi Pico 2 W: no esptool. Its ROM's BOOTSEL mode shows a small USB drive (RP2350); a UF2
+   copied onto it is the program, and the Pico restarts into it. ZIGMon fetches the signed UF2, this page writes it onto
+   that drive (File System Access, Chrome and Edge) - only onto a drive whose INFO_UF2.TXT names the RP2350 and which
+   holds nothing but the bootloader's own three files - then the same Wi-Fi, name and pairing setup over its USB serial
+   console as an ESP. ---- */
+var FL_PICO_VID = 0x2e8a;
+var FL_PICO_FILES = ['INFO_UF2.TXT', 'INDEX.HTM', 'CURRENT.UF2'];
+FL_VIDS[FL_PICO_VID] = 'the Raspberry Pi Pico’s USB';
+FL_BOARDS['rp2350/rpi-pico2w'] = ['Raspberry Pi Pico 2 W', 'RP2350 with 520 KB of RAM, 4 MB of flash and the CYW43439 for Wi-Fi '
+  + 'and Bluetooth (BLE sensors, locks, presence; a Bluetooth speaker). No display, no second radio, no Wi-Fi sniffer.'];
+function flPicoSupported() {
+  if (!window.isSecureContext) return 'This page is not opened over HTTPS: the browser writes to a drive only for secure pages.';
+  if (!('showDirectoryPicker' in window)) return 'This browser cannot write to a drive. Open ZIGMon in Chrome or Edge on a computer, '
+    + 'or download the UF2 below and copy it to the RP2350 drive yourself.';
+  return '';
+}
+/* '' when u8 is a UF2 of the RP2350 (ARM): whole 512-byte blocks, UF2's magic, the family 0xe48bff59 */
+function flPicoUf2Problem(u8) {
+  if (!u8 || !u8.length || u8.length % 512) return 'not a UF2 (its size)';
+  var dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength), rp = 0;
+  for (var o = 0; o < u8.length; o += 512) {
+    if (dv.getUint32(o, true) !== 0x0A324655 || dv.getUint32(o + 4, true) !== 0x9E5D5157 || dv.getUint32(o + 508, true) !== 0x0AB16F30)
+      return 'block ' + (o / 512) + ' is not a UF2 block';
+    var fam = dv.getUint32(o + 28, true);
+    if (fam === 0xE48BFF59) rp++;
+    else if (fam !== 0xE48BFF57) return 'a block for another chip (family 0x' + fam.toString(16) + ')';
+  }
+  return rp ? '' : 'no block for the RP2350';
+}
+/* the drive chosen: refused unless it is the RP2350's BOOTSEL drive (INFO_UF2.TXT naming the RP2350, nothing but the
+   bootloader's files on it) - never any other drive or folder */
+function flPicoCheckDrive(dir) {
+  var names = [];
+  var it = dir.values ? dir.values() : dir.entries();
+  var walk = function () {
+    return it.next().then(function (r) {
+      if (r.done) return null;
+      var e = Array.isArray(r.value) ? r.value[1] : r.value;
+      names.push(String(e.name || '').toUpperCase());
+      if (names.length > 16) return null;
+      return walk();
+    });
+  };
+  return walk().then(function () {
+    var other = names.filter(function (n) { return FL_PICO_FILES.indexOf(n) < 0 && n.charAt(0) !== '.' && n !== 'SYSTEM VOLUME INFORMATION'; });
+    if (names.indexOf('INFO_UF2.TXT') < 0) throw new Error('this is not the Pico’s bootloader drive: it has no INFO_UF2.TXT - nothing was written');
+    if (other.length) throw new Error('this drive holds other files (' + other.slice(0, 3).join(', ') + '): not the RP2350’s bootloader drive - nothing was written');
+    return dir.getFileHandle('INFO_UF2.TXT').then(function (h) { return h.getFile(); }).then(function (f) { return f.text(); });
+  }).then(function (info) {
+    if (!/Board-ID:\s*RP2350/i.test(info) && !/RP2350/.test(info))
+      throw new Error('its INFO_UF2.TXT does not name the RP2350 (' + (info.split(/\r?\n/)[1] || info.slice(0, 60)) + '): an RP2040 or another board - nothing was written');
+    return info;
+  });
+}
+function flPicoWrite(dir, u8, progress) {
+  return dir.getFileHandle('ZIGMON.UF2', {create: true}).then(function (h) { return h.createWritable(); }).then(function (w) {
+    var at = 0, step = 64 * 1024;
+    var next = function () {
+      if (at >= u8.length) return w.close().catch(function (e) {
+        // the Pico takes the last block and restarts at once: the drive may be gone before the browser closes the file
+        if (at >= u8.length) return null;
+        throw e;
+      });
+      var part = u8.subarray(at, Math.min(u8.length, at + step));
+      return w.write(part).then(function () { at += part.length; if (progress) progress(at / u8.length); return next(); });
+    };
+    return next();
+  });
+}
+/* 1200 baud opened and closed: arduino-pico's sign to restart into BOOTSEL (the gateway running on it, or any sketch) */
+function flPicoTouch(port) {
+  var close = function () { return port.close().catch(function () {}); };
+  return Promise.resolve(port.readable ? close() : null).then(function () {
+    return port.open({baudRate: 1200});
+  }).then(function () { return flDelay(200); }).then(close);
+}
+function flPicoGetUf2(mine) {
+  return post('esp-admin', {action: 'fw_factory', chip: 'rp2350', board: 'rpi-pico2w'}).then(function (f) {
+    if (f.kind !== 'uf2') throw new Error('ZIGMon sent no UF2 for the Pico 2 W');
+    var bin = atob(f.data || ''), u8 = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+    return crypto.subtle.digest('SHA-256', u8).then(function (h) {
+      if (flHex(new Uint8Array(h)) !== f.sha256) throw new Error('the UF2 that arrived is not the one firmware.json describes - nothing written');
+      var why = flPicoUf2Problem(u8);
+      if (why) throw new Error('the UF2 from ZIGMon: ' + why);
+      mine.fw = f;
+      return u8;
+    });
+  });
+}
+function flPicoDownload(u8, name) {
+  var a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([u8], {type: 'application/octet-stream'}));
+  a.download = name || 'ZigmonGateway-rp2350-pico2w.uf2';
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 2000);
+}
+function flPicoStart() {
+  if (FL && FL.busy) return;
+  var keep = FL ? {builds: FL.builds, buildsAsk: FL.buildsAsk} : {};
+  FL = {mode: 'flash', target: 'pico', steps: FL_STEPS, title: 'Flash a Raspberry Pi Pico 2 W', step: 1, lines: [], secrets: [], gen: -1,
+        termOpen: false, builds: keep.builds || null, buildsErr: '', chip: 'rp2350', chipName: 'RP2350', board: 'rpi-pico2w', erase: false};
+  FL.buildsAsk = keep.buildsAsk || post('esp-admin', {action: 'fw_flash_builds'}).then(function (r) { if (FL) FL.builds = r; return r; },
+    function (e) { if (FL) FL.buildsErr = String((e && e.message) || e); return null; });
+  flPicoConnect();
+}
+function flPicoConnect(err) {
+  var mine = FL, why = flPicoSupported();
+  flShow(1, function (main) {
+    main.appendChild(flHero('usb', 'Put the Pico 2 W into its bootloader',
+      'Hold the white BOOTSEL button, plug the USB cable in (a cable that carries data), then let go: a drive named RP2350 appears. '
+      + 'ZIGMon writes its gateway firmware onto that drive - nothing to install.',
+      '<span class="fl-art-usb">' + espSvg('usb', 30) + '</span><span class="fl-art-line"></span><span class="fl-art-chip">' + espSvg('chip', 36) + '</span>'));
+    var tips = el('div', 'fl-tips');
+    [['button', '1. Hold BOOTSEL', 'The only button on the Pico 2 W, next to the USB socket.'],
+     ['usb', '2. Plug it in, let go', 'The RP2350 drive shows in your file manager (INFO_UF2.TXT, INDEX.HTM).'],
+     ['shield', '3. Choose that drive here', 'Only the RP2350’s bootloader drive is taken: ZIGMon checks its INFO_UF2.TXT and that nothing else is on it.']
+    ].forEach(function (x) {
+      var t = el('div', 'fl-tip'); t.appendChild(espIcon(x[0], 18));
+      var tt = el('div', ''); tt.appendChild(el('b', '', x[1])); tt.appendChild(el('span', '', x[2])); t.appendChild(tt); tips.appendChild(t);
+    });
+    main.appendChild(tips);
+    if (why) { var n = el('div', 'fl-unsup'); n.innerHTML = espSvg('shieldalert', 22); n.appendChild(el('span', '', why)); main.appendChild(n); }
+    if (err) flSaid(main, err);
+  }, [{words: 'Cancel', icon: 'close', close: true},
+      {spacer: true},
+      {words: 'It runs the gateway: restart it into BOOTSEL…', icon: 'refresh', go: function () {
+        // its USB serial port at 1200 baud: arduino-pico restarts into the bootloader
+        navigator.serial.requestPort({filters: [{usbVendorId: FL_PICO_VID}]}).then(function (p) {
+          return flPicoTouch(p).then(function () { flPicoConnect('It restarts into its bootloader: choose the RP2350 drive when it shows.'); });
+        }, function () {});
+      }},
+      {words: 'Download the UF2', icon: 'download', go: function (b) {
+        flPicoGetUf2(mine).then(function (u8) { flPicoDownload(u8, mine.fw && mine.fw.file); }, function (e) { flPicoConnect(e); });
+      }},
+      why ? null : {words: 'Choose the RP2350 drive…', icon: 'next', cls: 'primary', go: function () { flPicoPickDrive(); }}].filter(Boolean));
+}
+function flPicoPickDrive() {
+  var mine = FL;
+  window.showDirectoryPicker({id: 'zigmon-rp2350', mode: 'readwrite'}).then(function (dir) {
+    return flPicoCheckDrive(dir).then(function (info) {
+      mine.drive = dir;
+      mine.driveInfo = info;
+      flPicoBoardStep();
+    });
+  }).catch(function (e) {
+    if (e && e.name === 'AbortError') return;
+    flPicoConnect(e);
+  });
+}
+function flPicoBoardStep() {
+  var mine = FL, words = FL_BOARDS['rp2350/rpi-pico2w'];
+  flShow(2, function (main) {
+    main.appendChild(flHero('chip', words[0], words[1]));
+    var facts = el('div', 'fl-sum');
+    var fact = function (k, v) { var x = el('div', 'fl-sum-r'); x.appendChild(el('span', '', k)); x.appendChild(el('b', '', v || '-')); facts.appendChild(x); };
+    var m = /Model:\s*(.*)/.exec(mine.driveInfo || ''), b = /Board-ID:\s*(.*)/.exec(mine.driveInfo || '');
+    fact('Bootloader drive', (m ? m[1].trim() : 'RP2350') + (b ? ' · ' + b[1].trim() : ''));
+    var bd = ((mine.builds && mine.builds.builds) || []).filter(function (x) { return x.chip === 'rp2350'; })[0];
+    fact('Firmware', bd ? (mine.builds.version + ' · UF2 ' + sizeText(bd.size)) : (mine.buildsErr || 'asking ZIGMon…'));
+    main.appendChild(facts);
+  }, [{words: 'Back', icon: 'back', go: function () { flPicoConnect(); }}, {spacer: true},
+      {words: 'Next', icon: 'next', cls: 'primary', go: function () { flPicoBackupStep(); }}]);
+}
+function flPicoBackupStep() {
+  var mine = FL;
+  flShow(3, function (main) {
+    main.appendChild(flHero('disk', 'A copy of what is on it now?',
+      'The bootloader drive offers the whole flash as CURRENT.UF2 (4 MB): saved to this computer, it can be copied back the same way. '
+      + 'Settings of a gateway already on it stay in any case: the UF2 writes only the program.'));
+  }, [{words: 'Back', icon: 'back', go: function () { flPicoBoardStep(); }}, {spacer: true},
+      {words: 'Save CURRENT.UF2…', icon: 'download', go: function (bt) {
+        mine.drive.getFileHandle('CURRENT.UF2').then(function (h) { return h.getFile(); }).then(function (f) { return f.arrayBuffer(); })
+          .then(function (buf) { flPicoDownload(new Uint8Array(buf), 'pico2w-flash-backup-' + new Date().toISOString().slice(0, 10) + '.uf2'); },
+                function (e) { flPicoBackupStep(); toast('No backup: ' + ((e && e.message) || e)); });
+      }},
+      {words: 'Flash it', icon: 'flash', cls: 'primary', go: function () { flPicoFlashStep(); }}]);
+}
+function flPicoFlashStep() {
+  var mine = FL;
+  flBusy(true);
+  var phase = function (k, state) {
+    var li = document.querySelector('#zmodal .fl-ph[data-k="' + k + '"]');
+    if (li) { li.className = 'fl-ph ' + state; if (state === 'done') li.querySelector('.fl-ph-i').innerHTML = espSvg('check', 14); }
+  };
+  flShow(4, function (main) {
+    main.appendChild(flProgress('flash', 'Flashing the Pico 2 W…', 'The signed UF2 from ZIGMon, written onto the RP2350 drive.'));
+    var ul = el('ol', 'fl-phases');
+    [['get', 'Firmware from ZIGMon', 'download'], ['check', 'Its SHA-256 and UF2 checked', 'shield'], ['drive', 'The RP2350 drive checked again', 'disk'],
+     ['write', 'Copied onto it', 'flash'], ['restart', 'Restarted into the gateway', 'refresh']].forEach(function (p) {
+      var li = el('li', 'fl-ph'); li.dataset.k = p[0];
+      var i = el('span', 'fl-ph-i'); i.innerHTML = espSvg(p[2], 14);
+      li.appendChild(i); li.appendChild(el('span', '', p[1])); ul.appendChild(li);
+    });
+    main.appendChild(ul);
+  }, [{words: 'Flashing…', icon: 'bolt', cls: 'primary', disabled: true, go: function () {}}]);
+  phase('get', 'now');
+  flPicoGetUf2(mine).then(function (u8) {
+    phase('get', 'done'); phase('check', 'done'); phase('drive', 'now');
+    return flPicoCheckDrive(mine.drive).then(function () {   // the same drive, still the RP2350's (guard again before writing)
+      phase('drive', 'done'); phase('write', 'now');
+      return flPicoWrite(mine.drive, u8, function (f) { flProgressSet(f, Math.round(f * 100) + ' %'); });
+    });
+  }).then(function () {
+    phase('write', 'done'); phase('restart', 'done');
+    flBusy(false);
+    mine.flashed = true;
+    flPicoPortStep();
+  }).catch(function (e) {
+    flBusy(false);
+    flShow(4, function (main) {
+      main.appendChild(flHero('shieldalert', 'Not flashed', String((e && e.message) || e)));
+    }, [{words: 'Close', icon: 'close', close: true}, {spacer: true}, {words: 'Start again', icon: 'refresh', cls: 'primary', go: function () { flPicoConnect(); }}]);
+  });
+}
+/* after the copy the Pico restarts into the gateway: its USB serial port (VID 2E8A) is the console for the setup */
+function flPicoPortStep(err) {
+  var mine = FL;
+  flShow(flN('Set up'), function (main) {
+    main.appendChild(flHero('console', 'The gateway is on it', 'It restarted into the gateway. Choose its USB serial port (Raspberry Pi, '
+      + 'Pico) to set its Wi-Fi, name and the pairing with ZIGMon over the same cable.'));
+    if (err) flSaid(main, err);
+  }, [{words: 'Later', icon: 'close', go: function () { flDoneStep(); }}, {spacer: true},
+      {words: 'Choose its USB port…', icon: 'usb', cls: 'primary', go: function () {
+        navigator.serial.requestPort({filters: [{usbVendorId: FL_PICO_VID}]}).then(function (p) {
+          mine.port = p;
+          try { var info = p.getInfo() || {}; mine.vid = info.usbVendorId; mine.pid = info.usbProductId; } catch (e) { /* older browsers */ }
+          flSerialWatch();
+          flSetupStep();
+        }, function (e) { if (e && e.name !== 'NotFoundError') flPicoPortStep(e); });
+      }}]);
+}
+/* Update over USB of a Pico that runs the gateway: the UF2 (the program only: its settings stay), through BOOTSEL */
+function flPicoUsbUpdate(bd, r) {
+  var mine = FL, st = mine.status || {};
+  flShow(2, function (main) {
+    main.appendChild(flHero('flash', 'Update the Pico 2 W to ' + r.version, 'ZIGMon restarts it into its bootloader over this port; '
+      + 'then choose the RP2350 drive that shows, and the signed UF2 is copied onto it. Its settings stay.'));
+  }, [{words: 'Cancel', icon: 'close', close: true}, {spacer: true},
+      {words: 'Restart it into BOOTSEL', icon: 'refresh', go: function () {
+        var p = mine.port;
+        flRelease({reader: mine.reader, port: null});
+        mine.reader = null;
+        flPicoTouch(p).then(function () { flPicoUsbUpdate(bd, r); toast('It restarts into its bootloader: choose the RP2350 drive'); }, function (e) { toast(String((e && e.message) || e)); });
+      }},
+      {words: 'Choose the RP2350 drive…', icon: 'next', cls: 'primary', go: function () {
+        window.showDirectoryPicker({id: 'zigmon-rp2350', mode: 'readwrite'}).then(function (dir) {
+          return flPicoCheckDrive(dir).then(function (info) { mine.drive = dir; mine.driveInfo = info; flPicoFlashStep(); });
+        }).catch(function (e) { if (!e || e.name !== 'AbortError') toast(String((e && e.message) || e)); });
+      }}]);
+}
 /* ---- Set up over USB: an ESP that runs the gateway already ------------------------------------------------- */
 var FL_USB_STEPS = ['Connect', 'Check', 'Set up', 'ZIGMon'];
 var FL_DEBUG = [['status', 'Status', 'info'], ['net', 'Network', 'wifi'], ['modules', 'Modules', 'pins'], ['mem', 'Memory', 'chip'],
@@ -57898,6 +58186,7 @@ function flSlotWrite(mine, u8, phase) {
 var FL_KEEP = {boot: [0, 0x9000], otadata: [0xE000, 0x2000], app: 0x10000};
 function flUsbUpdate(bd, r) {
   var mine = FL, st = mine.status || {};
+  if (st.chip === 'rp2350') return flPicoUsbUpdate(bd, r);   // (Pico) the UF2 through BOOTSEL, not esptool
   flBusy(true);
   var phase = function (k, state) {
     var li = document.querySelector('#zmodal .fl-ph[data-k="' + k + '"]');
@@ -59220,6 +59509,7 @@ function audInRole(g) { return !!g.in && (audIsBt(g) ? g.role === 'headphones' :
 function audBoardShort(g) {
   if (g.board === 'm5stack-core2') return 'Core2';   // (5.92)
   if (g.board === 'rpi-zero2w') return 'Pi Zero 2 W';   // (5.93.2)
+  if (g.board === 'rpi-pico2w') return 'Pico 2 W';      // (Pico)
   var m = String(g.model || '').toLowerCase();
   return m === 'esp32s3' ? 'ESP32-S3' : m === 'esp32c5' ? 'ESP32-C5' : m === 'esp32' ? 'ESP32' : (g.board_name || 'ESP32');
 }

@@ -34,6 +34,21 @@ static const board::Profile& G = board::of(GW_BOARD_GENERIC_S3);
 static const board::Profile& S = board::of(GW_BOARD_SLZB06MG26U);
 static const board::Profile& W = board::of(GW_BOARD_WS_C5KIT);   // (1.7.0)
 
+// (Pico) the Raspberry Pi Pico 2 W's profile: its key, the LED on the CYW43439, the Wi-Fi chip's pins kept
+static void testPicoProfile() {
+  printf("board profiles: the Raspberry Pi Pico 2 W\n");
+  const board::Profile& P = board::of(GW_BOARD_PICO2W);
+  CHECK_STR(P.key, "rpi-pico2w");
+  CHECK_STR(P.name, "Raspberry Pi Pico 2 W");
+  CHECK(board::isPico(P) && !board::isPi(P));
+  CHECK(board::byKey("rpi-pico2w") == &P);
+  CHECK(!P.ethernet && P.rgbLed == -1 && P.psramBytes == 0 && P.consoleUsb);
+  bool wl = false;
+  for (size_t i = 0; i < P.nReserved; i++) wl = wl || (P.reserved[i].pin == 24 && strstr(P.reserved[i].role, "CYW43439"));
+  CHECK(wl);
+  CHECK(!board::sameBoard("rpi-pico2w", "rpi-zero2w") && !board::sameBoard("rpi-pico2w", ""));
+}
+
 static void testProfiles() {
   printf("board profiles: the defaults\n");
   // the generic board: today's N16R8 defaults (Wi-Fi only, the RGB LED on the chip's usual pin)
@@ -473,6 +488,7 @@ static void testManifest() {
 int main() {
   printf("== board profiles and Ethernet (%s)\n", GW_BOARD_KEY);
   testProfiles();
+  testPicoProfile();
   testIds();
   testPins();
   testPriority();

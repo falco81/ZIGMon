@@ -23,6 +23,8 @@ Target buildTarget() {
   return T_ESP32;
 #elif GW_IS_LINUX
   return T_RPI;   // (Pi) the Raspberry Pi's 40-pin header
+#elif GW_IS_PICO
+  return T_RP2350;   // (Pico) the Pico 2 W
 #else
   return T_OTHER;
 #endif
@@ -77,6 +79,13 @@ const char* pinProblem(int pin, Target t, int boardPin) {
       if (pin == boardPin) return nullptr;
       if (pin > 27) return "the Raspberry Pi's header has GPIO 0-27";
       if (pin == 0 || pin == 1) return "GPIO 0/1 are the HAT ID EEPROM's lines (ID_SD, ID_SC)";
+      return nullptr;
+    case T_RP2350:
+      // (Pico) the Pico 2 W: GPIO 0-22 and 26-28 on its edge; 23-25 and 29 are the CYW43439's (power, SPI); the green
+      // LED is the Wi-Fi chip's WL_GPIO0 (pin 64 in arduino-pico), the board's own
+      if (pin == boardPin) return nullptr;
+      if (in(pin, 23, 25) || pin == 29) return "GPIO 23-25 and 29 belong to the CYW43439 Wi-Fi chip";
+      if (pin > 28) return "the Pico 2 W has GPIO 0-22 and 26-28";
       return nullptr;
     default:
       return pin > 63 ? "no such GPIO" : nullptr;

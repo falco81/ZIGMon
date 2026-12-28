@@ -11,6 +11,8 @@
           without failing, when it is over OLD_SLOT, 3 MB)
     python3 tools/esp32_fw_dist.py check [DIST-DIR [SKETCH-DIR]]
     python3 tools/esp32_fw_dist.py radio-inspect FILE.gbl
+    python3 tools/esp32_fw_dist.py pico-ota PROGRAM.bin OUT.bin     (Pico) the Pico 2 W's update image (gzip, marker)
+    python3 tools/esp32_fw_dist.py pico-check UPDATE.bin PROGRAM.uf2 (Pico) both are one Pico 2 W program
           (1.3.0) manifest also takes "radio|<dist>/zigmon-radio-<ver>.gbl": the radio_builds entry
 
 esp32/dist/ holds only the latest build:
@@ -19,6 +21,8 @@ esp32/dist/ holds only the latest build:
   ZigmonGateway-<ver>-<chip>-<board>.bin          the same for a board profile (the SLZB-06Mg26U)
   ZigmonGateway-<ver>-<chip>[-<board>]-factory.bin  ... (every build, 1.7.2) its first flash over USB at 0x0: the bootloader,
                                    the partition table, boot_app0 and the app (esp32/README.md 16)
+  ZigmonGateway-<ver>-rp2350-pico2w.bin / .uf2   (Pico) the Raspberry Pi Pico 2 W: its update (gzip with the marker as
+                                   the header's comment; large_builds, "uf2" beside it) and its first install (UF2)
   ZigmonGateway-<ver>.zip          the source package for Arduino IDE: (1.7.0) README.txt and a folder per board
                                    (VARIANTS), each with ARDUINO-IDE.txt and the sketch folder ZigmonGateway/ (exactly
                                    the files of esp32/ZigmonGateway/, gw_config.h naming that board)
@@ -71,7 +75,8 @@ SKETCH = ROOT / 'esp32' / 'ZigmonGateway'
 DIST = ROOT / 'esp32' / 'dist'
 PRODUCT = 'ZIGMon Gateway'
 NAME = 'ZigmonGateway'
-CHIPS = ('esp32', 'esp32s3', 'esp32c3', 'esp32c5', 'linux')   # (Pi) "linux": the Raspberry Pi build, an arm64 program
+CHIPS = ('esp32', 'esp32s3', 'esp32c3', 'esp32c5', 'linux', 'rp2350')   # (Pi) "linux": the Raspberry Pi build, an arm64
+# program; (Pico) "rp2350": the Raspberry Pi Pico 2 W (arduino-pico), its update a gzip, its first install a UF2
 MARKER_RE = re.compile(rb'ZGWFW1\|([^|\x00]{1,24})\|([^|\x00]{1,16})\|([^|\x00]{1,8})\|([^|\x00]{1,16})\|'
                        rb'(?:([a-z][a-z0-9-]{2,15})\|)?')
 GENERIC = 'generic'
@@ -88,6 +93,17 @@ RADIO_BOARD = 'slzb-06mg26u'
 RADIO_PRODUCT = 'ZIGMon radio'
 RADIO_MAX = 1024 * 1024
 DIST_URL = 'https://raw.githubusercontent.com/falco81/ZIGMon/main/esp32/dist/'   # core_ghlogic.h DEFAULT_URL
+# (Pico) the Raspberry Pi Pico 2 W: its board id, the flash its program may take (the build's "4MB (Sketch: 2MB, FS: 2MB)"),
+# the UF2 family of an RP2350 ARM (secure) image, and where its program starts in the flash
+PICO_CHIP = 'rp2350'
+PICO_BOARD = 'rpi-pico2w'
+PICO_FOLDER = 'Raspberry-Pi-Pico-2-W'
+PICO_APP_MAX = 2088960   # "4MB (Sketch: 2MB, FS: 2MB)": the sketch's maximum as arduino-cli says it (2 MB less 8 KB)
+UF2_MAGIC = (0x0A324655, 0x9E5D5157, 0x0AB16F30)
+UF2_FAMILY_RP2350_ARM_S = 0xE48BFF59
+UF2_FAMILY_ABSOLUTE = 0xE48BFF57        # (picotool's RP2350-E10 workaround blocks before the program)
+UF2_FLAG_FAMILY = 0x00002000
+PICO_FLASH_AT = 0x10000000
 
 
 def sketch_files(sketch=SKETCH):
@@ -542,16 +558,25 @@ VARIANTS = (
      {"board": "ESP32C5 Dev Module", "flash_mode": "QIO", "flash_freq": "80MHz", "flash_size": "16MB (128Mb)",
       "partition_scheme": _CUSTOM, "psram": "Enabled", "usb_cdc_on_boot": "Disabled", "cpu_frequency": "240MHz (WiFi)",
       "core_debug_level": "None"}),
+    # (Pico) the Raspberry Pi Pico 2 W on Earle Philhower's arduino-pico core, with the platform library beside it
+    ('Raspberry-Pi-Pico-2-W', 'rp2350', 'rpi-pico2w', 'GW_BOARD_PICO2W',
+     {"board": "Raspberry Pi Pico 2W", "flash_size": "4MB (Sketch: 2MB, FS: 2MB)", "cpu_frequency": "150 MHz",
+      "cpu_arch": "ARM", "os": "FreeRTOS SMP", "ip_bt_stack": "IPv4 + Bluetooth", "usb_stack": "Pico SDK",
+      "optimize": "Small (-Os) (standard)", "defines": "GW_BOARD=GW_BOARD_PICO2W (or in gw_config.h)",
+      "library": "libraries/ZigmonPico (copy into your Arduino libraries folder)"}),
 )
 _IDE_WORDS = (('board', 'Board'), ('flash_mode', 'Flash Mode'), ('flash_freq', 'Flash Frequency'), ('flash_size', 'Flash Size'),
               ('partition_scheme', 'Partition Scheme'), ('psram', 'PSRAM'), ('usb_cdc_on_boot', 'USB CDC On Boot'),
-              ('usb_mode', 'USB Mode'), ('cpu_frequency', 'CPU Frequency'), ('core_debug_level', 'Core Debug Level'))
+              ('usb_mode', 'USB Mode'), ('cpu_frequency', 'CPU Frequency'), ('core_debug_level', 'Core Debug Level'),
+              ('cpu_arch', 'CPU Architecture'), ('os', 'Operating System'), ('ip_bt_stack', 'IP/Bluetooth Stack'),
+              ('usb_stack', 'USB Stack'), ('optimize', 'Optimize'))
 _TITLES = {'ESP32-S3-N16R8': 'an ESP32-S3 board (ESP32-S3-N16R8, DevKitC-1 and clones)',
            'SMLIGHT-SLZB-06Mg26U': 'the SMLIGHT SLZB-06Mg26U',
            'SMLIGHT-SLZB-06U': 'the SMLIGHT SLZB-06U (the same board with a TI CC2652P radio)',
            'Waveshare-ESP32-C5-WIFI6-KIT': 'the Waveshare ESP32-C5-WIFI6-KIT (N16R8, N16R4, ...)',
            'ESP32-C5-N16R8': 'another ESP32-C5 board (ESP32-C5-DevKitC-1 and clones)',
-           'M5Stack-Core2': 'the M5Stack Core2 (v1.0 AXP192 and v1.1 AXP2101)'}
+           'M5Stack-Core2': 'the M5Stack Core2 (v1.0 AXP192 and v1.1 AXP2101)',
+           'Raspberry-Pi-Pico-2-W': 'the Raspberry Pi Pico 2 W (RP2350 + CYW43439, arduino-pico)'}
 
 
 def variant_sources(sketch, define):
@@ -585,6 +610,60 @@ def build_pins(path=None):
     libs = re.search(r'^LIBS=\((.*?)^\)', text, re.M | re.S).group(1)
     return {'core': get('CORE'), 'core_version': get('CORE_VERSION'), 'core_index': get('CORE_INDEX'),
             'libs': [tuple(x.split('@', 1)) for x in re.findall(r'"([^"@]+@[^"]+)"', libs)]}
+
+
+PICO_BUILD_SH = ROOT / 'esp32' / 'pico' / 'build.sh'
+PICO_LIB = ROOT / 'esp32' / 'pico' / 'ZigmonPico'
+PICO_CORE_INDEX = 'https://github.com/earlephilhower/arduino-pico/releases/download/global/package_rp2040_index.json'
+
+
+def pico_pins(path=None):
+    """(Pico) What esp32/pico/build.sh builds with: the rp2040 core's version, Mbed TLS's, the libraries."""
+    text = Path(path or PICO_BUILD_SH).read_text()
+    core = re.search(r'PICO_CORE_VERSION="\$\{PICO_CORE_VERSION:-([0-9.]+)\}"', text).group(1)
+    mb = re.search(r'^MBEDTLS_VER=([0-9.]+)', text, re.M).group(1)
+    aj = [v for n, v in build_pins()['libs'] if n == 'ArduinoJson']
+    return {'core': 'rp2040:rp2040', 'core_version': core, 'core_index': PICO_CORE_INDEX, 'mbedtls': mb,
+            'libs': [('ArduinoJson', aj[0] if aj else '7')]}
+
+
+def pico_mbedtls_dir():
+    """(Pico) Mbed TLS's sources for the source package's ZigmonPico (as esp32/pico/build.sh fetches them), or None."""
+    d = os.environ.get('ZIGMON_MBEDTLS_DIR') or os.path.join(os.environ.get('TMPDIR', '/tmp'), 'zigmon-gw-linux-deps',
+                                                             'mbedtls-' + pico_pins()['mbedtls'])
+    return Path(d) if (Path(d) / 'include' / 'mbedtls' / 'version.h').is_file() else None
+
+
+def is_pico_mbedtls(name):
+    """(Pico) a source package entry that is Mbed TLS's own (not compared byte for byte: fetched, not in the tree)."""
+    return '/libraries/ZigmonPico/' in name and any(
+        x in name for x in ('/src/mbedtls/', '/src/psa/', '/src/mbedtls_lib/', 'MBEDTLS-LICENSE'))
+
+
+def pico_lib_entries(prefix):
+    """(Pico) [(name, bytes or None)] of the ZigmonPico library in the source package: esp32/pico/ZigmonPico and,
+    when its sources are here, Mbed TLS staged as esp32/pico/stage.py stages it for the build."""
+    out = []
+    files = sorted(str(p.relative_to(PICO_LIB)).replace(os.sep, '/') for p in PICO_LIB.rglob('*') if p.is_file())
+    dirs = sorted({'/'.join(f.split('/')[:i]) for f in files for i in range(1, f.count('/') + 1)})
+    base = prefix + 'libraries/ZigmonPico/'
+    out += [(prefix + 'libraries/', None), (base, None)] + [(base + d + '/', None) for d in dirs]
+    out += [(base + f, (PICO_LIB / f).read_bytes()) for f in files]
+    mb = pico_mbedtls_dir()
+    if mb:
+        out.append((base + 'MBEDTLS-LICENSE', (mb / 'LICENSE').read_bytes()))
+        for sub in ('mbedtls', 'psa'):
+            out.append((base + 'src/%s/' % sub, None))
+            for f in sorted((mb / 'include' / sub).iterdir()):
+                data = f.read_bytes()
+                if sub == 'mbedtls' and f.name == 'mbedtls_config.h':
+                    data += b'\n/* ZIGMon (Pico): the platform\'s additions */\n#include "zgw_pico_mbedtls.h"\n'
+                out.append((base + 'src/%s/%s' % (sub, f.name), data))
+        out.append((base + 'src/mbedtls_lib/', None))
+        for f in sorted((mb / 'library').iterdir()):
+            if f.suffix in ('.c', '.h'):
+                out.append((base + 'src/mbedtls_lib/' + f.name, f.read_bytes()))
+    return out
 
 
 def install_text():
@@ -640,6 +719,17 @@ def ide_text(folder, chip, board, define, ide, version=None):
                   'builds read that file (the S3 and C5 have their own); they work with it too, a little slower. The core:',
                   '  Linux ~/.arduino15/packages/esp32, Windows %LOCALAPPDATA%\\Arduino15\\packages\\esp32,',
                   '  macOS ~/Library/Arduino15/packages/esp32. tools/build-firmware.sh does it by itself.', '']
+    if chip == PICO_CHIP:
+        pp = pico_pins()
+        lines += ['Board package: "Raspberry Pi Pico/RP2040/RP2350" by Earle F. Philhower, III, version %s' % pp['core_version'],
+                  '  (File > Preferences > Additional boards manager URLs: %s)' % pp['core_index'],
+                  'Libraries: %s, and libraries/ZigmonPico from this folder (the platform layer with Mbed TLS):' % ', '.join(
+                      '%s %s' % x for x in pp['libs']),
+                  '  copy libraries/ZigmonPico into your Arduino libraries folder (Documents/Arduino/libraries).',
+                  'Then Sketch > Export Compiled Binary. The first install: hold BOOTSEL, plug the Pico in, copy',
+                  'ZigmonGateway.ino.uf2 to the RP2350 drive (ZIGMon\'s "Flash a new device" guides it). The update over the',
+                  'air is the gzip image tools/esp32_fw_dist.py pico-ota makes of ZigmonGateway.ino.bin (the release has it).', '']
+        return '\n'.join(lines).encode()
     p = build_pins()
     lines += ['Board package: esp32 by Espressif Systems %s; libraries: %s' % (p['core_version'], ', '.join('%s %s' % x for x in p['libs'])),
               '(README.txt beside this folder: how to install them.)',
@@ -656,6 +746,18 @@ def readme_text():
               'The web pages are built into the sketch (web_assets.h); their sources are once in web-sources/ - to change a',
               'page, edit them there and run tools/esp32-embed-web.py from the ZIGMon repository.', '']
     lines += install_text()
+    pp = pico_pins()
+    lines += ['THE RASPBERRY PI PICO 2 W (folder %s/)' % PICO_FOLDER, '',
+              'Another board package and one more library, instead of the esp32 ones:',
+              '1. Additional boards manager URLs: %s' % pp['core_index'],
+              '   Boards Manager: "Raspberry Pi Pico/RP2040/RP2350" by Earle F. Philhower, III, version %s exactly.' % pp['core_version'],
+              '2. Libraries: ArduinoJson %s (Manage Libraries), and %s/libraries/ZigmonPico copied into your Arduino' % (pp['libs'][0][1], PICO_FOLDER),
+              '   libraries folder (Documents/Arduino/libraries): the ESP-IDF calls on the Pico, with Mbed TLS %s.' % pp['mbedtls'],
+              '3. Open %s/ZigmonGateway/ZigmonGateway.ino and set Tools as its ARDUINO-IDE.txt says.' % PICO_FOLDER,
+              'With arduino-cli: core install rp2040:rp2040@%s, then compile with' % pp['core_version'],
+              '  --fqbn rp2040:rp2040:rpipico2w:os=freertos,ipbtstack=ipv4btcble,flash=4194304_2097152 --libraries <that folder>/libraries',
+              'The first install is the UF2: hold BOOTSEL, plug the Pico in, copy the .uf2 to the RP2350 drive. ZIGMon\'s',
+              '"Flash a new device" and the desktop app guide it, then set the Wi-Fi up over USB as for an ESP.', '']
     return '\n'.join(lines).encode()
 
 
@@ -678,6 +780,8 @@ def src_zip_entries(sketch):
             out.append(('%s/%s/%s' % (folder, NAME, d + '/' if d else ''), None))
         for f in sorted(files, key=lambda s: s.encode('utf-8')):
             out.append(('%s/%s/%s' % (folder, NAME, f), files[f]))
+        if chip == PICO_CHIP:   # (Pico) the platform library the sketch needs, beside it
+            out += pico_lib_entries(folder + '/')
     if web:
         out.append((WEB_FOLDER + '/', None))
         for f in sorted(web, key=lambda s: s.encode('utf-8')):
@@ -720,12 +824,137 @@ def expected_zip_names(sketch=SKETCH):
 
 def zip_problems(path, sketch=SKETCH):
     """What is wrong with a source package: its names, and every file's bytes, against src_zip_entries()."""
-    want = src_zip_entries(sketch)
+    want = [(n, d) for n, d in src_zip_entries(sketch) if not is_pico_mbedtls(n)]   # (Pico) Mbed TLS: fetched, not ours
     with zipfile.ZipFile(path) as z:
-        if sorted(z.namelist()) != sorted(n for n, _d in want):
+        if sorted(n for n in z.namelist() if not is_pico_mbedtls(n)) != sorted(n for n, _d in want):
             return ['the names are not README.txt and a folder per board with the sketch\'s files']
+        # (the release machine has Mbed TLS: esp32/pico/build.sh fetched it into the same place pico_mbedtls_dir() looks)
+        if pico_mbedtls_dir() and not any(is_pico_mbedtls(n) and n.endswith('/ssl_tls.c') for n in z.namelist()):
+            return ['the Pico 2 W folder\'s ZigmonPico library has no Mbed TLS (esp32/pico/build.sh fetches it)']
         bad = [n for n, d in want if d is not None and z.read(n) != d]
     return ['%s differs from the sketch' % n for n in bad[:5]]
+
+
+def pico_marker(data):
+    """(Pico) The one ZGWFW1 marker of a Pico program (the .bin arduino-pico builds), as bytes; ValueError otherwise."""
+    found = {m.group(0) for m in MARKER_RE.finditer(bytes(data))}
+    if len(found) != 1:
+        raise ValueError('%d ZGWFW1 markers in the program (one is wanted)' % len(found))
+    return found.pop()
+
+
+def make_pico_ota(program, out=None):
+    """(Pico) The update image of a Pico program: gzip (deflate, level 9) with the program's ZGWFW1 marker as the gzip
+    header's comment (FLG.FCOMMENT) - the gateway and ZIGMon read what it is without inflating it, arduino-pico's OTA
+    bootloader skips the comment and inflates the program over the flash. Returns the bytes (and writes out)."""
+    data = Path(program).read_bytes() if not isinstance(program, (bytes, bytearray)) else bytes(program)
+    mk = pico_marker(data)
+    if b'|%s|' % PICO_CHIP.encode() not in mk:
+        raise ValueError('the program\'s marker is not for %s: %s' % (PICO_CHIP, mk.decode('ascii', 'replace')))
+    c = zlib.compressobj(9, zlib.DEFLATED, -15, 9)
+    body = c.compress(data) + c.flush()
+    head = b'\x1f\x8b\x08\x10' + struct.pack('<I', 0) + b'\x02\xff' + mk + b'\x00'
+    gz = head + body + struct.pack('<II', zlib.crc32(data) & 0xFFFFFFFF, len(data) & 0xFFFFFFFF)
+    if out:
+        Path(out).write_bytes(gz)
+    return gz
+
+
+def pico_ota_parts(gz):
+    """(Pico) (marker bytes, the program) of an update image, or ValueError in words."""
+    gz = bytes(gz)
+    if len(gz) < 18 or gz[:3] != b'\x1f\x8b\x08':
+        raise ValueError('not a Pico 2 W update (no gzip header)')
+    flg = gz[3]
+    if not flg & 0x10:
+        raise ValueError('the gzip header has no comment: no ZGWFW1 marker')
+    at = 10
+    if flg & 0x04:
+        at += 2 + (gz[at] | gz[at + 1] << 8)
+    if flg & 0x08:
+        at = gz.index(b'\x00', at) + 1
+    end = gz.index(b'\x00', at)
+    mk = gz[at:end]
+    if not MARKER_RE.fullmatch(mk):
+        raise ValueError('the gzip header\'s comment is not a ZGWFW1 marker')
+    at = end + 1
+    if flg & 0x02:
+        at += 2
+    d = zlib.decompressobj(-15)
+    prog = d.decompress(gz[at:])
+    if not d.eof:
+        raise ValueError('the compressed program is cut short')
+    crc, size = struct.unpack('<II', d.unused_data[:8]) if len(d.unused_data) >= 8 else (None, None)
+    if crc != zlib.crc32(prog) & 0xFFFFFFFF or size != len(prog) & 0xFFFFFFFF:
+        raise ValueError('the compressed program does not match its CRC-32 or size')
+    if pico_marker(prog) != mk:
+        raise ValueError('the marker in the gzip header is not the program\'s own')
+    return mk, prog
+
+
+def make_uf2(program, out=None, family=UF2_FAMILY_RP2350_ARM_S, base=PICO_FLASH_AT):
+    """(Pico) A UF2 of a program (256-byte payloads, the RP2350 ARM family): what the RP2350's BOOTSEL drive takes."""
+    data = Path(program).read_bytes() if not isinstance(program, (bytes, bytearray)) else bytes(program)
+    n = (len(data) + 255) // 256
+    blocks = []
+    for i in range(n):
+        chunk = data[i * 256:(i + 1) * 256].ljust(256, b'\x00')
+        hdr = struct.pack('<IIIIIIII', UF2_MAGIC[0], UF2_MAGIC[1], UF2_FLAG_FAMILY, base + i * 256, 256, i, n, family)
+        blocks.append(hdr + chunk + b'\x00' * (476 - 256) + struct.pack('<I', UF2_MAGIC[2]))
+    uf2 = b''.join(blocks)
+    if out:
+        Path(out).write_bytes(uf2)
+    return uf2
+
+
+def uf2_program(uf2):
+    """(Pico) The program a UF2 writes (contiguous from the flash's start), or ValueError: every block's magic, the
+    RP2350 ARM family, 256-byte payloads in order from 0x10000000."""
+    uf2 = bytes(uf2)
+    if not uf2 or len(uf2) % 512:
+        raise ValueError('not a UF2 (its size is not a whole number of 512-byte blocks)')
+    out = bytearray()
+    blocks = [uf2[i:i + 512] for i in range(0, len(uf2), 512)]
+    for i, b in enumerate(blocks):
+        m0, m1 = struct.unpack('<II', b[:8])
+        if (m0, m1) != UF2_MAGIC[:2] or struct.unpack('<I', b[508:])[0] != UF2_MAGIC[2]:
+            raise ValueError('block %d is not a UF2 block (magic)' % i)
+    # picotool's RP2350-E10 workaround first: a few blocks of the "absolute" family (written nowhere useful), skipped
+    while blocks and struct.unpack('<I', blocks[0][28:32])[0] == UF2_FAMILY_ABSOLUTE:
+        blocks = blocks[1:]
+    n = len(blocks)
+    if not n:
+        raise ValueError('no RP2350 blocks')
+    for i, b in enumerate(blocks):
+        _m0, _m1, flags, addr, size, no, total, fam = struct.unpack('<IIIIIIII', b[:32])
+        if not flags & UF2_FLAG_FAMILY or fam != UF2_FAMILY_RP2350_ARM_S:
+            raise ValueError('block %d is not for the RP2350 (ARM): family 0x%08x' % (i, fam))
+        if size != 256 or no != i or total != n or addr != PICO_FLASH_AT + 256 * i:
+            raise ValueError('block %d is out of order or not 256 bytes' % i)
+        out += b[32:32 + 256]
+    return bytes(out)
+
+
+def pico_problems(ota, uf2=None):
+    """(Pico) [] when an update image (and its UF2) are a Pico 2 W build of one program, else what is wrong."""
+    try:
+        mk, prog = pico_ota_parts(ota)
+    except ValueError as x:
+        return [str(x)]
+    bad = []
+    if len(prog) > PICO_APP_MAX:
+        bad.append('the program is %d bytes: the Pico 2 W build may take at most %d (2 MB of flash)' % (len(prog), PICO_APP_MAX))
+    if b'|%s|' % PICO_CHIP.encode() not in mk or not mk.endswith(b'|%s|' % PICO_BOARD.encode()):
+        bad.append('the marker is not for %s / %s' % (PICO_CHIP, PICO_BOARD))
+    if uf2 is not None:
+        try:
+            up = uf2_program(uf2)
+        except ValueError as x:
+            bad.append('the UF2: %s' % x)
+        else:
+            if up.rstrip(b'\x00') != prog.rstrip(b'\x00') or len(up) < len(prog):
+                bad.append('the UF2 does not write the same program as the update image')
+    return bad
 
 
 def inspect_bin(data):
@@ -736,6 +965,13 @@ def inspect_bin(data):
 def inspect_bin_board(data):
     """(version, chip, protocol, build, board) of a gateway app image (board "generic" when its marker
     has no sixth field), or ValueError."""
+    if bytes(data[:2]) == b'\x1f\x8b':   # (Pico) the Pico 2 W's update: the marker is the gzip header's comment
+        mk, _prog = pico_ota_parts(data)
+        v, chip, proto, build, board = [x.decode('ascii', 'replace') if x is not None else None
+                                        for x in MARKER_RE.fullmatch(mk).groups()]
+        if chip != PICO_CHIP:
+            raise ValueError('a gzip update whose marker says %s, not %s' % (chip, PICO_CHIP))
+        return v, chip, int(proto), int(build), board or GENERIC
     elf = data[:4] == b'\x7fELF'
     if len(data) < 64 or (data[0] != 0xE9 and not elf):
         raise ValueError('not an ESP app image (no 0xE9 magic) nor a Raspberry Pi program (ELF)')
@@ -747,6 +983,8 @@ def inspect_bin_board(data):
     v, chip, proto, build, board = [x.decode('ascii', 'replace') if x is not None else None for x in found.pop()]
     if elf != (chip == 'linux'):
         raise ValueError('the marker says %s, the file is %s' % (chip, 'a program (ELF)' if elf else 'an ESP image'))
+    if chip == PICO_CHIP:
+        raise ValueError('the marker says %s: a Pico 2 W update is the gzip image (make_pico_ota), not the program' % chip)
     return v, chip, int(proto), int(build), board or GENERIC
 
 
@@ -868,12 +1106,21 @@ def write_manifest(dist, sketch, version, built_with, builds, radios=()):
         v, mchip, proto, build, mboard = inspect_bin_board(data)
         if v != version or mchip != chip or mboard != board:
             raise ValueError('%s carries the marker %s/%s/%s, not %s/%s/%s' % (path, v, mchip, mboard, version, chip, board))
-        why = app_size_problem(len(data), str(path)) if chip != 'linux' else (
-            '%s is %d bytes: the Raspberry Pi program is at most 32 MB' % (path, len(data)) if len(data) > 32 * 1048576 else None)
+        if chip == PICO_CHIP:   # (Pico) the update image and its UF2 (the "factory" of the spec), one program
+            bad = pico_problems(data, Path(factory).read_bytes() if factory else None)
+            why = ('%s: %s' % (path, '; '.join(bad))) if bad else None if factory else '%s: no UF2' % path
+        else:
+            why = app_size_problem(len(data), str(path)) if chip != 'linux' else (
+                '%s is %d bytes: the Raspberry Pi program is at most 32 MB' % (path, len(data)) if len(data) > 32 * 1048576 else None)
         if why:
             raise ValueError(why)
         e = _file_entry(path)
         e.update(chip=chip, board=board, build=build, fqbn=fqbn, ide=ide)
+        if chip == PICO_CHIP:
+            # (Pico) its first install: the UF2 copied to the RP2350's BOOTSEL drive (no esptool, no offset)
+            e['uf2'] = _file_entry(factory)
+            large.append(e)                      # older ZIGMon knows no "rp2350": a list it skips
+            continue
         if factory:
             why = check_factory(Path(factory).read_bytes(), data, sketch_partitions(sketch))
             if why:
@@ -953,13 +1200,13 @@ def check(dist=DIST, sketch=SKETCH):
     entries = list(m.get('builds') or [])
     others = list(m.get('board_builds') or []) + list(m.get('large_builds') or [])
     for e in list(m.get('builds') or []) + list(m.get('board_builds') or []):
-        if e.get('chip') == 'linux':
+        if e.get('chip') in ('linux', PICO_CHIP):
             bad.append('firmware.json: %s (the Raspberry Pi build) is not in large_builds' % e.get('file'))
         if isinstance(e.get('size'), int) and e['size'] > OLD_MOST:
             bad.append('firmware.json: %s is over 4 MB but not in large_builds (a ZIGMon before 5.92 would refuse '
                        'the whole manifest)' % e.get('file'))
     for e in m.get('large_builds') or []:
-        if not (isinstance(e.get('size'), int) and e['size'] > OLD_MOST) and e.get('chip') != 'linux':
+        if not (isinstance(e.get('size'), int) and e['size'] > OLD_MOST) and e.get('chip') not in ('linux', PICO_CHIP):
             bad.append('firmware.json: %s is in large_builds but not over 4 MB' % e.get('file'))
     if not entries:
         bad.append('firmware.json lists no build')
@@ -1041,6 +1288,17 @@ def check(dist=DIST, sketch=SKETCH):
             bad.append('the build for %s/%s has no folder in the source package (VARIANTS)' % key)
         elif e.get('ide') and e.get('ide') != var[key]:
             bad.append('the build for %s/%s names other Arduino IDE settings than its folder in the source package' % key)
+        if e.get('chip') == PICO_CHIP:   # (Pico) the UF2, the same program as the update image
+            u = e.get('uf2') if isinstance(e.get('uf2'), dict) else {}
+            try:
+                ud, od = (dist / str(u.get('file'))).read_bytes(), (dist / str(e.get('file'))).read_bytes()
+            except OSError:
+                bad.append('the build for %s/%s has no UF2 in esp32/dist' % key)
+                continue
+            if len(ud) != u.get('size') or hashlib.sha256(ud).hexdigest() != u.get('sha256'):
+                bad.append('esp32/dist/%s is not the UF2 firmware.json describes (size or SHA-256)' % u.get('file'))
+            bad += ['esp32/dist/%s: %s' % (e.get('file'), w) for w in pico_problems(od, ud)]
+            continue
         # (1.7.2) every build has its factory image: ZIGMon's Flash over USB writes it from the browser
         if not isinstance(e.get('factory'), dict):
             bad.append('the build for %s/%s has no factory image (Flash over USB needs one)' % key)
@@ -1106,6 +1364,13 @@ def main(argv):
             chip, board, path, factory, fqbn, ide = b.split('|', 5)
             builds.append((chip, board, path, factory, fqbn, json.loads(ide)))
         write_manifest(dist, sketch, version, bw, builds, radios)
+    elif len(argv) == 3 and argv[0] == 'pico-ota':   # (Pico) the update image of a Pico program
+        make_pico_ota(argv[1], argv[2])
+    elif len(argv) == 3 and argv[0] == 'pico-check':  # (Pico) an update image and its UF2 are one program
+        bad = pico_problems(Path(argv[1]).read_bytes(), Path(argv[2]).read_bytes())
+        for b in bad:
+            print(b)
+        return 1 if bad else 0
     elif len(argv) == 2 and argv[0] == 'radio-inspect':
         print(json.dumps(radio_inspect(Path(argv[1]).read_bytes())))
     elif len(argv) == 4 and argv[0] == 'factory':
