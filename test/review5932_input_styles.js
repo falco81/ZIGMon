@@ -98,11 +98,12 @@ const probe = (where) => {
           if (gw === cfg.pi) ok(how && how.keys >= 4 && /X held/.test(how.t) && /shows only/.test(how.t), 'the Pi\'s deck says how its buttons run it: ' + JSON.stringify(how));
           else ok(how && !how.keys && /Tap a tile/.test(how.t), 'a Core2\'s deck: tap: ' + JSON.stringify(how));
           await p.evaluate(() => document.querySelector('#esp-sheet .esp-deck-tile').click());
-          await p.waitForFunction(() => document.querySelector('#zmodal .esp-deck-pick'), null, {timeout: 10000});
+          // (5.93.6) a tile opens the tile editor (search, looks, colour, name)
+          await p.waitForFunction(() => document.querySelector('#zmodal .esp-deck-ed, #zmodal .esp-deck-pick'), null, {timeout: 10000});
           await look('gateway ' + gw + ' deck tile picker');
           const pick = await p.evaluate(() => {
-            const m = document.querySelector('#zmodal .esp-deck-pick');
-            const q = m.querySelector('input');
+            const m = document.querySelector('#zmodal .esp-deck-ed, #zmodal .esp-deck-pick');
+            const q = m.querySelector('.qs input') || m.querySelector('input');
             const li = Array.from(m.querySelectorAll('.esp-deck-li')).slice(0, 6).map((x) => x.getBoundingClientRect());
             // each row whole: none squeezed under the next (the list's rows shrank into each other)
             const apart = li.every((r, i) => i === 0 || r.top >= li[i - 1].bottom - 0.5) && li.every((r) => r.height >= 36);
