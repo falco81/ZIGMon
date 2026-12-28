@@ -169,8 +169,21 @@ internal sealed class WindowsDisks : IDiskSystem
         return (bus, removable, (Str(12) + " " + Str(16)).Trim(), Str(24));
     }
 
+    // (1.13.2) The disk's size. IOCTL_DISK_GET_DRIVE_GEOMETRY_EX is FILE_ANY_ACCESS: it answers on the handle the window
+    // opens with no access at all (unelevated), where IOCTL_DISK_GET_LENGTH_INFO needs read access and failed - every card
+    // then read as 0 bytes, "no card in this reader". DISK_GEOMETRY_EX: DISK_GEOMETRY (24 bytes), then DiskSize (8 bytes).
+    // The window and the elevated helper read it the same way first, so the size compared right before writing (guard 5)
+    // is the same reading; the length IOCTL is only the fallback where the geometry has no answer. No medium: 0.
+    const uint IOCTL_DISK_GET_DRIVE_GEOMETRY_EX = 0x000700A0;
+
     static long Length(SafeFileHandle h)
     {
+        var g = new byte[256];
+        if (DeviceIoControl(h, IOCTL_DISK_GET_DRIVE_GEOMETRY_EX, null, 0, g, g.Length, out int got, IntPtr.Zero) && got >= 32)
+        {
+            long size = BitConverter.ToInt64(g, 24);
+            if (size > 0) return size;
+        }
         var o = new byte[8];
         return DeviceIoControl(h, IOCTL_DISK_GET_LENGTH_INFO, null, 0, o, 8, out _, IntPtr.Zero) ? BitConverter.ToInt64(o, 0) : 0;
     }
