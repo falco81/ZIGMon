@@ -748,11 +748,26 @@
                     <Grid>
                         <Border x:Name="Bd" CornerRadius="8" BorderThickness="1" Background="{TemplateBinding Background}"
                                 BorderBrush="{TemplateBinding BorderBrush}" />
-                        <ContentPresenter Margin="11,6,30,7" VerticalAlignment="Center" IsHitTestVisible="False"
+                        <ContentPresenter x:Name="Shown" Margin="11,6,30,7" VerticalAlignment="Center" IsHitTestVisible="False"
                                           Content="{TemplateBinding SelectionBoxItem}"
                                           ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}" />
-                        <ToggleButton Style="{StaticResource DropToggle}"
+                        <ToggleButton x:Name="Toggle" Style="{StaticResource DropToggle}"
                                       IsChecked="{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}" />
+                        <!-- (1.13.3) an editable one (IsEditable: a Wi-Fi network's name, a country) is typed into:
+                             WPF's ComboBox types only into a part named PART_EditableTextBox, which this template lacked -
+                             the box opened its list but took no keys. Dark as every input; the arrow alone opens the list. -->
+                        <TextBox x:Name="PART_EditableTextBox" Visibility="Collapsed" Margin="9,0,30,0" VerticalAlignment="Center"
+                                 Background="Transparent" BorderThickness="0" Foreground="{TemplateBinding Foreground}"
+                                 CaretBrush="{StaticResource InfoBrush}" SelectionBrush="{StaticResource InfoBrush}"
+                                 FontSize="{TemplateBinding FontSize}" Padding="0,6,0,7" Cursor="IBeam" FocusVisualStyle="{x:Null}"
+                                 IsReadOnly="{Binding IsReadOnly, RelativeSource={RelativeSource TemplatedParent}}">
+                            <TextBox.Template>
+                                <ControlTemplate TargetType="TextBox">
+                                    <ScrollViewer x:Name="PART_ContentHost" Focusable="False" Background="Transparent"
+                                                  HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Hidden" />
+                                </ControlTemplate>
+                            </TextBox.Template>
+                        </TextBox>
                         <Popup x:Name="PART_Popup" IsOpen="{TemplateBinding IsDropDownOpen}" Placement="Bottom"
                                AllowsTransparency="True" Focusable="False" PopupAnimation="Fade">
                             <Border Margin="0,4,0,0" CornerRadius="9" BorderThickness="1" Padding="0,4"
@@ -774,6 +789,13 @@
                         </Trigger>
                         <Trigger Property="IsEnabled" Value="False">
                             <Setter TargetName="Bd" Property="Opacity" Value="0.5" />
+                        </Trigger>
+                        <Trigger Property="IsEditable" Value="True">
+                            <Setter TargetName="PART_EditableTextBox" Property="Visibility" Value="Visible" />
+                            <Setter TargetName="Shown" Property="Visibility" Value="Collapsed" />
+                            <Setter TargetName="Toggle" Property="Width" Value="32" />
+                            <Setter TargetName="Toggle" Property="HorizontalAlignment" Value="Right" />
+                            <Setter Property="Cursor" Value="IBeam" />
                         </Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>

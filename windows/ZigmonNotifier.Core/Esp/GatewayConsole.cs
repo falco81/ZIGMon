@@ -256,6 +256,8 @@ public sealed class SetupForm
     public bool Secure { get; set; } = true;
     public bool Hidden { get; set; }
     public string WifiPassword { get; set; } = "";
+    /// <summary>(1.13.3) the Wi-Fi password typed again: every new password is typed twice</summary>
+    public string WifiPassword2 { get; set; } = "";
     public bool OnEthernet { get; set; }
     public bool StaticIp { get; set; }
     public string Ip { get; set; } = "";
@@ -306,6 +308,7 @@ public static class SetupPlan
         bool wifiChange = ssid.Length > 0 && (ssid != st.Wifi.Ssid || f.WifiPassword.Length > 0);
         if (wifiChange && f.WifiPassword.Length > 0 && (f.WifiPassword.Length < 8 || f.WifiPassword.Length > 63))
             return "A Wi-Fi (WPA) password has 8 to 63 characters.";
+        if (PasswordTwice.Problem(f.WifiPassword, f.WifiPassword2, "Wi-Fi password", 8, 63, true) is { } twice) return twice + ".";
         if (wifiChange && f.Secure && f.WifiPassword.Length == 0 && ssid != st.Wifi.Ssid && !f.Hidden) return "“" + ssid + "” needs its password.";
         if (st.Ip.Length == 0 && !f.OnEthernet && ssid.Length == 0) return "Which Wi-Fi network? Pick one, or type a hidden one.";
         if (f.ChangePassword && !st.Password && f.Password1.Length == 0) return "A new gateway needs an admin password for its web page.";

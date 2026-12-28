@@ -71,6 +71,9 @@ public partial class EspWindow : Window
         _app = app;
         _mode = mode;
         InitializeComponent();
+        _wifiPair.Changed += PairsChanged;
+        _adminPair.Changed += PairsChanged;
+        Closed += (_, _) => { _wifiPair.Clear(); _adminPair.Clear(); };
         SourceInitialized += (_, _) => Native.DarkTitleBar(this);   // (1.13.1) dark like every other window
         _steps = mode == Mode.Flash ? new[] { "Connect", "Board", "Backup", "Flash", "Set up", "Done" } : new[] { "Connect", "Check", "Set up", "Done" };
         Title = (mode == Mode.Flash ? "Flash an ESP" : "Set up over USB") + " \u2013 ZIGMon Notifier";
@@ -149,6 +152,7 @@ public partial class EspWindow : Window
             var b = new Button { Content = words, Margin = new Thickness(kind == "left" ? 0 : 10, 0, kind == "left" ? 10 : 0, 0), IsEnabled = go != null,
                 Style = (Style)FindResource(kind == "primary" ? "PrimaryButton" : kind == "danger" ? "DangerButton" : "GhostButton") };
             if (go != null) b.Click += (_, _) => go();
+            if (kind == "primary") _primary = b;
             DockPanel.SetDock(b, kind == "left" ? Dock.Left : Dock.Right);
             Foot.Children.Add(b);
         }
@@ -725,7 +729,7 @@ public partial class EspWindow : Window
             b.Children.Add(Note(w + ". Press its RESET button, or unplug and plug it in again, then try once more. Two USB ports: its console is on the one marked UART or COM.", "WarnBrush"));
         }, ("Skip", "left", () => { ClosePort(); DoneStep("Flashed", "The firmware is on it. Set it up any time: Set up over USB."); }), ("Try again", "primary", SetupStart)));
         if (!ok) return;
-        _form = null;
+        _form = null; _wifiPair.Clear(); _adminPair.Clear();
         _nets = null;
         SetupDraw(null);
         Scan();
@@ -811,7 +815,8 @@ public partial class EspWindow : Window
                 scan.Click += (_, _) => { _nets = null; SetupDraw(null); Scan(); };
                 b.Children.Add(scan);
                 b.Children.Add(Field("Network (SSID)", f.Ssid, v => { f.Ssid = v; f.Hidden = !(_nets ?? Array.Empty<WifiNetwork>()).Any(n => n.Ssid == v); }, 32, "Picked above, or typed for a hidden one"));
-                b.Children.Add(Secret("Wi-Fi password", v => f.WifiPassword = v, st.Wifi.Ssid.Length > 0 && f.Ssid == st.Wifi.Ssid ? "Empty keeps the one it has" : "8 to 63 characters; empty for an open network"));
+                // (1.13.3) typed twice, in the shared pair (kept across the form's redraws)
+                b.Children.Add(Pair(_wifiPair, "Wi-Fi password", st.Wifi.Ssid.Length > 0 && f.Ssid == st.Wifi.Ssid ? "Empty keeps the one it has" : "8 to 63 characters; empty for an open network"));
             }
             b.Children.Add(Toggle("Static IP address (else automatic, DHCP)", f.StaticIp, v => { f.StaticIp = v; SetupDraw(null); }));
             if (f.StaticIp)
@@ -827,8 +832,7 @@ public partial class EspWindow : Window
             if (f.ChangePassword || !st.Password)
             {
                 f.ChangePassword = true;
-                b.Children.Add(Secret("Admin password", v => f.Password1 = v, "8 to 64 characters - typed to the ESP only"));
-                b.Children.Add(Secret("Again", v => f.Password2 = v, ""));
+                b.Children.Add(Pair(_adminPair, "Admin password", "8 to 64 characters - typed to the ESP only"));
             }
             b.Children.Add(H("ZIGMon"));
             string pairWords = Known is { } k ? (st.Paired && !FpBad ? "ZIGMon has it as " + k.Name + ", paired." : "ZIGMon has it as " + k.Name + ", but it needs pairing again" + (FpBad ? " (its certificate changed)." : "."))
@@ -837,6 +841,7 @@ public partial class EspWindow : Window
             if (_mode == Mode.Setup && _upgradeOffer != null) b.Children.Add(_upgradeOffer);
         }, (_mode == Mode.Setup ? "Back" : "Skip", "left", _mode == Mode.Setup ? CheckDraw : () => { ClosePort(); DoneStep("Flashed", "Set it up any time: Set up over USB."); }),
            ("Apply", "primary", Apply));
+        PairsChanged();
     }
     private UIElement? _upgradeOffer;
 
@@ -865,20 +870,46 @@ public partial class EspWindow : Window
         return sp;
     }
 
-    private UIElement Secret(string label, Action<string> set, string hint)
+    // (1.13.3) every new password typed twice: one shared PasswordPair each, made once so a redraw of the form keeps them
+    private readonly PasswordPair _wifiPair = new("Wi-Fi password", 8, 63, true);
+    private readonly PasswordPair _adminPair = new("admin password", 8, 64, true);
+    private Button? _primary;
+
+    private UIElement Pair(PasswordPair pair, string label, string hint)
     {
-        var g = new Grid { Margin = new Thickness(0, 3, 0, 3) };
-        g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(170) });
-        g.ColumnDefinitions.Add(new ColumnDefinition());
-        g.Children.Add(new TextBlock { Text = label, VerticalAlignment = VerticalAlignment.Center });
-        var box = new PasswordBox { Style = (Style)FindResource("SecretField"), MaxLength = 64 };
-        box.PasswordChanged += (_, _) => set(box.Password);
-        Grid.SetColumn(box, 1);
-        g.Children.Add(box);
+        pair.Detach();
         var sp = new StackPanel();
-        sp.Children.Add(g);
-        if (hint.Length > 0) sp.Children.Add(new TextBlock { Text = hint, FontSize = 11.5, Foreground = B("TextMutedBrush"), Margin = new Thickness(170, 0, 0, 4) });
+        foreach (var (words, field) in new (string, FrameworkElement)[] { (label, pair.First), ("Again", pair.Again) })
+        {
+            var g = new Grid { Margin = new Thickness(0, 3, 0, 3) };
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(170) });
+            g.ColumnDefinitions.Add(new ColumnDefinition());
+            g.Children.Add(new TextBlock { Text = words, VerticalAlignment = VerticalAlignment.Center });
+            Grid.SetColumn(field, 1);
+            g.Children.Add(field);
+            sp.Children.Add(g);
+            if (field == pair.First && hint.Length > 0)
+                sp.Children.Add(new TextBlock { Text = hint, FontSize = 11.5, Foreground = B("TextMutedBrush"), Margin = new Thickness(170, 0, 0, 4) });
+        }
+        pair.Status.Margin = new Thickness(170, 0, 0, 4);
+        sp.Children.Add(pair.Status);
         return sp;
+    }
+
+    // the form's passwords as the pairs have them, and Apply only once each typed twice matches
+    private void PairsChanged()
+    {
+        if (_form is { } f)
+        {
+            f.WifiPassword = _wifiPair.Password; f.WifiPassword2 = _wifiPair.Repeat;
+            f.Password1 = _adminPair.Password; f.Password2 = _adminPair.Repeat;
+        }
+        if (_primary is not null && _shown == "Set up")
+        {
+            string? why = _wifiPair.Problem ?? (_form?.ChangePassword == true ? _adminPair.Problem : null);
+            _primary.IsEnabled = why is null;
+            _primary.ToolTip = why;
+        }
     }
 
     private UIElement Toggle(string words, bool on, Action<bool> set)
@@ -980,7 +1011,7 @@ public partial class EspWindow : Window
         if (!ok) { ClosePort(); return; }
         if (_catalogAsk != null) try { await _catalogAsk; } catch (Exception) { }
         if (_ghAsk != null) await Task.WhenAny(_ghAsk, Task.Delay(5000));   // (1.13.1) GitHub's catalogue, a few seconds at most
-        _form = null;
+        _form = null; _wifiPair.Clear(); _adminPair.Clear();
         CheckDraw();
     }
 
@@ -1058,7 +1089,7 @@ public partial class EspWindow : Window
                 CheckDraw();
             };
             b.Children.Add(rb);
-        }, ("Close", "left", Close), ("Set up", "primary", () => { _form = null; _nets = null; SetupDraw(null); Scan(); }));
+        }, ("Close", "left", Close), ("Set up", "primary", () => { _form = null; _wifiPair.Clear(); _adminPair.Clear(); _nets = null; SetupDraw(null); Scan(); }));
         Term.IsExpanded = true;
     }
 

@@ -137,7 +137,7 @@ public class GatewayConsoleTests {
     var c = Con(g);
     var st = c.Status();
     var f = SetupForm.From(st, null, false);
-    f.Name = "Hall Gateway"; f.Host = "Hall-GW"; f.Ssid = "Home Net"; f.WifiPassword = "wifi secret 1"; f.Password1 = f.Password2 = "admin secret 9";
+    f.Name = "Hall Gateway"; f.Host = "Hall-GW"; f.Ssid = "Home Net"; f.WifiPassword = f.WifiPassword2 = "wifi secret 1"; f.Password1 = f.Password2 = "admin secret 9";
     Assert.Null(SetupPlan.Problem(f, st));
     Assert.Equal("hall-gw", f.Host);
     var paired = new List<string>();
@@ -161,7 +161,12 @@ public class GatewayConsoleTests {
     Assert.Contains("needs its password", SetupPlan.Problem(f, st));
     f.WifiPassword = "short";
     Assert.Contains("8 to 63", SetupPlan.Problem(f, st));
-    f.WifiPassword = "long enough"; f.Password1 = "admin pass 1"; f.Password2 = "admin pass 2";
+    f.WifiPassword = "long enough";
+    // (1.13.3) a new Wi-Fi password is typed twice: not again, then again but different, then the same
+    Assert.Equal("Type the Wi-Fi password again.", SetupPlan.Problem(f, st));
+    f.WifiPassword2 = "long enougg";
+    Assert.Equal("The two Wi-Fi passwords differ.", SetupPlan.Problem(f, st));
+    f.WifiPassword2 = "long enough"; f.Password1 = "admin pass 1"; f.Password2 = "admin pass 2";
     Assert.Contains("differ", SetupPlan.Problem(f, st));
     f.Password2 = f.Password1; f.StaticIp = true; f.Ip = "192.168.1.300";
     Assert.Contains("static address", SetupPlan.Problem(f, st));
