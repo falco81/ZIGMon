@@ -378,7 +378,7 @@ class Proxy : public Module, public bleproxy::Backend, public blescan::Listener 
  public:
   const char* id() const override { return MOD; }
   const char* name() const override { return "Bluetooth proxy"; }
-  const char* version() const override { return "1.0.2"; }
+  const char* version() const override { return "1.0.3"; }
   const char* icon() const override { return "bluetooth"; }
   const char* description() const override {
     return "The gateway as a Bluetooth proxy for Home Assistant (ESPHome API, port 6053): Home Assistant sees what "

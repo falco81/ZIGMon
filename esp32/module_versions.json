@@ -37,8 +37,8 @@
    "bleproxy_api.h",
    "mod_bleproxy.cpp"
   ],
-  "sha": "cdc91c078996ff66",
-  "version": "1.0.2"
+  "sha": "c4a224577f0bf255",
+  "version": "1.0.3"
  },
  "blesense": {
   "files": [
@@ -133,8 +133,8 @@
   "files": [
    "mod_i2c.cpp"
   ],
-  "sha": "87592dac4d8a98dc",
-  "version": "1.0.1"
+  "sha": "df764997f213b2d4",
+  "version": "1.0.2"
  },
  "ir": {
   "files": [
@@ -150,8 +150,8 @@
    "led_write.h",
    "mod_led.cpp"
   ],
-  "sha": "3d3ee1d89b376fdb",
-  "version": "1.0.5"
+  "sha": "7ee43e0b2f5aebec",
+  "version": "1.0.6"
  },
  "lightremote": {
   "files": [

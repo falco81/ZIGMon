@@ -125,7 +125,7 @@ class I2c : public Module {
  public:
   const char* id() const override { return MOD; }
   const char* name() const override { return "I2C sensors"; }
-  const char* version() const override { return "1.0.1"; }
+  const char* version() const override { return "1.0.2"; }
   const char* icon() const override { return "thermo"; }
   bool enabled() const override { return enabled_; }
   bool ownsSwitch() const override { return true; }
