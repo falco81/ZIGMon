@@ -186,20 +186,75 @@ const look = () => {
       await wait(200);
       const picked = await p.evaluate(() => { const li = Array.from(document.querySelectorAll('#zmodal .esp-deck-li')).filter((x) => !x.classList.contains('off'))[0];
         li.click(); return li.dataset.id; });
-      await p.evaluate(() => { document.querySelector('#zmodal .esp-ps-look[data-look="neon"]').click(); document.querySelectorAll('#zmodal .esp-ps-sw:not(.auto)')[3].click();
-        const n = document.querySelector('#zmodal .esp-deck-lab'); n.value = 'Made-up name'; n.dispatchEvent(new Event('input')); });
-      await wait(300);
-      const looksInk = await p.evaluate(() => Array.from(document.querySelectorAll('#zmodal .esp-deck-looks canvas')).map((c) => {
-        const x = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let n = 0; for (let i = 0; i < x.length; i += 4) if (x[i] + x[i + 1] + x[i + 2] > 120) n++; return n; }));
-      ok(looksInk.length === 10 && looksInk.every((n) => n > 20), W + 'the ten looks drawn with the item: ' + JSON.stringify(looksInk));
-      if (vw[2] === 'desktop') await p.screenshot({path: cfg.shots + '/zigmon-desktop-deck-tile-editor.png'});
+      // (esp32 PROTOCOL.md 25.4) the tile is a Stream Deck key, drawn by the plugin's own code: its Look card as the
+      // plugin's property inspector has it - the 60 looks drawn with the item, lit and unlit, the icon, the colours
+      // (On / Off), the label, long names, the sizes of each text and element, what is shown
+      await p.waitForFunction(() => document.querySelectorAll('#zmodal .esp-deck-look[data-look]').length === 60, null, {timeout: 20000});
+      const card = await p.evaluate(() => {
+        const z = document.getElementById('zmodal');
+        const imgs = Array.from(z.querySelectorAll('.esp-deck-look[data-look] img'));
+        return {looks: Array.from(z.querySelectorAll('.esp-deck-look[data-look]')).map((b) => b.dataset.look),
+          drawn: imgs.filter((i) => /^data:image\/svg\+xml/.test(i.src) && i.complete && i.naturalWidth === 144).length,
+          names: Array.from(z.querySelectorAll('.esp-deck-look[data-look] span')).slice(0, 4).map((x) => x.textContent),
+          pair: z.querySelectorAll('.esp-deck-pair figure img').length,
+          heads: Array.from(z.querySelectorAll('.esp-deck-h > span:first-child')).map((x) => x.textContent),
+          labels: Array.from(z.querySelectorAll('.esp-deck-fl')).map((x) => x.textContent),
+          tabs: Array.from(z.querySelectorAll('.esp-deck-seg button')).map((x) => x.textContent),
+          swatches: z.querySelectorAll('.esp-deck-sws .esp-ps-sw:not(.auto)').length,
+          sizes: Array.from(z.querySelectorAll('.esp-deck-szr')).map((r) => r.dataset.key),
+          shown: Array.from(z.querySelectorAll('.esp-deck-chip.tog')).map((c) => c.dataset.key),
+          fits: Array.from(z.querySelectorAll('.esp-deck-chip[data-key="nameFit"]')).map((c) => c.textContent),
+          key: (z.querySelector('.esp-deck-pvkey') || {}).src || ''};
+      });
+      ok(card.looks.length === 60 && card.drawn === 60 && card.looks[0] === 'classic' && card.looks.indexOf('glow') === 59,
+        W + 'the 60 looks of the plugin, each drawn by its code with the item: ' + JSON.stringify({n: card.looks.length, drawn: card.drawn}));
+      ok(card.names.join(',') === 'Classic,Minimal,Big value,Solid fill', W + 'named as in the inspector: ' + card.names);
+      ok(card.pair === 2, W + 'lit and unlit side by side');
+      ok(['Look', 'Icon', 'Sizes', 'Shown on the key'].every((h) => card.heads.indexOf(h) >= 0), W + 'the Look card\'s groups: ' + JSON.stringify(card.heads));
+      ok(card.labels.indexOf('Colours') >= 0 && card.labels.indexOf('Long names') >= 0 && card.labels.some((l) => /Label on the key/.test(l)),
+        W + 'colours, the label, long names: ' + JSON.stringify(card.labels));
+      ok(card.tabs.some((t) => /On colour/.test(t)) && card.tabs.some((t) => /Off colour/.test(t)) && card.swatches === 24, W + 'On / Off colours, the 24 named ones: ' + JSON.stringify(card));
+      ok(card.sizes.indexOf('textName') >= 0 && card.sizes.indexOf('sizeIcon') >= 0 && card.sizes.indexOf('sizeBadges') >= 0, W + 'a size row per text and element: ' + card.sizes);
+      ok(card.shown.indexOf('showIcon') >= 0 && card.shown.indexOf('showName') >= 0, W + 'what the key shows: ' + card.shown);
+      ok(card.fits.join(',') === 'Shrink to fit,Two lines,One line', W + 'long names: ' + card.fits);
+      // a look, a colour, a name of its own, a bigger name, no icon: the key redrawn by the plugin's code each time
+      const keyOf = () => p.evaluate(() => (document.querySelector('#zmodal .esp-deck-pvkey') || {}).src || '');
+      const k0 = await keyOf();
+      await p.evaluate(() => document.querySelector('#zmodal .esp-deck-look[data-look="neon"]').click());
+      await wait(150);
+      const k1 = await keyOf();
+      await p.evaluate(() => Array.from(document.querySelectorAll('#zmodal .esp-deck-sws .esp-ps-sw:not(.auto)'))[3].click());
+      await wait(150);
+      await p.evaluate(() => { const n = document.querySelector('#zmodal .esp-deck-lab'); n.value = 'Made-up name'; n.dispatchEvent(new Event('change')); });
+      await wait(150);
+      await p.evaluate(() => document.querySelector('#zmodal .esp-deck-szr[data-key="textName"] button:last-of-type').click());
+      await wait(150);
+      await p.evaluate(() => document.querySelector('#zmodal .esp-deck-chip.tog[data-key="showIcon"]').click());
+      await wait(200);
+      const k2 = await keyOf();
+      ok(k0 && k1 !== k0 && k2 !== k1 && decodeURIComponent(k2).indexOf('Made-up name') > 0, W + 'the key redrawn with each choice, its own name on it');
+      const sel = await p.evaluate(() => ({look: (document.querySelector('#zmodal .esp-deck-look.sel') || {}).dataset.look,
+        name: (document.querySelector('#zmodal .esp-deck-szr[data-key="textName"] .pc') || {}).textContent}));
+      ok(sel.look === 'neon' && sel.name === '105 %', W + 'Neon chosen, the name at 105 %: ' + JSON.stringify(sel));
+      if (vw[2] === 'desktop') {
+        await p.screenshot({path: cfg.shots + '/zigmon-desktop-deck-tile-editor.png'});
+        const looksEl = await p.$('#zmodal .esp-deck-looks');
+        if (looksEl) await looksEl.screenshot({path: cfg.shots + '/zigmon-desktop-deck-looks.png'});
+        for (const [i, part] of [[1, 'colours'], [2, 'sizes']]) {
+          await p.evaluate((k) => { const r = document.querySelector('#zmodal .esp-deck-ed-r'); r.scrollTop = k === 1 ? document.querySelector('#zmodal .esp-deck-chead').offsetTop - 20 : document.querySelector('#zmodal .esp-deck-sizes').offsetTop - 20; }, i);
+          await wait(100);
+          await p.screenshot({path: cfg.shots + '/zigmon-desktop-deck-tile-editor-' + part + '.png'});
+        }
+      }
       await p.evaluate(() => Array.from(document.querySelectorAll('#zmodal-foot button')).filter((x) => /Done/.test(x.textContent))[0].click());
       await wait(300);
       let t0 = await p.evaluate(() => ({nm: Array.from(document.querySelectorAll('#esp-sheet .esp-deck .esp-deck-nm')).map((x) => x.textContent),
         slot: JSON.stringify(ESP_DECK.pages[0].tiles[0]), save: !document.querySelector('#esp-sheet .esp-deck-save').disabled}));
-      ok(t0.nm.indexOf('Made-up name') >= 0 && /"style":"neon"/.test(t0.slot) && /"accent":"#/.test(t0.slot) && t0.save,
+      ok(t0.nm.indexOf('Made-up name') >= 0 && /"theme":"neon"/.test(t0.slot) && /"accent":"/.test(t0.slot) && /"textName":105/.test(t0.slot)
+        && /"showIcon":false/.test(t0.slot) && t0.save,
         W + 'the tile set up shows at once, Save on: ' + JSON.stringify(t0));
       // dragged from slot 1 to slot 5: slot 1 empty, slot 5 the tile
+      await p.evaluate(() => document.querySelector('#esp-sheet .esp-deck-page .esp-deck-screen').scrollIntoView({block: 'center'}));   // both tiles in view
       await p.dragAndDrop('#esp-sheet .esp-deck-page .esp-deck-tile[data-slot="0"]', '#esp-sheet .esp-deck-page .esp-deck-tile[data-slot="4"]');
       await wait(300);
       t0 = await p.evaluate(() => ESP_DECK.pages[0].tiles.map((x) => x ? (x.id || x) : null));

@@ -7653,6 +7653,64 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .esp-deck-tile.empty{border-style:dashed;background:transparent}
   .esp-deck-tile{position:relative;overflow:hidden;padding:0;min-height:0}
   .esp-deck-tile .esp-deck-cv{position:absolute;inset:0;width:100%;height:100%;display:block}
+  /* (esp32 PROTOCOL.md 25.4) each tile the Stream Deck plugin's key, centred in its place as the screen shows it */
+  .esp-deck-tile .esp-deck-face{pointer-events:none;position:absolute;inset:0;display:flex;align-items:center;justify-content:center;background:#0D1117}
+  .esp-deck-key{height:100%;max-width:100%;aspect-ratio:1;object-fit:contain;display:block}
+  .esp-deck-wait{font-size:11px;color:#8B94A3}
+  .esp-deck-ed-r{max-height:72vh;overflow:auto;padding-right:6px}
+  .esp-deck-ed .esp-deck-pv{display:flex;gap:16px;align-items:center;justify-content:flex-start;padding:12px}
+  .esp-deck-pvkey{width:144px;height:144px;display:block;border-radius:14px}
+  .esp-deck-pvs{display:flex;flex-direction:column;gap:6px;font-size:11.5px}
+  .esp-deck-pvscr{display:flex;align-items:center;justify-content:center;background:#0D1117;outline:1px dashed #33405a;outline-offset:2px;width:98px;height:101px}
+  .esp-deck-pvscr .esp-deck-key{height:100%}
+  .esp-deck-h{display:flex;align-items:center;gap:8px;font-size:13.5px;margin:6px 0 2px;font-weight:650}
+  .esp-deck-count{margin-left:auto;font-size:11.5px;font-weight:500;color:var(--tx-dim);border:1px solid var(--line);border-radius:999px;padding:1px 9px}
+  .esp-deck-sep{height:1px;background:var(--line);margin:8px 0}
+  .esp-deck-pair{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+  .esp-deck-pair figure{margin:0;display:flex;flex-direction:column;align-items:center;gap:5px;padding:8px;border:1px solid var(--line);border-radius:12px;background:var(--panel2)}
+  .esp-deck-pair img{width:96px;height:96px;border-radius:10px}
+  .esp-deck-pair figcaption{font-size:12px;display:flex;gap:6px;align-items:center;color:var(--tx-dim)}
+  .esp-deck-dot{width:8px;height:8px;border-radius:50%;background:#8B94A3}.esp-deck-dot.ok{background:#3FB950}
+  .esp-deck-looks{display:grid;grid-template-columns:repeat(auto-fill,minmax(78px,1fr));gap:7px}
+  .esp-deck-look{display:flex;flex-direction:column;align-items:center;gap:4px;padding:6px 4px;border-radius:12px;border:1px solid var(--line);background:var(--panel2);color:var(--tx-dim);font-size:11px;cursor:pointer}
+  .esp-deck-look img{width:100%;max-width:72px;aspect-ratio:1;border-radius:8px;display:block}
+  .esp-deck-look:hover{border-color:var(--line2,#33405a);color:var(--tx)}
+  .esp-deck-look.sel{border-color:var(--info);color:var(--info);box-shadow:0 0 0 2px rgba(88,166,255,.2)}
+  .esp-deck-f{display:flex;flex-direction:column;gap:6px;min-width:0}
+  .esp-deck-fl{font-size:11.5px;color:var(--tx-dim);text-transform:uppercase;letter-spacing:.4px}
+  .esp-deck-chips{display:flex;flex-wrap:wrap;gap:6px}
+  .esp-deck-chip{font-size:12px;padding:5px 11px;border-radius:999px;border:1px solid var(--line);background:var(--panel2);color:var(--tx-dim);cursor:pointer}
+  .esp-deck-chip:hover{color:var(--tx);border-color:var(--line2,#33405a)}
+  .esp-deck-chip.on{color:var(--info);border-color:var(--info);background:rgba(88,166,255,.08)}
+  .esp-deck-sw{display:flex;align-items:center;gap:12px;width:100%;text-align:left;padding:8px 10px;border-radius:10px;border:1px solid var(--line);background:var(--panel2);color:var(--tx);cursor:pointer}
+  .esp-deck-swt{display:flex;flex-direction:column;gap:2px;flex:1;min-width:0;font-size:12.5px}.esp-deck-swt .dim{font-size:11.5px}
+  .esp-deck-swk{width:34px;height:19px;border-radius:999px;background:#33405a;position:relative;flex:none}
+  .esp-deck-swk::after{content:"";position:absolute;top:2px;left:2px;width:15px;height:15px;border-radius:50%;background:#E6E9EF;transition:left .15s}
+  .esp-deck-sw.on .esp-deck-swk{background:var(--info)}.esp-deck-sw.on .esp-deck-swk::after{left:17px}
+  .esp-deck-chead{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+  .esp-deck-seg{display:inline-flex;border:1px solid var(--line);border-radius:10px;overflow:hidden}
+  .esp-deck-seg button{display:flex;align-items:center;gap:6px;padding:5px 11px;font-size:12px;background:transparent;border:0;color:var(--tx-dim);cursor:pointer}
+  .esp-deck-seg button.on{background:rgba(88,166,255,.12);color:var(--info)}
+  .esp-deck-cdot{width:10px;height:10px;border-radius:50%;display:inline-block;box-shadow:inset 0 0 0 1px rgba(255,255,255,.2)}.esp-deck-cdot.auto{opacity:.6}
+  .esp-deck-sws .esp-ps-color.on{outline:2px solid var(--info)}
+  .esp-deck-lab{height:38px}
+  .esp-deck-sizes{display:flex;flex-direction:column;gap:6px}
+  .esp-deck-sizes .esp-deck-h .esp-deck-lnk{margin-left:auto}
+  .esp-deck-szh{font-size:11.5px;color:var(--tx-dim);text-transform:uppercase;letter-spacing:.4px;margin-top:4px}
+  .esp-deck-szr{display:grid;grid-template-columns:minmax(90px,1fr) 30px minmax(80px,2fr) 30px 52px auto;gap:6px;align-items:center;font-size:12.5px}
+  .esp-deck-szr input[type=range]{width:100%}.esp-deck-szr .pc{font-variant-numeric:tabular-nums;color:var(--tx-dim)}
+  .esp-deck-szr.set .tl,.esp-deck-szr.set .pc{color:var(--info)}
+  .esp-deck-lnk{background:none;border:0;color:var(--info);font-size:12px;cursor:pointer;padding:0}
+  .esp-deck-btns{display:flex;gap:8px;flex-wrap:wrap}
+  .esp-deck-gnow{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.esp-deck-gnow .dim{flex:1;font-size:12px}
+  .esp-deck-glyphs{display:flex;flex-direction:column;gap:6px;max-height:300px;overflow:auto;padding:6px;border:1px solid var(--line);border-radius:10px}
+  .esp-deck-gh{font-size:11.5px;color:var(--tx-dim);text-transform:uppercase;letter-spacing:.4px}
+  .esp-deck-gg{display:grid;grid-template-columns:repeat(auto-fill,minmax(70px,1fr));gap:5px}
+  .esp-deck-gl{display:flex;flex-direction:column;align-items:center;gap:3px;padding:6px 2px;border-radius:9px;border:1px solid var(--line);background:var(--panel2);color:var(--tx-dim);font-size:10.5px;cursor:pointer}
+  .esp-deck-gl svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+  .esp-deck-gl.sel{border-color:var(--info);color:var(--info)}
+  .esp-deck-grid2{display:grid;grid-template-columns:1fr 1fr;gap:8px}.esp-deck-grid2 input{height:36px;width:100%}
+  .esp-deck-nonode b{color:inherit}
   .esp-deck-tile .esp-deck-nm{position:absolute;left:0;right:0;bottom:0;font-size:10px;padding:2px 4px;background:rgba(3,6,11,.55);color:var(--tx-dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;opacity:0;transition:opacity .15s}
   .esp-deck-tile:hover .esp-deck-nm{opacity:1}
   .esp-deck-tile .esp-deck-warn,.esp-deck-tile .esp-deck-ro{position:absolute;top:4px;left:4px;right:4px;font-size:10px;padding:1px 6px;border-radius:999px;background:rgba(3,6,11,.75);text-align:center}
@@ -51836,6 +51894,16 @@ function espDeckDraw(host, g) {
   host.textContent = '';
   var d = ESP_DECK.d, pages = ESP_DECK.pages;
   host.appendChild(espDeckFacts(d, pages));
+  // (PROTOCOL.md 25.4) drawn exactly as the Stream Deck's keys: Node.js on this server, firmware 1.15.5 on the gateway
+  var rn = d.render || {};
+  if (rn.node === false) {
+    var nn = el('div', 'esp-fb-note warn esp-deck-nonode');
+    nn.appendChild(el('b', '', 'Install Node.js to draw tiles exactly like the Stream Deck. '));
+    nn.appendChild(document.createTextNode('Until then the gateway draws its tiles its own way (' + (rn.why || 'no Node.js') + '). '
+      + 'On the ZIGMon server: dnf module enable -y nodejs:20 && dnf install -y nodejs - then ZIGMon draws them by itself.'));
+    host.appendChild(nn);
+  }
+  espDeckRender().then(function () {}, function () {});
   pages.forEach(function (pg, pi) {
     var card = el('div', 'esp-deck-page');
     var head = el('div', 'esp-deck-ph');
@@ -51872,10 +51940,10 @@ function espDeckDraw(host, g) {
       t.type = 'button';
       t.dataset.page = pi; t.dataset.slot = i;
       if (slot) {
-        // (5.93.6) drawn as the screen draws it: its look, its colour, its name and its state now
-        var cv = el('canvas', 'esp-deck-cv');
-        t.appendChild(cv);
-        setTimeout(function () { espDeckTileDraw(cv, slot, it, pg); }, 0);
+        // (5.93.6) drawn as the screen draws it: (PROTOCOL.md 25.4) the Stream Deck key ZIGMon sends it, by the plugin's code
+        var face = el('div', 'esp-deck-face');
+        t.appendChild(face);
+        espDeckTileDraw(face, slot, it);
         t.appendChild(el('span', 'esp-deck-nm', (slot.label || (it && it.name) || slot.id)));
         if (!it) t.appendChild(el('span', 'esp-deck-warn', 'gone'));
         else if (!it.visible) t.appendChild(el('span', 'esp-deck-warn', 'not granted'));
@@ -52001,7 +52069,11 @@ function espDeckFacts(d, pages) {
   return espShFacts([
     ['Pages', pages.length + ' of 8'],
     ['On the gateway', d.sent === d.rev && d.rev ? 'rev ' + d.rev + ', in sync' : d.rev ? 'waiting to send rev ' + d.rev : 'nothing sent yet', d.sent === d.rev && d.rev ? 'ok' : ''],
-    ['Last error', d.error || 'none', d.error ? 'warn' : '']]);
+    ['Last error', d.error || 'none', d.error ? 'warn' : ''],
+    // (PROTOCOL.md 25.4) who draws the tiles: ZIGMon, as the Stream Deck's keys, or the gateway its own way
+    ['Tiles drawn', !d.render ? '\u2014' : d.render.node === false ? 'by the gateway (no Node.js here)'
+      : d.render.gateway === false ? 'by the gateway (until 1.15.5)'
+      : 'as Stream Deck keys' + (d.render.sent ? ', ' + d.render.sent + ' sent' : ''), d.render && d.render.node && d.render.gateway ? 'ok' : '']]);
 }
 function espShDeckReload(host, g) {
   espAsk({action: 'deck_get', id: g.id}, null).then(function (d) {
@@ -52014,7 +52086,8 @@ function espDeckDirty(host) {
   var b = host.querySelector('.esp-deck-save');
   if (b) b.disabled = false;
 }
-// (5.93.6) a slot as kept: null, or {id, style?, accent?, label?} (an id alone before 5.93.6)
+// (5.93.6) a slot as kept: null, or {id, kind?, ...its Stream Deck key's settings} (an id alone before 5.93.6; 5.93.6 kept
+// style / accent / label)
 function espDeckSlot(x) {
   if (!x) return null;
   if (typeof x === 'string') return x === '-' ? null : {id: x};
@@ -52026,25 +52099,65 @@ function espDeckSwap(pages, p1, s1, p2, s2) {
   while (b.length <= s2) b.push(null);
   a[s1] = b[s2] || null; b[s2] = x;
 }
-// one tile drawn as the display draws it: the screens' "lamp and state" widget in the tile's look and colour
-function espDeckTileDraw(cv, slot, it, pg) {
-  if (!cv.isConnected && !cv.parentNode) return;
-  var r = cv.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
-  var W = Math.max(60, Math.round(r.width || 120)), H = Math.max(50, Math.round(r.height || 90));
-  cv.width = W * dpr; cv.height = H * dpr;
-  var c = cv.getContext('2d');
-  c.setTransform(dpr, 0, 0, dpr, 0, 0);
-  c.fillStyle = ESP_PS_P.BG; c.fillRect(0, 0, W, H);
-  var byId = {};
-  if (it) byId[it.id] = it;
-  var w = {type: 'state', item: slot.id, label: slot.label || (it ? it.name : slot.id), at: [0, 0, 1, 1]};
-  if (slot.style) w.style = slot.style;
-  if (slot.accent) w.accent = slot.accent;
-  try { espPsDrawWidget(c, w, 3, 3, W - 6, H - 6, byId); } catch (e) { /* a look the page does not know: left blank */ }
+// (esp32 PROTOCOL.md 25.4) The Stream Deck plugin's own key drawing (web/deck-render.js, built from streamdeck/src/render):
+// the editor draws every tile, every look and every preview with it - the very code the plugin draws its keys with and
+// ZIGMon's helper draws the gateway's pixels with. Loaded when a deck is first shown.
+var DECK_RENDER_JS = 'deck-render.js?v=450f763baa9a';
+var DECK_R = {p: null, R: null};
+function espDeckRender() {
+  if (DECK_R.R) return Promise.resolve(DECK_R.R);
+  if (!DECK_R.p) DECK_R.p = new Promise(function (res, rej) {
+    var s = document.createElement('script');
+    s.src = DECK_RENDER_JS;
+    s.onload = function () { if (window.ZigmonDeckRender) { DECK_R.R = window.ZigmonDeckRender; res(DECK_R.R); } else rej(new Error('deck-render.js said nothing')); };
+    s.onerror = function () { DECK_R.p = null; rej(new Error('deck-render.js could not be loaded')); };
+    document.head.appendChild(s);
+  });
+  return DECK_R.p;
 }
-// (5.93.6) a tile as a Stream Deck key is set up: what it runs, its look, its colour, a name of your own
+function espDeckUri(svg) { return 'data:image/svg+xml;charset=utf8,' + encodeURIComponent(svg); }
+// a slot's key settings: everything but its item and action (a 5.93.6 slot's style is the plugin's theme of that name)
+function espDeckSettings(slot) {
+  var s = {};
+  Object.keys(slot || {}).forEach(function (k) { if (k !== 'id' && k !== 'kind' && k !== 'style') s[k] = slot[k]; });
+  if (!s.theme && slot && slot.style && slot.style !== 'classic') s.theme = slot.style;
+  return s;
+}
+// what the drawing is given for a tile: the item as the plugin is sent it, the key's action and settings, its graph
+function espDeckInput(slot, it) {
+  var t = {item: it.deck, settings: espDeckSettings(slot)};
+  if (slot.kind) t.kind = slot.kind;
+  var se = ((ESP_DECK.d || {}).series || {})[it.id];
+  if (se && se.length) t.series = se;
+  return t;
+}
+// one tile: the plugin's key, drawn as the gateway's screen shows it - the square key centred in the tile's place
+function espDeckTileDraw(box, slot, it) {
+  var R = DECK_R.R;
+  box.textContent = '';
+  if (!R || !it || !it.deck) {
+    box.appendChild(el('span', 'esp-deck-wait', it ? '\u2026' : 'gone'));
+    if (!R && it) espDeckRender().then(function () { if (box.isConnected) espDeckTileDraw(box, slot, it); }, function () {});
+    return;
+  }
+  var img = el('img', 'esp-deck-key');
+  img.alt = ''; img.draggable = false;   // the tile is what is dragged, never its picture
+  try { img.src = espDeckUri(R.renderTile(espDeckInput(slot, it))); } catch (e) { img.alt = 'not drawn'; }
+  box.appendChild(img);
+}
+// the tile's size on the gateway's screen (as ZIGMon draws it), in words
+function espDeckPx(pg) {
+  var z = ((ESP_DECK.d || {}).render || {}).sizes || {};
+  var p = z[pg.cols + 'x' + pg.rows];
+  return p ? p[0] + ' \u00d7 ' + p[1] + ' px' : '';
+}
+
+// (5.93.6, PROTOCOL.md 25.4) a tile set up as a Stream Deck key: what it runs, which action it is, and the property
+// inspector's Look card for it - the same choices, in the same words and groups as the plugin's, drawn by its own code
 function espDeckPick(host, g, pg, slot) {
   var cur = espDeckSlot(pg.tiles[slot]) || {id: null};
+  if (cur.style && !cur.theme && cur.style !== 'classic') cur.theme = cur.style;
+  delete cur.style;
   var box = el('div', 'esp-deck-ed');
   var left = el('div', 'esp-deck-ed-l');
   var right = el('div', 'esp-deck-ed-r');
@@ -52056,29 +52169,10 @@ function espDeckPick(host, g, pg, slot) {
   left.appendChild(qsAttach(q, ESP_DECK_QS));
   var list = el('div', 'esp-deck-list');
   left.appendChild(list);
-  // the preview and the look
-  var pv = el('div', 'esp-deck-pv');
-  var pcv = el('canvas', 'esp-deck-pvcv');
-  pv.appendChild(pcv);
-  right.appendChild(pv);
-  var nmf = el('input', 'esp-deck-lab');
-  nmf.type = 'text'; nmf.maxLength = 23; nmf.value = cur.label || '';
-  var looks = el('div', 'esp-ps-looks esp-deck-looks');
-  var acc = el('div', 'esp-ps-accents');
-  var redraw = function () {
-    var it = cur.id ? espDeckItem(cur.id) : null;
-    nmf.placeholder = it ? it.name : 'Its own name';
-    espDeckTileDraw(pcv, cur.id ? cur : {id: '', label: 'Pick an item'}, it, pg);
-    Array.prototype.forEach.call(looks.querySelectorAll('.esp-ps-look'), function (b) {
-      b.classList.toggle('on', (cur.style || 'classic') === b.dataset.look);
-      var one = JSON.parse(JSON.stringify(cur.id ? cur : {id: '', label: 'Item'}));
-      if (b.dataset.look === 'classic') delete one.style; else one.style = b.dataset.look;
-      espDeckTileDraw(b.querySelector('canvas'), one, it, pg);
-    });
-    Array.prototype.forEach.call(acc.querySelectorAll('.esp-ps-sw'), function (b) {
-      b.classList.toggle('on', b.classList.contains('auto') ? !cur.accent : cur.accent === b.title);
-    });
-    Array.prototype.forEach.call(list.querySelectorAll('.esp-deck-li'), function (b) { b.classList.toggle('on', b.dataset.id === cur.id); });
+  var ui = {colourTab: 'on', glyphOpen: false, sizing: false};
+  var set = function (patch) {
+    Object.keys(patch).forEach(function (k) { if (patch[k] === undefined || patch[k] === null || patch[k] === '') delete cur[k]; else cur[k] = patch[k]; });
+    draw();
   };
   var fill = function () {
     list.textContent = '';
@@ -52088,35 +52182,327 @@ function espDeckPick(host, g, pg, slot) {
       r.type = 'button'; r.dataset.id = it.id;
       r.appendChild(el('b', '', it.name));
       r.appendChild(el('span', 'dim', [it.room, it.kind, it.visible ? '' : 'not granted', it.ro ? 'shows only' : it.allowed === false ? 'not granted to run' : ''].filter(Boolean).join(' \u00b7 ')));
-      r.onclick = function () { cur.id = it.id; redraw(); };
+      r.onclick = function () {
+        if (cur.id !== it.id) delete cur.kind;   // another item: the action it most likely is, until chosen
+        cur.id = it.id;
+        Array.prototype.forEach.call(list.querySelectorAll('.esp-deck-li'), function (b) { b.classList.toggle('on', b.dataset.id === cur.id); });
+        draw();
+      };
       list.appendChild(r);
     });
   };
   q.oninput = fill;
   fill();
-  ESP_PS_LOOKS.forEach(function (lk) {
-    var b = el('button', 'esp-ps-look'); b.type = 'button'; b.dataset.look = lk[0]; b.title = lk[2];
-    var c = el('canvas'); b.appendChild(c);
-    b.appendChild(el('span', '', lk[1]));
-    b.onclick = function () { if (lk[0] === 'classic') delete cur.style; else cur.style = lk[0]; redraw(); };
-    looks.appendChild(b);
-  });
-  var sw0 = el('button', 'esp-ps-sw auto'); sw0.type = 'button'; sw0.title = 'By its state: green when on, red when alerting'; sw0.textContent = 'State';
-  sw0.onclick = function () { delete cur.accent; redraw(); };
-  acc.appendChild(sw0);
-  ESP_PS_ACCENTS.forEach(function (hx) {
-    var b = el('button', 'esp-ps-sw'); b.type = 'button'; b.style.background = hx; b.title = hx;
-    b.onclick = function () { cur.accent = hx; redraw(); };
-    acc.appendChild(b);
-  });
-  var pc = el('input', 'esp-ps-color'); pc.type = 'color'; pc.value = cur.accent || '#58a6ff'; pc.title = 'Any colour';
-  pc.oninput = function () { cur.accent = pc.value.toLowerCase(); redraw(); };
-  acc.appendChild(pc);
-  nmf.oninput = function () { if (nmf.value.trim()) cur.label = nmf.value; else delete cur.label; redraw(); };
-  right.appendChild(espPsField('Name', nmf, true));
-  right.appendChild(espPsField('Look', looks, true));
-  right.appendChild(espPsField('Colour', acc, true));
-  right.appendChild(el('p', 'esp-ps-hint', 'The looks of the Stream Deck plugin\u2019s keys. A gateway before firmware 1.15.4 draws every tile classic.'));
+  var draw = function () {
+    var R = DECK_R.R;
+    var keepTop = right.scrollTop;
+    right.textContent = '';
+    var it = cur.id ? espDeckItem(cur.id) : null;
+    if (!R) {
+      right.appendChild(el('div', 'esp-deck-pv', 'Loading the Stream Deck\u2019s drawing\u2026'));
+      espDeckRender().then(draw, function (e) { right.textContent = ''; right.appendChild(el('div', 'esp-fb-note warn', String(e.message || e))); });
+      return;
+    }
+    if (!it || !it.deck) { right.appendChild(el('div', 'esp-deck-pv dim', 'Pick what the tile runs: it is drawn here as its Stream Deck key.')); return; }
+    var inp = espDeckInput(cur, it);
+    var L;
+    try { L = R.tileLooks(inp); } catch (e) { right.appendChild(el('div', 'esp-fb-note warn', 'Not drawn: ' + (e.message || e))); return; }
+    var s = R.cleanSettings(espDeckSettings(cur));
+    var theme = s.theme || 'classic';
+    var shown = function (k) { return typeof s[k] === 'boolean' ? s[k] : k === 'showGraph' ? L.kind !== 'thermostat' : k !== 'showScale'; };
+    var h2 = function (iconName, words, count) {
+      var h = el('h3', 'esp-deck-h');
+      h.appendChild(el('span', '', words));
+      if (count) h.appendChild(el('span', 'esp-deck-count', count));
+      return h;
+    };
+    var chips = function (label, opts, now, key) {
+      var w = el('div', 'esp-deck-chips');
+      opts.forEach(function (o) {
+        var c = el('button', 'esp-deck-chip' + (String(now) === String(o[0]) ? ' on' : ''), o[1]);
+        c.type = 'button'; c.dataset.key = key; c.dataset.v = o[0];
+        c.onclick = function () { var p = {}; p[key] = o[2] ? o[2]() : o[0]; set(p); };
+        w.appendChild(c);
+      });
+      var f = el('div', 'esp-deck-f');
+      if (label) f.appendChild(el('label', 'esp-deck-fl', label));
+      f.appendChild(w);
+      return f;
+    };
+    var sw = function (label, hint, key, on) {
+      var x = el('button', 'esp-deck-sw' + (on ? ' on' : ''));
+      x.type = 'button'; x.dataset.key = key;
+      var t = el('span', 'esp-deck-swt');
+      t.appendChild(el('b', '', label));
+      if (hint) t.appendChild(el('span', 'dim', hint));
+      x.appendChild(t);
+      x.appendChild(el('span', 'esp-deck-swk'));
+      x.onclick = function () { var p = {}; p[key] = !on; set(p); };
+      return x;
+    };
+    var sep = function () { right.appendChild(el('div', 'esp-deck-sep')); };
+    // the key now: as a Stream Deck key and as the screen shows it
+    var pv = el('div', 'esp-deck-pv');
+    var big = el('img', 'esp-deck-pvkey'); big.alt = ''; big.src = espDeckUri(L.svg); big.dataset.pic = 'key';
+    pv.appendChild(big);
+    var onScreen = el('div', 'esp-deck-pvscr');
+    var px = ((ESP_DECK.d.render || {}).sizes || {})[pg.cols + 'x' + pg.rows];
+    if (px) { onScreen.style.width = px[0] + 'px'; onScreen.style.height = px[1] + 'px'; }
+    var small = el('img', 'esp-deck-key'); small.alt = ''; small.src = big.src;
+    onScreen.appendChild(small);
+    var pvs = el('div', 'esp-deck-pvs');
+    pvs.appendChild(onScreen);
+    pvs.appendChild(el('span', 'dim', px ? 'On its screen: ' + px[0] + ' \u00d7 ' + px[1] + ' px' : ''));
+    pv.appendChild(pvs);
+    right.appendChild(pv);
+    // the action: as which Stream Deck key the tile is drawn
+    var kinds = R.kindsFor(it.deck);
+    if (kinds.length > 1) right.appendChild(chips('Stream Deck action', kinds.map(function (k) { return [k, R.ACTION_WORDS[k] || k]; }), L.kind, 'kind'));
+    // ---- Look (pi.ts lookCard) ----
+    right.appendChild(h2('sparkle', 'Look', (R.THEMES.filter(function (t) { return t.id === theme; })[0] || {name: 'Classic'}).name));
+    if (L.on && L.off) {
+      var pair = el('div', 'esp-deck-pair');
+      [[L.on, L.words[0], 'ok'], [L.off, L.words[1], '']].forEach(function (x) {
+        var fg = el('figure', '');
+        var i = el('img', ''); i.alt = ''; i.src = espDeckUri(x[0]);
+        fg.appendChild(i);
+        var cap = el('figcaption', '');
+        cap.appendChild(el('span', 'esp-deck-dot ' + x[2]));
+        cap.appendChild(document.createTextNode(x[1]));
+        fg.appendChild(cap);
+        pair.appendChild(fg);
+      });
+      right.appendChild(pair);
+    }
+    var grid = el('div', 'esp-deck-looks');
+    L.themes.forEach(function (t) {
+      var b = el('button', 'esp-deck-look' + (t.id === theme ? ' sel' : ''));
+      b.type = 'button'; b.dataset.look = t.id; b.title = t.name + ' - ' + t.hint;
+      var i = el('img', ''); i.alt = ''; i.src = espDeckUri(t.svg);
+      b.appendChild(i);
+      b.appendChild(el('span', '', t.name));
+      b.onclick = function () { set({theme: t.id === 'classic' ? undefined : t.id}); };
+      grid.appendChild(b);
+    });
+    right.appendChild(grid);
+    if (L.heat.length) {
+      right.appendChild(h2('flame', 'Heating look', s.heatLook ? R.HEAT_LOOKS[s.heatLook - 1] : 'Off'));
+      var hg = el('div', 'esp-deck-looks');
+      var own = el('button', 'esp-deck-look' + (!s.heatLook ? ' sel' : ''));
+      own.type = 'button'; own.dataset.heat = '0';
+      var oi = el('img', ''); oi.alt = ''; oi.src = espDeckUri(L.svg); own.appendChild(oi);
+      own.appendChild(el('span', '', 'As the look above'));
+      own.onclick = function () { set({heatLook: undefined}); };
+      hg.appendChild(own);
+      L.heat.forEach(function (x) {
+        var b = el('button', 'esp-deck-look' + (s.heatLook === x.id ? ' sel' : ''));
+        b.type = 'button'; b.dataset.heat = x.id;
+        var i = el('img', ''); i.alt = ''; i.src = espDeckUri(x.svg); b.appendChild(i);
+        b.appendChild(el('span', '', x.id + '. ' + x.name));
+        b.onclick = function () { set({heatLook: x.id}); };
+        hg.appendChild(b);
+      });
+      right.appendChild(hg);
+      right.appendChild(el('p', 'esp-ps-hint', 'For a heated room: its name, the mode on now (eco, max...), how far its valves are open and its temperature behind. Off by default.'));
+    }
+    sep();
+    // the icon, apart from the look
+    var gl = R.GLYPHS.filter(function (x) { return x.id === s.glyph; })[0];
+    right.appendChild(h2('grid', 'Icon', gl ? gl.name : 'Automatic'));
+    var gnow = el('div', 'esp-deck-gnow');
+    gnow.appendChild(el('span', 'dim', gl ? 'Drawn by every look, in place of the key\u2019s own icon' : 'The key\u2019s own icon, as it has always been'));
+    var gt = el('button', 'btn ghost small', ui.glyphOpen ? 'Done' : 'Change\u2026'); gt.type = 'button'; gt.dataset.key = 'glyphToggle';
+    gt.onclick = function () { ui.glyphOpen = !ui.glyphOpen; draw(); };
+    if (gl) { var ga = el('button', 'btn ghost small', 'Automatic'); ga.type = 'button'; ga.onclick = function () { set({glyph: undefined}); }; gnow.appendChild(ga); }
+    gnow.appendChild(gt);
+    right.appendChild(gnow);
+    if (ui.glyphOpen) {
+      var glist = el('div', 'esp-deck-glyphs');
+      R.GLYPH_GROUPS.forEach(function (grp) {
+        glist.appendChild(el('div', 'esp-deck-gh', grp.name));
+        var row = el('div', 'esp-deck-gg');
+        R.GLYPHS.filter(function (x) { return x.group === grp.id; }).forEach(function (x) {
+          var b = el('button', 'esp-deck-gl' + (s.glyph === x.id ? ' sel' : ''));
+          b.type = 'button'; b.dataset.glyph = x.id; b.title = x.name;
+          b.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true">' + R.iconMarkup(x.id) + '</svg>';
+          b.appendChild(el('span', '', x.name));
+          b.onclick = function () { set({glyph: x.id}); };
+          row.appendChild(b);
+        });
+        glist.appendChild(row);
+      });
+      right.appendChild(glist);
+    }
+    // a Scene key: its middle and its state
+    if (L.kind === 'scene') {
+      right.appendChild(chips('Show in the middle', [['', 'Scene name / state'], ['power', 'Total power of its devices']], s.sceneShow || '', 'sceneShow'));
+      var st = s.sceneState || (s.showState === false ? 'hidden' : 'run');
+      right.appendChild(chips('The scene\u2019s state', [['run', 'Run / done'], ['control', 'On / off, like a Control key'], ['hidden', 'Hidden']], st, 'sceneState'));
+    }
+    // a switch's way to off, and how watts are said
+    if (L.countdown) {
+      sep();
+      right.appendChild(h2('hourglass', 'Switch-off countdown'));
+      right.appendChild(sw('Countdown frame', 'The frame drains as the time runs out; a full frame with an hourglass while a sensor still holds it on', 'countdownFrame', s.countdownFrame !== false));
+      right.appendChild(sw('Time left', '\u201c0:12\u201d on a small tab at the top of the frame', 'countdownText', s.countdownText !== false));
+    }
+    if (L.watts) {
+      sep();
+      right.appendChild(h2('bolt', 'Watts'));
+      right.appendChild(chips('Decimals', [['', 'As every key (Auto \u00b7 4.2 \u00b7 87)'], ['auto', 'Auto \u00b7 4.2 \u00b7 87'], ['none', 'None \u00b7 4'], ['one', 'One \u00b7 4.2 \u00b7 87.4']], s.powerDecimals || '', 'powerDecimals'));
+      right.appendChild(chips('Unit', [['', 'As every key (W small, grey)'], ['small', 'W small, grey'], ['same', 'W same size'], ['hidden', 'Hidden']], s.powerUnit || '', 'powerUnit'));
+      right.appendChild(chips('Kilowatts', [['', 'As every key (From 1000 W \u00b7 1.23 kW)'], ['auto', 'From 1000 W \u00b7 1.23 kW'], ['never', 'Always W \u00b7 1234 W']], s.powerKw || '', 'powerKw'));
+    }
+    sep();
+    // the colours: On and Off (and a lock's Working), by name or your own
+    var tabs = L.colourTabs;
+    if (tabs.indexOf(ui.colourTab) < 0) ui.colourTab = 'on';
+    var KEY = {on: 'accent', off: 'accentOff', busy: 'accentBusy'};
+    var autoOf = {on: L.autoOn, off: '#8B94A3', busy: '#D29922'};
+    var ch = el('div', 'esp-deck-chead');
+    ch.appendChild(el('label', 'esp-deck-fl', 'Colours'));
+    var seg = el('div', 'esp-deck-seg');
+    tabs.forEach(function (t) {
+      var v = s[KEY[t]];
+      var b = el('button', t === ui.colourTab ? 'on' : '');
+      b.type = 'button'; b.dataset.tab = t;
+      var dot = el('span', 'esp-deck-cdot' + (v ? '' : ' auto')); dot.style.background = R.colourOf(v) || autoOf[t];
+      b.appendChild(dot); b.appendChild(document.createTextNode(R.COLOUR_TAB_WORDS[t]));
+      b.onclick = function () { ui.colourTab = t; draw(); };
+      seg.appendChild(b);
+    });
+    ch.appendChild(seg);
+    right.appendChild(ch);
+    var tab = ui.colourTab, cv = s[KEY[tab]];
+    var sws = el('div', 'esp-ps-accents esp-deck-sws');
+    var a0 = el('button', 'esp-ps-sw auto' + (cv ? '' : ' on'), 'Auto'); a0.type = 'button'; a0.dataset.v = '';
+    a0.title = tab === 'on' ? 'Auto - the item\u2019s own colour' : tab === 'busy' ? 'Auto - amber' : 'Auto - the look\u2019s own off style';
+    a0.onclick = function () { var p = {}; p[KEY[tab]] = undefined; set(p); };
+    sws.appendChild(a0);
+    R.SWATCH_ORDER.filter(function (x) { return R.ACCENTS[x]; }).forEach(function (id) {
+      var b = el('button', 'esp-ps-sw' + (cv === id ? ' on' : '')); b.type = 'button'; b.dataset.v = id;
+      b.style.background = R.ACCENTS[id].colour; b.title = R.ACCENTS[id].name;
+      b.onclick = function () { var p = {}; p[KEY[tab]] = id; set(p); };
+      sws.appendChild(b);
+    });
+    var pc = el('input', 'esp-ps-color'); pc.type = 'color'; pc.dataset.v = 'custom';
+    pc.value = (R.colourOf(cv) || autoOf[tab]).toLowerCase(); pc.title = 'Your own colour\u2026';
+    if (cv && /^#/.test(cv)) pc.classList.add('on');
+    pc.onchange = function () { var p = {}; p[KEY[tab]] = pc.value.toUpperCase(); set(p); };
+    sws.appendChild(pc);
+    right.appendChild(sws);
+    var named = cv && R.ACCENTS[cv] ? R.ACCENTS[cv].name : cv ? 'Custom ' + cv : 'Auto - ' + R.AUTO_WORDS[tab];
+    right.appendChild(el('p', 'esp-ps-hint', named + '. ' + (tab === 'busy' ? 'Working: from the press until the lock answers (a few seconds), the key in this colour.'
+      : tab === 'on' ? 'Lit, on, heating, open: the key in this colour.'
+      : ['reading', 'computed', 'scene', 'status'].indexOf(L.kind) >= 0 ? 'This item is not on or off: the On colour is its colour, the Off colour tints what is drawn grey while it is idle.'
+      : 'Off: the border, icon and state in this colour, as each look draws them. Auto keeps the look\u2019s own grey.')));
+    // the label, long names
+    var lab = el('input', 'esp-deck-lab');
+    lab.type = 'text'; lab.maxLength = R.LABEL_MOST; lab.value = cur.label || ''; lab.placeholder = it.name;
+    lab.onchange = function () { set({label: lab.value.trim() || undefined}); };
+    var lf = el('div', 'esp-deck-f');
+    lf.appendChild(el('label', 'esp-deck-fl', 'Label on the key (empty = the item\u2019s name)'));
+    lf.appendChild(lab);
+    right.appendChild(lf);
+    right.appendChild(chips('Long names', [['fit', 'Shrink to fit'], ['wrap', 'Two lines'], ['cut', 'One line']], s.nameFit || (theme === 'classic' ? 'cut' : 'fit'), 'nameFit'));
+    sep();
+    // the sizes: a row per kind of text it draws, a row per element its look draws
+    var sz = el('div', 'esp-deck-sizes');
+    var sh = h2('edit', 'Sizes');
+    var any = R.SIZE_KEYS.some(function (k) { return s[k] !== undefined; });
+    if (any) { var ra = el('button', 'esp-deck-lnk', 'Reset all'); ra.type = 'button'; ra.onclick = function () { var p = {}; R.SIZE_KEYS.forEach(function (k) { p[k] = undefined; }); set(p); }; sh.appendChild(ra); }
+    sz.appendChild(sh);
+    sz.appendChild(el('p', 'esp-ps-hint', 'Each kind of text and each element, 50 \u2013 200 %. Too big for its place, it shrinks to fit; what is beside it gives way.'));
+    var row = function (key, word) {
+      var v = s[key] || 100;
+      var r = el('div', 'esp-deck-szr' + (s[key] ? ' set' : ''));
+      r.dataset.key = key;
+      r.appendChild(el('span', 'tl', word));
+      var mi = el('button', 'btn ghost small', '\u2212'); mi.type = 'button'; mi.disabled = v <= R.TEXT_MIN;
+      var rg = el('input', ''); rg.type = 'range'; rg.min = R.TEXT_MIN; rg.max = R.TEXT_MAX; rg.step = R.TEXT_STEP; rg.value = v;
+      var pl = el('button', 'btn ghost small', '+'); pl.type = 'button'; pl.disabled = v >= R.TEXT_MAX;
+      var pcn = el('span', 'pc', v + ' %');
+      var put = function (x) { x = Math.max(R.TEXT_MIN, Math.min(R.TEXT_MAX, Math.round(x / R.TEXT_STEP) * R.TEXT_STEP)); var p = {}; p[key] = x === 100 ? undefined : x; set(p); };
+      mi.onclick = function () { put(v - R.TEXT_STEP); };
+      pl.onclick = function () { put(v + R.TEXT_STEP); };
+      rg.oninput = function () { pcn.textContent = rg.value + ' %'; };
+      rg.onchange = function () { put(+rg.value); };
+      r.appendChild(mi); r.appendChild(rg); r.appendChild(pl); r.appendChild(pcn);
+      if (s[key]) { var rs = el('button', 'esp-deck-lnk', 'Reset'); rs.type = 'button'; rs.onclick = function () { var p = {}; p[key] = undefined; set(p); }; r.appendChild(rs); }
+      return r;
+    };
+    sz.appendChild(el('div', 'esp-deck-szh', 'Text'));
+    L.texts.forEach(function (t) { sz.appendChild(row(t.key, t.word)); });
+    if (L.elems.length) {
+      sz.appendChild(el('div', 'esp-deck-szh', 'Elements'));
+      L.elems.forEach(function (e) { sz.appendChild(row(e.key, e.word)); });
+    }
+    right.appendChild(sz);
+    sep();
+    // what is shown
+    right.appendChild(h2('info', 'Shown on the key'));
+    var wrap = el('div', 'esp-deck-chips');
+    L.info.forEach(function (x) {
+      var on = shown(x.key);
+      var c = el('button', 'esp-deck-chip tog' + (on ? ' on' : ''), (on ? '\u2713 ' : '') + x.word);
+      c.type = 'button'; c.dataset.key = x.key;
+      c.onclick = function () { var p = {}; p[x.key] = !on; set(p); };
+      wrap.appendChild(c);
+    });
+    right.appendChild(wrap);
+    var bb = el('div', 'esp-deck-btns');
+    var ev = el('button', 'btn ghost small', 'Everything'); ev.type = 'button';
+    ev.onclick = function () { var p = {}; L.info.forEach(function (x) { p[x.key] = x.key === 'showGraph' && L.kind === 'thermostat' ? true : undefined; }); set(p); };
+    var io = el('button', 'btn ghost small', 'Icon only'); io.type = 'button';
+    io.onclick = function () { var p = {}; L.info.forEach(function (x) { p[x.key] = x.key === 'showIcon'; }); set(p); };
+    bb.appendChild(ev); bb.appendChild(io);
+    right.appendChild(bb);
+    if (['reading', 'computed', 'thermostat', 'power'].indexOf(L.kind) >= 0 && shown('showGraph')) {
+      right.appendChild(chips('Graph over the last', R.SPAN_WORDS.map(function (x) { return [String(x[0]), x[1]]; }), String(s.span || 86400), 'span'));
+      Array.prototype.forEach.call(right.querySelectorAll('.esp-deck-chip[data-key="span"]'), function (c) { c.onclick = function () { set({span: +c.dataset.v === 86400 ? undefined : +c.dataset.v}); }; });
+      right.appendChild(sw('Min / max on the graph', '', 'showScale', s.showScale === true));
+      if (L.kind === 'thermostat') right.appendChild(sw('The target as a dashed line', '', 'showTarget', s.showTarget !== false));
+      right.appendChild(el('p', 'esp-ps-hint', 'ZIGMon draws the graph from its own history; it is fetched again every few minutes.'));
+    }
+    // ---- Options that change how the key looks (pi.ts optionsCard); what a press does is the gateway's: the item's
+    // own action, with the deck's grants
+    if (L.kind === 'reading' || L.kind === 'computed') {
+      sep();
+      right.appendChild(h2('gear', 'Options'));
+      right.appendChild(chips('Decimals', [['-1', 'As ZIGMon'], ['0', '0'], ['1', '0.0'], ['2', '0.00']], String(s.decimals === undefined ? -1 : s.decimals), 'decimals'));
+      Array.prototype.forEach.call(right.querySelectorAll('.esp-deck-chip[data-key="decimals"]'), function (c) { c.onclick = function () { set({decimals: c.dataset.v === '-1' ? undefined : +c.dataset.v}); }; });
+      right.appendChild(el('label', 'esp-deck-fl', 'Colours: amber and red outside these'));
+      var g2 = el('div', 'esp-deck-grid2');
+      [['Amber below', 'warnBelow'], ['Amber above', 'warnAbove'], ['Red below', 'critBelow'], ['Red above', 'critAbove']].forEach(function (x) {
+        var f = el('div', 'esp-deck-f');
+        f.appendChild(el('label', 'esp-deck-fl', x[0]));
+        var i = el('input', ''); i.type = 'number'; i.step = 'any'; i.placeholder = '\u2014'; i.dataset.key = x[1];
+        i.value = s[x[1]] === undefined ? '' : String(s[x[1]]);
+        i.onchange = function () { var p = {}; p[x[1]] = i.value === '' ? undefined : Number(i.value); set(p); };
+        f.appendChild(i);
+        g2.appendChild(f);
+      });
+      right.appendChild(g2);
+    }
+    if (L.kind === 'thermostat') {
+      sep();
+      right.appendChild(h2('gear', 'Options'));
+      right.appendChild(chips('The key shows', [['dial', 'Dial'], ['mode', 'Mode, big']], s.thermoShow === 'mode' ? 'mode' : 'dial', 'thermoShow'));
+      Array.prototype.forEach.call(right.querySelectorAll('.esp-deck-chip[data-key="thermoShow"]'), function (c) { c.onclick = function () { set({thermoShow: c.dataset.v === 'mode' ? 'mode' : undefined}); }; });
+    }
+    if (L.kind === 'sms') {
+      sep();
+      right.appendChild(chips('The key is', [['last', 'The latest SMS'], ['compose', 'Write new'], ['status', 'SMS status']], s.smsMode || 'last', 'smsMode'));
+    }
+    if (L.kind === 'timer') {
+      sep();
+      right.appendChild(chips('On for', [[5, '5 min'], [10, '10 min'], [15, '15 min'], [30, '30 min'], [60, '1 h'], [120, '2 h']], String(s.minutes || 30), 'minutes'));
+    }
+    right.appendChild(el('p', 'esp-ps-hint esp-deck-note', 'Drawn by the Stream Deck plugin\u2019s own code, exactly as its keys. A press runs the item\u2019s own action with the grants below. '
+      + ((ESP_DECK.d.render || {}).node === false ? 'Install Node.js to draw tiles exactly like the Stream Deck: until then the gateway draws them its own way.'
+        : (ESP_DECK.d.render || {}).gateway === false ? 'This gateway draws its tiles its own way until its firmware is 1.15.5 or newer.' : '')));
+    right.scrollTop = keepTop;
+  };
   zmodal('Tile ' + (slot + 1) + (pg.name ? ' on ' + pg.name : ''), box, [
     {words: 'Clear this tile', icon: 'trash', go: function () { pg.tiles[slot] = null; espDeckDirty(host); closeZModal(); espDeckDraw(host, g); }},
     {spacer: true},
@@ -52125,13 +52511,13 @@ function espDeckPick(host, g, pg, slot) {
       if (!cur.id) { toast('Pick what the tile runs first', false); return; }
       while (pg.tiles.length <= slot) pg.tiles.push(null);
       var keep = {id: cur.id};
-      if (cur.style) keep.style = cur.style;
-      if (cur.accent) keep.accent = cur.accent;
-      if (cur.label && cur.label.trim()) keep.label = cur.label.trim();
+      if (cur.kind) keep.kind = cur.kind;
+      var cl = DECK_R.R ? DECK_R.R.cleanSettings(espDeckSettings(cur)) : espDeckSettings(cur);
+      Object.keys(cl).forEach(function (k) { keep[k] = cl[k]; });
       pg.tiles[slot] = Object.keys(keep).length > 1 ? keep : cur.id;
       espDeckDirty(host); closeZModal(); espDeckDraw(host, g);
     }}], 'large');
-  setTimeout(function () { redraw(); try { q.focus(); } catch (e) {} }, 30);
+  setTimeout(function () { draw(); try { q.focus(); } catch (e) {} }, 30);
 }
 /* (5.93, esp32 PROTOCOL.md 26) The Raspberry Pi's Pirate Audio display: screens laid out here - a name over a 6 x 6
    grid of widgets fed by the deck's catalogue (the same items, the same grants as a deck) and by ZIGMon itself (the

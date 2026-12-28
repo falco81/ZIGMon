@@ -57,6 +57,7 @@ back as the firmware does, and
 
     python3 test/mockesp.py --image 1.0.4 [esp32s3] out.bin     # a fake image for a firmware repository
 """
+import base64
 import collections
 import hashlib
 import hmac
@@ -272,6 +273,10 @@ class FakeGateway(object):
         # (ZIGMon 5.92, esp32 PROTOCOL.md 25) an M5Stack Core2's deck: what ZIGMon pushed
         self.deck_layouts = []           # every POST m/deck/layout: its body
         self.deck_states = []            # every POST m/deck/state: its body
+        # (esp32 PROTOCOL.md 25.4, firmware 1.15.5) each tile's picture: assembled from its pieces as the firmware does
+        self.deck_image_calls = []       # every POST m/deck/image: its body
+        self.deck_images = {}            # (page, tile) -> {'id', 'img', 'w', 'h', 'px': bytes of RGB565 LE}
+        self.deck_coming = {}            # (page, tile) -> the picture being put together
         self.ps_screens = []             # (PROTOCOL.md 26) every POST m/pirateaudio/screens: its body (a Pi)
         self.ps_values = []              # ... every POST m/pirateaudio/values
         self.fw = fw or ('1.1.0' if ir or rf433 else FW if led else '1.0.0')
@@ -1021,10 +1026,15 @@ class FakeGateway(object):
             with self.lock:
                 if call == 'layout' and method == 'POST':
                     self.deck_layouts.append(json.loads(json.dumps(body)))
+                    self.deck_images, self.deck_coming = {}, {}     # (1.15.5) a new layout drops the pictures
                     return self.answer(h, 200, {'ok': True, 'rev': body.get('rev')}, nonce)
                 if call == 'state' and method == 'POST':
                     self.deck_states.append(json.loads(json.dumps(body)))
                     return self.answer(h, 200, {'ok': True, 'updated': len(body.get('tiles') or [])}, nonce)
+                if call == 'image' and method == 'POST' and vkey(self.fw) >= (1, 15, 5):
+                    self.deck_image_calls.append(json.loads(json.dumps(body)))
+                    st, out = self.deck_image(body)
+                    return self.answer(h, st, out, nonce)
                 if call == 'status':
                     last = self.deck_layouts[-1] if self.deck_layouts else None
                     return self.answer(h, 200, {'on': True, 'have': last is not None, 'rev': (last or {}).get('rev', 0),
@@ -1264,6 +1274,49 @@ class FakeGateway(object):
         if sid == 'net' and keep.get('dhcp') is False and not (keep.get('ip') or self.config['net']['ip']):
             errors['ip'] = 'an address is needed without DHCP'
         return errors, keep
+
+    def deck_image(self, body):
+        """(PROTOCOL.md 25.4) One piece of a tile's picture, checked and assembled as deck_image.h does."""
+        last = self.deck_layouts[-1] if self.deck_layouts else None
+        page, tile = body.get('page'), body.get('tile')
+        try:
+            t = last['pages'][page]['tiles'][tile] if last and last.get('rev') == body.get('rev') else None
+        except (IndexError, TypeError, KeyError):
+            t = None
+        if t is None or (not body.get('clear') and t.get('id') != body.get('id')):
+            return 409, {'ok': False, 'error': 'not a tile of the layout shown (send the layout first)'}
+        key = (page, tile)
+        if body.get('clear'):
+            self.deck_images.pop(key, None)
+            return 200, {'ok': True}
+        w, h, y, n, img = body.get('w'), body.get('h'), body.get('y'), body.get('rows'), body.get('img')
+        data = base64.b64decode(body.get('data') or '')
+        if body.get('fmt') == 'rgb565le-rle':
+            out, i = bytearray(), 0
+            while i < len(data):
+                c = data[i]
+                i += 1
+                if c < 128:
+                    out += data[i:i + 2 * (c + 1)]
+                    i += 2 * (c + 1)
+                else:
+                    out += data[i:i + 2] * (c - 126)
+                    i += 2
+            data = bytes(out)
+        if len(data) != w * n * 2 or y + n > h:
+            return 400, {'ok': False, 'error': 'data: not the rows said'}
+        if y == 0:
+            self.deck_coming[key] = {'id': body.get('id'), 'img': img, 'w': w, 'h': h, 'px': bytearray(), 'rows': 0}
+        c = self.deck_coming.get(key)
+        if not c or c['img'] != img or c['rows'] != y or c['w'] != w or c['h'] != h:
+            return 409, {'ok': False, 'error': 'a piece out of order: start again at y 0'}
+        c['px'] += data
+        c['rows'] = y + n
+        if c['rows'] == h:
+            self.deck_images[key] = {'id': c['id'], 'img': img, 'w': w, 'h': h, 'px': bytes(c['px'])}
+            del self.deck_coming[key]
+            return 200, {'ok': True, 'done': True}
+        return 200, {'ok': True, 'done': False}
 
     def section10(self, h, method, what, url, raw, body, nonce):
         if what == 'firmware' and method == 'GET':

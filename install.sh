@@ -476,7 +476,7 @@ preflight() {
         [[ -f "$SOURCE_DIR/$f" ]] || fail "missing $SOURCE_DIR/$f — run the installer from the project folder"
     done
     if [[ -n "$WITH_WEB" ]]; then
-        for f in web/index.php web/zigmon-api.php web/favicon.svg web/esptool.js deploy/nginx-zigmon.conf; do
+        for f in web/index.php web/zigmon-api.php web/favicon.svg web/esptool.js web/deck-render.js deploy/nginx-zigmon.conf; do
             [[ -f "$SOURCE_DIR/$f" ]] || fail "missing $SOURCE_DIR/$f"
         done
     fi
@@ -631,6 +631,7 @@ install_program() {
     good "$LIB_DIR/zigmon.py, command \"zigmon\""
     install_notifier_app
     install_streamdeck_plugin
+    install_deck_render
     if [[ -z "$DRY_RUN" ]]; then
         python3 -c 'import paho.mqtt.client' 2>/dev/null || fail "python3-paho-mqtt is not importable; dnf install -y python3-paho-mqtt"
     fi
@@ -683,6 +684,66 @@ install_streamdeck_plugin() {
             [[ -e "$dest/$f" ]] && run rm -f "$dest/$f"
         done
         note "this package carries no Stream Deck plugin: none is offered from $dest"
+    fi
+    return 0
+}
+
+# (esp32 PROTOCOL.md 25.4) The gateways' deck tiles drawn exactly as the Stream Deck plugin draws its keys: the
+# plugin's drawing as a Node.js helper (deckrender/helper.mjs), resvg for this machine (deckrender/resvg/*.node, vendored:
+# nothing is fetched here) and the font it draws with (deckrender/fonts). Into $LIB_DIR/deckrender, whole: what an older
+# package left there goes. Node.js itself comes from install_nodejs; without it the gateways draw their tiles themselves.
+install_deck_render() {
+    local src="$SOURCE_DIR/deckrender" dest="$LIB_DIR/deckrender" f
+    if [[ ! -f "$src/helper.mjs" ]]; then
+        [[ -d "$dest" ]] && run rm -rf "$dest"
+        note "this package carries no deck tile drawing: the gateways draw their tiles their own way"
+        return 0
+    fi
+    run rm -rf "$dest.zigmon-new"
+    run install -d -m 755 "$dest.zigmon-new" "$dest.zigmon-new/fonts" "$dest.zigmon-new/resvg"
+    run install -m 644 "$src/helper.mjs" "$dest.zigmon-new/helper.mjs"
+    for f in "$src"/fonts/*; do [[ -f "$f" ]] && run install -m 644 "$f" "$dest.zigmon-new/fonts/"; done
+    for f in "$src"/resvg/*; do [[ -f "$f" ]] && run install -m 644 "$f" "$dest.zigmon-new/resvg/"; done
+    run rm -rf "$dest"
+    run mv "$dest.zigmon-new" "$dest"
+    good "$dest: the deck tiles' Stream Deck drawing"
+    return 0
+}
+
+# Node.js 18 or newer for the deck tile helper above: from AlmaLinux 9's AppStream (the nodejs:20 module stream; the
+# plain nodejs of EL 9.0 is 16). Not needed for anything else, so never a reason to stop: without it ZIGMon says so in
+# the gateway's Deck section and the gateways draw their tiles their own way.
+install_nodejs() {
+    step "Node.js (the deck tiles drawn as the Stream Deck's keys)"
+    local have major
+    have="$(command -v node 2>/dev/null || true)"
+    if [[ -n "$have" ]]; then
+        major="$(node --version 2>/dev/null | sed -n 's/^v\([0-9]*\).*/\1/p')"
+        if [[ -n "$major" ]] && (( major >= 18 )); then
+            good "Node.js $(node --version) is there"
+            return 0
+        fi
+        warn "Node.js $(node --version 2>/dev/null) is too old for the deck tiles (18 or newer)"
+    fi
+    local missing=()
+    rpm -q nodejs >/dev/null 2>&1 && [[ -n "$have" ]] || missing+=(nodejs)
+    if [[ -n "$DRY_RUN" ]]; then
+        note "[would run] dnf module enable -y nodejs:20"
+        note "[would run] dnf install -y ${missing[*]:-nodejs} (or dnf distro-sync nodejs)"
+        return 0
+    fi
+    dnf -y -q module reset nodejs >/dev/null 2>&1 || true
+    dnf -y -q module enable nodejs:20 >/dev/null 2>&1 || true
+    if [[ ${#missing[@]} -gt 0 ]]; then
+        dnf install -y -q "${missing[@]}" >/dev/null 2>&1 || true
+    else
+        dnf -y -q distro-sync nodejs >/dev/null 2>&1 || true
+    fi
+    major="$(node --version 2>/dev/null | sed -n 's/^v\([0-9]*\).*/\1/p')"
+    if [[ -n "$major" ]] && (( major >= 18 )); then
+        good "Node.js $(node --version) installed"
+    else
+        warn "Node.js 18 or newer could not be installed: the gateways draw their deck tiles their own way (dnf module enable nodejs:20 && dnf install nodejs)"
     fi
     return 0
 }
@@ -940,6 +1001,7 @@ install_web() {
     put_whole 644 "$SOURCE_DIR/web/zigmon-api.php" "$WEB_DIR/zigmon-api.php"
     run install -m 644 "$SOURCE_DIR/web/favicon.svg" "$WEB_DIR/favicon.svg"
     run install -m 644 "$SOURCE_DIR/web/esptool.js" "$WEB_DIR/esptool.js"   # 5.81: Flash a new ESP (Web Serial)
+    run install -m 644 "$SOURCE_DIR/web/deck-render.js" "$WEB_DIR/deck-render.js"   # the deck tiles' Stream Deck drawing
     good "$WEB_DIR"
 
     # php-fpm serves it over a socket nginx can reach; the default pool runs as
@@ -1864,12 +1926,14 @@ do_upgrade() {
     console_quiet
     allow_broker_reload
     install_backup_tools     # 5.21: ssh and smbclient for the backups to other machines
+    install_nodejs           # the deck tiles drawn as the Stream Deck's keys (optional)
     [[ -n "$WITH_WEB" ]] && [[ -d "$WEB_DIR" ]] && {
         step "Dashboard files"
         put_whole 644 "$SOURCE_DIR/web/index.php" "$WEB_DIR/index.php"
         put_whole 644 "$SOURCE_DIR/web/zigmon-api.php" "$WEB_DIR/zigmon-api.php"
         run install -m 644 "$SOURCE_DIR/web/favicon.svg" "$WEB_DIR/favicon.svg"
         run install -m 644 "$SOURCE_DIR/web/esptool.js" "$WEB_DIR/esptool.js"   # 5.81: Flash a new ESP
+        run install -m 644 "$SOURCE_DIR/web/deck-render.js" "$WEB_DIR/deck-render.js"   # the deck tiles' Stream Deck drawing
         good "$WEB_DIR"
         # 2.23: backup uploads travel in pieces of a few MB; the old 16k cap would block them
         if [[ -f "$NGINX_CONF" ]] && grep -Eq 'client_max_body_size +[0-9]+[kK]?;' "$NGINX_CONF"; then
@@ -2137,6 +2201,7 @@ main() {
     gather_answers
     install_packages
     install_backup_tools
+    install_nodejs
     create_user
     install_program
     ensure_python

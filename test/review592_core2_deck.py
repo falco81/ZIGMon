@@ -183,13 +183,16 @@ try:
         None, {'id': lid, 'style': 'neon', 'accent': '#FF8800', 'label': 'My own name'}, None]}]}, S)
     check(code == 200, '(5.93.6) a gap and a styled tile taken: %s %r' % (code, out))
     kept = (d.esp_row(GW1).get('deck_pages') or [{}])[0].get('tiles')
-    check(kept == [None, {'id': lid, 'style': 'neon', 'accent': '#ff8800', 'label': 'My own name'}],
-          '(5.93.6) kept in place, the trailing gap dropped, the colour in lower case: %r' % kept)
+    # (PROTOCOL.md 25.4) kept as the Stream Deck key's settings: the look is its theme, the colour as the plugin keeps it
+    check(kept == [None, {'id': lid, 'theme': 'neon', 'accent': '#FF8800', 'label': 'My own name'}],
+          '(5.93.6) kept in place, the trailing gap dropped, the look a Stream Deck key\'s: %r' % kept)
     lay6 = until(lambda: core2.deck_layouts and core2.deck_layouts[-1].get('rev') == out.get('rev') and core2.deck_layouts[-1], 10)
     t6 = ((lay6 or {}).get('pages') or [{}])[0].get('tiles') or []
     check(len(t6) == 2 and t6[0]['id'] == '-' and t6[0]['ro'] is True and t6[1]['id'] == lid and t6[1].get('style') == 'neon'
           and t6[1].get('accent') == '#ff8800' and t6[1].get('label') == 'My own name', '(5.93.6) pushed: the gap, then the tile in its look: %r' % t6)
-    for bad_t, words in (({'id': lid, 'style': 'sparkly'}, 'a look of'), ({'id': lid, 'accent': 'red'}, '#rrggbb')):
+    for bad_t, words in (({'id': lid, 'style': 'sparkly'}, 'not a look of the Stream Deck plugin'),
+                         ({'id': lid, 'accent': 'reddish'}, "the plugin's names or #rrggbb"),
+                         ({'id': lid, 'kind': 'toaster'}, 'not a Stream Deck action')):
         code, out = call('/api/esp', {'action': 'deck_set', 'id': GW1, 'pages': [{'name': 'B', 'cols': 2, 'rows': 1, 'tiles': [bad_t]}]}, S)
         check(code == 400 and words in (out.get('error') or ''), '(5.93.6) refused (%s): %s %r' % (words, code, out))
     n_before = len(core2.deck_states)

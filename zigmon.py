@@ -10999,6 +10999,330 @@ ESP_DONE = {'open': 'opened', 'unlock': 'unlocked', 'lock': 'locked', 'refresh':
             'battery': 'read the battery of'}
 
 
+# ---- (esp32 PROTOCOL.md 25.4) a gateway's deck tiles drawn as the Stream Deck plugin draws its keys ------------------
+# The plugin's own drawing (streamdeck/src/render, built into deckrender/helper.mjs) runs in Node as a helper ZIGMon
+# keeps running while a gateway with a screen has deck pages; it draws a tile at the screen's size and resvg (vendored,
+# deckrender/resvg) with the bundled Inter (deckrender/fonts) makes the pixels - the same everywhere. Without Node
+# (18 or newer) the gateways draw the tiles their own way, as before.
+DECK_RENDER_NODE_MIN = 18
+# What a tile keeps of a key's settings (streamdeck/src/render/tile.ts TILE_KEYS) and the plugin's lists it checks
+# them against (settings.ts, palette.ts, glyphs.ts, power-format.ts, textsizes.ts); test/review594_deck_render.py
+# checks these against the plugin's own.
+DECK_THEME_IDS = ('classic', 'minimal', 'bigvalue', 'fill', 'neon', 'ring', 'split', 'glass', 'label', 'dot', 'light',
+                  'contrast', 'huge', 'pill', 'orb', 'tile', 'gauge', 'bars', 'wave', 'aurora', 'outline', 'mono',
+                  'diagonal', 'hex', 'stripe', 'switch', 'lcd', 'dial', 'ticket', 'bubble', 'frame', 'shadow', 'line',
+                  'tube', 'stamp', 'pastel', 'carbon', 'grid', 'tab', 'rise', 'spot', 'button', 'namebar', 'caption',
+                  'led', 'tworows', 'plate', 'ticker', 'card', 'halves', 'stacked', 'corner', 'lined', 'terminal',
+                  'marquee', 'widget', 'sign', 'note', 'pass', 'glow')
+DECK_ACCENTS = {'blue': '#58A6FF', 'green': '#3FB950', 'amber': '#D29922', 'red': '#F85149', 'purple': '#A371F7',
+                'orange': '#F0883E', 'teal': '#39C5CF', 'pink': '#DB61A2', 'yellow': '#F2CC60', 'silver': '#C9D1D9',
+                'indigo': '#7C8CF8', 'sky': '#7DD3FC', 'cyan': '#22D3EE', 'mint': '#6EE7B7', 'lime': '#A3E635',
+                'gold': '#E3B341', 'peach': '#FDBA74', 'coral': '#FF8A65', 'rose': '#FB7185', 'magenta': '#E879F9',
+                'lavender': '#C4B5FD', 'brown': '#B08968', 'slate': '#94A3B8', 'white': '#FFFFFF'}
+DECK_GLYPHS = ('bulb', 'tableLamp', 'ceiling', 'ledstrip', 'dimmer', 'sun', 'sparkle', 'plug', 'socket', 'powerstrip',
+               'switch', 'power', 'bolt', 'battery', 'scene', 'home', 'sofa', 'moon', 'star', 'layers', 'sequence', 'rule',
+               'clock', 'calendar', 'suitcase', 'person', 'people', 'lock', 'key', 'door', 'window', 'garage', 'blinds',
+               'alarm', 'shield', 'motion', 'bell', 'thermostat', 'thermo', 'flame', 'snow', 'fan', 'drop', 'wind',
+               'leaf', 'tv', 'remote', 'apps', 'play', 'volUp', 'mute', 'message', 'send', 'inbox', 'gear', 'sensor',
+               'gauge', 'pulse', 'heart', 'mesh', 'router', 'globe', 'stopwatch', 'sigma', 'terminal', 'info', 'alert',
+               'zigmon')
+DECK_ACTION_KINDS = ('control', 'reading', 'thermostat', 'dimmer', 'blinds', 'scene', 'status', 'power', 'security',
+                     'heatgroup', 'away', 'openings', 'batteries', 'zigbee', 'timer', 'room', 'sms', 'alerts', 'energy',
+                     'gateways', 'radio', 'smoke', 'computed', 'tvpower', 'tvkey', 'tvapp', 'tvremote')
+DECK_SIZE_KEYS = ('textValue', 'textName', 'textRoom', 'textDetail', 'textMode', 'textUnit', 'textBadge',
+                  'sizeIcon', 'sizeBadges', 'sizeGraph', 'sizeMeter', 'sizeBar')
+DECK_SHOW_KEYS = ('showIcon', 'showName', 'showRoom', 'showState', 'showDetail', 'showMode', 'showGraph', 'showBattery',
+                  'showScale', 'showTarget', 'countdownFrame', 'countdownText')
+DECK_TILE_KEYS = ('theme', 'accent', 'accentOff', 'accentBusy', 'label', 'nameFit') + DECK_SHOW_KEYS[:10] + (
+    'countdownFrame', 'countdownText', 'span', 'decimals', 'warnBelow', 'warnAbove', 'critBelow', 'critAbove',
+    'glyph', 'sceneShow', 'sceneState', 'thermoShow', 'heatLook', 'powerDecimals', 'powerUnit', 'powerKw', 'smsMode',
+    'minutes') + DECK_SIZE_KEYS
+DECK_ONE_OF = {'nameFit': ('cut', 'fit', 'wrap'), 'sceneShow': ('power',), 'sceneState': ('run', 'control', 'hidden'),
+               'thermoShow': ('mode',), 'powerDecimals': ('auto', 'none', 'one'), 'powerUnit': ('small', 'same', 'hidden'),
+               'powerKw': ('auto', 'never'), 'smsMode': ('last', 'compose', 'status')}
+DECK_SPANS = (3600, 21600, 86400, 604800)
+DECK_LABEL_MOST = 40
+DECK_HEAT_LOOKS = 20
+_DECK_HEX = re.compile(r'^#[0-9a-fA-F]{6}$')
+# what JavaScript's \s is, and the characters the plugin's cleanLabel turns into spaces
+_DECK_JS_SPACE = re.compile('[\t\n\x0b\x0c\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+')
+_DECK_LABEL_BAD = re.compile('[\x00-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff\ufffe\uffff]')
+
+
+def _deck_num(v):
+    """The plugin's finiteOrNull: a number from a setting, or None ("" and null are none)."""
+    if v is None or v == '':
+        return None
+    if isinstance(v, bool):
+        return 1.0 if v else 0.0
+    if isinstance(v, (int, float)):
+        return float(v) if math.isfinite(v) else None
+    if isinstance(v, str):
+        t = v.strip()
+        if not t:
+            return 0.0
+        if '_' in t:
+            return None
+        try:
+            x = float(int(t, 16)) if re.match(r'^0[xX][0-9a-fA-F]+$', t) else float(t)
+        except ValueError:
+            return None
+        return x if math.isfinite(x) else None
+    return None
+
+
+def _deck_js_int(v):
+    """A number as JavaScript keeps it: an integral float is an int."""
+    return int(v) if float(v).is_integer() else v
+
+
+def deck_clean_label(v):
+    """The plugin's cleanLabel: no control or direction characters, spaces folded, at most 40 characters."""
+    if not isinstance(v, str):
+        return ''
+    t = _DECK_JS_SPACE.sub(' ', _DECK_LABEL_BAD.sub(' ', v)).strip(' ')
+    return t[:DECK_LABEL_MOST].strip(' ')
+
+
+def deck_clean_colour(v):
+    """A colour setting: one of the plugin's names, or exactly #RRGGBB (kept uppercased)."""
+    if not isinstance(v, str):
+        return None
+    if v in DECK_ACCENTS:
+        return v
+    return v.upper() if _DECK_HEX.match(v) else None
+
+
+def deck_colour_hex(v):
+    """A colour setting as #rrggbb (the gateway's own drawing takes only that), or None."""
+    c = deck_clean_colour(v)
+    return (DECK_ACCENTS.get(c) or c).lower() if c else None
+
+
+def deck_clean_tile(raw):
+    """A tile's settings as the plugin's normalizeAction keeps them (only DECK_TILE_KEYS): what is not valid goes."""
+    o = raw if isinstance(raw, dict) else {}
+    s = {}
+    if isinstance(o.get('theme'), str) and o['theme'] in DECK_THEME_IDS and o['theme'] != 'classic':
+        s['theme'] = o['theme']
+    for k in ('accent', 'accentOff', 'accentBusy'):
+        c = deck_clean_colour(o.get(k))
+        if c:
+            s[k] = c
+    lab = deck_clean_label(o.get('label'))
+    if lab:
+        s['label'] = lab
+    for k, allowed in DECK_ONE_OF.items():
+        if isinstance(o.get(k), str) and o[k] in allowed:
+            s[k] = o[k]
+    for k in DECK_SHOW_KEYS:
+        if isinstance(o.get(k), bool):
+            s[k] = o[k]
+    for k in ('warnBelow', 'warnAbove', 'critBelow', 'critAbove'):
+        x = _deck_num(o.get(k))
+        if x is not None:
+            s[k] = _deck_js_int(x)
+    d = _deck_num(o.get('decimals'))
+    if d is not None and -1 <= d <= 3:
+        s['decimals'] = int(math.floor(d + 0.5))
+    sp = _deck_num(o.get('span'))
+    if sp is not None and sp in DECK_SPANS:
+        s['span'] = int(sp)
+    mi = _deck_num(o.get('minutes'))
+    if mi is not None and mi.is_integer() and 1 <= mi <= 720:
+        s['minutes'] = int(mi)
+    if isinstance(o.get('glyph'), str) and o['glyph'] in DECK_GLYPHS:
+        s['glyph'] = o['glyph']
+    hl = o.get('heatLook')
+    hl = (_deck_num(hl) if hl.strip() else None) if isinstance(hl, str) else hl
+    if isinstance(hl, (int, float)) and not isinstance(hl, bool) and float(hl).is_integer() and 1 <= hl <= DECK_HEAT_LOOKS:
+        s['heatLook'] = int(hl)
+    for k in DECK_SIZE_KEYS:
+        v = o.get(k)
+        if isinstance(v, (int, float)) and not isinstance(v, bool) and float(v).is_integer() \
+                and 50 <= v <= 200 and int(v) % 5 == 0 and v != 100:
+            s[k] = int(v)
+    return {k: s[k] for k in DECK_TILE_KEYS if k in s}
+
+
+def deck_rle(px):
+    """PackBits of RGB565 pixels (a list of 16-bit values), as the gateway unpacks them (deck_image.h rleDecode)."""
+    out = bytearray()
+    i, n = 0, len(px)
+    while i < n:
+        run = 1
+        while i + run < n and run < 129 and px[i + run] == px[i]:
+            run += 1
+        if run >= 2:
+            out += bytes((run + 126, px[i] & 0xFF, px[i] >> 8))
+            i += run
+            continue
+        lit = 1
+        while i + lit < n and lit < 128 and not (i + lit + 1 < n and px[i + lit] == px[i + lit + 1]):
+            lit += 1
+        out.append(lit - 1)
+        for v in px[i:i + lit]:
+            out += bytes((v & 0xFF, v >> 8))
+        i += lit
+    return bytes(out)
+
+
+class DeckRender:
+    """The Node helper that draws tiles as the Stream Deck plugin draws keys: started when first asked, one question at
+    a time (a lock), each answered within its timeout or the helper is stopped and started again on the next one."""
+
+    TIMEOUT_S = 15.0
+    RESTART_AFTER_S = 30.0
+
+    def __init__(self, helper=None, node=None):
+        here = os.path.dirname(os.path.realpath(__file__))
+        self.helper = helper or os.path.join(here, 'deckrender', 'helper.mjs')
+        self.node_given = node
+        self._lock = threading.Lock()
+        self._proc = None
+        self._lines = None
+        self._seq = 0
+        self._failed_at = 0.0
+        self._node = None            # (path, version) once looked for
+        self._node_at = 0.0
+        self.why = ''
+        self.hello = None
+        self.renders = 0
+        self.failures = 0
+
+    def node(self):
+        """Node.js (its path and major version) when it is installed and new enough, else None (and why)."""
+        now = time.time()
+        if self._node is not None and now - self._node_at < 600:
+            return self._node or None
+        self._node_at = now
+        path = self.node_given or shutil.which('node') or shutil.which('nodejs')
+        if not path:
+            self._node, self.why = False, 'Node.js is not installed'
+            return None
+        try:
+            got = subprocess.run([path, '--version'], capture_output=True, text=True, timeout=10).stdout.strip()
+            major = int(re.match(r'^v?(\d+)', got).group(1))
+        except Exception as e:                           # noqa: BLE001
+            self._node, self.why = False, 'Node.js did not say its version (%s)' % type(e).__name__
+            return None
+        if major < DECK_RENDER_NODE_MIN:
+            self._node, self.why = False, 'Node.js %s is too old (%d or newer)' % (got, DECK_RENDER_NODE_MIN)
+            return None
+        self._node = (path, major)
+        return self._node
+
+    def usable(self):
+        """Whether tiles can be drawn here: Node new enough and the helper beside ZIGMon."""
+        if not os.path.isfile(self.helper):
+            self.why = 'the tile drawing (deckrender/helper.mjs) is not installed'
+            return False
+        return self.node() is not None
+
+    def _start(self):
+        n = self.node()
+        if not n:
+            raise RuntimeError(self.why)
+        if time.time() - self._failed_at < self.RESTART_AFTER_S and self._failed_at:
+            raise RuntimeError('the tile helper stopped a moment ago: %s' % (self.why or 'no answer'))
+        # --jitless: the service runs with MemoryDenyWriteExecute=yes, under which V8's compilers abort the process; the
+        # interpreter draws a key in a few ms all the same. The heap capped: the daemon's MemoryMax counts the helper too.
+        proc = subprocess.Popen([n[0], '--jitless', '--max-old-space-size=96', self.helper], stdin=subprocess.PIPE,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding='utf-8', bufsize=1,
+                                cwd=os.path.dirname(self.helper), close_fds=True)
+        lines = collections.deque()
+        cond = threading.Condition()
+
+        def read(stream, keep):
+            for line in stream:
+                if keep:
+                    with cond:
+                        lines.append(line)
+                        cond.notify_all()
+                else:
+                    log('the deck tile helper: %s' % esp_words(line, 300), 'debug')
+            with cond:
+                lines.append(None)
+                cond.notify_all()
+
+        threading.Thread(target=read, args=(proc.stdout, True), daemon=True, name='deck-render-out').start()
+        threading.Thread(target=read, args=(proc.stderr, False), daemon=True, name='deck-render-err').start()
+        self._proc, self._lines, self._cond = proc, lines, cond
+        log('the deck tile helper started (Node %d, pid %d)' % (n[1], proc.pid), 'debug')
+
+    def _stop(self, why):
+        p, self._proc = self._proc, None
+        self._failed_at = time.time()
+        self.why = why
+        if p is not None:
+            try:
+                p.kill()
+                p.wait(timeout=5)
+            except Exception:                            # noqa: BLE001
+                pass
+            log('the deck tile helper stopped: %s' % why, 'debug')
+
+    def close(self):
+        with self._lock:
+            p, self._proc = self._proc, None
+            if p is not None:
+                try:
+                    p.stdin.close()
+                    p.wait(timeout=3)
+                except Exception:                        # noqa: BLE001
+                    p.kill()
+
+    def ask(self, q, timeout=None):
+        """One question to the helper, its answer (a dict) - or RuntimeError, in words."""
+        with self._lock:
+            if self._proc is None or self._proc.poll() is not None:
+                self._proc = None
+                self._start()
+                self.hello = self._ask({'op': 'hello'}, timeout)
+            return self._ask(q, timeout)
+
+    def _ask(self, q, timeout):
+        self._seq += 1
+        q = dict(q, id=self._seq)
+        try:
+            self._proc.stdin.write(json.dumps(q, separators=(',', ':')) + '\n')
+            self._proc.stdin.flush()
+        except (OSError, ValueError) as e:
+            self._stop('could not write to it (%s)' % type(e).__name__)
+            raise RuntimeError(self.why)
+        end = time.time() + (timeout or self.TIMEOUT_S)
+        with self._cond:
+            while True:
+                while self._lines:
+                    line = self._lines.popleft()
+                    if line is None:
+                        self._stop('it ended')
+                        raise RuntimeError(self.why)
+                    try:
+                        a = json.loads(line)
+                    except ValueError:
+                        continue
+                    if a.get('id') == self._seq:
+                        if not a.get('ok'):
+                            self.failures += 1
+                            raise RuntimeError(esp_words(a.get('error') or 'refused', 200))
+                        return a
+                left = end - time.time()
+                if left <= 0:
+                    self._stop('no answer within %.0f s' % (timeout or self.TIMEOUT_S))
+                    raise RuntimeError(self.why)
+                self._cond.wait(left)
+
+    def render(self, tile, w, h, bg):
+        """The tile's pixels: {'w', 'h', 'px': RGB565 little-endian bytes, 'sha': of the key's SVG}."""
+        a = self.ask({'op': 'render', 'tile': tile, 'w': int(w), 'h': int(h), 'bg': bg})
+        px = base64.b64decode(a['data'])
+        if len(px) != int(w) * int(h) * 2:
+            raise RuntimeError('the helper drew %d bytes, not %d x %d' % (len(px), w, h))
+        self.renders += 1
+        return {'w': int(w), 'h': int(h), 'px': px, 'sha': a.get('sha') or ''}
+
+
 class EspError(Exception):
     """A gateway that could not be spoken to, in words: kind is net, tls, cert (not the pinned
     certificate), sig (an answer not signed with the key), auth (the key refused), http, bad."""
@@ -16142,13 +16466,23 @@ class EspGateways(object):
     ESP_DECK_GAP = {'id': '-', 'label': '', 'icon': 'dot', 'state': 'unknown', 'value': '', 'hold': False, 'ro': True}
 
     def esp_deck_slot(self, slot):
-        """(5.93.6) One slot of a page as kept: None (empty), or {id, style?, accent?, label?} - an id alone was a slot
-        before 5.93.6."""
+        """(5.93.6) One slot of a page as kept: None (empty), or {id, kind?, ...its look} - an id alone was a slot
+        before 5.93.6; (PROTOCOL.md 25.4) the look is a Stream Deck key's settings (deck_clean_tile), and a slot of
+        5.93.6 kept its look as style / accent / label: style is the plugin's theme of that name."""
         if isinstance(slot, str):
             return {'id': slot} if slot and slot != '-' else None
         if isinstance(slot, dict) and isinstance(slot.get('id'), str) and slot['id'] and slot['id'] != '-':
             return slot
         return None
+
+    @staticmethod
+    def esp_deck_look(one):
+        """A slot's key: its action kind (None = the likeliest for its item) and its settings, cleaned."""
+        raw = {k: v for k, v in (one or {}).items() if k not in ('id', 'kind', 'style')}
+        if not raw.get('theme') and (one or {}).get('style'):
+            raw['theme'] = one['style']
+        kind = (one or {}).get('kind')
+        return (kind if kind in DECK_ACTION_KINDS else None), deck_clean_tile(raw)
 
     def esp_deck_layout(self, row):
         """The layout pushed to the gateway: each page with its tiles, looked up in the deck's catalogue now - a tile
@@ -16166,13 +16500,15 @@ class EspGateways(object):
                 it = items.get(one['id']) if one else None
                 if it is not None and self.deck_visible(caps, it):
                     t = self._esp_deck_tile(caps, it)
-                    # (5.93.6) its look, as a Stream Deck key's: the style, the colour, a name of the user's own
-                    if one.get('label'):
-                        t['label'] = esp_words(one['label'], 23)
-                    if one.get('style'):
-                        t['style'] = one['style']
-                    if one.get('accent'):
-                        t['accent'] = one['accent']
+                    # (5.93.6) its look, as a Stream Deck key's: the style, the colour, a name of the user's own -
+                    # what the gateway draws itself (its ten looks) until (PROTOCOL.md 25.4) ZIGMon's picture comes
+                    _kind, look = self.esp_deck_look(one)
+                    if look.get('label'):
+                        t['label'] = esp_words(look['label'], 23)
+                    if look.get('theme') in self.ESP_PS_STYLES:
+                        t['style'] = look['theme']
+                    if deck_colour_hex(look.get('accent')):
+                        t['accent'] = deck_colour_hex(look['accent'])
                     tiles.append(t)
                 else:
                     # (5.93.6) an empty slot keeps its place: the next tile stays where it was put (gateway 1.15.4
@@ -16192,17 +16528,39 @@ class EspGateways(object):
         rt = self._esp_rt_of(gwid)
         inst = self._esp_deck_inst(row)
         caps = inst['caps']
+        visible = {it['id'] for it in self.deck_items() if self.deck_visible(caps, it)}
         cat = [{'id': it['id'], 'name': it['name'], 'room': it.get('room'), 'kind': it.get('kind'),
                 'icon': it.get('icon'), 'cap': it.get('cap'), 'visible': self.deck_visible(caps, it),
                 'ro': not it.get('actions'),   # (5.93.3) shows only: the editor says so
                 # (5.93.4) whether its grants let a press run it ("not granted to run" in the editor)
                 'allowed': bool(it.get('actions')) and self.deck_allowed(caps, it),
                 # (5.93.6) its state now, so the editor draws each tile as the screen will
-                'state': self._esp_deck_tile(caps, it)['state'], 'value': self._esp_deck_tile(caps, it)['value']}
+                'state': self._esp_deck_tile(caps, it)['state'], 'value': self._esp_deck_tile(caps, it)['value'],
+                # (PROTOCOL.md 25.4) the item as the Stream Deck plugin is sent it: the editor draws each tile with the
+                # plugin's own code (web/deck-render.js) from this
+                'deck': self.deck_item_out(caps, it, True, visible)}
                for it in self.deck_items()]
+        board = (rt.get('hello') or {}).get('board') or row.get('board')
+        # the graphs of the tiles laid out (the editor's previews draw them as the gateway will)
+        series = {}
+        by_id = {it['id']: it for it in self.deck_items()}
+        for pg in row.get('deck_pages') or []:
+            for slot in (pg.get('tiles') or []) if isinstance(pg, dict) else []:
+                one = self.esp_deck_slot(slot)
+                if one and one['id'] in by_id and one['id'] not in series:
+                    span = self.esp_deck_look(one)[1].get('span') or 86400
+                    series[one['id']] = self._esp_deck_series(by_id, one['id'], span)
+        dr = self.deck_render()
+        usable = dr.usable()
         return {'ok': True, 'board': self.esp_deck_board(row, rt), 'pages': row.get('deck_pages') or [],
                 'caps': caps, 'catalog': cat, 'rev': int(row.get('deck_rev') or 0),
-                'sent': rt.get('deck_sent'), 'error': rt.get('deck_error') or ''}
+                'sent': rt.get('deck_sent'), 'error': rt.get('deck_error') or '', 'series': series,
+                # (PROTOCOL.md 25.4) whether the tiles are drawn exactly as the Stream Deck's keys: Node.js here and a
+                # gateway that takes the pictures (firmware 1.15.5); the tile sizes are the screen's
+                'render': {'node': usable, 'why': '' if usable else dr.why, 'gateway': self.esp_deck_img_on(row, rt),
+                           'screen': board, 'sizes': {'%dx%d' % (c, r): self.esp_deck_tile_px(board, c, r, 0)
+                                                      for c in range(1, 5) for r in range(1, 4)},
+                           'sent': sum(1 for v in (rt.get('deck_imgs') or {}).values() if v.get('sha'))}}
 
     def esp_deck_set(self, gwid, pages, caps, by):
         """The pages (and the deck's grants) of a gateway, checked one by one - or ValueError, in words."""
@@ -16236,16 +16594,20 @@ class EspGateways(object):
                 if len(tid) > 47 or not self.DECK_ID.match(tid):
                     raise ValueError('page %d: %s cannot be a tile (its id is too long)' % (i + 1, esp_words(tid, 40)))
                 one = {'id': tid}
-                if look.get('style') not in (None, '', 'classic'):
-                    if look['style'] not in self.ESP_PS_STYLES:
-                        raise ValueError('page %d: a look of %s' % (i + 1, ', '.join(self.ESP_PS_STYLES)))
-                    one['style'] = look['style']
-                if look.get('accent') not in (None, ''):
-                    if not isinstance(look['accent'], str) or not self.ESP_PS_ACCENT.match(look['accent']):
-                        raise ValueError('page %d: a colour is #rrggbb' % (i + 1))
-                    one['accent'] = look['accent'].lower()
-                if isinstance(look.get('label'), str) and look['label'].strip():
-                    one['label'] = esp_words(look['label'].strip(), 23)
+                # (PROTOCOL.md 25.4) the tile is a Stream Deck key: its action and its settings, kept by the plugin's
+                # own rules (deck_clean_tile, as normalizeAction); a look or a colour not known is said, the rest of
+                # what is not valid goes as the plugin drops it
+                for k in ('theme', 'style'):
+                    if look.get(k) not in (None, '', 'classic') and look[k] not in DECK_THEME_IDS:
+                        raise ValueError('page %d: %s is not a look of the Stream Deck plugin' % (i + 1, esp_words(str(look[k]), 24)))
+                for k in ('accent', 'accentOff', 'accentBusy'):
+                    if look.get(k) not in (None, '') and not deck_clean_colour(look[k]):
+                        raise ValueError('page %d: a colour is one of the plugin\'s names or #rrggbb' % (i + 1))
+                if look.get('kind') not in (None, ''):
+                    if look['kind'] not in DECK_ACTION_KINDS:
+                        raise ValueError('page %d: %s is not a Stream Deck action' % (i + 1, esp_words(str(look['kind']), 24)))
+                    one['kind'] = look['kind']
+                one.update(self.esp_deck_look(look)[1])
                 ids.append(one if len(one) > 1 else tid)
             while ids and ids[-1] is None:
                 ids.pop()
@@ -16309,10 +16671,14 @@ class EspGateways(object):
                 sum(len(p['tiles']) for p in lay['pages']),
                 '' if sum(len(p['tiles']) for p in lay['pages']) == 1 else 's', why), 'info')
             rt['deck_states'] = {t['id']: (t['state'], t['value']) for p in lay['pages'] for t in p['tiles'] if t['id'] != '-'}
+            # (PROTOCOL.md 25.4) a new layout drops the gateway's pictures: every tile is drawn and sent again
+            rt['deck_imgs'] = {}
+            self._esp_deck_img_kick()
             return
         was = rt.get('deck_states') or {}
         now = {t['id']: (t['state'], t['value']) for p in lay['pages'] for t in p['tiles'] if t['id'] != '-'}
         diff = [{'id': k, 'state': v[0], 'value': v[1]} for k, v in now.items() if was.get(k) != v]
+        self._esp_deck_img_kick()                       # (PROTOCOL.md 25.4) the pictures follow the states
         if diff:
             self._esp_call(row, 'POST', '/m/deck/state', {'rev': lay['rev'], 'tiles': diff[:48]})
             rt['deck_states'] = now
@@ -16352,6 +16718,224 @@ class EspGateways(object):
             log('ESP32 gateway %s: deck press of %s (%s) ran' % (row.get('name'), esp_words(tile, 40), action), 'info')
         threading.Thread(target=self._esp_deck_push_safe, args=(row, rt), daemon=True).start()
         return st, ans
+
+    # ---- (esp32 PROTOCOL.md 25.4) each tile as the Stream Deck plugin draws a key: drawn here, sent as pixels --------
+    ESP_DECK_IMG_FW = (1, 15, 5)
+    ESP_DECK_BG = '#0d1117'                    # the screens' background (web/app.css --bg)
+    ESP_DECK_IMG_MOST = 12                     # pictures sent to one gateway in one go (the rest next time)
+    ESP_DECK_IMG_PIECE = {'m5stack-core2': 5200, 'rpi-zero2w': 30000}   # bytes of rows in one call (8 KB / 64 KB bodies)
+    ESP_DECK_IMG_IDLE_S = 600                  # the helper stops after this long with nothing to draw
+    ESP_DECK_SERIES_S = 300                    # a graph's values asked again after this long (as the plugin does)
+    ESP_DECK_GRAPH_KINDS = ('reading', 'computed', 'thermostat', 'power', 'energy')
+
+    def deck_render(self):
+        """The tile drawing (DeckRender), made once."""
+        dr = self.__dict__.get('_deck_render')
+        if dr is None:
+            dr = self.__dict__['_deck_render'] = DeckRender()
+        return dr
+
+    def esp_deck_img_on(self, row, rt=None):
+        """Whether ZIGMon sends this gateway its tiles' pictures: a screen with a deck (a Core2, a Pi's Pirate Audio
+        HAT) and firmware 1.15.5 or newer."""
+        rt = rt if rt is not None else self._esp_rt_of(row['id'])
+        if not self.esp_deck_board(row, rt):
+            return False
+        k = esp_version_key(((rt or {}).get('hello') or {}).get('fw') or row.get('fw'))
+        return k is not None and k >= self.ESP_DECK_IMG_FW
+
+    @staticmethod
+    def esp_deck_tile_px(board, cols, rows, index):
+        """(PROTOCOL.md 25.4) A tile's size in pixels on the gateway's screen, or None where it is not drawn."""
+        if board == 'm5stack-core2':
+            return (320 - 6 * (cols + 1)) // cols, (208 - 6 * (rows - 1)) // rows
+        if board == 'rpi-zero2w':       # the Pirate Audio HAT: at most 3 x 3 under its title
+            c, r = min(cols, 3), min(rows, 3)
+            if index >= c * r:
+                return None
+            return (224 - 6 * (c - 1)) // c, (176 - 6 * (r - 1)) // r
+        return None
+
+    def _esp_deck_img_kick(self):
+        """Something changed: the picture worker looks (started when first needed)."""
+        ev = self.__dict__.get('_esp_deck_img_ev')
+        if ev is None:
+            ev = self.__dict__.setdefault('_esp_deck_img_ev', threading.Event())
+        if not self.__dict__.get('_esp_deck_img_thread'):
+            with self.__dict__.setdefault('_esp_deck_img_start', threading.Lock()):
+                if not self.__dict__.get('_esp_deck_img_thread'):
+                    t = self.__dict__['_esp_deck_img_thread'] = threading.Thread(
+                        target=self._esp_deck_img_loop, daemon=True, name='esp-deck-img')
+                    t.start()
+        ev.set()
+
+    def _esp_deck_img_loop(self):
+        """One thread draws and sends the pictures, gateway by gateway: never the long polls', never a press's."""
+        ev = self.__dict__['_esp_deck_img_ev']
+        idle_since = time.time()
+        while not self._stop.is_set():
+            ev.wait(5.0)
+            if self._stop.is_set():
+                break
+            ev.clear()
+            self._stop.wait(0.15)                        # a burst of changes: drawn once
+            busy = False
+            try:
+                for r in self.esp_rows():
+                    if r.get('enabled', True) is False or not r.get('deck_pages'):
+                        continue
+                    rt = self._esp_rt_of(r['id'])
+                    if not rt.get('online') or not self.esp_deck_img_on(r, rt):
+                        continue
+                    busy = True
+                    if self._esp_deck_images(r, rt):
+                        ev.set()                         # more to send: again at once
+            except Exception as e:                       # noqa: BLE001 - the next change tries again
+                log('the gateways\' tile pictures: %s%s' % (type(e).__name__, fault_where(e)), 'debug')
+            if busy:
+                idle_since = time.time()
+            elif time.time() - idle_since > self.ESP_DECK_IMG_IDLE_S and self.__dict__.get('_deck_render'):
+                self.deck_render().close()               # nothing to draw for a while: the helper goes
+
+    def _esp_deck_series(self, items_by_id, item_id, span):
+        """A graph's values for the key (ZIGMon's history, as the plugin is sent it), kept ESP_DECK_SERIES_S."""
+        kept = self.__dict__.setdefault('_esp_deck_series_kept', {})
+        k = (item_id, span)
+        got = kept.get(k)
+        if got and time.time() - got[0] < self.ESP_DECK_SERIES_S:
+            return got[1]
+        vals = []
+        try:
+            it = items_by_id.get(item_id)
+            h = self.deck_history([it], [item_id], span, 48).get(item_id) if it else None
+            vals = [p[1] for p in (h or {}).get('points') or []]
+        except Exception as e:                           # noqa: BLE001
+            log('the deck tile graph of %s: %s' % (item_id, e), 'debug')
+        if len(kept) > 400:
+            kept.clear()
+        kept[k] = (time.time(), vals)
+        return vals
+
+    def esp_deck_jobs(self, row, rt=None):
+        """(PROTOCOL.md 25.4) Every tile to draw: its place, its size and what the helper draws it from - the item as
+        the Stream Deck's catalogue gives it, the key's action and settings, the graph's values."""
+        rt = rt if rt is not None else self._esp_rt_of(row['id'])
+        hello = (rt or {}).get('hello') or {}
+        board = hello.get('board') or row.get('board')
+        inst = self._esp_deck_inst(row)
+        caps = inst['caps']
+        items = self.deck_items()
+        by_id = {it['id']: it for it in items}
+        visible = {it['id'] for it in items if self.deck_visible(caps, it)}
+        jobs = []
+        for p, pg in enumerate((row.get('deck_pages') or [])[:self.ESP_DECK_PAGES]):
+            if not isinstance(pg, dict):
+                continue
+            for i, slot in enumerate((pg.get('tiles') or [])[:pg['cols'] * pg['rows']]):
+                one = self.esp_deck_slot(slot)
+                it = by_id.get(one['id']) if one else None
+                if it is None or it['id'] not in visible:
+                    continue
+                px = self.esp_deck_tile_px(board, pg['cols'], pg['rows'], i)
+                if not px:
+                    continue
+                kind, look = self.esp_deck_look(one)
+                tile = {'item': self.deck_item_out(caps, it, True, visible), 'settings': look}
+                if kind:
+                    tile['kind'] = kind
+                if (kind is None or kind in self.ESP_DECK_GRAPH_KINDS) and (look.get('showGraph') is not False or look.get('heatLook')):
+                    span = 3600 if (kind == 'energy' or it['id'] == 'house:energy') else look.get('span') or 86400
+                    tile['series'] = self._esp_deck_series(by_id, it['id'], span)
+                attrs = (tile['item'].get('state') or {}).get('attrs') or {}
+                if 'off_at' in attrs or 'off_due' in attrs:
+                    tile['now'] = int(time.time() // 5) * 5000          # a countdown: drawn every 5 s
+                fp = hashlib.sha1(json.dumps([tile, px], sort_keys=True, default=str).encode()).hexdigest()
+                jobs.append({'page': p, 'tile': i, 'id': it['id'][:47], 'w': px[0], 'h': px[1], 'in': tile, 'fp': fp})
+        return jobs
+
+    def _esp_deck_images(self, row, rt):
+        """The pictures this gateway does not have yet, drawn and sent (ESP_DECK_IMG_MOST at a time); True when more
+        are left. A tile the helper cannot draw goes back to the gateway's own drawing."""
+        row = self.esp_row(row['id']) or row
+        lay_rev = int(row.get('deck_rev') or 0)
+        boot = ((rt.get('hello') or {}).get('boot'))
+        if not lay_rev or rt.get('deck_sent') != lay_rev or rt.get('deck_boot') != boot:
+            return False                                 # the layout first (the ticker sends it)
+        sent = rt.setdefault('deck_imgs', {})
+        dr = self.deck_render()
+        if not dr.usable():
+            if not rt.get('deck_img_why'):
+                log('ESP32 gateway %s: its tiles are drawn its own way - %s' % (row.get('name'), dr.why), 'debug')
+            rt['deck_img_why'] = dr.why
+            for (pg, ti), was in list(sent.items()):     # pictures sent before: the gateway's own live drawing again
+                if was.get('sha'):
+                    self._esp_deck_img_clear(row, rt, lay_rev, pg, ti)
+                sent.pop((pg, ti), None)
+            return False
+        rt['deck_img_why'] = ''
+        jobs = self.esp_deck_jobs(row, rt)
+        todo = [j for j in jobs if (sent.get((j['page'], j['tile'])) or {}).get('fp') != j['fp']]
+        if not todo:
+            return False
+        piece = self.ESP_DECK_IMG_PIECE.get((rt.get('hello') or {}).get('board') or row.get('board'), 5200)
+        done = 0
+        for j in todo:
+            if done >= self.ESP_DECK_IMG_MOST or self._stop.is_set():
+                return True
+            key = (j['page'], j['tile'])
+            was = sent.get(key) or {}
+            t0 = time.time()
+            try:
+                pic = dr.render(j['in'], j['w'], j['h'], self.ESP_DECK_BG)
+            except Exception as e:                       # noqa: BLE001
+                log('ESP32 gateway %s: tile %s could not be drawn: %s' % (row.get('name'), esp_words(j['id'], 40), e), 'debug')
+                if was.get('sha'):
+                    self._esp_deck_img_clear(row, rt, lay_rev, *key)
+                sent[key] = {'fp': j['fp'], 'sha': ''}
+                continue
+            if pic['sha'] == was.get('sha') and was.get('w') == j['w'] and was.get('h') == j['h']:
+                sent[key] = dict(was, fp=j['fp'])        # drawn the same: nothing to send
+                continue
+            img = int(rt.get('deck_img_n') or 0) + 1
+            rt['deck_img_n'] = img
+            try:
+                calls = self._esp_deck_img_send(row, lay_rev, j, pic, img, piece)
+            except EspError as e:
+                if e.status == 409:                      # another layout there: sent again, then the pictures
+                    rt['deck_sent'] = None
+                    rt['deck_imgs'] = {}
+                log('ESP32 gateway %s: the picture of tile %s could not be sent: %s' % (
+                    row.get('name'), esp_words(j['id'], 40), e.words or e.kind or 'no answer'), 'debug')
+                return False
+            sent[key] = {'fp': j['fp'], 'sha': pic['sha'], 'w': j['w'], 'h': j['h'], 'img': img}
+            done += 1
+            log('ESP32 gateway %s: tile %s (page %d, %d x %d) drawn as its Stream Deck key and sent in %d call%s, %.0f ms' % (
+                row.get('name'), esp_words(j['id'], 40), j['page'] + 1, j['w'], j['h'], calls, '' if calls == 1 else 's',
+                (time.time() - t0) * 1000), 'debug')
+        return False
+
+    def _esp_deck_img_send(self, row, rev, job, pic, img, piece):
+        """One picture in pieces of whole rows, each packed when that is smaller; the number of calls."""
+        w, h, px = pic['w'], pic['h'], pic['px']
+        per = max(1, min(h, piece // (w * 2)))
+        calls, y = 0, 0
+        while y < h:
+            n = min(per, h - y)
+            raw = px[y * w * 2:(y + n) * w * 2]
+            packed = deck_rle(list(struct.unpack('<%dH' % (n * w), raw)))
+            fmt, data = ('rgb565le-rle', packed) if len(packed) < len(raw) else ('rgb565le', raw)
+            self._esp_call(row, 'POST', '/m/deck/image', {
+                'rev': rev, 'page': job['page'], 'tile': job['tile'], 'id': job['id'], 'img': img, 'w': w, 'h': h,
+                'y': y, 'rows': n, 'fmt': fmt, 'data': base64.b64encode(data).decode('ascii')})
+            calls += 1
+            y += n
+        return calls
+
+    def _esp_deck_img_clear(self, row, rt, rev, page, tile):
+        try:
+            self._esp_call(row, 'POST', '/m/deck/image', {'rev': rev, 'page': page, 'tile': tile, 'clear': True})
+        except EspError as e:
+            log('ESP32 gateway %s: a tile\'s picture could not be cleared: %s' % (row.get('name'), e.words or e.kind), 'debug')
 
     # ---- (5.93, PROTOCOL.md 26) screens for a Raspberry Pi's Pirate Audio display --------------------------------------
     # Laid out in the gateway's sheet from the deck's catalogue (the same items, the same grants as its deck) and a few
