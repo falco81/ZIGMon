@@ -17,6 +17,7 @@
 #include "core_known.h"
 #include "core_zbnames.h"
 #include "mod_wifisniff.h"
+#include "mod_screen.h"
 #include "core_log.h"
 #include "core_mem.h"
 #include "core_net.h"
@@ -171,6 +172,15 @@ static void hello(https::Response& r) {
   d["zigbee_names"] = 1;                // (PROTOCOL.md 21, 1.3.5) POST /zigbee-names: the house's Zigbee devices by IEEE
   d["sso"] = 1;                         // (PROTOCOL.md 27, 1.15.5) POST /zigmon/v1/sso: a one-time sign-in to the web page
   d["module_calls"] = 1;                // (PROTOCOL.md 24, 1.12.0) /zigmon/v1/m/<module>/<call>: a module's own signed calls
+#if GW_WITH_PSCREENS
+  {   // (PROTOCOL.md 26.3) it draws ZIGMon's screens: the display's size, the module that takes them, touch
+    JsonObject ps = d["pscreens"].to<JsonObject>();
+    ps["w"] = GW_IS_LINUX ? 240 : 320;
+    ps["h"] = 240;
+    ps["module"] = GW_IS_LINUX ? "pirateaudio" : "screen";
+    ps["touch"] = !GW_IS_LINUX;
+  }
+#endif
   fallback::hello(d.as<JsonObject>());  // (PROTOCOL.md 20) POST /fallback-rules: format 1, the set's hash, what they did
   if (datafs::mounted()) {          // (1.3.0, PROTOCOL.md 5.2) store-and-forward: events waiting
     d["store_forward"] = true;
@@ -463,8 +473,15 @@ esp_err_t zigmon(httpd_req_t* req) {
   const bool isZbNames = post && strcmp(route, "/zigmon/v1/zigbee-names") == 0;
   // (20) the fallback rules from ZIGMon: up to 16 KB of JSON, read raw (PSRAM), parsed and stored outside the lock
   const bool isFallback = post && strcmp(route, "/zigmon/v1/fallback-rules") == 0;
-  const bool isChunk = isFwChunk || isKnown || isWifiOwn || isFallback || isZbNames;
-  const size_t cap = (isKnown || isZbNames) ? GW_KNOWN_BODY : isFwChunk ? GW_OTA_CHUNK
+  // (26) ZIGMon's screens for the Core2's display and their values: up to 64 KB of JSON, read raw (PSRAM) and parsed
+  // outside the lock (the 8 KB body and nesting of the other calls do not hold a screen's widgets and their items)
+#if GW_WITH_SCREEN && GW_WITH_PSCREENS
+  const bool isPscr = post && (strcmp(route, "/zigmon/v1/m/screen/screens") == 0 || strcmp(route, "/zigmon/v1/m/screen/values") == 0);
+#else
+  const bool isPscr = false;
+#endif
+  const bool isChunk = isFwChunk || isKnown || isWifiOwn || isFallback || isZbNames || isPscr;
+  const size_t cap = (isKnown || isZbNames || isPscr) ? GW_KNOWN_BODY : isFwChunk ? GW_OTA_CHUNK
                      : (isWifiOwn || isFallback || (post && (strcmp(route, "/zigmon/v1/firmware/offer") == 0 || strcmp(route, "/zigmon/v1/radio-firmware/offer") == 0)))
                          ? GW_MAX_BODY_BIG
                          : GW_MAX_BODY;
@@ -498,6 +515,7 @@ esp_err_t zigmon(httpd_req_t* req) {
   bool ownPush = false;     // (18.5) likewise
   bool zbPush = false;      // (21) likewise
   bool fbPush = false;      // (20) likewise
+  bool pscrPush = false;    // (26) likewise
   JsonDocument in(jsonAlloc());
   uint32_t after = 0, wait = 0;
   {
@@ -581,6 +599,8 @@ esp_err_t zigmon(httpd_req_t* req) {
       } else {
         waitForEvents = true;
       }
+    } else if (isPscr) {                                            // (26) the Core2's screens
+      pscrPush = true;
     } else if (post && !jsonOk) {
       https::error(r, 400, perr.c_str());
     } else if (strncmp(route, "/zigmon/v1/m/", 13) == 0) {          // (1.12.0) PROTOCOL.md 24
@@ -662,6 +682,11 @@ esp_err_t zigmon(httpd_req_t* req) {
   if (ownPush) wifisniffOwnPush(raw.p, raw.n, r);
   if (zbPush) zbnames::push(raw.p, raw.n, r);
   if (fbPush) fallback::push(raw.p, raw.n, r);
+#if GW_WITH_SCREEN && GW_WITH_PSCREENS
+  if (pscrPush) screen::zigmonBig(route + 20, raw.p, raw.n, r);   // "screens" | "values"
+#else
+  (void)pscrPush;
+#endif
   if (firmware) {
     // Outside the lock: writing and verifying the flash takes a while.
     if (isFwChunk) fwChunk(req, ota::By::Zigmon, raw.p, raw.n, r);

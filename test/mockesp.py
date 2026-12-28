@@ -264,7 +264,7 @@ def sha(b):
 
 class FakeGateway(object):
     def __init__(self, port, host='127.0.0.1', name='Hall gateway', led=True, gw_id=GW_ID, fw=None, model='esp32s3',
-                 ir=False, rf433=False, board=None, audio=None):
+                 ir=False, rf433=False, board=None, audio=None, pscreens=None):
         self.port, self.host, self.name = port, host, name
         self.gw_id, self.model = gw_id, model
         # (ZIGMon 5.61) a board profile ('slzb-06mg26u'): said in hello and GET /firmware, and an image
@@ -279,6 +279,9 @@ class FakeGateway(object):
         self.deck_coming = {}            # (page, tile) -> the picture being put together
         self.ps_screens = []             # (PROTOCOL.md 26) every POST m/pirateaudio/screens: its body (a Pi)
         self.ps_values = []              # ... every POST m/pirateaudio/values
+        # (PROTOCOL.md 26.3) a Core2 whose firmware draws ZIGMon's screens: hello's "pscreens" ({w, h, module, touch});
+        # it takes them at POST m/screen/screens and m/screen/values (into ps_screens / ps_values as the Pi's)
+        self.pscreens = pscreens
         self.fw = fw or ('1.1.0' if ir or rf433 else FW if led else '1.0.0')
         self.booted_at = None             # set by a restart of its own: hello's uptime counts from it
         # (firmware 1.0.3) the OTA writer, the offer, a request; what the tests turn
@@ -1010,6 +1013,8 @@ class FakeGateway(object):
             if self.board:
                 hello['board'] = self.board
                 hello['net'] = 'eth'
+            if self.pscreens:
+                hello['pscreens'] = dict(self.pscreens)
             if self.say_hostname:
                 hello['hostname'] = self.config['system']['hostname']   # (PROTOCOL.md 15) additive
             if self.announce:
@@ -1040,8 +1045,9 @@ class FakeGateway(object):
                     return self.answer(h, 200, {'on': True, 'have': last is not None, 'rev': (last or {}).get('rev', 0),
                                                 'pages': len((last or {}).get('pages') or []), 'presses': 0}, nonce)
             return self.answer(h, 404, {'ok': False, 'error': 'not found'}, nonce)
-        if what.startswith('m/pirateaudio/') and self.board == 'rpi-zero2w':
-            call = what[len('m/pirateaudio/'):]
+        if (what.startswith('m/pirateaudio/') and self.board == 'rpi-zero2w') or (
+                what.startswith('m/screen/') and self.board == 'm5stack-core2' and self.pscreens):
+            call = what.split('/', 2)[2]
             with self.lock:
                 if call == 'screens' and method == 'POST':
                     self.ps_screens.append(json.loads(json.dumps(body)))

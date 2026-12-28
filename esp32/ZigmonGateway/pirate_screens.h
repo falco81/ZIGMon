@@ -1,15 +1,21 @@
-// ZIGMon ESP32 Gateway - (Pi, PROTOCOL.md 26) screens that ZIGMon lays out for the Pirate Audio HAT's display: the
-// model, its checks, which ones show now, and drawing them. ZIGMon pushes them (POST /zigmon/v1/m/pirateaudio/screens)
-// and then their values (POST .../values) every screen's refresh; the module shows them where "zigmon" is in its list
-// of screens. A screen is a 6 x 6 grid of widgets under its name; X and Y can run a ZIGMon item each.
+// ZIGMon ESP32 Gateway - (PROTOCOL.md 26) screens that ZIGMon lays out for a gateway's display: the model, its checks,
+// which ones show now, and drawing them. The Pi's Pirate Audio HAT (240 x 240, mod_pirateaudio.cpp: POST
+// /zigmon/v1/m/pirateaudio/screens) and the M5Stack Core2 (320 x 240, touch, mod_screen.cpp: POST
+// /zigmon/v1/m/screen/screens); then their values (POST .../values) every screen's refresh; the module shows them where
+// "zigmon" is in its list of screens. A screen is a 6 x 6 grid of widgets under its name; X and Y can run a ZIGMon item
+// each, and (26.4) on a touch display a widget with "run" runs its item when tapped.
+// The drawing goes through a Surface (pscr_canvas.h): the Pi's canvas or the Core2's sprite.
 #pragma once
 #include "gw_config.h"
-#if GW_IS_LINUX
+#if GW_WITH_PSCREENS
 
 #include <ArduinoJson.h>
 #include <stdint.h>
 
+#include "pscr_canvas.h"
+#if GW_IS_LINUX
 #include "linux_gfx.h"
+#endif
 
 namespace gw {
 namespace pscr {
@@ -48,6 +54,8 @@ struct Widget {
   bool haveAccent;
   uint16_t accent;        // (1.15.2) "#rrggbb": the colour of its ring, line, bar or outline (else its state's)
   char sub[24];           // (1.15.2) a small second line (energy today, the room)
+  char run[48];           // (26.4) a touch display: the ZIGMon item a tap runs; "" none
+  bool hold;              // ... the tap must be held 0.7 s (ZIGMon asks a hold for that item)
 };
 struct Act {
   char run[48];           // a ZIGMon item id; "" none
@@ -90,15 +98,73 @@ bool visible(const Screen& s, int minuteOfDay);
 int visibleList(const Layout& l, int minuteOfDay, uint8_t out[MAX_SCREENS]);
 // the layout as ZIGMon sent it, for the gateway's own page (the editor's preview there): names and kinds
 void summary(const Layout& l, JsonArray out);
-// one screen into the canvas: its name on top, the widgets in the 6 x 6 grid below; nowUnix and the local time for the
-// clocks and countdowns
-void draw(gfx::Canvas& cv, const Screen& s, uint32_t nowUnix, int localMinute, int localSecond);
+
+// ---- where things are on a display (26.3) ---------------------------------------------------------------------------
+// The grid under the name: 6 columns of cw px from x gx, 6 rows of ch px from y gy. The Pi's 240 x 240: (6, 30, 38, 32);
+// the Core2's 320 x 240: (4, 28, 52, 33), the name between the X / Y chips and the edge arrows of its top row (touch).
+struct Geo {
+  int16_t w, h, gx, gy, cw, ch;
+  int16_t titleX, titleY, titleMaxW, emptyY;
+  bool touch;
+};
+Geo geoFor(int w, int h);
+struct Box {
+  int16_t x, y, w, h;
+};
+inline bool inBox(const Box& b, int x, int y) { return x >= b.x && y >= b.y && x < b.x + b.w && y < b.y + b.h; }
+// a widget's card in pixels
+Box widgetBox(const Geo& g, const Widget& w);
+// (touch) what a finger at (x, y) is on: a widget that runs (its index), X, Y, the arrows; HIT_NONE for anything else
+enum Hit : int { HIT_NONE = -1, HIT_X = 100, HIT_Y = 101, HIT_PREV = 102, HIT_NEXT = 103 };
+Box hitBox(const Geo& g, const Screen& s, int hit);   // {0,0,0,0} for none
+int hitAt(const Geo& g, const Screen& s, int x, int y);
+// what a hit runs (a widget's run or X's / Y's): false for nothing (the arrows, a widget without one)
+bool hitRun(const Screen& s, int hit, const char** run, bool* hold);
+
+// one screen onto the surface: its name on top, the widgets in the 6 x 6 grid below; nowUnix and the local time for the
+// clocks and countdowns. On a touch display (geo.touch) also its top row: the arrows and the X / Y chips.
+void draw(Surface& cv, const Screen& s, uint32_t nowUnix, int localMinute, int localSecond);
+// (touch) a finger on a hit: its outline lit, and a hold's progress (0..100) as a ring round it
+void drawPress(Surface& cv, const Screen& s, int hit, int holdPct);
 // (1.15.4) a deck tile in a look (Style) in (x, y, w, h): the "Lamp + state" widget - the lamp in the colour col (Col)
 // or the accent, the name and its value
-void drawLook(gfx::Canvas& cv, int x, int y, int w, int h, const char* label, const char* value, int col, int style,
+void drawLook(Surface& cv, int x, int y, int w, int h, const char* label, const char* value, int col, int style,
               bool haveAccent, uint16_t accent);
+
+#if GW_IS_LINUX
+// (Pi) the Pirate Audio HAT's canvas as a surface: every call its own (the pixels exactly as before)
+class GfxSurface : public Surface {
+ public:
+  explicit GfxSurface(gfx::Canvas& c) : c_(c) {}
+  int width() const override { return gfx::W; }
+  int height() const override { return gfx::H; }
+  void blend(int x, int y, uint16_t c, uint8_t a) override { c_.blend(x, y, c, a); }
+  int text(int x, int y, const char* s, float size, uint16_t c, Align al, bool bold, int maxW) override {
+    return c_.text(x, y, s, size, c, (gfx::Align)al, bold, maxW);
+  }
+  int measure(const char* s, float size, bool bold) override { return c_.measure(s, size, bold); }
+  void fill(uint16_t c) override { c_.fill(c); }
+  void rect(int x, int y, int w, int h, uint16_t c) override { c_.rect(x, y, w, h, c); }
+  void round(int x, int y, int w, int h, int r, uint16_t c) override { c_.round(x, y, w, h, r, c); }
+  void roundLine(int x, int y, int w, int h, int r, uint16_t c) override { c_.roundLine(x, y, w, h, r, c); }
+  void disc(float cx, float cy, float r, uint16_t c) override { c_.disc(cx, cy, r, c); }
+  void arc(float cx, float cy, float r, float t, float a0, float a1, uint16_t c) override { c_.arc(cx, cy, r, t, a0, a1, c); }
+
+ private:
+  gfx::Canvas& c_;
+};
+inline void draw(gfx::Canvas& cv, const Screen& s, uint32_t nowUnix, int localMinute, int localSecond) {
+  GfxSurface g(cv);
+  draw((Surface&)g, s, nowUnix, localMinute, localSecond);
+}
+inline void drawLook(gfx::Canvas& cv, int x, int y, int w, int h, const char* label, const char* value, int col, int style,
+                     bool haveAccent, uint16_t accent) {
+  GfxSurface g(cv);
+  drawLook((Surface&)g, x, y, w, h, label, value, col, style, haveAccent, accent);
+}
+#endif
 
 }  // namespace pscr
 }  // namespace gw
 
-#endif  // GW_IS_LINUX
+#endif  // GW_WITH_PSCREENS

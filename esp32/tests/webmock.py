@@ -870,6 +870,46 @@ def small_module(p, body):
     return None
 
 
+# (PROTOCOL.md 26) state "core2": the M5Stack Core2's screen module - its pages ("screens") and ZIGMon's screens on it
+SCR_MOD = {'id': 'screen', 'name': 'Screen', 'version': '1.3.0', 'icon': 'monitor'}
+SCR_SET = {'brightness': 60, 'dim_after_s': 60, 'dim_level': 10, 'off_in_silent': True, 'buzz': True,
+           'screens': 'home,deck,zigmon,audio,gateway'}
+SCR_SCHEMA = {'settings': [
+    {'key': 'brightness', 'label': 'Brightness', 'type': 'number', 'min': 5, 'max': 100, 'unit': '%', 'help': 'The backlight while the screen is in use'},
+    {'key': 'dim_after_s', 'label': 'Dim after', 'type': 'number', 'min': 0, 'max': 3600, 'unit': 's', 'help': 'Untouched this long, the backlight dims'},
+    {'key': 'dim_level', 'label': 'Dimmed brightness', 'type': 'number', 'min': 0, 'max': 50, 'unit': '%', 'help': 'The backlight while dimmed'},
+    {'key': 'off_in_silent', 'label': 'Off in silent mode', 'type': 'bool', 'help': 'The backlight off while silent mode is on'},
+    {'key': 'buzz', 'label': 'Buzz on a touch', 'type': 'bool', 'help': 'A short buzz when a button or a tile is pressed'},
+    {'key': 'screens', 'label': 'Screens', 'type': 'text', 'max_len': 60, 'help': 'Which pages, in their order'}]}
+SCR_POSTS = []   # every POST /m/screen/settings: its body (the tests)
+
+
+def screen_api(p, body):
+    if MODE != 'core2' or not p.startswith('/m/screen'):
+        return None
+    if p == '/m/screen' and body is None:
+        return 200, module_answer({'ok': True, 'module': dict(SCR_MOD), 'schema': SCR_SCHEMA, 'settings': dict(SCR_SET), 'items': [],
+                                   'entities': [], 'states': {}, 'discover': {}})
+    if p == '/m/screen/settings' and body is not None:
+        SCR_POSTS.append(dict(body))
+        names = ('home', 'deck', 'zigmon', 'audio', 'gateway')
+        if 'screens' in body:
+            l = [x for x in str(body['screens']).split(',') if x]
+            if not l or any(x not in names for x in l) or len(set(l)) != len(l):
+                return 400, {'ok': False, 'error': 'screens: names from home, deck, zigmon, audio, gateway, each once (comma between)'}
+        for k, v in body.items():
+            if k == 'enabled':
+                ENABLED['screen'] = bool(v)
+            elif k in SCR_SET:
+                SCR_SET[k] = v
+        return 200, {'ok': True, 'enabled': ENABLED.get('screen', False), 'reboot': False}
+    if p == '/m/screen/x/screens_status' and body is None:
+        return 200, {'ok': True, 'have': True, 'rev': 7, 'screens': 2, 'showing': 2, 'presses': 3, 'w': 320, 'h': 240,
+                     'shown': 'zigmon' in SCR_SET['screens'].split(','),
+                     'list': [{'id': 'home', 'name': 'Living room', 'widgets': 4}, {'id': 'power', 'name': 'Power', 'widgets': 3}]}
+    return 404, {'ok': False, 'error': 'not found'}
+
+
 def btn_overview():
     return {'text': 'GPIO 0, %d presses, last: %s' % (BTN['presses'], BTN['press']) if BTN['press'] else 'GPIO 0, not pressed yet', 'level': 'ok'}
 
@@ -1817,7 +1857,7 @@ def pend():
 
 
 # (1.1.0) the module switch (PROTOCOL.md 11.1): Yeelock and the LED on, as before
-ENABLED = {'tuyalock': MODE == 'tuya', 'yeelock': True, 'led': True, 'demo': True, 'blesense': MODE in ('ble', 'ble-empty', 'ble-known') or MAX,
+ENABLED = {'screen': MODE == 'core2', 'tuyalock': MODE == 'tuya', 'yeelock': True, 'led': True, 'demo': True, 'blesense': MODE in ('ble', 'ble-empty', 'ble-known') or MAX,
            'blepresence': MODE in ('ble', 'ble-empty', 'ble-known') or MODE.startswith('ble-phones'),
            'button': MAX, 'health': MAX}
 ENABLED_FIELD = {'key': 'enabled', 'label': 'Module on', 'type': 'bool',
@@ -2288,6 +2328,7 @@ def all_modules():
     mods += [DEMO_MOD] if MODE == 'generic' else []
     mods += [dict(TUYA_MOD, overview={'text': '1 lock', 'level': 'ok', 'count': 1})] if MODE == 'tuya' else []
     mods += [dict(BS_MOD, overview=bs_overview()), dict(BP_MOD, overview=bp_overview())]
+    mods += [dict(SCR_MOD, overview={'text': 'on, backlight 60%', 'level': 'ok'})] if MODE == 'core2' else []
     mods += [dict(BTN_MOD, overview=btn_overview()), dict(HEALTH_MOD, overview={'text': 'Chip 47.3 \u00b0C' + (', diagnostics on' if HEALTH_SET['diagnostics'] else ''), 'level': 'ok'})]
     return [with_switch(m) for m in mods] + irrf_modules() + gen.modules() + ([EFR.module_entry()] + SUBS.entries() if SLZB else []) + [WS.module_entry()] + ([BZ.module_entry()] if BZ.listed else []) + [HID.module_entry()]
 
@@ -2427,6 +2468,9 @@ class H(BaseHTTPRequestHandler):
         if r is not None:
             return self.send(*r)
         r = small_module(p, body)
+        if r is not None:
+            return self.send(*r)
+        r = screen_api(p, body)   # (PROTOCOL.md 26) state "core2"
         if r is not None:
             return self.send(*r)
         if p == '/dl' and body is not None:

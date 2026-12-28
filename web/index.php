@@ -7583,6 +7583,17 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .esp-ps-xy{position:absolute;right:1.5%;max-width:46%;font-size:10.5px;padding:3px 9px;border-radius:999px;z-index:2;
     border:1px dashed var(--line2,#33405a);background:var(--panel2);color:var(--tx-dim);cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .esp-ps-xy.x{top:1.5%}.esp-ps-xy.y{bottom:1.5%}
+  /* (esp32 PROTOCOL.md 26.3) a 320 x 240 display (the Core2): its screens 4:3 */
+  .esp-ps.wide .esp-ps-thumb{width:170px}
+  .esp-ps.wide .esp-ps-thumb canvas{width:152px;height:114px}
+  .esp-ps.wide .esp-ps-add .plus{width:152px}
+  .esp-ps.wide .esp-ps-stage{width:min(100%,520px);aspect-ratio:4/3}
+  .esp-ps.wide .esp-ps-xy{font-size:9.5px;padding:2px 7px;text-align:center}
+  .esp-ps-xy.touch.set{background:transparent;color:transparent;border-color:transparent;opacity:1}
+  .esp-ps-xy.touch.set:hover{border-color:var(--info);color:transparent}
+  .esp-ps-tpls.wide .esp-ps-tpl canvas{aspect-ratio:4/3}
+  .esp-ps-tap{font-size:11.5px;line-height:1.4;margin:-2px 0 4px;padding:6px 9px;border-radius:8px;background:rgba(88,166,255,.07);
+    border:1px solid rgba(88,166,255,.18)}
   .esp-ps-xy:not(.set){opacity:.55}.esp-ps-stage:hover .esp-ps-xy{opacity:1}
   .esp-ps-xy.set{border-style:solid;color:var(--tx);background:rgba(27,33,43,.92)}
   .esp-ps-xy:hover{border-color:var(--info);color:var(--info)}
@@ -51545,7 +51556,7 @@ function espSheetDraw(fresh) {
   var mods = espGwMods(g), onN = mods.filter(function (m) { return m.enabled !== false; }).length;
   ESP_GW_SECS.forEach(function (sx) {
     if (sx[0] === 'deck' && !espDeckBoard(g)) return;   // (5.92) only a screen of its own shows a deck (5.93: and a Pi)
-    if (sx[0] === 'pscreens' && g.board !== 'rpi-zero2w') return;   // (5.93) the Raspberry Pi's Pirate Audio display
+    if (sx[0] === 'pscreens' && !espPsBoard(g)) return;   // (5.93) the Raspberry Pi's Pirate Audio display, (esp32 26.3) a Core2's
     var b = el('button', 'esp-sh-nb');
     b.type = 'button'; b.dataset.sec = sx[0];
     b.innerHTML = espSvg(sx[2], 17);
@@ -51572,7 +51583,7 @@ function espSheetDraw(fresh) {
   add('modules', function (sec) { espShModules(sec, g); });
   add('fallback', function (sec) { espShFallback(sec, g); });   // (esp32 PROTOCOL.md 20)
   if (espDeckBoard(g)) add('deck', function (sec) { espShDeck(sec, g); });   // (5.92, esp32 PROTOCOL.md 25)
-  if (g.board === 'rpi-zero2w') add('pscreens', function (sec) { espShScreens(sec, g); });   // (5.93, esp32 PROTOCOL.md 26)
+  if (espPsBoard(g)) add('pscreens', function (sec) { espShScreens(sec, g); });   // (5.93, esp32 PROTOCOL.md 26)
   add('address', function (sec) { espShAddress(sec, g); });
   add('advanced', function (sec) { espShAdvanced(sec, g); });
   main.appendChild(body);
@@ -51955,6 +51966,8 @@ var ESP_DECK_QS = {
   text: function (it) { return it.name + ' ' + (it.room || '') + ' ' + (it.kind || ''); }};
 // (5.93) the boards with a deck: the M5Stack Core2's touch screen and the Raspberry Pi's (the Pirate Audio HAT's deck page)
 function espDeckBoard(g) { return g.board === 'm5stack-core2' || g.board === 'rpi-zero2w'; }
+// (esp32 PROTOCOL.md 26.3) a display that draws ZIGMon's screens: the Pi's Pirate Audio HAT, the Core2's touch screen
+function espPsBoard(g) { return g.board === 'rpi-zero2w' || g.board === 'm5stack-core2'; }
 function espShDeck(sec, g) {
   // (5.93.2) the board's own screen named: the Core2's touch screen, the Pirate Audio HAT's display and its buttons on a Pi
   espShHead(sec, 'Deck on its screen', (g.board === 'rpi-zero2w'
@@ -52665,8 +52678,12 @@ function espPsGlyph(t, n) {
 function espPsType(t) { return ESP_PS_TYPES.filter(function (x) { return x[0] === t; })[0] || [t, t, '', 'Other']; }
 
 function espShScreens(sec, g) {
-  espShHead(sec, 'Screens on its display', 'The Pirate Audio HAT\u2019s screen shows these where its module\u2019s list of screens says '
-    + '"zigmon" (by default after the deck). Drag widgets from the library onto the screen, move and resize them on its 6 \u00d7 6 grid, '
+  var core2 = g.board === 'm5stack-core2';
+  espShHead(sec, 'Screens on its display', (core2
+    ? 'The Core2\u2019s touch screen shows these where its Screen module\u2019s list of pages says "zigmon" (by default after the deck). '
+      + 'Tap a widget that shows an item to run it (held, when it asks to be held); swipe or tap the arrows at the top to change screens. '
+    : 'The Pirate Audio HAT\u2019s screen shows these where its module\u2019s list of screens says "zigmon" (by default after the deck). ')
+    + 'Drag widgets from the library onto the screen, move and resize them on its 6 \u00d7 6 grid, '
     + 'and pick each one\u2019s look; X and Y can run an item. Items come from the Stream Deck\u2019s catalogue and show only with the '
     + 'deck\u2019s grants for this gateway. The screen below is drawn as the display draws it, with the values now.');
   var host = el('div', 'esp-ps');
@@ -52683,6 +52700,12 @@ function espShScreens(sec, g) {
   espPsDraw(host, g);
 }
 function espPsItem(id) { return ((ESP_PS.d || {}).catalog || []).filter(function (it) { return it.id === id; })[0]; }
+// (esp32 PROTOCOL.md 26.3) the display's size and where its 6 x 6 grid is: the Pi's 240 x 240, the Core2's 320 x 240 (touch)
+var ESP_PS_GEO_PI = {w: 240, h: 240, gx: 6, gy: 30, cw: 38, ch: 32, touch: false};
+function espPsGeo() { var g = (ESP_PS.d || {}).geo; return g && g.w && g.h ? g : ESP_PS_GEO_PI; }
+function espPsCanvas() { var G = espPsGeo(), cv = el('canvas'); cv.width = G.w; cv.height = G.h; return cv; }
+// the top row of a touch display (pirate_screens.cpp hitBox): the arrows at the edges, X's and Y's chips inside them
+function espPsChip(G, b) { return b === 'x' ? [30, 3, 74, 20] : [G.w - 104, 3, 74, 20]; }
 function espPsDirty(host) { ESP_PS.dirty = true; var b = espPsHost(host).querySelector('.esp-ps-save'); if (b) b.disabled = false; }
 function espPsNewId(list, p) { for (var i = 1; ; i++) if (!list.some(function (x) { return x.id === p + i; })) return p + i; }
 function espPsSel(opts, cur, onch) {
@@ -52792,13 +52815,20 @@ function espPsHost(host) { return host && host.isConnected ? host : (document.qu
 function espPsDraw(host, g) {
   host = espPsHost(host);
   host.textContent = '';
-  var d = ESP_PS.d, screens = ESP_PS.screens;
+  var d = ESP_PS.d, screens = ESP_PS.screens, G = espPsGeo();
+  host.classList.toggle('wide', G.w !== G.h);
   if (ESP_PS.sel >= screens.length) ESP_PS.sel = Math.max(0, screens.length - 1);
   host.appendChild(espShFacts([
     ['Screens', screens.length + ' of 24'],
+    ['Display', G.w + ' \u00d7 ' + G.h + (G.touch ? ', touch' : ', buttons')],
     ['On the gateway', d.sent === d.rev && d.rev ? 'rev ' + d.rev + ', in sync' : d.rev ? 'waiting to send rev ' + d.rev : 'nothing sent yet', d.sent === d.rev && d.rev ? 'ok' : ''],
     ['Last error', d.error || 'none', d.error ? 'warn' : '']]));
-  if (d.styled === false) {
+  if (d.fits === false) {   // (esp32 PROTOCOL.md 26.3) a Core2 whose firmware does not draw them yet
+    var nf = el('div', 'esp-fb-note warn esp-ps-old esp-ps-nofw');
+    nf.appendChild(el('b', '', 'This gateway\u2019s firmware does not draw ZIGMon\u2019s screens yet.'));
+    nf.appendChild(el('span', '', ' Lay them out now: they are sent once it runs a firmware that does (Firmware).'));
+    host.appendChild(nf);
+  } else if (d.styled === false) {
     var old = el('div', 'esp-fb-note warn esp-ps-old');
     old.appendChild(el('b', '', 'This gateway\u2019s firmware draws every widget classic.'));
     old.appendChild(el('span', '', ' The looks, rings, lamps and trends come with firmware 1.15.2 - until it is updated (Firmware) it shows '
@@ -52810,7 +52840,7 @@ function espPsDraw(host, g) {
   screens.forEach(function (s, si) {
     var t = el('button', 'esp-ps-thumb' + (si === ESP_PS.sel ? ' on' : '')); t.type = 'button'; t.draggable = true;
     t.dataset.i = si;
-    var cv = el('canvas'); cv.width = 240; cv.height = 240;
+    var cv = espPsCanvas();
     t.appendChild(cv);
     var nm = el('span', 'esp-ps-tn');
     nm.appendChild(el('b', '', s.name || 'Screen ' + (si + 1)));
@@ -52897,10 +52927,10 @@ function espPsRedrawAll(host) {
   if (st && ESP_PS.screens[ESP_PS.sel]) espPsPreview(st, ESP_PS.screens[ESP_PS.sel], 4);
 }
 function espPsTemplatePick(host, g) {
-  var box = el('div', 'esp-ps-tpls');
+  var G = espPsGeo(), box = el('div', 'esp-ps-tpls' + (G.w !== G.h ? ' wide' : ''));
   espPsTemplates().forEach(function (tp) {
     var b = el('button', 'esp-ps-tpl'); b.type = 'button'; b.dataset.k = tp.key;
-    var cv = el('canvas'); cv.width = 240; cv.height = 240;
+    var cv = espPsCanvas();
     b.appendChild(cv);
     b.appendChild(el('b', '', tp.name));
     b.appendChild(el('span', '', tp.hint));
@@ -52942,15 +52972,16 @@ function espPsDesigner(host, g, s) {
   // the screen
   var mid = el('div', 'esp-ps-mid');
   var stage = el('div', 'esp-ps-stage');
-  var cv = el('canvas'); cv.width = 960; cv.height = 960;
+  var G = espPsGeo();
+  var cv = el('canvas'); cv.width = G.w * 4; cv.height = G.h * 4;
   stage.appendChild(cv);
   var ov = el('div', 'esp-ps-ov');
   stage.appendChild(ov);
   var shown = espPsShown(s);
-  var pct = function (v) { return (v / 240 * 100) + '%'; };
+  var px = function (v) { return (v / G.w * 100) + '%'; }, py = function (v) { return (v / G.h * 100) + '%'; };
   var place = function (box, at) {
-    box.style.left = pct(6 + at[0] * 38); box.style.top = pct(30 + at[1] * 32);
-    box.style.width = pct(at[2] * 38); box.style.height = pct(at[3] * 32);
+    box.style.left = px(G.gx + at[0] * G.cw); box.style.top = py(G.gy + at[1] * G.ch);
+    box.style.width = px(at[2] * G.cw); box.style.height = py(at[3] * G.ch);
   };
   var paint = function () { espPsPreview(cv, s, 4); };
   shown.forEach(function (w) {
@@ -52965,7 +52996,7 @@ function espPsDesigner(host, g, s) {
         e.preventDefault(); e.stopPropagation();
         ESP_PS.wsel = w.id;
         Array.prototype.forEach.call(ov.querySelectorAll('.esp-ps-box'), function (b2) { b2.classList.toggle('on', b2 === box); });
-        var r = ov.getBoundingClientRect(), cw = r.width * 38 / 240, ch = r.height * 32 / 240;
+        var r = ov.getBoundingClientRect(), cw = r.width * G.cw / G.w, ch = r.height * G.ch / G.h;
         var x0 = e.clientX, y0 = e.clientY, at0 = w.at.slice(), moved = false;
         var move = function (ev) {
           var dx = Math.round((ev.clientX - x0) / cw), dy = Math.round((ev.clientY - y0) / ch), at = at0.slice();
@@ -52989,6 +53020,12 @@ function espPsDesigner(host, g, s) {
   ['x', 'y'].forEach(function (b, k) {
     var a = s[b];
     var chip = el('button', 'esp-ps-xy' + (a && a.run ? ' set' : '') + (k ? ' y' : ' x')); chip.type = 'button';
+    if (G.touch) {   // where the touch display draws them: its top row, beside the name
+      var cr = espPsChip(G, b);
+      chip.style.left = px(cr[0]); chip.style.top = py(cr[1]); chip.style.width = px(cr[2]); chip.style.right = 'auto'; chip.style.bottom = 'auto';
+      chip.title = b.toUpperCase() + ': a tap runs it on the display - click to choose another';
+      chip.classList.add('touch');   // the display's own chip is drawn under it: only its outline on hover
+    }
     chip.textContent = b.toUpperCase() + (a && a.run ? ': ' + ((espPsItem(a.run) || {}).name || a.run) : ': choose what it runs');
     chip.onclick = function (e) { e.stopPropagation(); espPsPick(b.toUpperCase() + ' on ' + (s.name || 'this screen'), function (id) {
       s[b] = {run: id, label: (s[b] && s[b].label) || 'run', hold: !!(s[b] && s[b].hold)}; ESP_PS.wsel = null; redraw(); }); };
@@ -53002,14 +53039,15 @@ function espPsDesigner(host, g, s) {
     var t = e.dataTransfer.getData('text/x-ps-type');
     if (!t || s.widgets.length >= 8) return;
     var r = ov.getBoundingClientRect();
-    var cx = Math.floor(((e.clientX - r.left) / r.width * 240 - 6) / 38), cy = Math.floor(((e.clientY - r.top) / r.height * 240 - 30) / 32);
+    var cx = Math.floor(((e.clientX - r.left) / r.width * G.w - G.gx) / G.cw), cy = Math.floor(((e.clientY - r.top) / r.height * G.h - G.gy) / G.ch);
     var w = espPsAdd(s, t, [Math.max(0, Math.min(5, cx)), Math.max(0, Math.min(5, cy))]);
     ESP_PS.wsel = w.id; redraw();
   };
   mid.appendChild(stage);
   var cap = el('div', 'esp-ps-cap');
   cap.appendChild(el('span', 'esp-ps-live', 'live'));
-  cap.appendChild(el('span', '', 'As the display draws it, with the values now \u00b7 drag to move, the corner to resize'));
+  cap.appendChild(el('span', '', 'As the display draws it, with the values now \u00b7 drag to move, the corner to resize'
+    + (G.touch ? ' \u00b7 on the display a tap runs a widget\u2019s item' : '')));
   mid.appendChild(cap);
   wrap.appendChild(mid);
   paint();
@@ -53120,6 +53158,12 @@ function espPsWidgetPanel(host, g, s, w) {
     else { var pk = el('button', 'btn primary', 'Choose an item'); pk.type = 'button';
       pk.onclick = function () { espPsPick('The widget\u2019s item', function (id) { w.item = id; if (!w.label) w.label = (espPsItem(id) || {}).name || ''; redraw(); }); }; ib.appendChild(pk); }
     p.appendChild(espPsField('Shows', ib, true));
+    if (espPsGeo().touch) {   // (esp32 PROTOCOL.md 26.4) on a touch display a tap runs it, with the deck's grants
+      var it0 = w.item ? espPsItem(w.item) : null;
+      p.appendChild(el('div', 'esp-ps-tap dim', !w.item ? 'Choose an item: a tap on this widget runs it on the display.'
+        : it0 && it0.visible === false ? 'Not granted to this deck: it shows, a tap runs nothing.'
+        : 'A tap on the display runs ' + ((it0 || {}).name || w.item) + ' (held, when it asks to be held). A reading only shows.'));
+    }
   }
   if (ESP_PS_MANY.indexOf(w.type) >= 0) {
     var ir = el('div', 'esp-ps-items');
@@ -53439,16 +53483,24 @@ function espPsDrawWidget(c, w, x, y, ww, hh, byId) {
   }
 }
 function espPsPreview(cv, s, scale) {
-  var c = cv.getContext('2d'), sc = scale || cv.width / 240;
+  var G = espPsGeo(), c = cv.getContext('2d'), sc = scale || cv.width / G.w;
   c.setTransform(sc, 0, 0, sc, 0, 0);
-  c.fillStyle = ESP_PS_P.BG; c.fillRect(0, 0, 240, 240);
-  var X = espPsCtx(c), byId = espPsById();
-  X.txt(120, 22, s.name || '', 14, ESP_PS_P.TEXT, 'center', true, 150);
+  c.fillStyle = ESP_PS_P.BG; c.fillRect(0, 0, G.w, G.h);
+  var X = espPsCtx(c), byId = espPsById(), mid = G.w / 2;
+  X.txt(mid, G.touch ? 20 : 22, s.name || '', 14, ESP_PS_P.TEXT, 'center', true, G.touch ? G.w - 220 : 150);
   var shown = espPsShown(s);
-  shown.forEach(function (w) { espPsDrawWidget(c, w, 6 + w.at[0] * 38 + 2, 30 + w.at[1] * 32 + 2, w.at[2] * 38 - 4, w.at[3] * 32 - 4, byId); });
+  shown.forEach(function (w) { espPsDrawWidget(c, w, G.gx + w.at[0] * G.cw + 2, G.gy + w.at[1] * G.ch + 2, w.at[2] * G.cw - 4, w.at[3] * G.ch - 4, byId); });
   if (!shown.length) {
-    X.txt(120, 120, 'An empty screen', 13, ESP_PS_P.DIM, 'center');
-    X.txt(120, 140, 'drag a widget onto it', 11, '#5B6370', 'center');
+    X.txt(mid, G.h / 2, 'An empty screen', 13, ESP_PS_P.DIM, 'center');
+    X.txt(mid, G.h / 2 + 20, 'drag a widget onto it', 11, '#5B6370', 'center');
+  }
+  if (G.touch) {   // (esp32 PROTOCOL.md 26.4) its top row: the arrows at the edges, X and Y as chips a finger taps
+    c.strokeStyle = ESP_PS_P.DIM; c.lineWidth = 2.4; c.lineCap = 'round';
+    [[13, 1], [G.w - 13, -1]].forEach(function (a) { c.beginPath(); c.moveTo(a[0] + 3 * a[1], 7); c.lineTo(a[0] - 3 * a[1], 13); c.lineTo(a[0] + 3 * a[1], 19); c.stroke(); });
+    ['x', 'y'].forEach(function (b) { if (!s[b] || !s[b].run) return; var r = espPsChip(G, b);
+      X.round(r[0], r[1], r[2], r[3], 10, ESP_PS_P.PANEL2); X.line(r[0] + 0.75, r[1] + 0.75, r[2] - 1.5, r[3] - 1.5, 10, s[b].hold ? ESP_PS_COLS.warn : ESP_PS_P.LINE2);
+      X.txt(r[0] + r[2] / 2, r[1] + r[3] / 2 + 4, b.toUpperCase() + '  ' + (s[b].label || 'run'), 11, ESP_PS_P.TEXT, 'center', true, r[2] - 10); });
+    return;
   }
   ['x', 'y'].forEach(function (b, k) { if (!s[b]) return; var lab = (s[b].hold ? 'hold: ' : '') + (s[b].label || 'run');
     c.font = '11px "DejaVu Sans", Verdana, sans-serif'; var wv = c.measureText(lab).width + 12;

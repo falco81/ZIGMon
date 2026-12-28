@@ -266,6 +266,10 @@
 #ifndef GW_WITH_SCREEN
 #  define GW_WITH_SCREEN         GW_IS_CORE2
 #endif
+// (PROTOCOL.md 26) The screens ZIGMon lays out (pirate_screens.cpp): the Pi's Pirate Audio HAT and the Core2's display
+#ifndef GW_WITH_PSCREENS
+#  define GW_WITH_PSCREENS       (GW_IS_LINUX || GW_WITH_SCREEN)
+#endif
 
 // ---- Light remotes (1.2.0, PROTOCOL.md 11.9) --------------------------------------------
 // GW_WITH_LIGHTREMOTE 0 leaves the module out; GW_WITH_RF24 0 builds it without the RF24 library

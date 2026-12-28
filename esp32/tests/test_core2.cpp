@@ -180,8 +180,38 @@ static void testLooks() {
   CHECK(tileLook(ro).bg != classic.bg);   // shows only: quieter
 }
 
+// (PROTOCOL.md 26) the screen's pages chosen and ordered, ZIGMon's screens among them as on the Pi's HAT
+static void testScreenList() {
+  printf("the screen's pages: home, deck, zigmon, audio, gateway\n");
+  ScrList d = scrDefault();
+  char t[64];
+  scrText(d, t, sizeof t);
+  CHECK(!strcmp(t, "home,deck,zigmon,audio,gateway"));
+  ScrList l = d;
+  CHECK(scrParse("zigmon, home,gateway", &l) && l.n == 3 && l.kind[0] == SK_ZIGMON && l.kind[2] == SK_GATEWAY);
+  ScrList keep = l;
+  CHECK(!scrParse("home,home", &l) && !scrParse("home,clock", &l) && !scrParse("", &l) && !scrParse(" , ", &l) &&
+        l.n == keep.n && l.kind[0] == keep.kind[0]);   // refused: untouched
+  // the default with 2 deck pages, 3 of ZIGMon's screens showing, the audio module off: home, 2 deck, 3 zigmon, gateway
+  CHECK(scrPages(d, false, 2, 3) == 7);
+  CHECK(scrPageAt(d, 0, false, 2, 3).kind == SK_HOME);
+  CHECK(scrPageAt(d, 2, false, 2, 3).kind == SK_DECK && scrPageAt(d, 2, false, 2, 3).index == 1);
+  CHECK(scrPageAt(d, 3, false, 2, 3).kind == SK_ZIGMON && scrPageAt(d, 3, false, 2, 3).index == 0);
+  CHECK(scrPageAt(d, 5, false, 2, 3).kind == SK_ZIGMON && scrPageAt(d, 5, false, 2, 3).index == 2);
+  CHECK(scrPageAt(d, 6, false, 2, 3).kind == SK_GATEWAY && scrPageAt(d, 7, false, 2, 3).kind == SK_HOME);   // around
+  CHECK(scrPages(d, true, 2, 3) == 8 && scrPageAt(d, 6, true, 2, 3).kind == SK_AUDIO);
+  // none of ZIGMon's screens show (none sent, or none in their hours): the kind takes no page
+  CHECK(scrPages(d, false, 0, 0) == 2 && scrPageAt(d, 1, false, 0, 0).kind == SK_GATEWAY);
+  CHECK(scrFirstOf(d, SK_ZIGMON, false, 2, 3) == 3 && scrFirstOf(d, SK_ZIGMON, false, 2, 0) == -1);
+  // "zigmon" taken out: the ZIGMon screens are off
+  CHECK(scrParse("home,deck,gateway", &l) && !scrHas(l, SK_ZIGMON) && scrPages(l, false, 1, 5) == 3);
+  // a list with nothing to show now still has a page: home
+  CHECK(scrParse("zigmon", &l) && scrPages(l, false, 0, 0) == 1 && scrPageAt(l, 0, false, 0, 0).kind == SK_HOME);
+}
+
 int main() {
   printf("== the M5Stack Core2 (core2_logic.h)\n");
+  testScreenList();
   testLooks();
   testPmic();
   testBattery();

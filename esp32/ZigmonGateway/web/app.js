@@ -3482,6 +3482,8 @@ function qsTake(i) {
     // (Pi) the Pirate Audio HAT: a reboot banner while config.txt waits for one, what works, the live buttons; settings below
     // (1.15.3) the deck: the layout ZIGMon pushed, drawn as its pages of live tiles (what the screens show)
     deck: { keys: [], page: deckWebPage, draw: () => {}, refresh: (ctx) => deckWebRefresh(ctx), poll: 2000 },
+    // (PROTOCOL.md 26) the Core2's screen: ZIGMon's screens on it (status), its pages chosen as the HAT's; settings below
+    screen: { keys: [], page: core2Page, draw: () => {}, refresh: (ctx) => core2Refresh(ctx), poll: 3000, settings: (page, ctx, fields) => core2Settings(page, ctx, fields) },
     pirateaudio: { keys: [], page: piratePage, draw: () => {}, refresh: (ctx) => pirateRefresh(ctx), poll: 1500, settings: (page, ctx, fields) => pirateSettings(page, ctx, fields) },
     // (PROTOCOL.md 19) the Bluetooth remote: its state, pairing, the hosts, a pad to try it; the settings form below
     // (1.5.0) the EFR32 radio's submodules
@@ -7220,6 +7222,39 @@ function qsTake(i) {
     });
     return svg;
   }
+  // (PROTOCOL.md 26) a display's list of screens (the Pirate Audio HAT's, the Core2's): a thumbnail each, shown or not by
+  // its switch, the order by dragging (or the arrows); defs [[key, name, what], ...], list() the keys shown in order,
+  // setList(keys) saves them, shot(key) its picture
+  function scrPicker(defs, list, setList, shot) {
+    const grid = h('div.pa-screens');
+    let dragFrom = null;
+    const set = (l) => { setList(l); drawGrid(); };
+    const drawGrid = () => {
+      clear(grid);
+      const on = list();
+      const all = on.concat(defs.map((s) => s[0]).filter((k) => !on.includes(k)));
+      all.forEach((k) => {
+        const s = defs.find((x) => x[0] === k);
+        const i = on.indexOf(k), isOn = i >= 0;
+        const tile = h('div.pa-scr' + (isOn ? '.on' : ''), { 'data-kind': k, draggable: isOn ? 'true' : 'false' },
+          h('div.pa-scr-img', shot(k), isOn ? h('span.pa-scr-n', String(i + 1)) : null),
+          h('div.pa-scr-t', h('b', s[1]), h('span', s[2])),
+          h('div.pa-scr-a',
+            isOn ? h('button.pa-mv', { type: 'button', title: 'Earlier', disabled: i === 0, onclick: (e) => { e.stopPropagation(); const l = list(); [l[i - 1], l[i]] = [l[i], l[i - 1]]; set(l); } }, '\u2039') : null,
+            h('label.pa-tg', h('input', { type: 'checkbox', checked: isOn, 'aria-label': 'Show ' + s[1],
+              onchange: (e) => { const l = list(); if (e.target.checked) l.push(k); else { if (l.length <= 1) { e.target.checked = true; toast('At least one screen stays', 'warn'); return; } l.splice(l.indexOf(k), 1); } set(l); } }), h('span')),
+            isOn ? h('button.pa-mv.pa-mv-r', { type: 'button', title: 'Later', disabled: i === on.length - 1, onclick: (e) => { e.stopPropagation(); const l = list(); [l[i + 1], l[i]] = [l[i], l[i + 1]]; set(l); } }, '\u203a') : null));
+        tile.addEventListener('dragstart', (e) => { dragFrom = k; tile.classList.add('drag'); e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', k); });
+        tile.addEventListener('dragend', () => { tile.classList.remove('drag'); dragFrom = null; });
+        tile.addEventListener('dragover', (e) => { if (dragFrom && isOn && dragFrom !== k) { e.preventDefault(); tile.classList.add('over'); } });
+        tile.addEventListener('dragleave', () => tile.classList.remove('over'));
+        tile.addEventListener('drop', (e) => { e.preventDefault(); tile.classList.remove('over'); const from = dragFrom || e.dataTransfer.getData('text/plain'); const l = list(); const a = l.indexOf(from), b = l.indexOf(k); if (a < 0 || b < 0 || a === b) return; l.splice(a, 1); l.splice(b, 0, from); set(l); });
+        add(grid, tile);
+      });
+    };
+    drawGrid();
+    return grid;
+  }
   function pirateSettings(page, ctx, fields) {
     const P = ctx.paSet = { el: h('div.pa-set'), v: Object.assign({}, ctx.d.settings || {}), pend: {}, t: 0, prevAt: 0, prevT: 0 };
     add(page, P.el);
@@ -7301,34 +7336,8 @@ function qsTake(i) {
         h('div.help', 'Turn with the picture: each button does what the label beside it says. As printed: A, B, X and Y keep their own job.')),
       keys.has('y_pin') ? h('div', h('div.pa-lbl', 'Y button pin'), seg('y_pin', [['auto', 'Auto'], ['24', 'GPIO 24'], ['20', 'GPIO 20 (pre-2020)']])) : null));
     // the screens: thumbnails, on/off by a click, the order by dragging (or the arrows)
-    const grid = h('div.pa-screens');
     const list = () => String(P.v.screens || '').split(',').filter((x) => PA_SCREENS.some((s) => s[0] === x));
-    const setList = (l) => { save({ screens: l.join(',') }); drawGrid(); if (P.glow) { clear(P.glow); add(P.glow, paShot(l[0] || 'home', 1)); } };
-    let dragFrom = null;
-    const drawGrid = () => {
-      clear(grid);
-      const on = list();
-      const all = on.concat(PA_SCREENS.map((s) => s[0]).filter((k) => !on.includes(k)));
-      all.forEach((k) => {
-        const s = PA_SCREENS.find((x) => x[0] === k);
-        const i = on.indexOf(k), isOn = i >= 0;
-        const tile = h('div.pa-scr' + (isOn ? '.on' : ''), { 'data-kind': k, draggable: isOn ? 'true' : 'false' },
-          h('div.pa-scr-img', paShot(k, 0.5), isOn ? h('span.pa-scr-n', String(i + 1)) : null),
-          h('div.pa-scr-t', h('b', s[1]), h('span', s[2])),
-          h('div.pa-scr-a',
-            isOn ? h('button.pa-mv', { type: 'button', title: 'Earlier', disabled: i === 0, onclick: (e) => { e.stopPropagation(); const l = list(); [l[i - 1], l[i]] = [l[i], l[i - 1]]; setList(l); } }, '\u2039') : null,
-            h('label.pa-tg', h('input', { type: 'checkbox', checked: isOn, 'aria-label': 'Show ' + s[1],
-              onchange: (e) => { const l = list(); if (e.target.checked) l.push(k); else { if (l.length <= 1) { e.target.checked = true; toast('At least one screen stays', 'warn'); return; } l.splice(l.indexOf(k), 1); } setList(l); } }), h('span')),
-            isOn ? h('button.pa-mv.pa-mv-r', { type: 'button', title: 'Later', disabled: i === on.length - 1, onclick: (e) => { e.stopPropagation(); const l = list(); [l[i + 1], l[i]] = [l[i], l[i + 1]]; setList(l); } }, '\u203a') : null));
-        tile.addEventListener('dragstart', (e) => { dragFrom = k; tile.classList.add('drag'); e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', k); });
-        tile.addEventListener('dragend', () => { tile.classList.remove('drag'); dragFrom = null; });
-        tile.addEventListener('dragover', (e) => { if (dragFrom && isOn && dragFrom !== k) { e.preventDefault(); tile.classList.add('over'); } });
-        tile.addEventListener('dragleave', () => tile.classList.remove('over'));
-        tile.addEventListener('drop', (e) => { e.preventDefault(); tile.classList.remove('over'); const from = dragFrom || e.dataTransfer.getData('text/plain'); const l = list(); const a = l.indexOf(from), b = l.indexOf(k); if (a < 0 || b < 0 || a === b) return; l.splice(a, 1); l.splice(b, 0, from); setList(l); });
-        add(grid, tile);
-      });
-    };
-    drawGrid();
+    const grid = scrPicker(PA_SCREENS, list, (l) => { save({ screens: l.join(',') }); if (P.glow) { clear(P.glow); add(P.glow, paShot(l[0] || 'home', 1)); } }, (k) => paShot(k, 0.5));
     const screens = h('div.card.pa-card.pa-wide',
       h('h2', icon('tv'), 'Screens', h('span.right.dim.small', 'click to show or hide \u00b7 drag to reorder')),
       keys.has('screens') ? grid : null,
@@ -7363,6 +7372,107 @@ function qsTake(i) {
     // the rest, if the module gains settings this page does not know: the plain fields
     const known = new Set(['brightness', 'dim_level', 'night_level', 'rotation', 'button_map', 'y_pin', 'screens', 'rotate_s', 'deck_style', 'night_from', 'night_to', 'dark_after_s', 'off_in_silent']);
     const rest = fields.filter((f) => !known.has(f.key));
+    if (rest.length) {
+      const form = h('form.card', h('div.form-grid', rest.map((f) => fieldEl(f, P.v[f.key], 'edit'))), h('div.card-foot', h('button.primary', { type: 'submit' }, 'Save')));
+      form.addEventListener('submit', (e) => { e.preventDefault(); save(readForm(form, rest, 'edit')); });
+      add(P.el, form);
+    }
+  }
+  // ---- (PROTOCOL.md 26) the M5Stack Core2's screen: ZIGMon's screens on it and its pages, in the HAT's style ----------
+  const C2_SCREENS = [
+    ['home', 'Home', 'Clock, name, Wi-Fi and ZIGMon at a glance'],
+    ['deck', 'Deck', 'The deck\'s pages: tap a tile to run it'],
+    ['zigmon', 'ZIGMon screens', 'Laid out in ZIGMon: tap a widget to run it'],
+    ['audio', 'Audio', 'What plays, the volume, the siren'],
+    ['gateway', 'Gateway', 'Firmware, memory, the battery'],
+  ];
+  // a page as the Core2 draws it, small (a canvas 320 x 240 drawn at `scale`)
+  function c2Shot(kind, scale) {
+    const k = scale || 1, c = h('canvas.pa-shot.c2-shot', { width: 320 * k, height: 240 * k, 'data-kind': kind });
+    const g = c.getContext('2d');
+    g.scale(k, k);
+    g.fillStyle = '#0d1117'; g.fillRect(0, 0, 320, 240);
+    const txt = (t, x, y, sz, col, al, wt) => { g.fillStyle = col || '#e6e9ef'; g.font = (wt || 600) + ' ' + sz + 'px system-ui, sans-serif'; g.textAlign = al || 'left'; g.fillText(t, x, y); };
+    const rr = (x, y, w, hh, r, col) => { g.fillStyle = col; g.beginPath(); g.roundRect ? g.roundRect(x, y, w, hh, r) : g.rect(x, y, w, hh); g.fill(); };
+    const title = (C2_SCREENS.find((x) => x[0] === kind) || [kind, kind])[1];
+    if (kind === 'zigmon') {
+      txt('\u2039', 10, 22, 20, '#8b94a3'); txt('\u203a', 302, 22, 20, '#8b94a3'); txt('Living room', 160, 21, 14, '#e6e9ef', 'center', 700);
+      rr(6, 30, 152, 95, 8, '#161b22'); txt('Outside', 14, 46, 11, '#8b94a3'); txt('21.5\u00b0', 82, 100, 40, '#3fb950', 'center', 800);
+      rr(162, 30, 152, 95, 8, '#161b22'); g.fillStyle = '#3fb950'; g.beginPath(); g.arc(238, 70, 18, 0, 7); g.fill(); txt('Lamp', 238, 112, 13, '#e6e9ef', 'center', 700);
+      rr(6, 129, 308, 95, 8, '#1b212b'); g.strokeStyle = '#ffb020'; g.lineWidth = 3; g.beginPath(); [0, 20, 12, 34, 28, 50, 44].forEach((v, i) => { const x = 20 + i * 46, y = 205 - v * 1.2; if (i) g.lineTo(x, y); else g.moveTo(x, y); }); g.stroke();
+      txt('412 W', 16, 152, 18, '#e6e9ef', 'left', 800);
+      return c;
+    }
+    rr(0, 0, 320, 24, 0, '#161b22'); txt(title, 8, 17, 12, '#e6e9ef');
+    if (kind === 'home') { txt('12:30', 160, 92, 44, '#ffffff', 'center', 800); txt('Sun 27.12.2026', 160, 122, 14, '#8b94a3', 'center', 500);
+      [['ZIGMon online', '#3fb950'], ['192.168.1.20', '#58a6ff'], ['all good', '#3fb950']].forEach((p, i) => { rr(90, 140 + i * 26, 140, 18, 9, '#1b212b'); g.fillStyle = p[1]; g.beginPath(); g.arc(100, 149 + i * 26, 3, 0, 7); g.fill(); txt(p[0], 108, 153 + i * 26, 11, '#e6e9ef'); }); }
+    else if (kind === 'deck') { const cols = ['#3fb950', '#d29922', '#58a6ff', '#f85149', '#a371f7', '#39c5cf'];
+      for (let i = 0; i < 6; i++) { const x = 6 + (i % 3) * 104, y = 30 + Math.floor(i / 3) * 104; rr(x, y, 98, 98, 10, '#161b22'); rr(x + 8, y + 6, 82, 3, 1, cols[i]); txt(['Light', 'Plug', 'Heat', 'Door', 'Fan', 'TV'][i], x + 49, y + 84, 13, '#e6e9ef', 'center', 700); } }
+    else if (kind === 'audio') { rr(8, 32, 304, 72, 12, '#161b22'); txt('Doorbell', 18, 60, 15, '#e6e9ef', 'left', 700); rr(220, 40, 84, 30, 15, '#f85149'); txt('Stop', 262, 60, 13, '#fff', 'center', 700);
+      rr(20, 130, 280, 14, 7, '#262c37'); rr(20, 130, 160, 14, 7, '#58a6ff'); rr(20, 198, 280, 34, 17, '#161b22'); txt('Hold for the siren', 160, 220, 13, '#e6e9ef', 'center', 700); }
+    else if (kind === 'gateway') { rr(8, 32, 304, 64, 12, '#161b22'); txt('Firmware 1.15', 18, 58, 14, '#e6e9ef', 'left', 700);
+      [['Internal RAM', 0.4, '#3fb950'], ['PSRAM', 0.8, '#3fb950'], ['Battery', 0.65, '#3fb950']].forEach((r, i) => { txt(r[0], 14, 118 + i * 32, 11, '#8b94a3'); rr(14, 124 + i * 32, 292, 8, 4, '#262c37'); rr(14, 124 + i * 32, 292 * r[1], 8, 4, r[2]); }); }
+    return c;
+  }
+  function core2Page(page, ctx) {
+    ctx.c2 = h('div');
+    add(page, [section('ZIGMon screens'), ctx.c2]);
+    core2Refresh(ctx);
+  }
+  async function core2Refresh(ctx) {
+    const st = await api('/m/screen/x/screens_status').catch(() => null);
+    if (!st || !ctx.c2) return;
+    const sig = JSON.stringify(st);
+    if (ctx.c2Sig === sig) return;
+    ctx.c2Sig = sig;
+    clear(ctx.c2);
+    const list = (st.list || []).map((s) => h('div.c2-scr', h('b', s.name || s.id), h('span.dim', s.widgets + ' widget' + (s.widgets === 1 ? '' : 's'))));
+    add(ctx.c2, h('div.grid.g2',
+      h('div.card', h('h2', icon('tv'), 'From ZIGMon', h('span.right', badge(st.have ? 'rev ' + st.rev : 'none yet', st.have ? 'ok' : 'plain'))),
+        st.have ? kv([['Screens', String(st.screens)], ['Showing now', String(st.showing)], ['Taps that ran an item', String(st.presses || 0)],
+          ['On the display', st.shown ? h('span', badge('shown', 'ok')) : h('span', badge('hidden: "zigmon" is not in its pages', 'warn'))]])
+          : h('div.help', 'Lay them out in ZIGMon \u2192 the gateway \u2192 Display; they arrive here by themselves (' + (st.w || 320) + ' \u00d7 ' + (st.h || 240) + ', touch).')),
+      h('div.card', h('h2', icon('grid'), 'Screens', h('span.right.dim.small', 'as ZIGMon sent them')),
+        list.length ? h('div.c2-scrs', list) : h('div.dim', 'No screens yet'),
+        h('div.help', 'On the display: tap a widget that shows an item to run it (hold one that asks to be held); X and Y sit in the top row; swipe or tap the arrows for the next screen.'))));
+  }
+  function core2Settings(page, ctx, fields) {
+    const P = ctx.c2Set = { el: h('div.pa-set'), v: Object.assign({}, ctx.d.settings || {}), pend: {}, t: 0 };
+    add(page, P.el);
+    const keys = new Set(fields.map((f) => f.key));
+    const state = h('span.pa-saved', '');
+    const setState = (t, k) => { state.textContent = t; state.className = 'pa-saved ' + (k || ''); };
+    const save = (patch) => {
+      Object.assign(P.v, patch); Object.assign(P.pend, patch);
+      setState('Saving\u2026', 'busy');
+      clearTimeout(P.t);
+      P.t = setTimeout(async () => {
+        const body = P.pend; P.pend = {};
+        try { await api('/m/screen/settings', body); setState('Saved', 'ok'); ctx.c2Sig = ''; core2Refresh(ctx); }
+        catch (e) { setState('Not saved: ' + (e.message || e), 'bad'); toast(String(e.message || e), 'crit'); }
+      }, 450);
+    };
+    const list = () => String(P.v.screens || '').split(',').filter((x) => C2_SCREENS.some((s) => s[0] === x));
+    const zOn = () => list().includes('zigmon');
+    const zSw = h('input', { type: 'checkbox', checked: zOn(), 'data-key': 'zigmon_on' });
+    let grid = null;
+    const setList = (l) => { save({ screens: l.join(',') }); zSw.checked = l.includes('zigmon'); };
+    zSw.addEventListener('change', () => {
+      const l = list();
+      if (zSw.checked && !l.includes('zigmon')) { const d = l.indexOf('deck'); l.splice(d >= 0 ? d + 1 : l.length, 0, 'zigmon'); }
+      else if (!zSw.checked) { if (l.length <= 1) { zSw.checked = true; toast('At least one screen stays', 'warn'); return; } l.splice(l.indexOf('zigmon'), 1); }
+      save({ screens: l.join(',') });
+      const ng = scrPicker(C2_SCREENS, list, setList, (k) => c2Shot(k, 0.5));
+      grid.replaceWith(ng); grid = ng;
+    });
+    grid = scrPicker(C2_SCREENS, list, setList, (k) => c2Shot(k, 0.5));
+    const screens = h('div.card.pa-card.pa-wide',
+      h('h2', icon('tv'), 'Screens', h('span.right.dim.small', 'click to show or hide \u00b7 drag to reorder')),
+      h('div.pa-row.pa-sil', h('label.switch', zSw), h('div', h('b', 'ZIGMon screens'),
+        h('div.help', 'The screens laid out in ZIGMon (the gateway \u2192 Display) among these pages; a tap on a widget runs its item.'))),
+      keys.has('screens') ? grid : null);
+    add(P.el, [section('Display', state), h('div.pa-grid', screens)]);
+    const rest = fields.filter((f) => f.key !== 'screens');
     if (rest.length) {
       const form = h('form.card', h('div.form-grid', rest.map((f) => fieldEl(f, P.v[f.key], 'edit'))), h('div.card-foot', h('button.primary', { type: 'submit' }, 'Save')));
       form.addEventListener('submit', (e) => { e.preventDefault(); save(readForm(form, rest, 'edit')); });

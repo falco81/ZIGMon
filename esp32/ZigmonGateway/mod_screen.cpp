@@ -2,10 +2,13 @@
 //
 // Pages, chosen with the three touch buttons under the display (previous / home / next) or a swipe: Home (the clock,
 // the gateway's name, its address and Wi-Fi, ZIGMon paired and seen, the modules that warn), the deck's pages (when
-// the deck module runs, mod_deck.h), Audio (what plays, the volume, stop, the Bluetooth speaker, the sound level, when
-// the audio module runs) and Gateway (firmware, an update's progress, memory, the battery). Identify flashes it. The
-// backlight dims after a while untouched and wakes on a touch; silent mode can turn it off. Drawn into a sprite in
-// PSRAM and pushed whole, only when something on it changed (at most 10 times a second), from loop().
+// the deck module runs, mod_deck.h), ZIGMon's screens (PROTOCOL.md 26: laid out in ZIGMon, pushed to POST
+// /zigmon/v1/m/screen/screens, their values to .../values; a tap on a widget runs its item, a hold for one that asks
+// it, X / Y in the top row, the edge arrows or a swipe change the screen), Audio (what plays, the volume, stop, the
+// Bluetooth speaker, the sound level, when the audio module runs) and Gateway (firmware, an update's progress, memory,
+// the battery); which of them and in which order is the setting "screens". Identify flashes it. The backlight dims
+// after a while untouched and wakes on a touch; silent mode can turn it off. Drawn into a sprite in PSRAM and pushed
+// whole, only when something on it changed (at most 10 times a second), from loop().
 #include "gw_config.h"
 #if GW_WITH_SCREEN
 
@@ -14,6 +17,9 @@
 #include <M5GFX.h>
 #include <Preferences.h>
 #include <time.h>
+
+#include <atomic>
+#include <mutex>
 
 #include "core2_logic.h"
 #include "core_config.h"
@@ -32,8 +38,12 @@
 #include "core_sys.h"
 #include "core_util.h"
 #include "irrf_common.h"
+#include "core_https.h"
 #include "mod_deck.h"
+#include "mod_screen.h"
+#include "pirate_screens.h"
 #include "screen_draw.h"
+#include "screen_surface.h"
 
 namespace gw {
 Module* screenModule();
@@ -51,6 +61,7 @@ struct Set {
   uint8_t dimLevel = 10;      // % while dimmed
   bool offSilent = true;      // the backlight off while silent mode is on
   bool buzz = true;           // a short buzz on a touch
+  core2::ScrList screens = core2::scrDefault();   // (PROTOCOL.md 26) which pages, in which order
 };
 
 // What the pages show, gathered under the gateway lock once a second.
@@ -83,17 +94,18 @@ struct Snap {
   uint32_t idLeft;
 };
 
-enum PageKind : uint8_t { P_HOME, P_DECK, P_AUDIO, P_GATEWAY };
+enum PageKind : uint8_t { P_HOME, P_DECK, P_AUDIO, P_GATEWAY, P_ZIGMON };
 
 class Screen : public Module {
  public:
   const char* id() const override { return MOD; }
   const char* name() const override { return "Screen"; }
-  const char* version() const override { return "1.2.0"; }
+  const char* version() const override { return "1.3.0"; }
   const char* icon() const override { return "monitor"; }
   const char* description() const override {
-    return "The M5Stack Core2's display and touch panel: the clock, the gateway's state, the deck's tiles, the audio "
-           "and an update's progress. The three buttons under the display: previous, home, next (or swipe).";
+    return "The M5Stack Core2's display and touch panel: the clock, the gateway's state, the deck's tiles, the screens "
+           "laid out in ZIGMon (tap a widget to run its item), the audio and an update's progress. The three buttons "
+           "under the display: previous, home, next (or swipe).";
   }
   bool enabledByDefault() const override { return true; }
 
@@ -105,6 +117,8 @@ class Screen : public Module {
       set_.dimLevel = p.getUChar("diml", 10);
       set_.offSilent = p.getBool("offs", true);
       set_.buzz = p.getBool("buzz", true);
+      char sc[96];
+      if (p.getString("scr", sc, sizeof sc) > 0) core2::scrParse(sc, &set_.screens);
       p.end();
     }
   }
@@ -147,8 +161,15 @@ class Screen : public Module {
       dirty_ = true;
     }
     if (snap_.idLeft) dirty_ = true;   // identify flashes
+    if (layChanges_.load() != laySeen_) {   // (PROTOCOL.md 26) new screens or values from ZIGMon
+      laySeen_ = layChanges_.load();
+      dirty_ = true;
+    }
+    if (zLive_ && now - lastDraw_ >= 1000) dirty_ = true;   // a clock or a countdown on the screen shown
     if (dirty_ && lit_) {
       dirty_ = false;
+      zLive_ = false;
+      lastDraw_ = now;
       draw();
     }
   }
@@ -168,6 +189,62 @@ class Screen : public Module {
     out["level"] = core2hw::ready() ? "ok" : "warn";
   }
 
+  // (PROTOCOL.md 26) ZIGMon's screens: POST screens, POST values, GET status. The two POSTs come with their body
+  // parsed outside the gateway's lock (zigmonBig: up to 64 KB, read into PSRAM by api_zigmon.cpp)
+  int zigmonCall(const char* call, bool post, JsonObjectConst in, JsonObject out, String& err) override {
+    if (!strcmp(call, "status")) {
+      std::lock_guard<std::mutex> g(lmx_);
+      out["have"] = layHave_;
+      out["rev"] = layHave_ ? lay_->rev : 0;
+      out["screens"] = layHave_ ? lay_->n : 0;
+      uint8_t v[pscr::MAX_SCREENS];
+      out["showing"] = layHave_ ? pscr::visibleList(*lay_, localMinute(), v) : 0;
+      out["presses"] = zPresses_;
+      out["shown"] = core2::scrHas(set_.screens, core2::SK_ZIGMON);   // "zigmon" in the list of pages
+      out["w"] = core2::SCREEN_W;
+      out["h"] = core2::SCREEN_H;
+      if (layHave_) pscr::summary(*lay_, out["list"].to<JsonArray>());
+      return 200;
+    }
+    if (!post) { err = "POST"; return 405; }
+    if (!strcmp(call, "screens")) {
+      pscr::Layout* l = (pscr::Layout*)bigAlloc(sizeof(pscr::Layout));   // ~250 KB: PSRAM
+      if (!l) { err = "no memory for the screens"; return 503; }
+      if (!pscr::parseLayout(in, l, err)) { bigFree(l); return 400; }
+      pscr::Layout* old;
+      {
+        std::lock_guard<std::mutex> g(lmx_);
+        old = lay_;
+        lay_ = l;
+        layHave_ = true;
+        layChanges_++;
+      }
+      bigFree(old);
+      LOGI(MOD, "screens from ZIGMon: %u (rev %lu)", (unsigned)l->n, (unsigned long)l->rev);
+      out["ok"] = true;
+      out["rev"] = l->rev;
+      return 200;
+    }
+    if (!strcmp(call, "values")) {
+      if (in["widgets"].isNull() || !in["widgets"].is<JsonArrayConst>()) { err = "widgets: a list"; return 400; }
+      std::lock_guard<std::mutex> g(lmx_);
+      if (!layHave_) { err = "no screens yet: send them first"; return 409; }
+      out["ok"] = true;
+      out["updated"] = pscr::applyValues(in, lay_);
+      layChanges_++;
+      return 200;
+    }
+    err = "not found";
+    return 404;
+  }
+  // the gateway's own page: the screens' status (GET /api/m/screen/x/screens_status), a layout tried by hand
+  int webCall(const char* nm, bool post, JsonObjectConst in, JsonObject out, String& err) override {
+    if (!strcmp(nm, "screens") || !strcmp(nm, "values")) return zigmonCall(nm, post, in, out, err);
+    if (!strcmp(nm, "screens_status")) return zigmonCall("status", false, in, out, err);
+    err = "not found";
+    return 404;
+  }
+
   void settingsSchema(JsonObject s) override {
     JsonArray f = s["settings"].to<JsonArray>();
     numF(f, "brightness", "Brightness", 5, 100, "%", "The backlight while the screen is in use");
@@ -175,6 +252,10 @@ class Screen : public Module {
     numF(f, "dim_level", "Dimmed brightness", 0, 50, "%", "The backlight while dimmed (0 = off)");
     flagF(f, "off_in_silent", "Off in silent mode", "The backlight off while silent mode is on (a touch shows it for a while)");
     flagF(f, "buzz", "Buzz on a touch", "A short buzz of the vibration motor when a button or a tile is pressed");
+    JsonObject sc = f.add<JsonObject>();
+    sc["key"] = "screens"; sc["label"] = "Screens"; sc["type"] = "text"; sc["max_len"] = 60;
+    sc["help"] = "Which pages, in their order, by name: home, deck (all its pages), zigmon (the screens laid out in "
+                 "ZIGMon), audio (while the audio module runs), gateway. Example: home,deck,zigmon,audio,gateway";
   }
   void settingsGet(JsonObject v) override {
     v["brightness"] = set_.brightness;
@@ -182,6 +263,9 @@ class Screen : public Module {
     v["dim_level"] = set_.dimLevel;
     v["off_in_silent"] = set_.offSilent;
     v["buzz"] = set_.buzz;
+    char sc[64];
+    core2::scrText(set_.screens, sc, sizeof sc);
+    v["screens"] = sc;
   }
   bool settingsSet(JsonObjectConst in, String& err) override {
     Set s = set_;
@@ -206,6 +290,16 @@ class Screen : public Module {
       if (!in["buzz"].is<bool>()) { err = "buzz: true or false"; return false; }
       s.buzz = in["buzz"].as<bool>();
     }
+    if (!in["screens"].isNull()) {
+      core2::ScrList l;
+      if (!in["screens"].is<const char*>() || !core2::scrParse(in["screens"].as<const char*>(), &l)) {
+        err = "screens: names from home, deck, zigmon, audio, gateway, each once (comma between)";
+        return false;
+      }
+      s.screens = l;
+    }
+    char sc[64];
+    core2::scrText(s.screens, sc, sizeof sc);
     Preferences p;
     if (!p.begin(NVS, false)) { err = "NVS refused"; return false; }
     p.putUChar("bri", s.brightness);
@@ -213,7 +307,10 @@ class Screen : public Module {
     p.putUChar("diml", s.dimLevel);
     p.putBool("offs", s.offSilent);
     p.putBool("buzz", s.buzz);
+    p.putString("scr", sc);
     p.end();
+    // a new list of pages starts at its first one
+    if (s.screens.n != set_.screens.n || memcmp(s.screens.kind, set_.screens.kind, s.screens.n) != 0) page_ = 0;
     set_ = s;
     touchedAt_ = millis();
     lastLevel_ = 255;   // applied again
@@ -233,13 +330,97 @@ class Screen : public Module {
   }
 
   // ---- pages --------------------------------------------------------------------------------------------------
-  int nPages() const { return 1 + deck::pages() + (snap_.audio ? 1 : 0) + 1; }
-  PageKind kindOf(int page, int* deckPage) const {
-    int d = deck::pages();
-    if (page <= 0) return P_HOME;
-    if (page <= d) { *deckPage = page - 1; return P_DECK; }
-    if (snap_.audio && page == d + 1) return P_AUDIO;
-    return P_GATEWAY;
+  // (PROTOCOL.md 26) the pages of the list "screens": the deck's and ZIGMon's as many as there are now
+  int nPages() const { return core2::scrPages(set_.screens, snap_.audio, deck::pages(), zPages()); }
+  PageKind kindOf(int page, int* index) const {
+    core2::ScrRef r = core2::scrPageAt(set_.screens, page, snap_.audio, deck::pages(), zPages());
+    *index = r.index;
+    switch (r.kind) {
+      case core2::SK_DECK: return P_DECK;
+      case core2::SK_ZIGMON: return P_ZIGMON;
+      case core2::SK_AUDIO: return P_AUDIO;
+      case core2::SK_GATEWAY: return P_GATEWAY;
+      default: return P_HOME;
+    }
+  }
+
+  // ---- (PROTOCOL.md 26) ZIGMon's screens ---------------------------------------------------------------------
+  static int localMinute() {
+    if (!clockSet()) return 0;
+    time_t t = (time_t)nowUnix();
+    struct tm lt;
+    localtime_r(&t, &lt);
+    return lt.tm_hour * 60 + lt.tm_min;
+  }
+  // how many show now (0 without a layout, or when "zigmon" is not in the list of pages)
+  int zPages() const {
+    if (!core2::scrHas(set_.screens, core2::SK_ZIGMON)) return 0;
+    std::lock_guard<std::mutex> g(lmx_);
+    if (!layHave_) return 0;
+    uint8_t v[pscr::MAX_SCREENS];
+    return pscr::visibleList(*lay_, localMinute(), v);
+  }
+  // which screen the k-th showing one is (-1: none); lmx_ held
+  int screenIndex(int k) const {
+    if (!layHave_) return -1;
+    uint8_t v[pscr::MAX_SCREENS];
+    int n = pscr::visibleList(*lay_, localMinute(), v);
+    return k >= 0 && k < n ? v[k] : -1;
+  }
+  // what a finger at (x, y) is on, on the k-th screen showing; hold: it asks a hold
+  int zHit(int k, int x, int y, bool* hold) const {
+    std::lock_guard<std::mutex> g(lmx_);
+    int i = screenIndex(k);
+    if (i < 0) return pscr::HIT_NONE;
+    const pscr::Screen& s = lay_->screens[i];
+    int h = pscr::hitAt(pscr::geoFor(core2::SCREEN_W, core2::SCREEN_H), s, x, y);
+    if (hold) {
+      bool hd = false;
+      *hold = pscr::hitRun(s, h, nullptr, &hd) && hd;
+    }
+    return h;
+  }
+  // a tap (or a hold, held) on what runs: the event "screen_press" to ZIGMon, which runs the item with the deck's
+  // grants for this gateway (as the Pi's X / Y: "pirate_press")
+  bool screenPress(int k, int hit, bool held) {
+    char json[200];
+    {
+      std::lock_guard<std::mutex> g(lmx_);
+      int i = screenIndex(k);
+      if (i < 0) return false;
+      const pscr::Screen& s = lay_->screens[i];
+      const char* run = nullptr;
+      if (!pscr::hitRun(s, hit, &run, nullptr)) return false;
+      if (hit >= 0)
+        snprintf(json, sizeof json, "{\"screen\":\"%s\",\"widget\":\"%s\",\"run\":\"%s\",\"rev\":%lu,\"held_ms\":%u}", s.id,
+                 s.widgets[hit].id, run, (unsigned long)lay_->rev, held ? (unsigned)core2::HOLD_MS : 0u);
+      else
+        snprintf(json, sizeof json, "{\"screen\":\"%s\",\"button\":\"%c\",\"run\":\"%s\",\"rev\":%lu,\"held_ms\":%u}", s.id,
+                 hit == pscr::HIT_X ? 'x' : 'y', run, (unsigned long)lay_->rev, held ? (unsigned)core2::HOLD_MS : 0u);
+    }
+    Guard g;
+    zPresses_++;
+    events::emitGateway("screen_press", json);
+    return true;
+  }
+  void zigmonPage(M5Canvas& c, int k) {
+    if (!zScr_) zScr_ = (pscr::Screen*)bigAlloc(sizeof(pscr::Screen));   // ~10 KB, PSRAM: drawn from a copy
+    if (!zScr_) return;
+    bool have = false;
+    {
+      std::lock_guard<std::mutex> g(lmx_);
+      int i = screenIndex(k);
+      if (i >= 0) { *zScr_ = lay_->screens[i]; have = true; }
+    }
+    if (!have) return;
+    SpriteSurface sf(c);
+    if (!sf.ok()) return;
+    uint32_t nu = nowUnix();
+    pscr::draw(sf, *zScr_, nu, localMinute(), clockSet() ? (int)(nu % 60) : 0);
+    if (pressHit_ != pscr::HIT_NONE && pressZPage_ == k) pscr::drawPress(sf, *zScr_, pressHit_, holdPct_);
+    zLive_ = false;
+    for (int w = 0; w < zScr_->nWidgets; w++)
+      if (zScr_->widgets[w].kind == pscr::K_COUNTDOWN || zScr_->widgets[w].kind == pscr::K_CLOCK) zLive_ = true;
   }
 
   // ---- touch --------------------------------------------------------------------------------------------------
@@ -258,12 +439,17 @@ class Screen : public Module {
         wasDown_ = true;
         x0_ = x; y0_ = y; downAt_ = now;
         pressTile_ = -1;
+        pressHit_ = pscr::HIT_NONE;
         int dp = -1;
         PageKind pk = swallow_ ? P_HOME : kindOf(page_, &dp);
         if (pk == P_DECK) {
           pressTile_ = deck::tileAt(dp, x, y);
           pressDeckPage_ = dp;
           if (pressTile_ >= 0) { feedback(); dirty_ = true; }
+        } else if (pk == P_ZIGMON) {   // (PROTOCOL.md 26) a widget that runs, X, Y or an arrow under the finger
+          pressHit_ = zHit(dp, x, y, &pressHold_);
+          pressZPage_ = dp;
+          if (pressHit_ != pscr::HIT_NONE) { feedback(); dirty_ = true; }
         } else if (pk == P_AUDIO && core2::inside(kSirenRect, x, y)) {
           siren_.begin(now);   // (1.14.0) the siren: held 0.7 s it sounds, let go it stops
           feedback();
@@ -274,6 +460,19 @@ class Screen : public Module {
       if (siren_.down) {
         sirenEvent(siren_.update(now, core2::inside(kSirenRect, x, y), core2::screenSoundAllowed(snap_.silent)));
         dirty_ = true;
+      }
+      if (pressHit_ >= 0 || pressHit_ == pscr::HIT_X || pressHit_ == pscr::HIT_Y) {
+        bool on = zHit(pressZPage_, x, y, nullptr) == pressHit_;   // still on it
+        if (!on) { pressHit_ = pscr::HIT_NONE; holdPct_ = 0; dirty_ = true; }
+        else if (pressHold_) {   // one that asks a hold: it runs once held 0.7 s, the ring fills meanwhile
+          int pct = (int)((now - downAt_) * 100 / core2::HOLD_MS);
+          holdPct_ = pct > 100 ? 100 : pct;
+          dirty_ = true;
+          if (pct >= 100 && !fired_) {
+            fired_ = true;
+            if (screenPress(pressZPage_, pressHit_, true)) core2hw::vibrate(60);
+          }
+        }
       }
       if (pressTile_ >= 0 && deck::tileHold(pressDeckPage_, pressTile_)) {
         int pct = (int)((now - downAt_) * 100 / core2::HOLD_MS);
@@ -293,6 +492,9 @@ class Screen : public Module {
     swallow_ = false;
     int tile = pressTile_;
     pressTile_ = -1;
+    int hit = pressHit_;
+    bool hitHold = pressHold_;
+    pressHit_ = pscr::HIT_NONE;
     holdPct_ = 0;
     bool fired = fired_;
     fired_ = false;
@@ -312,6 +514,9 @@ class Screen : public Module {
     PageKind k = kindOf(page_, &dp);
     if (k == P_DECK && tile >= 0 && !fired && !deck::tileHold(dp, tile) && deck::tileAt(dp, x1_, y1_) == tile) {
       deck::press(dp, tile);
+    } else if (k == P_ZIGMON && hit != pscr::HIT_NONE && zHit(dp, x1_, y1_, nullptr) == hit) {
+      if (hit == pscr::HIT_PREV || hit == pscr::HIT_NEXT) page_ = core2::nextPage(page_, hit == pscr::HIT_PREV ? -1 : 1, nPages());
+      else if (!fired && !hitHold) screenPress(dp, hit, false);
     } else if (k == P_AUDIO) {
       audioTap(x0_, y0_);
     }
@@ -456,9 +661,11 @@ class Screen : public Module {
       return;
     }
     c.fillScreen(C_BG);
-    statusBar(c);
     int dp = -1;
-    switch (kindOf(page_, &dp)) {
+    PageKind pk = kindOf(page_, &dp);
+    if (pk != P_ZIGMON) statusBar(c);   // ZIGMon's screens have their own top row
+    switch (pk) {
+      case P_ZIGMON: zigmonPage(c, dp); break;
       case P_HOME: home(c); break;
       case P_DECK: deck::draw(c, dp, pressTile_, holdPct_); break;
       case P_AUDIO: audio(c); break;
@@ -478,7 +685,7 @@ class Screen : public Module {
     int dp = -1;
     PageKind k = kindOf(page_, &dp);
     if (k == P_DECK) deck::pageName(dp, title, sizeof title);
-    else copyStr(title, sizeof title, k == P_HOME ? snap_.name : k == P_AUDIO ? "Audio" : "Gateway");
+    else copyStr(title, sizeof title, k == P_HOME ? snap_.name : k == P_AUDIO ? "Audio" : k == P_ZIGMON ? "ZIGMon" : "Gateway");
     if (!title[0]) snprintf(title, sizeof title, "Deck %d", dp + 1);
     c.drawString(title, 8, 13);
     int x = core2::SCREEN_W - 8;
@@ -631,6 +838,16 @@ class Screen : public Module {
   uint8_t lastLevel_ = 255;
   int page_ = 0, x0_ = 0, y0_ = 0, x1_ = 0, y1_ = 0, pressTile_ = -1, pressDeckPage_ = -1, holdPct_ = 0;
   core2::HoldButton siren_;          // (1.14.0) the Audio page's siren
+  // (PROTOCOL.md 26) ZIGMon's screens: the HTTPS task writes them, loop() draws and hit-tests them (lmx_)
+  mutable std::mutex lmx_;
+  pscr::Layout* lay_ = nullptr;      // PSRAM
+  bool layHave_ = false;
+  std::atomic<uint32_t> layChanges_{0};
+  uint32_t laySeen_ = 0, zPresses_ = 0;
+  int pressHit_ = pscr::HIT_NONE, pressZPage_ = -1;
+  bool pressHold_ = false, zLive_ = false;
+  pscr::Screen* zScr_ = nullptr;     // the one being drawn, copied (PSRAM)
+  uint32_t lastDraw_ = 0;
   char sirenErr_[64] = "";
   uint32_t sirenErrAt_ = 0;
   static constexpr core2::Rect kSirenRect = {20, 198, 280, 34};
@@ -644,6 +861,24 @@ Module* screenModule() {
   if (!g_screen) g_screen = bigNew<Screen>();
   return g_screen;
 }
+
+namespace screen {
+// (PROTOCOL.md 26) POST /zigmon/v1/m/screen/screens | values with a body up to 64 KB (read into PSRAM, signature
+// checked): parsed here, outside the gateway's lock, nested as deep as screens > widgets > items go
+void zigmonBig(const char* call, const uint8_t* body, size_t len, https::Response& r) {
+  Module* m = screenModule();
+  if (!m || !m->enabled()) { https::error(r, 409, "the module is switched off"); return; }
+  if (!body || !len) { https::error(r, 400, "empty body"); return; }
+  JsonDocument in(jsonAlloc()), out(jsonAlloc());
+  DeserializationError de = deserializeJson(in, (const char*)body, len, DeserializationOption::NestingLimit(10));
+  if (de || !in.is<JsonObject>()) { https::error(r, 400, de ? (String("bad JSON: ") + de.c_str()).c_str() : "an object"); return; }
+  String err;
+  int st = m->zigmonCall(call, true, in.as<JsonObjectConst>(), out.to<JsonObject>(), err);
+  if (st >= 400) { https::error(r, st, err.length() ? err.c_str() : "failed"); return; }
+  r.status = st;
+  serializeJson(out, r.body);
+}
+}  // namespace screen
 
 }  // namespace gw
 
