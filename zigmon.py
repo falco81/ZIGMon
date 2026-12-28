@@ -18507,7 +18507,8 @@ class EspGateways(object):
                     k = (pi.get('pi_image') or {}).get('kept') or {}
                     self._esp_gh_step('sd', 'same', note='SD card image %s' % (k.get('version') or ''), size=k.get('size'))
                 else:
-                    self._esp_gh_step('sd', 'failed', note=str(pi.get('error') or '')[:200])
+                    why = str(pi.get('error') or '')[:200]
+                    self._esp_gh_step('sd', 'skipped' if 'not on GitHub' in why else 'failed', note=why)
             except Exception as e:                       # noqa: BLE001
                 self._esp_gh_step('sd', 'failed', note=esp_words(str(e), 200))
                 log('the SD card image was not fetched: %s' % esp_words(str(e), 200), 'warn')
@@ -32402,7 +32403,13 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
         had = self.__dict__.get('_pi_image')
         if had and now - had[0] < self.PI_IMAGE_CACHE_S:
             return had[1]
-        m = re.match(r'^https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)', str(CONFIG.get('upgrade_url') or ''))
+        up = str(CONFIG.get('upgrade_url') or '')
+        m = re.match(r'^https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)', up)
+        if up and not m:
+            # (5.95.0) a release repository elsewhere than GitHub: its releases are not asked here (GitHub's own were)
+            out = {'ok': False, 'error': 'the release repository (%s) is not on GitHub: no SD card image is looked for there' % up[:80]}
+            self.__dict__['_pi_image'] = (now, out)
+            return out
         owner, repo = (m.group(1), m.group(2)) if m else ('falco81', 'ZIGMon')
         out = {'ok': False, 'error': 'no release has a Raspberry Pi image yet'}
         try:
