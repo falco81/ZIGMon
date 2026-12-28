@@ -159,10 +159,12 @@ class NimBLEScan {
   void setAdvertisedDeviceCallbacks(NimBLEAdvertisedDeviceCallbacks* pAdvertisedDeviceCallbacks, bool wantDuplicates = false);
 };
 // (1.2.0) advertising, as NimBLE-Arduino 1.4 has it (the Light remotes module's BLE lamps)
+// (Pico) BTstack's LE advertising (nimble_btstack.cpp): the Light remotes module's lamp packets
 class NimBLEAdvertisementData {
  public:
   void addData(const std::string& data);
   void addData(char* data, size_t length);
+  std::string data_;
 };
 class NimBLEAdvertising {
  public:
@@ -174,6 +176,11 @@ class NimBLEAdvertising {
   bool start(uint32_t duration = 0, void (*advCompleteCB)(NimBLEAdvertising* pAdv) = nullptr);
   void stop();
   bool isAdvertising();
+  uint8_t type_ = 3;              // ADV_NONCONN_IND
+  uint16_t min_ = 0x20, max_ = 0x28;
+  uint8_t data_[31];
+  uint8_t len_ = 0;
+  bool on_ = false;
 };
 
 

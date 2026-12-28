@@ -33,6 +33,9 @@ int attRecv(int handle, uint8_t* buf, size_t cap, int timeoutMs);   // one PDU's
 void attMtu(int handle, uint16_t mtu);                              // the MTU the exchange agreed on
 int rssi(int handle);
 
+// ---- advertising: a non-connectable advertisement (the Light remotes module's lamp packets), or off ------------------
+void advertise(const uint8_t* data, uint8_t len, uint16_t minUnits, uint16_t maxUnits, bool on);
+
 // ---- classic: the audio module's A2DP source lives in pico_audio.cpp; this only reports what the radio does --------
 const char* stateText();
 

@@ -15,6 +15,8 @@
 
 #include "zgw_thread.h"
 
+void gwPicoBtClassicInit();   // pico_bluedroid.cpp
+
 namespace zbt {
 namespace {
 
@@ -165,19 +167,19 @@ void attHandler(uint8_t packet_type, uint16_t handle, uint8_t* packet, uint16_t 
 }  // namespace
 
 bool begin() {
+  static zstd::mutex once;
+  std::lock_guard<zstd::mutex> g(once);
   if (!g_started) {
+    g_started = true;
+    // Classic and LE in one stack: the A2DP source (pico_bluedroid.cpp: L2CAP, the security manager, A2DP, AVRCP,
+    // SDP, then the controller powered on), and our ATT client and events beside it
+    gwPicoBtClassicInit();
     BluetoothLock b;
-    if (!g_started) {
-      g_started = true;
-      l2cap_init();
-      sm_init();
-      sm_set_io_capabilities(IO_CAPABILITY_NO_INPUT_NO_OUTPUT);
-      sm_set_authentication_requirements(0);
-      att_dispatch_register_client(attHandler);
-      g_hciReg.callback = hciHandler;
-      hci_add_event_handler(&g_hciReg);
-      hci_power_control(HCI_POWER_ON);
-    }
+    sm_set_io_capabilities(IO_CAPABILITY_NO_INPUT_NO_OUTPUT);
+    sm_set_authentication_requirements(0);
+    att_dispatch_register_client(attHandler);
+    g_hciReg.callback = hciHandler;
+    hci_add_event_handler(&g_hciReg);
   }
   for (int i = 0; i < 250 && !g_working; i++) delay(20);
   return g_working;
@@ -349,6 +351,22 @@ void attMtu(int handle, uint16_t mtu) {
   Conn* c = byHandle((hci_con_handle_t)handle);
   if (c) c->mtu = mtu;
   ulk();
+}
+
+void advertise(const uint8_t* data, uint8_t len, uint16_t minUnits, uint16_t maxUnits, bool on) {
+  static uint8_t keep[31];   // BTstack keeps the pointer: the data must stay
+  BluetoothLock b;
+  if (!on) {
+    gap_advertisements_enable(0);
+    return;
+  }
+  if (len > 31) len = 31;
+  memcpy(keep, data, len);
+  bd_addr_t none = {0};
+  gap_advertisements_enable(0);
+  gap_advertisements_set_params(minUnits, maxUnits, 3 /* ADV_NONCONN_IND */, 0, none, 0x07, 0);
+  gap_advertisements_set_data(len, keep);
+  gap_advertisements_enable(1);
 }
 
 int rssi(int handle) {

@@ -5,8 +5,8 @@
    "audio_logic.h",
    "mod_audio.cpp"
   ],
-  "sha": "352c99fe19e832c3",
-  "version": "1.2.0"
+  "sha": "0e881b08f53eac8c",
+  "version": "1.2.1"
  },
  "blehid": {
   "files": [

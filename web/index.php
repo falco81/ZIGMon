@@ -55002,6 +55002,13 @@ function espFwUpdateDialog(pre) {
     var note = el('p', 'note espfw-seq', pre.radio ? 'One gateway at a time, with a pause between them. The gateway stays up; only its radio restarts. A radio that does not answer with the new version gets the one it ran written back.'
       : 'One gateway at a time, with a pause between them. Each restarts into the new firmware and must say so in a signed hello within its rollback window - a gateway whose new firmware does not start goes back to the one it ran.');
     body.appendChild(note);
+    // (Pico) a Raspberry Pi Pico 2 W has room for one program only: what it checks, and the way back if all else fails
+    if (gws.some(function (g) { return g.board === 'rpi-pico2w'; }) || (pre.chip === 'rp2350')) {
+      body.appendChild(el('p', 'note espfw-pico', 'Raspberry Pi Pico 2 W: its 4 MB hold one program, so it cannot go back by itself. '
+        + 'It checks the whole image first (size, chip and board, SHA-256, the compressed program end to end) and writes nothing '
+        + 'when one check fails. Should an installed firmware not start, recover it over BOOTSEL: hold the BOOTSEL button, plug it in, '
+        + 'and copy the UF2 onto the RP2350 drive (Flash a new ESP → A Raspberry Pi Pico 2 W) - its settings stay.'));
+    }
     redraw = function () {
       var f = repo.filter(function (x) { return x.id === state.fw; })[0];
       list.innerHTML = '';

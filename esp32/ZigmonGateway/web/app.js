@@ -3110,6 +3110,12 @@ function qsTake(i) {
     const newest = mine.find((o) => vcmp(o.version, run.version) > 0);
     setTitle('Firmware', fwStateBadge(f, newest));
     const busy = f.state !== 'idle';
+    // (Pico) one program in its 4 MB: no slot to go back to - what is checked, and the way back over BOOTSEL
+    if (run.board === 'rpi-pico2w') page.appendChild(h('div.card', h('h2', icon('shield'), 'Updates on the Pico 2 W'),
+      h('div.help', 'An update is checked whole before anything is written: its chip and board, its SHA-256, the compressed program end to end ' +
+        '(size, CRC-32, the program\'s start). Then the OTA bootloader writes it at the restart. Its 4 MB hold one program, so there is no ' +
+        'automatic way back: should a firmware not start, recover over BOOTSEL - hold the BOOTSEL button, plug it in and copy the UF2 onto the ' +
+        'RP2350 drive (ZIGMon: Flash a new ESP → A Raspberry Pi Pico 2 W). Its settings stay.')));
 
     // ---- the trial, the last outcome, an update in progress ----
     if (f.state === 'pending_verify') {

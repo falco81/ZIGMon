@@ -18,6 +18,11 @@
 
 #include <string.h>
 
+extern "C" {
+#include "uzlib/uzlib.h"
+uint32_t uzlib_crc32(const void* data, unsigned int length, uint32_t crc);
+}
+
 #include "pico_platform.h"
 
 namespace {
@@ -105,7 +110,87 @@ bool markerOf(const String& path, char* out, size_t cap) {
   return ok;
 }
 
+// The whole update checked before the OTA bootloader is ever told to copy it, so a bad file cannot reach the flash:
+// the gzip header's marker for this chip and board, the program inflated end to end (uzlib, 32 KB window) with gzip's
+// CRC-32 and size matching, at most the program's slot, an RP2350 vector table at its start (the stack in SRAM, the
+// reset handler a Thumb address inside the slot), and the same marker inside the program. The SHA-256 ZIGMon or the
+// signed firmware.json announced was checked by core_ota as the bytes came. nullptr when good, else why.
+uzlib_uncomp* g_uz = nullptr;
+File g_uzFile;
+uint8_t g_uzIn[1024];
+int uzRead(uzlib_uncomp* d) {
+  int n = g_uzFile.read(g_uzIn, sizeof g_uzIn);
+  if (n <= 0) return -1;
+  d->source = g_uzIn + 1;
+  d->source_limit = g_uzIn + n;
+  return g_uzIn[0];
+}
+const char* verifyImage(const String& path, uint32_t slot, const char* mk) {
+  if (!strstr(mk, "|rp2350|") || !strstr(mk, "|rpi-pico2w|")) return "the image is not for the Pico 2 W (rp2350 / rpi-pico2w)";
+  File f = LittleFS.open(path, "r");
+  if (!f) return "the image cannot be read back";
+  size_t total = f.size();
+  uint8_t tail[8];
+  f.seek(total - 8);
+  if (total < 32 || f.read(tail, 8) != 8) { f.close(); return "the image is cut short"; }
+  uint32_t wantCrc = tail[0] | tail[1] << 8 | tail[2] << 16 | (uint32_t)tail[3] << 24;
+  uint32_t wantLen = tail[4] | tail[5] << 8 | tail[6] << 16 | (uint32_t)tail[7] << 24;
+  if (wantLen < 4096 || wantLen > slot) { f.close(); return "the program it holds does not fit this board's 2 MB"; }
+  f.seek(0);
+  g_uzFile = f;
+  uint8_t* dict = (uint8_t*)malloc(32768);
+  uint8_t* out = (uint8_t*)malloc(4096);
+  g_uz = (uzlib_uncomp*)calloc(1, sizeof(uzlib_uncomp));
+  const char* why = nullptr;
+  if (!dict || !out || !g_uz) why = "not enough memory to check the image";
+  uint32_t crc = 0xFFFFFFFF, got = 0;
+  size_t mkLen = strlen(mk), mkAt = 0;
+  bool mkFound = false;
+  if (!why) {
+    uzlib_init();
+    g_uz->source = nullptr;
+    g_uz->source_limit = nullptr;
+    g_uz->source_read_cb = uzRead;
+    uzlib_uncompress_init(g_uz, dict, 32768);
+    if (uzlib_gzip_parse_header(g_uz) != TINF_OK) why = "not a gzip stream";
+  }
+  while (!why) {
+    g_uz->dest_start = g_uz->dest = out;
+    g_uz->dest_limit = out + 4096;
+    int r = uzlib_uncompress(g_uz);
+    size_t n = (size_t)(g_uz->dest - out);
+    if (n) {
+      if (got == 0 && n >= 8) {
+        uint32_t sp = out[0] | out[1] << 8 | out[2] << 16 | (uint32_t)out[3] << 24;
+        uint32_t pc = out[4] | out[5] << 8 | out[6] << 16 | (uint32_t)out[7] << 24;
+        if (sp < 0x20000000u || sp > 0x20082000u || !(pc & 1) || pc < XIP_BASE || pc >= XIP_BASE + slot)
+          why = "the program does not start with an RP2350 vector table";
+      }
+      crc = uzlib_crc32(out, n, crc);
+      for (size_t i = 0; i < n && !mkFound; i++) {   // the marker, also across two pieces
+        mkAt = out[i] == (uint8_t)mk[mkAt] ? mkAt + 1 : out[i] == (uint8_t)mk[0] ? 1 : 0;
+        if (mkAt == mkLen) mkFound = true;
+      }
+      got += n;
+      if (got > slot) why = "the program it holds does not fit this board's 2 MB";
+    }
+    if (r == TINF_DONE) break;
+    if (r != TINF_OK) why = "the compressed program is damaged";
+  }
+  f.close();
+  g_uzFile = File();
+  free(dict);
+  free(out);
+  free(g_uz);
+  g_uz = nullptr;
+  if (!why && (got != wantLen || (crc ^ 0xFFFFFFFF) != wantCrc)) why = "the program does not match its CRC-32 or size";
+  if (!why && !mkFound) why = "the program does not carry the marker its header names";
+  return why;
+}
+
 }  // namespace
+
+const char* gwPicoOtaLastProblem = nullptr;
 
 uint32_t gwPicoAppSlotSize() {
   extern uint8_t __flash_binary_start;
@@ -238,6 +323,12 @@ esp_err_t esp_ota_end(esp_ota_handle_t) {
   String tmp = gzPath(o.slot) + ".new";
   char mk[96];
   if (!markerOf(tmp, mk, sizeof mk)) {
+    gwPicoOtaLastProblem = "no ZGWFW1 marker in the gzip header";
+    LittleFS.remove(tmp);
+    return ESP_ERR_OTA_VALIDATE_FAILED;
+  }
+  gwPicoOtaLastProblem = verifyImage(tmp, g_part[o.slot].size, mk);
+  if (gwPicoOtaLastProblem) {   // never handed to the OTA bootloader
     LittleFS.remove(tmp);
     return ESP_ERR_OTA_VALIDATE_FAILED;
   }
@@ -268,6 +359,11 @@ esp_err_t esp_ota_set_boot_partition(const esp_partition_t* p) {
     return ESP_OK;
   }
   if (!LittleFS.exists(gzPath(i))) return ESP_ERR_NOT_FOUND;
+  {
+    char mk[96];
+    gwPicoOtaLastProblem = markerOf(gzPath(i), mk, sizeof mk) ? verifyImage(gzPath(i), g_part[i].size, mk) : "no marker";
+    if (gwPicoOtaLastProblem) return ESP_ERR_OTA_VALIDATE_FAILED;   // checked again right before the copy is asked
+  }
   picoOTA.begin();
   if (!picoOTA.addFile(gzPath(i).c_str())) return ESP_FAIL;
   if (!picoOTA.commit()) return ESP_FAIL;

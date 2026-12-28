@@ -67,7 +67,8 @@
 // GPIO has (esp32/pico/ZigmonPico/src/pico_hw.cpp drives it through the Wi-Fi chip)
 #  define GW_PICO_LED 64
 #  ifndef GW_WITH_BT_CLASSIC
-#    define GW_WITH_BT_CLASSIC 0
+     // the audio module's Bluetooth: ESP-IDF's Bluedroid calls on BTstack's A2DP source (esp32/pico/.../pico_bluedroid.cpp)
+#    define GW_WITH_BT_CLASSIC 1
 #  endif
 #  ifndef GW_WITH_NIMBLE
 #    define GW_WITH_NIMBLE 0
@@ -89,6 +90,9 @@
 #  endif
 #  ifndef GW_WITH_ETH
 #    define GW_WITH_ETH 0
+#  endif
+#  ifndef GW_WITH_LIGHTREMOTE
+#    define GW_WITH_LIGHTREMOTE 1   // its BLE lamps: BTstack's advertising (no nRF24: GW_WITH_RF24 0)
 #  endif
 #endif
 #if GW_IS_LINUX

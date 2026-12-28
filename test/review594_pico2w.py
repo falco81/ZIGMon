@@ -124,6 +124,44 @@ src = (HERE / 'zigmon.py').read_text()
 check("out['unavailable'] = esp_unavailable_clean(h.get('unavailable'))" in src, 'the hello\'s unavailable list is kept')
 check("'kind': 'uf2' if uf2 else 'esptool'" in src, 'devices/factory says how the image goes on (uf2)')
 
+# ---- ZIGMon's audio: a Pico with the audio module is an audio gateway like the others -------------------------------
+zigmon = Z
+zigmon.log = lambda *a, **k: None
+zigmon.load_config()
+zigmon.CONFIG.update({'db_file': str(W / 'z.db'), 'api_port': 21794, 'token_file': str(W / 'token'),
+                      'plugs': [], 'sensors': [], 'weather': False, 'state_dir': str(W), 'sensor_listen': False,
+                      'audio': True, 'audio_url': ''})
+d = zigmon.Daemon()
+try:
+    AUD = {'modules': [{'id': 'audio', 'enabled': True}]}
+    d.store.set_meta('esp_gateways', json.dumps([
+        {'id': 'a1b2c3d4e594', 'address': '10.77.9.40', 'board': 'rpi-pico2w', 'chip': 'rp2350', 'described': AUD,
+         'hello': {'board': 'rpi-pico2w', 'model': 'rp2350', 'fw': ver}},
+        {'id': 'a1b2c3d4e595', 'address': '10.77.9.41', 'board': 'rpi-pico2w', 'described': {'modules': [{'id': 'blesense'}]}}]))
+    check([r['id'] for r in d.audio_rows()] == ['a1b2c3d4e594'], 'the Pico with the audio module is an audio gateway: %r'
+          % [r['id'] for r in d.audio_rows()])
+    check(d.audio_gw_hosts() == ['10.77.9.40'], 'the Pico\'s address in the gateways\' audio list: %r' % d.audio_gw_hosts())
+    body, _digest = d.apply_body()
+    check(body['access']['gwaudio']['from'] == ['10.77.9.40'], 'nginx\'s "The gateways\' audio" row: %r' % body['access'])
+    item = next((x for x in d.fw_auto(access=body['access']) if x['key'] == 'audio'), None)
+    check(item and any('10.77.9.40' in json.dumps(r) for r in item['rules']), 'the firewall\'s Audio gateways item: %r' % item)
+finally:
+    try:
+        d.store.close()
+    except Exception:                                       # noqa: BLE001
+        pass
+page0 = (HERE / 'web/index.php').read_text()
+check("function audIsBt(g) { return !!(g.caps && g.caps.bt_classic); }" in page0
+      and "if (g.board === 'rpi-pico2w') return 'Pico 2 W';" in page0, 'the Audio tab names the Pico and routes it as Bluetooth')
+check('A2DP source only' not in page0, 'nothing Pico-only in the Audio tab')
+mod = (HERE / 'esp32/ZigmonGateway/mod_audio.cpp').read_text()
+check('caps_.a2dpSink = false;' in mod and '#    define GW_WITH_BT_CLASSIC 1' in (HERE / 'esp32/ZigmonGateway/gw_config.h').read_text(),
+      'the Pico\'s audio module is the Bluetooth one (caps bt_classic, a speaker only)')
+check((HERE / 'esp32/pico/ZigmonPico/src/pico_bluedroid.cpp').is_file(), 'Bluedroid\'s calls on BTstack')
+check('recover it over BOOTSEL' in page0, 'ZIGMon\'s update dialog says how a Pico is recovered')
+check('recover over BOOTSEL' in (HERE / 'esp32/ZigmonGateway/web/app.js').read_text(), 'the gateway\'s Firmware page says it too')
+check('verifyImage' in (HERE / 'esp32/pico/ZigmonPico/src/pico_ota.cpp').read_text(), 'the whole image is checked before the copy')
+
 # ---- the web flasher -------------------------------------------------------------------------------------------------
 page = (HERE / 'web/index.php').read_text()
 check("A Raspberry Pi Pico 2 W…', icon: 'chip', go: function () { flPicoStart(); }" in page, 'Flash a new ESP offers the Pico')
@@ -187,7 +225,7 @@ cfg = (gw / 'gw_config.h').read_text()
 check('#define GW_BOARD_PICO2W 8' in cfg and '// #define GW_BOARD GW_BOARD_PICO2W' in cfg, 'gw_config.h has the Pico board')
 brd = (gw / 'core_board.cpp').read_text()
 check('"rpi-pico2w"' in brd and '"Raspberry Pi Pico 2 W"' in brd and 'kPicoMissing' in brd, 'the board profile and its missing modules')
-for mod in ('wifisniff', 'ir', 'rf433', 'blehid', 'lightremote', 'screen', 'deck'):
+for mod in ('wifisniff', 'ir', 'rf433', 'blehid', 'screen', 'deck'):
     check(re.search(r'\{"%s", "[^"]+", "[^"]{20,}"\}' % mod, brd), 'the Pico says why it has no %s' % mod)
 check('picoImageProblem' in (gw / 'core_otalogic.cpp').read_text(), 'the gateway checks a Pico update before writing it')
 check((HERE / 'esp32/pico/build.sh').is_file() and (HERE / 'esp32/pico/ZigmonPico/library.properties').is_file(), 'the Pico build exists')

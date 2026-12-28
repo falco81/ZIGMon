@@ -15,3 +15,5 @@ bool gwPicoOtaPending();
 bool gwPicoBootsel();
 // from the gateway (esp32/ZigmonGateway/core_pico.cpp): its version
 const char* gwPicoFwVersion();
+// why the last update image was refused (pico_ota.cpp's whole-image check), or nullptr
+extern const char* gwPicoOtaLastProblem;

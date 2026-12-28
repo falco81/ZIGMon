@@ -394,6 +394,8 @@ bool roleWantsIn(uint8_t r) { return r == R_HEADPHONES || r == R_BOTH; }
 const char* check(const Settings& s, const Caps& c, char* buf, size_t cap) {
   if (s.role > R_BOTH) return "role: off, speaker, headphones or both";
   if (s.role == R_BOTH && c.btClassic) return "role: Bluetooth plays to a speaker OR takes a TV's sound, one at a time";
+  // (Pico) a board whose Bluetooth only plays (an A2DP source, no sink): no TV's sound to take
+  if (s.role == R_HEADPHONES && c.btClassic && !c.a2dpSink) return "role: this board's Bluetooth plays to a speaker only (no A2DP sink)";
   if (s.volume > 100) return "volume: 0 to 100";
   if (s.maxVolume > 100) return "max_volume: 0 to 100";
   if (s.ducking > 1) return "ducking: true or false";

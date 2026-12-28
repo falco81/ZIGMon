@@ -2713,24 +2713,34 @@ client and scan on BTstack with the Pi's own ATT client, I2S on the PIO. `esp32/
   (`/fw/appN.gz`) and arduino-pico's OTA bootloader writes it over the program at the next start (SHA-256 checked before).
   Update over USB: a 1200-baud touch restarts it into BOOTSEL, then the UF2.
 
-Flash layout: 2 MB program (1.91 MB used by 1.15.3) + 2 MB LittleFS (settings, the update image ~1.37 MB). **Rollback:** the
-previous image is kept as `/fw/appN.gz` only while LittleFS holds both (it does not with 4 MB: 2 × 1.37 MB), so an update
+Flash layout: 2 MB program (1.94 MB used by 1.15.3) + 2 MB LittleFS (settings, the update image ~1.40 MB). **Rollback:** the
+previous image is kept as `/fw/appN.gz` only while LittleFS holds both (it does not with 4 MB: 2 × 1.40 MB), so an update
 that does not come up is not rolled back by itself - core_ota's NVS trial reports it; recovery is the UF2 over BOOTSEL,
 which a Pico can always do (its ROM bootloader cannot be overwritten).
 
-Memory (1.15.3 build): flash 1 913 324 bytes (.text 1.11 MB, .rodata 0.80 MB); static RAM 133 584 bytes (.bss 123 KB incl.
-lwIP, CYW43 and BTstack pools); heap at start 390 700 bytes of the 520 KB. A TLS session takes ~30 KB (16 KB in, 4 KB out
-records), each HTTPS connection's task 16 KB of stack: three web sessions ~140 KB; BLE scanning and one GATT connection a
-few KB of BTstack's own pools. Not measured on hardware yet (no board here): `mem` on the console and the System page's
-memory bars say the real numbers; the existing memwatch reserve refuses a module start that would leave too little.
+Memory (1.15.3 build, with Bluetooth audio and the Light remotes): flash 1 944 980 of 2 088 960 bytes (.text 1.17 MB,
+.rodata 0.78 MB; Mbed TLS trimmed to TLS 1.2 and the ciphers in use: no PSA, TLS 1.3, DTLS, DES, ARIA, Camellia, ChaCha);
+static RAM 139 772 bytes (.bss 130 KB incl. lwIP, CYW43 and BTstack pools); heap at start 384 512 bytes of the 520 KB.
+Estimated, not measured on a board: three HTTPS sessions ~140 KB (a TLS session ~30 KB with 16 KB in / 4 KB out records,
+each connection's task 16 KB of stack), BLE scanning and one GATT link a few KB of BTstack's pools, A2DP streaming ~20 KB
+(A2DPSource's 8 KB PCM ring, the SBC encoder, the pump and callback tasks' stacks) - about 165 KB together, leaving
+some 220 KB. The audio module refuses to start below 90 KB free (fitsToStart: "not enough internal RAM for Bluetooth
+Classic ..."), and core_memwatch keeps its reserve for every module start. `mem` on the console and the System page's
+bars give the real figures on hardware.
 
 | Works on the Pico 2 W | Not available (listed on the System page, "Not on this board", with why) |
 | --- | --- |
 | Web UI, users/password, HTTPS, pairing, events, console (USB CDC), mDNS, NTP, network tests, backups, OTA from ZIGMon/GitHub/file | Wi-Fi sniffer: the CYW43439's firmware has no monitor mode |
 | BLE sensors, presence, Bluetooth sniffer (BTstack scan), Yeelock and Tuya locks, Bluetooth proxy (GATT client over ATT) | IR, 433 MHz: their libraries drive ESP peripherals (RMT), not ported |
-| GPIO, I2C (Wire/Wire1 by pins), 1-Wire, local rules, health, LED (the green LED on the CYW43439: status, identify, silent mode) | Bluetooth remote (HID) and Light remotes: NimBLE's GATT server / advertising, not wired on BTstack |
-| Audio over I2S (an amplifier, an I2S microphone; LRCLK must be the GPIO after BCLK) | Bluetooth speaker (A2DP): BTstack has it, the audio module's Bluetooth path is not wired on the Pico yet (`pico_a2dp.cpp`) |
-| | Display/deck, second radio (EFR32, CC2652), Ethernet: no such hardware |
+| Light remotes: its BLE lamps (BTstack's LE advertising; no nRF24 on this build) | Bluetooth remote (HID over GATT): BTstack can be a HID peripheral, but the module's NimBLE GATT server, bonds and security are not ported yet |
+| Audio: a Bluetooth speaker exactly as on the M5Stack Core2 - scan with names, pair, forget, connect now, reconnect by itself, ZIGMon's sounds, the volume live (the module's gain; the speaker's AVRCP absolute volume is not used). ESP-IDF's Bluedroid calls on BTstack (`pico_bluedroid.cpp`, arduino-pico's A2DPSource) | Audio: no A2DP sink (no "headphones" role for a TV) and no I2S amplifier/microphone in this build (the Bluetooth build of the module has no I2S pins, as on the ESP32 with Bluetooth Classic) |
+| GPIO, I2C (Wire/Wire1 by pins), 1-Wire, local rules, health, LED (the green LED on the CYW43439: status, identify, silent mode) | Display/deck, second radio (EFR32, CC2652), Ethernet: no such hardware |
+
+Updates are checked whole before the OTA bootloader is told to copy them (`pico_ota.cpp` verifyImage, again right before
+the copy): the gzip header's marker for rp2350 / rpi-pico2w, the program inflated end to end with gzip's CRC-32 and size,
+at most the 2 MB slot, an RP2350 vector table at its start, the same marker inside; the SHA-256 ZIGMon (or the signed
+firmware.json) announced is checked as the bytes come, as on every board. A refused image is deleted and nothing is
+written. The Firmware page and ZIGMon's update dialog say how to recover a Pico whose new firmware does not start: BOOTSEL.
 
 What a first hardware test should check, in this order: the UF2 boots and the console answers (`status`); Wi-Fi joins
 (`wifi set`), the HTTPS page loads (certificate generation takes a while on the first start); pairing with ZIGMon; `mem`

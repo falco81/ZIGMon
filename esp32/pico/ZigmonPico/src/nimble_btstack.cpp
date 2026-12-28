@@ -375,3 +375,30 @@ bool NimBLEDevice::deleteClient(NimBLEClient* c) {
   delete c;
   return true;
 }
+
+// ---- advertising (the Light remotes module's BLE lamps): BTstack's LE advertising, non-connectable ------------------
+void NimBLEAdvertisementData::addData(const std::string& d) { data_ += d; }
+void NimBLEAdvertisementData::addData(char* d, size_t n) { data_.append(d, n); }
+void NimBLEAdvertising::setAdvertisementType(uint8_t t) { type_ = t == 0 ? 3 : t; }   // NimBLE 1.4's "0" here is non-connectable
+void NimBLEAdvertising::setAdvertisementData(NimBLEAdvertisementData& d) {
+  len_ = (uint8_t)(d.data_.size() > 31 ? 31 : d.data_.size());
+  memcpy(data_, d.data_.data(), len_);
+}
+void NimBLEAdvertising::setScanResponse(bool) {}
+void NimBLEAdvertising::setMinInterval(uint16_t v) { min_ = v; }
+void NimBLEAdvertising::setMaxInterval(uint16_t v) { max_ = v; }
+bool NimBLEAdvertising::start(uint32_t, void (*)(NimBLEAdvertising*)) {
+  if (!zbt::begin()) return false;
+  zbt::advertise(data_, len_, min_, max_, true);
+  on_ = true;
+  return true;
+}
+void NimBLEAdvertising::stop() {
+  zbt::advertise(nullptr, 0, 0, 0, false);
+  on_ = false;
+}
+bool NimBLEAdvertising::isAdvertising() { return on_; }
+NimBLEAdvertising* NimBLEDevice::getAdvertising() {
+  static NimBLEAdvertising a;
+  return &a;
+}
