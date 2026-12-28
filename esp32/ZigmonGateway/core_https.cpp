@@ -138,6 +138,17 @@ esp_err_t send(httpd_req_t* req, Response& r) {
     httpd_resp_set_hdr(req, "Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'");
   }
   if (r.cookie.length()) httpd_resp_set_hdr(req, "Set-Cookie", r.cookie.c_str());
+  // (1.15.6) a JSON answer is valid UTF-8 before it is signed: it carries text the gateway heard (a neighbour's Wi-Fi
+  // name, a Bluetooth name), and one byte that is not UTF-8 made ZIGMon refuse the whole answer ("not JSON") and call
+  // the gateway offline. Such a byte becomes '?'.
+  if (!r.asset && !r.html && r.body.length() && strncmp(r.contentType, "application/json", 16) == 0) {
+    const size_t bad = gw::utf8Repair(&r.body[0], r.body.length());
+    static uint32_t saidAt = 0;
+    if (bad && (saidAt == 0 || millis() - saidAt > 600000UL)) {
+      saidAt = millis() | 1;
+      LOGW("https", "an answer held %u byte(s) that are not UTF-8 (a name heard over the air?) - sent as '?'", (unsigned)bad);
+    }
+  }
   char sig[65];
   if (r.sign && r.nonce[0] && (r.keySet || config::paired())) {
     proto::responseSig(r.keySet ? r.key : config::deviceKey(), r.nonce, r.status, r.body.c_str(),

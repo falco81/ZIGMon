@@ -159,4 +159,31 @@ bool parseIPv4(const char* s, uint8_t out[4]) {
   return part == 4;
 }
 
+size_t utf8Repair(char* s, size_t n) {
+  size_t fixed = 0, i = 0;
+  const uint8_t* u = (const uint8_t*)s;
+  while (i < n) {
+    uint8_t c = u[i];
+    if (c < 0x80) { i++; continue; }
+    size_t need = 0;
+    uint8_t lo = 0x80, hi = 0xBF;          // the allowed range of the second byte
+    if (c >= 0xC2 && c <= 0xDF) need = 1;
+    else if (c == 0xE0) { need = 2; lo = 0xA0; }
+    else if (c >= 0xE1 && c <= 0xEC) need = 2;
+    else if (c == 0xED) { need = 2; hi = 0x9F; }   // no surrogates
+    else if (c >= 0xEE && c <= 0xEF) need = 2;
+    else if (c == 0xF0) { need = 3; lo = 0x90; }
+    else if (c >= 0xF1 && c <= 0xF3) need = 3;
+    else if (c == 0xF4) { need = 3; hi = 0x8F; }    // up to U+10FFFF
+    bool ok = need > 0 && i + need < n;      // every byte of the sequence inside s
+    if (ok) ok = u[i + 1] >= lo && u[i + 1] <= hi;
+    for (size_t k = 2; ok && k <= need; k++) ok = u[i + k] >= 0x80 && u[i + k] <= 0xBF;
+    if (ok) { i += need + 1; continue; }
+    s[i] = '?';
+    fixed++;
+    i++;
+  }
+  return fixed;
+}
+
 }  // namespace gw

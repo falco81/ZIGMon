@@ -47,4 +47,10 @@ bool parseIPv4(const char* s, uint8_t out[4]);
 // Parses an unsigned decimal (no sign, no spaces). False on overflow or junk.
 bool parseU32(const char* s, uint32_t* out);
 
+// (1.15.6) Makes s[0..n) valid UTF-8 in place: every byte that does not start or continue a well-formed sequence
+// (a stray continuation byte, a sequence cut short, an overlong form, a UTF-16 surrogate, above U+10FFFF, 0xC0, 0xC1,
+// 0xF5-0xFF) becomes '?', the length unchanged. A JSON answer carries any text a gateway heard (a neighbour's
+// Wi-Fi name, a Bluetooth name) - one bad byte made ZIGMon refuse the whole answer. Returns how many were replaced.
+size_t utf8Repair(char* s, size_t n);
+
 }  // namespace gw

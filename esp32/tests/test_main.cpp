@@ -2094,7 +2094,27 @@ static void testLocalEvents() {
   CHECK_STR(kindName(K_DIMMER), "dimmer");
 }
 
+// (1.15.6) a JSON answer made valid UTF-8: a neighbour's Wi-Fi name in Latin-1 or cut mid-character made ZIGMon refuse it
+static void testUtf8Repair() {
+  auto fix = [](std::string x) { size_t n = gw::utf8Repair(&x[0], x.size()); return std::make_pair(x, n); };
+  CHECK(fix("plain ascii").second == 0);
+  CHECK(fix("\xc4\x8d\xc3\xa1st \xe2\x82\xac \xf0\x9f\x98\x80").second == 0);   // část € 😀 kept
+  CHECK(fix("caf\xe9").first == "caf?" && fix("caf\xe9").second == 1);                       // Latin-1 é
+  CHECK(fix("ab\xe2\x82").first == "ab??");                                              // € cut short at the end
+  CHECK(fix("\xe2\x82x").first == "??x");                                                 // cut short mid-text
+  CHECK(fix("\x80\xbf").first == "??");                                                   // stray continuations
+  CHECK(fix("\xc0\xaf").first == "??");                                                   // overlong '/'
+  CHECK(fix("\xe0\x80\xaf").first == "???");                                             // overlong, 3 bytes
+  CHECK(fix("\xed\xa0\x80").first == "???");                                             // a UTF-16 surrogate
+  CHECK(fix("\xf4\x90\x80\x80").first == "????");                                       // above U+10FFFF
+  CHECK(fix("\xff\xfe").first == "??");
+  CHECK(fix("{\"ssid\":\"Kav\xe1rna\"}").first == "{\"ssid\":\"Kav?rna\"}");
+  std::string empty;
+  CHECK(gw::utf8Repair(nullptr, 0) == 0 && empty.empty());
+}
+
 int main() {
+  testUtf8Repair();
   testButton();
   testLocalEvents();
   testRequestSig();

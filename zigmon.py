@@ -31,7 +31,7 @@ command line for testing:
 """
 
 # Bumped by hand with every change to this file.
-__version__ = '5.94.1'
+__version__ = '5.94.2'
 # (5.44) the level of the system parts this version needs install.sh to have
 # put in - the same number as SYSTEM_LEVEL in install.sh, which writes it to
 # /etc/zigmon-system.json. Raised by a release whose system parts must be put
@@ -12313,6 +12313,17 @@ def esp_fingerprint(host, port, timeout=8.0):
         conn.close()
 
 
+def esp_answer_text(body):
+    """(5.94.2) A signed answer's bytes as text. A gateway up to firmware 1.15.5 could send a byte that is not UTF-8
+    inside a string - a neighbour's Wi-Fi name in Latin-1 or cut mid-character, heard by its sniffer - and the whole
+    answer was refused as "not JSON", the gateway called offline. The signature is over the bytes and was checked:
+    such a byte becomes U+FFFD and the rest is read as it is."""
+    try:
+        return body.decode('utf-8')
+    except UnicodeDecodeError:
+        return body.decode('utf-8', 'replace')
+
+
 def esp_signed(host, port, pin, key_hex, method, path, obj=None, timeout=10.0, raw=None, keep=None):
     """One signed request, its answer's signature checked: (status, the answer's JSON object).
     (5.59.6) raw: bytes sent as they are (a firmware chunk), signed like any body."""
@@ -12342,8 +12353,8 @@ def esp_signed(host, port, pin, key_hex, method, path, obj=None, timeout=10.0, r
                            % status, status)
         raise EspError('http', 'it answered HTTP %d' % status, status)
     try:
-        data = json.loads(body.decode('utf-8')) if body else {}
-    except (ValueError, UnicodeDecodeError):
+        data = json.loads(esp_answer_text(body)) if body else {}
+    except ValueError:
         raise EspError('bad', 'its answer is not JSON', status)
     if not isinstance(data, dict):
         raise EspError('bad', 'its answer is not a JSON object', status)
@@ -17780,6 +17791,8 @@ class EspGateways(object):
             return self.esp_fw_source(by)                # (5.60) Download source for Arduino IDE
         if act == 'fw_flash_builds':
             return self.esp_fw_flash_builds(by)          # (5.81) Flash a new ESP: what there is to flash
+        if act == 'fw_pi_fetch':
+            return self.esp_pi_image_fetch(by)           # (5.94.2) the SD card image into ZIGMon's storage
         if act == 'fw_pi_image':
             # (5.94.1) the Raspberry Pi Zero 2 W's whole SD card image (Linux, the gateway, first boot): the newest GitHub
             # release's .img.gz with its SHA-256 - the browser downloads it from GitHub itself, nothing passes through here
@@ -18268,7 +18281,16 @@ class EspGateways(object):
         if not lock.acquire(False):
             raise EspRefusal('the firmware is being fetched from GitHub already', 409)
         try:
-            return self._esp_fw_github(by, auto)
+            out = self._esp_fw_github(by, auto)
+            # (5.94.2) and the Raspberry Pi's SD card image of the newest release into ZIGMon's storage, in the
+            # background (about 0.9 GB): nothing when it is kept already; a problem said on the section, not here
+            try:
+                pi = self.esp_pi_image_fetch(by, auto=True)
+                if pi.get('ok') and 'fetching' in str(pi.get('message') or '') and isinstance(out, dict):
+                    out['message'] = '%s; %s' % (out.get('message') or 'done', pi['message'])
+            except Exception as e:                       # noqa: BLE001
+                log('the SD card image was not fetched: %s' % esp_words(str(e), 200), 'warn')
+            return out
         except ValueError as e:
             self._esp_gh_said(at=int(time.time()), ok=False, error=str(e)[:300])
             if not auto:
@@ -19257,6 +19279,130 @@ class EspGateways(object):
             out.update({k: b.get(k) or '' for k in ('mode', 'mode_label', 'variant', 'variant_label', 'product')})
         return out
 
+    # -- (5.94.2) the Raspberry Pi Zero 2 W's whole SD card image, kept beside the gateway firmware -----------------
+    PI_IMAGE_KEEP_MOST = 2 * 1024 * 1024 * 1024      # a release's .img.gz is about 0.9 GB
+    PI_IMAGE_FREE_AFTER = 512 * 1024 * 1024          # left free on the disk once it is in
+
+    def esp_pi_image_dir(self):
+        return self.esp_fw_dir() / 'pi-image'
+
+    def _esp_pi_image_meta(self):
+        try:
+            m = json.loads(self.store.get_meta('esp_pi_image') or 'null')
+        except ValueError:
+            m = None
+        if not isinstance(m, dict) or not self.PI_IMAGE_RE.match(str(m.get('name') or '')):
+            return None
+        f = self.esp_pi_image_dir() / m['name']
+        try:
+            if f.stat().st_size != m.get('size'):
+                return None
+        except OSError:
+            return None
+        return m
+
+    def esp_pi_image_state(self):
+        """What the Firmware section says of the SD card image: the one kept (its version, size, SHA-256, release,
+        when), one being fetched (how far), the last problem."""
+        job = self.__dict__.get('_pi_img_job') or {}
+        fetching = None
+        if job.get('running'):
+            got = 0
+            try:
+                got = (self.esp_pi_image_dir() / (job.get('name', '') + '.part')).stat().st_size
+            except OSError:
+                pass
+            fetching = {'name': job.get('name'), 'version': job.get('version'), 'size': job.get('size'), 'got': got}
+        m = self._esp_pi_image_meta()
+        return {'kept': {k: m.get(k) for k in ('name', 'version', 'size', 'sha256', 'release', 'at', 'by')} if m else None,
+                'fetching': fetching, 'error': job.get('error') or '', 'error_at': job.get('error_at') or 0}
+
+    def esp_pi_image_fetch(self, by='', auto=False):
+        """Fetches the newest GitHub release's SD card image into ZIGMon's storage, in the background: written to disk a
+        piece at a time (never held in memory), its size and SHA-256 checked against the .sha256 beside it, then it
+        replaces the one kept. Nothing when the kept one is that image already."""
+        job = self.__dict__.setdefault('_pi_img_job', {})
+        lock = self.__dict__.setdefault('_pi_img_lock', threading.Lock())
+        with lock:
+            if job.get('running'):
+                return {'ok': True, 'message': 'the SD card image is being fetched already', 'pi_image': self.esp_pi_image_state()}
+            self.__dict__.pop('_pi_image', None)          # asked of GitHub afresh
+            info = self.notifier_pi_image()
+            if not info.get('ok'):
+                job.update(error=str(info.get('error') or 'no image')[:300], error_at=int(time.time()))
+                if auto:
+                    return {'ok': False, 'error': job['error']}
+                raise ValueError(job['error'])
+            kept = self._esp_pi_image_meta()
+            if kept and kept.get('sha256') == info['sha256'] and kept.get('name') == info['name']:
+                return {'ok': True, 'message': 'SD card image %s is kept here already' % info['version'],
+                        'pi_image': self.esp_pi_image_state()}
+            size = info.get('size') or 0
+            if not isinstance(size, int) or size <= 0 or size > self.PI_IMAGE_KEEP_MOST:
+                raise ValueError('the image of %s is %s bytes - not taken' % (info.get('release') or 'the release', size))
+            d = self.esp_pi_image_dir()
+            d.mkdir(parents=True, exist_ok=True)
+            free = shutil.disk_usage(str(d)).free
+            if free < size + self.PI_IMAGE_FREE_AFTER:
+                job.update(error='not enough room on the disk: %d MB free, the image needs %d MB and %d MB are to stay free'
+                           % (free >> 20, size >> 20, self.PI_IMAGE_FREE_AFTER >> 20), error_at=int(time.time()))
+                raise ValueError(job['error'])
+            job.clear()
+            job.update(running=True, name=info['name'], version=info['version'], size=size)
+        threading.Thread(target=self._esp_pi_image_job, args=(info, by, auto), name='pi-image', daemon=True).start()
+        return {'ok': True, 'message': 'fetching SD card image %s (%d MB) from GitHub' % (info['version'], size >> 20),
+                'pi_image': self.esp_pi_image_state()}
+
+    def _esp_pi_image_job(self, info, by, auto):
+        job = self.__dict__['_pi_img_job']
+        d = self.esp_pi_image_dir()
+        part = d / (info['name'] + '.part')
+        try:
+            _online_get(info['url'], limit=self.PI_IMAGE_KEEP_MOST, accept='application/octet-stream', timeout=60, into=part)
+            h = hashlib.sha256()
+            got = 0
+            with open(part, 'rb') as fh:
+                while True:
+                    piece = fh.read(1 << 20)
+                    if not piece:
+                        break
+                    got += len(piece)
+                    h.update(piece)
+            if got != info['size']:
+                raise ValueError('it came as %d bytes, GitHub says %d' % (got, info['size']))
+            if not hmac.compare_digest(h.hexdigest(), info['sha256']):
+                raise ValueError('its SHA-256 is not the one beside it in the release - refused')
+            final = d / info['name']
+            os.replace(str(part), str(final))
+            for old in d.iterdir():                      # the one before goes
+                if old.name != info['name']:
+                    try:
+                        old.unlink()
+                    except OSError:
+                        pass
+            self.store.set_meta('esp_pi_image', json.dumps({
+                'name': info['name'], 'version': info['version'], 'size': got, 'sha256': info['sha256'],
+                'release': info.get('release') or '', 'at': int(time.time()), 'by': esp_words(by, 60) or ''}))
+            self.store.add_event('device', 'Raspberry Pi gateway SD card image %s (%d MB) kept in ZIGMon, from GitHub %s%s'
+                                 % (info['version'], got >> 20, info.get('release') or '',
+                                    (' by ' + esp_words(by, 60)) if by and not auto else ''), 'info')
+            job.update(running=False, error='', error_at=0)
+        except Exception as e:                           # noqa: BLE001 - said on the Firmware section and in the events
+            try:
+                part.unlink()
+            except OSError:
+                pass
+            why = esp_words(str(getattr(e, 'reason', None) or e), 200)
+            job.update(running=False, error='the SD card image was not fetched: %s' % why, error_at=int(time.time()))
+            self.store.add_event('device', 'Raspberry Pi gateway SD card image %s from GitHub: %s' % (info['version'], why), 'warn')
+        self.bump()
+
+    def esp_pi_image_file(self):
+        m = self._esp_pi_image_meta()
+        if not m:
+            raise ValueError('no SD card image is kept in ZIGMon yet - Get latest from GitHub fetches it')
+        return self.esp_pi_image_dir() / m['name'], m['name']
+
     def esp_fw_view(self):
         running = self._esp_fw_running()
         repo = []
@@ -19294,7 +19440,8 @@ class EspGateways(object):
         # (5.63) the gateways' install requests waiting for an administrator, the newest first
         requests = sorted([dict(v, gw=r['id'], name=r.get('name') or r['id']) for r in self.esp_rows()
                            for v in [self.esp_req_view(r)] if v], key=lambda x: -(x.get('at') or 0))
-        return {'repo': repo, 'radio': radio, 'radio_targets': dict(ESP_RADIO_TARGETS), 'radio_names': dict(ESP_RADIO_NAMES),
+        return {'pi_image': self.esp_pi_image_state(),   # (5.94.2) the Zero's SD card image kept here
+                'repo': repo, 'radio': radio, 'radio_targets': dict(ESP_RADIO_TARGETS), 'radio_names': dict(ESP_RADIO_NAMES),
                 'radio_most': ESP_RADIO_MOST, 'settings': self.esp_fw_settings(), 'busy': self.esp_fw_busy(), 'requests': requests,
                 'github': {'at': gh.get('at'), 'ok': gh.get('ok'), 'error': gh.get('error') or '',
                            'version': gh.get('version'), 'signed_by': gh.get('signed_by'), 'base': gh_base,
@@ -76760,6 +76907,15 @@ class ApiHandler(BaseHTTPRequestHandler):
                 except (BrokenPipeError, ConnectionResetError):
                     pass
                 return
+            if path == '/api/esp/firmware/pi-image':
+                # (5.94.2) the Raspberry Pi's SD card image kept here: an administrator's, as a firmware file is
+                if not (REQUEST_CALLER.cli or d.may(self.headers.get('X-Zigmon-Session') or '', 'admin')):
+                    return self._error(403, 'view locked \u2014 this one is for an administrator')
+                try:
+                    fpath, fname = d.esp_pi_image_file()
+                except ValueError as e:
+                    return self._error(404, str(e)[:200])
+                return self._send_file(fpath, fname)
             if path == '/api/esp/firmware/file':
                 # (5.62) a firmware of the repository as a file: an administrator's (ALWAYS_LOCKED), asked
                 # again here; nothing of it is written to the log

@@ -685,6 +685,15 @@ if (isset($_GET['api'])) {
         zigmon_relay_download('/api/notifier/app', 60, zigmon_download_session(), [], 'ZigmonNotifier.exe');
         exit;
     }
+    if ($what === 'esp-pi-image' && $_SERVER['REQUEST_METHOD'] === 'GET') {
+        // (5.94.2) the Raspberry Pi's SD card image kept in ZIGMon - an administrator's, behind the sign-in in the
+        // daemon; the name is the one it was kept under (zigmon-gw-pi-<version>.img.gz)
+        $name = preg_replace('/[^A-Za-z0-9._-]/', '', substr((string) ($_GET['name'] ?? ''), 0, 80));
+        @set_time_limit(0);
+        zigmon_relay_download('/api/esp/firmware/pi-image', 120, zigmon_download_session(), [],
+                              $name !== '' ? $name : 'zigmon-gw-pi.img.gz');
+        exit;
+    }
     if ($what === 'esp-fw-file' && $_SERVER['REQUEST_METHOD'] === 'GET') {
         // (5.62) a gateway firmware of the repository as a file - an administrator's, behind the sign-in in
         // the daemon; the name carries its version, chip and board
@@ -45169,27 +45178,43 @@ function sbkOrphans(list, busy) {
   return box;
 }
 // (5.94.1) the Raspberry Pi Zero 2 W's whole SD card image - Raspberry Pi OS with the gateway, set up on its first
-// boot from zigmon-gw.txt on the card: from the newest GitHub release, downloaded by the browser from GitHub itself
+// boot from zigmon-gw.txt on the card. (5.94.2) Kept in ZIGMon's storage (Get latest from GitHub fetches it, its
+// SHA-256 checked): downloaded from ZIGMon; while it is fetched, how far; none yet, Fetch brings it in.
 function espFwPiImageBtn() {
+  var pi = espFwData().pi_image || {}, k = pi.kept, f = pi.fetching;
   var b = el('button', 'btn small espfw-sdimg'); b.type = 'button';
+  if (f) {
+    var pc = f.size ? Math.min(99, Math.floor(100 * (f.got || 0) / f.size)) : 0;
+    b.innerHTML = espSvg('update', 13) + ' SD image ' + pc + ' %';
+    b.disabled = true;
+    b.title = 'Fetching SD card image ' + (f.version || '') + ' from GitHub into ZIGMon: ' + sizeText(f.got || 0) + ' of ' + sizeText(f.size || 0);
+    return b;
+  }
+  if (!k) {
+    b.innerHTML = espSvg('cloud', 13) + ' Fetch SD image';
+    b.title = (pi.error ? pi.error + '\n\n' : '') + 'Fetches the whole SD card image of the newest GitHub release (about 0.9 GB) into ZIGMon, '
+      + 'its SHA-256 checked - then it downloads from here. Get latest from GitHub fetches it too.';
+    if (pi.error) b.classList.add('warn');
+    b.onclick = function () {
+      espAsk({action: 'fw_pi_fetch'}, b).then(function (r) { toast(r.message || 'Fetching', true); drawEspFw(); }, zoops);
+    };
+    return b;
+  }
   b.innerHTML = espSvg('download', 13) + ' SD image';
-  b.title = 'The whole SD card image for a Raspberry Pi Zero 2 W (recovery or a new card): from the newest GitHub release, '
-    + 'with its SHA-256. Write it with the desktop app (Devices - Raspberry Pi SD card) or any card writer.';
+  b.title = 'The whole SD card image ' + k.version + ' for a Raspberry Pi Zero 2 W (recovery or a new card), kept in ZIGMon ('
+    + sizeText(k.size) + ', from GitHub ' + (k.release || '') + '). Write it with the desktop app (Devices - Raspberry Pi SD card) or any card writer.';
   b.onclick = function () {
-    espAsk({action: 'fw_pi_image'}, b).then(function (r) {
-      if (!r || !r.ok) { zoops(new Error((r && r.error) || 'no image')); return; }
-      var a = el('a'); a.href = r.url; a.rel = 'noopener'; a.setAttribute('download', r.name || '');
-      document.body.appendChild(a); a.click(); a.remove();
-      zmodal('SD card image ' + r.version, function (body) {
-        body.appendChild(el('p', '', (r.name || 'The image') + (r.size ? ' (' + sizeText(r.size) + ')' : '')
-          + ' is downloading from GitHub (' + (r.release || 'the newest release') + ').'));
-        var sh = el('p', 'mono small', 'SHA-256 ' + r.sha256); sh.title = 'Click to copy'; sh.style.cursor = 'pointer';
-        sh.onclick = function () { copyText(r.sha256); };
-        body.appendChild(sh);
-        body.appendChild(el('p', 'note', 'Write it with the desktop app (Devices - Raspberry Pi SD card - A file on this computer) '
-          + 'or any card writer; zigmon-gw.txt on the card takes the Wi-Fi for the first boot.'));
-      }, [{words: 'Close', close: true}]);
-    }, zoops);
+    var a = el('a'); a.href = '?api=esp-pi-image&name=' + encodeURIComponent(k.name); a.setAttribute('download', k.name);
+    document.body.appendChild(a); a.click(); a.remove();
+    zmodal('SD card image ' + k.version, function (body) {
+      body.appendChild(el('p', '', k.name + ' (' + sizeText(k.size) + ') is downloading from ZIGMon - kept here from GitHub '
+        + (k.release || 'the newest release') + (k.at ? ', ' + ago(k.at) : '') + '.'));
+      var sh = el('p', 'mono small', 'SHA-256 ' + k.sha256); sh.title = 'Click to copy'; sh.style.cursor = 'pointer';
+      sh.onclick = function () { copyText(k.sha256); };
+      body.appendChild(sh);
+      body.appendChild(el('p', 'note', 'Write it with the desktop app (Devices - Raspberry Pi SD card - A file on this computer) '
+        + 'or any card writer; zigmon-gw.txt on the card takes the Wi-Fi for the first boot.'));
+    }, [{words: 'Close', close: true}]);
   };
   return b;
 }

@@ -216,13 +216,26 @@ fs.mkdirSync(cfg.shots, {recursive: true});
       const res = {zsd: !!(zr && zr.querySelector('.espfw-sdimg')), zuf: !!(zr && zr.querySelector('.espfw-uf2')),
                    psd: !!(pr && pr.querySelector('.espfw-sdimg')), puf: !!(pr && pr.querySelector('.espfw-uf2')),
                    other: document.querySelectorAll('#esp-fw-host .espfw-sdimg').length};
-      window.post = (w, body) => { asked.push(body); return Promise.resolve({ok: true, version: '9.9.9', name: 'zigmon-gw-pi-9.9.9.img.gz',
-        url: 'https://github.com/x/y/releases/download/v1/zigmon-gw-pi-9.9.9.img.gz#nogo', size: 5 << 20, sha256: 'cd'.repeat(32), release: 'v9'}); };
+      const keepPi = ESP.d.firmware.pi_image;
+      window.post = (w, body) => { asked.push(body); return Promise.resolve({ok: true, message: 'fetching'}); };
       const realClick = HTMLAnchorElement.prototype.click; let went = '';
       HTMLAnchorElement.prototype.click = function () { went = this.href; };
-      if (zr) zr.querySelector('.espfw-sdimg').click();
+      const btn = () => rowOf('zz1').querySelector('.espfw-sdimg');
+      // (5.94.2) none kept: Fetch SD image asks ZIGMon to fetch it
+      ESP.d.firmware.pi_image = {kept: null, fetching: null, error: ''}; drawEspFw();
+      res.none = btn().textContent; btn().click();
+      await new Promise((r) => setTimeout(r, 200));
+      // being fetched: how far, not pressable
+      ESP.d.firmware.pi_image = {kept: null, fetching: {version: '9.9.9', size: 1000, got: 450}}; drawEspFw();
+      res.fetching = btn().textContent + (btn().disabled ? ' disabled' : '');
+      // kept: downloaded from ZIGMon, its SHA-256 said
+      ESP.d.firmware.pi_image = {kept: {name: 'zigmon-gw-pi-9.9.9.img.gz', version: '9.9.9', size: 5 << 20, sha256: 'cd'.repeat(32), release: 'v9', at: 1}};
+      drawEspFw();
+      res.kept = btn().textContent;
+      btn().click();
       await new Promise((r) => setTimeout(r, 300));
       HTMLAnchorElement.prototype.click = realClick;
+      ESP.d.firmware.pi_image = keepPi;
       res.asked = asked.map((x) => x.action).join();
       res.went = went;
       res.modal = (document.querySelector('#zmodal-body') || {}).textContent || '';
@@ -233,8 +246,9 @@ fs.mkdirSync(cfg.shots, {recursive: true});
     });
     ok(extra.zsd && !extra.zuf && extra.puf && !extra.psd && extra.other === 1,
        W + '(5.94.1) the Zero row has SD image, the Pico row UF2, no other row: ' + JSON.stringify(extra));
-    ok(extra.asked === 'fw_pi_image' && /github\.com\/x\/y\/releases\/download/.test(extra.went) && /cdcdcd/.test(extra.modal),
-       W + '(5.94.1) SD image asks fw_pi_image, downloads from GitHub, shows its SHA-256: ' + JSON.stringify(extra).slice(0, 400));
+    ok(/Fetch SD image/.test(extra.none) && /SD image 45 % disabled/.test(extra.fetching) && /^\s*SD image$/.test(extra.kept)
+       && extra.asked === 'fw_pi_fetch' && /\?api=esp-pi-image&name=zigmon-gw-pi-9\.9\.9\.img\.gz/.test(extra.went) && /cdcdcd/.test(extra.modal),
+       W + '(5.94.2) SD image: fetched into ZIGMon, how far, then downloaded from ZIGMon with its SHA-256: ' + JSON.stringify(extra).slice(0, 500));
     // (5.88) the Firmware card shows every batch ended in the last 10 minutes at once, not one ended at a time
     const ended = await p.evaluate(() => {
       const now = Math.floor(Date.now() / 1000), keep = ESP.d.firmware.batches;
