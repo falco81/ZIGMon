@@ -20,6 +20,7 @@ import { chosenOf, fold, parseSmsBook, searchBook, SMS_TO_MOST, toggled, typedNu
 import { cleanSize, ELEM_KEYS, SIZE_KEYS, TEXT_KEYS, TEXT_MAX, TEXT_MIN, TEXT_STEP } from "../core/textsizes.js";
 import { ELEM_ROLES, type ElemRole } from "../core/svg.js";
 import { COUNTDOWN_KINDS, textRolesNow, WATTS_KINDS } from "../core/size-rows.js";
+import { ACTION_WORDS, AUTO_WORDS, COLOUR_TAB_WORDS, colourTabsOf, ELEM_WORDS, INFO, SPAN_WORDS, SWATCH_ORDER, autoColourOf, type ColourTab } from "../core/look-words.js";
 import {
   builderView, CALC_NEEDS, CALC_PRESETS, calcEntries, calcLook, choiceOf, fnWord, KIND_WORDS, METRIC_WORDS, NO_CHOICE, parseCalcId, pick, PLACE_WORDS,
   presetId, scopeWords, type CalcChoice, type CalcEntry,
@@ -1608,39 +1609,6 @@ function factsCard(): HTMLElement | null {
 
 // ------------------------------------------------------------------ (1.1) the look
 
-/** What each action calls its pieces of information, and which it has. */
-const INFO: Record<Kind, [string, string, string][]> = {
-  control: [["showIcon", "Icon", "grid"], ["showName", "Name", "edit"], ["showRoom", "Room", "door"], ["showState", "On / off", "power"], ["showDetail", "Value (W…)", "bolt"], ["showGraph", "Level bar", "dial"], ["showBattery", "Battery", "battery"]],
-  reading: [["showIcon", "Icon", "grid"], ["showName", "Name", "edit"], ["showState", "Value", "gauge"], ["showDetail", "Trend", "trendUp"], ["showGraph", "Graph", "pulse"], ["showBattery", "Battery", "battery"]],
-  thermostat: [["showIcon", "Icon", "grid"], ["showName", "Name", "edit"], ["showState", "Measured", "thermo"], ["showDetail", "Target", "thermostat"], ["showMode", "Mode / preset", "layers"], ["showGraph", "Temperature graph", "pulse"]],
-  dimmer: [["showIcon", "Icon", "grid"], ["showName", "Name", "edit"], ["showRoom", "Room", "door"], ["showState", "On / off", "power"], ["showDetail", "Brightness %", "sun"], ["showGraph", "Level bar", "dial"]],
-  blinds: [["showIcon", "Icon", "grid"], ["showName", "Name", "edit"], ["showRoom", "Room", "door"], ["showState", "Position", "blinds"], ["showDetail", "Moving", "down"], ["showGraph", "Window", "window"]],
-  scene: [["showIcon", "Icon", "grid"], ["showName", "Name", "edit"], ["showRoom", "Room", "door"]],
-  status: [["showIcon", "Icon", "grid"], ["showName", "Name", "edit"], ["showState", "Value", "heart"], ["showDetail", "Detail", "info"]],
-  // (1.3, ZIGMon 5.59.4)
-  power: [["showIcon", "Icon", "grid"], ["showName", "Name", "edit"], ["showState", "Power now", "bolt"], ["showDetail", "kWh today", "sun"], ["showGraph", "Graph", "pulse"], ["showMode", "Span", "clock"]],
-  security: [["showIcon", "Shield", "shield"], ["showName", "Name", "edit"], ["showState", "Alerts", "bell"], ["showDetail", "Blocked", "wall"], ["showMode", "New today", "clock"], ["showGraph", "Alert dots", "grid"]],
-  heatgroup: [["showIcon", "Icon", "grid"], ["showName", "Name", "edit"], ["showState", "Rooms heating", "flame"], ["showMode", "Mode", "layers"], ["showDetail", "Min – max °C", "thermo"], ["showGraph", "Rooms bar", "dial"]],
-  away: [["showIcon", "Icon", "grid"], ["showName", "Name", "edit"], ["showState", "Away / Home", "home"], ["showDetail", "Lights & heating", "bulbOn"], ["showMode", "By the dates", "calendar"]],
-  openings: [["showIcon", "Icon", "grid"], ["showName", "Name", "edit"], ["showState", "How many open", "windowOpen"], ["showDetail", "Which", "door"], ["showMode", "Heat escaping", "flame"], ["showGraph", "Sensors bar", "dial"]],
-  batteries: [["showIcon", "Icon", "grid"], ["showName", "Name", "edit"], ["showState", "How many low", "batteryLow"], ["showDetail", "The lowest", "battery"], ["showGraph", "Its level", "dial"]],
-  zigbee: [["showIcon", "Icon", "grid"], ["showName", "Name", "edit"], ["showState", "Online / offline", "mesh"], ["showDetail", "Last dropped", "wifiOff"], ["showGraph", "Online bar", "dial"]],
-  alerts: [["showIcon", "Shield", "shield"], ["showName", "Name", "edit"], ["showState", "Open alerts", "bell"], ["showDetail", "Where / muted", "bellOff"], ["showMode", "Severity", "alert"], ["showGraph", "Severity bars", "gauge"]],
-  energy: [["showIcon", "Icon", "grid"], ["showName", "Name", "edit"], ["showState", "Power / kWh", "bolt"], ["showDetail", "Cost today", "calendar"], ["showGraph", "Last hour", "pulse"], ["showMode", "Span / today", "clock"]],
-  gateways: [["showIcon", "Icon", "grid"], ["showName", "Name", "edit"], ["showState", "Fine / all", "router"], ["showDetail", "The problem", "alert"], ["showGraph", "Gateways bar", "dial"]],
-  smoke: [["showIcon", "Icon", "grid"], ["showName", "Name", "edit"], ["showState", "Alarm / clear", "alert"], ["showDetail", "Which / how many", "edit"], ["showGraph", "Detectors bar", "dial"]],
-  radio: [["showIcon", "Icon", "grid"], ["showName", "Name", "edit"], ["showState", "State / devices", "radio"], ["showDetail", "Noise / channel", "alert"], ["showGraph", "Noise meter", "dial"], ["showMode", "Channel", "dial"]],
-  timer: [["showIcon", "Icon", "grid"], ["showName", "Name", "edit"], ["showRoom", "Room", "door"], ["showState", "Countdown", "stopwatch"], ["showDetail", "Off at", "clock"], ["showGraph", "Ring", "dial"], ["showBattery", "Battery", "battery"]],
-  room: [["showIcon", "Icon", "grid"], ["showName", "Name", "edit"], ["showState", "Temperature", "thermo"], ["showDetail", "Humidity & on", "drop"], ["showMode", "Heating", "flame"]],
-  sms: [["showIcon", "Icon", "grid"], ["showName", "Name", "edit"], ["showState", "Count / word", "message"], ["showDetail", "From / to", "person"], ["showMode", "Unread", "inbox"]],
-  computed: [["showIcon", "Icon", "grid"], ["showName", "Name", "edit"], ["showState", "Value", "sigma"], ["showDetail", "Trend", "trendUp"], ["showGraph", "Graph", "pulse"]],
-  // (1.3.2) the Samsung TVs
-  tvpower: [["showIcon", "Icon", "grid"], ["showName", "Name", "edit"], ["showState", "On / off", "power"], ["showDetail", "App", "apps"], ["showMode", "Press", "hand"], ["showGraph", "Small TV", "tv"]],
-  tvkey: [["showIcon", "Key icon", "remote"], ["showName", "Name", "edit"], ["showState", "Key", "edit"], ["showDetail", "App / power", "apps"], ["showMode", "Power word", "power"], ["showGraph", "Small TV", "tv"]],
-  tvapp: [["showIcon", "Icon", "apps"], ["showName", "Name", "edit"], ["showState", "App", "apps"], ["showDetail", "On screen", "tv"], ["showMode", "Power word", "power"], ["showGraph", "Small TV", "tv"]],
-  tvremote: [["showIcon", "Pad / icon", "remote"], ["showName", "Name", "edit"], ["showState", "App / key", "apps"], ["showDetail", "Detail", "info"], ["showMode", "Push", "hand"], ["showGraph", "Small TV", "tv"]],
-};
-const SPAN_WORDS: [number, string][] = [[3600, "1 h"], [21600, "6 h"], [86400, "24 h"], [604800, "7 d"]];
 
 function shown(key: string): boolean {
   const v = settings[key];
@@ -1738,16 +1706,7 @@ function lookCard(): HTMLElement {
 
 // ------------------------------------------------------------------ (1.3) the text sizes
 
-/** What a key of each action type is called, for "every … key". */
-const ACTION_WORDS: Record<Kind, string> = {
-  control: "Control", reading: "Reading", thermostat: "Thermostat", dimmer: "Dimmer", blinds: "Blinds", scene: "Scene", status: "ZIGMon status",
-  power: "House power", security: "Security", heatgroup: "Heating", away: "Away / Home", openings: "Windows & doors", batteries: "Batteries",
-  zigbee: "Zigbee", timer: "Timer", room: "Room", sms: "SMS", computed: "Computed", alerts: "Security alerts", energy: "Power & cost", gateways: "Gateway health", radio: "Zigbee & radio", smoke: "Smoke detectors",
-  tvpower: "TV Power", tvkey: "TV Key", tvapp: "TV App", tvremote: "TV Remote",
-};
 
-/** What each element is called in the rows. */
-const ELEM_WORDS: Record<ElemRole, string> = { icon: "Icon", badges: "Badges", graph: "Graph", meter: "Gauge / ring", bar: "Level bar" };
 
 /** This action type's default sizes (from the plugin's global settings), by their keys: the texts' and the elements'. */
 let sizeDefaults: Record<string, number> = {};
@@ -1884,14 +1843,10 @@ function sizesSection(): HTMLElement {
 
 // ------------------------------------------------------------------ (1.3) the colours
 
-type ColourTab = "on" | "off" | "busy";
 const COLOUR_KEY: Record<ColourTab, "accent" | "accentOff" | "accentBusy"> = { on: "accent", off: "accentOff", busy: "accentBusy" };
-const COLOUR_TAB_WORDS: Record<ColourTab, string> = { on: "On colour", off: "Off colour", busy: "Working colour" };
-/** (1.3.4) What Auto means on each tab, under the chip. */
-const AUTO_WORDS: Record<ColourTab, string> = { on: "the item's own", off: "the look's own", busy: "amber" };
 /** (1.3.4) The tabs this key has: a lock's Control key also the Working colour (drawn while its command is on its way). */
 function colourTabs(it: PiItem | undefined): ColourTab[] {
-  return KIND === "control" && it?.kind === "lock" ? ["on", "off", "busy"] : ["on", "off"];
+  return colourTabsOf(KIND, it?.kind);
 }
 /** Which of the two colours is being chosen, and whether the picker of the user's own colour is open. */
 let colourTab: ColourTab = "on";
@@ -1904,9 +1859,6 @@ let dragging = false;
 let sendTimer: ReturnType<typeof setTimeout> | null = null;
 let lastSend = 0;
 const SEND_EVERY_MS = 120;
-/** The named colours as the grid shows them: round the colour wheel, the quiet ones last. */
-const SWATCH_ORDER = ["red", "coral", "orange", "peach", "amber", "gold", "yellow", "lime", "green", "mint", "teal", "cyan", "sky", "blue",
-  "indigo", "lavender", "purple", "magenta", "pink", "rose", "brown", "slate", "silver", "white"];
 
 /** Dragging, or working in the picker with the keys: the plugin's new pictures are patched in, the page left as it is. */
 function picking(): boolean {
@@ -1921,21 +1873,7 @@ function colourSetting(tab: ColourTab): string | undefined {
 
 /** The colour Auto stands for: the item's own when on, the look's grey when off. */
 function autoColour(tab: ColourTab, it: PiItem | undefined): string {
-  if (tab === "off") return P.muted;
-  if (tab === "busy") return BUSY_COLOUR;
-  if (KIND === "dimmer") return P.warn;
-  if (KIND === "thermostat") return P.orange;
-  if (KIND === "blinds") return P.purple;
-  if (KIND === "reading") return P.water;
-  if (KIND === "computed") return calcLook(it && typeof it.calc === "object" ? parseCalcId(it.id) ?? undefined : undefined).accent;
-  if (KIND === "status") return P.ok;
-  // (1.3) the new actions' own colours, as their keys draw them
-  const own: Partial<Record<Kind, string>> = {
-    power: P.warn, security: P.crit, heatgroup: P.orange, away: ACCENTS.indigo!.colour, openings: P.warn, batteries: P.warn, zigbee: P.warn, timer: P.water, room: P.info,
-    sms: settings.smsMode === "status" ? ACCENTS.indigo!.colour : P.info,
-  };
-  if (own[KIND]) return own[KIND]!;
-  return it ? itemColour(it) : P.info;
+  return autoColourOf(tab, KIND, it, settings.smsMode);
 }
 
 /** What a setting is called: Auto, a colour's name, or the hex of the user's own. */
