@@ -14233,6 +14233,12 @@ class EspGateways(object):
         # (5.94.0, firmware 1.15.5, PROTOCOL.md 27) it gives a one-time sign-in to its web page: POST /sso
         if h.get('sso') == 1 and not isinstance(h.get('sso'), bool):
             out['sso'] = 1
+        # (esp32 PROTOCOL.md 26.3) it draws ZIGMon's screens on its display: the size, the module, touch
+        ps = h.get('pscreens')
+        if isinstance(ps, dict) and str(ps.get('module') or '') in ('pirateaudio', 'screen'):
+            num = lambda v: isinstance(v, int) and not isinstance(v, bool) and 64 <= v <= 1024   # noqa: E731
+            if num(ps.get('w')) and num(ps.get('h')):
+                out['pscreens'] = {'w': ps['w'], 'h': ps['h'], 'module': ps['module'], 'touch': ps.get('touch') is True}
         # (5.62, firmware 1.3, PROTOCOL.md 17) its configuration backup (format 1), its fallback Wi-Fi networks
         # and recovery (restarts, safe mode) sections, and safe mode
         if isinstance(h.get('backup'), int) and not isinstance(h.get('backup'), bool) and 1 <= h['backup'] <= 9:
@@ -15964,8 +15970,9 @@ class EspGateways(object):
                     elif isinstance(one, dict) and one.get('what') == 'deck_press':
                         # (5.92, PROTOCOL.md 25) a tile pressed on an M5Stack Core2's screen
                         self._esp_deck_press(row, one)
-                    elif isinstance(one, dict) and one.get('what') == 'pirate_press':
-                        # (5.93, PROTOCOL.md 26) X or Y on a screen ZIGMon laid out for a Raspberry Pi's display
+                    elif isinstance(one, dict) and one.get('what') in ('pirate_press', 'screen_press'):
+                        # (5.93, PROTOCOL.md 26) X or Y on a screen ZIGMon laid out for a Raspberry Pi's display; a widget
+                        # tapped (or X / Y) on an M5Stack Core2's
                         self._esp_ps_press(row, one)
                     elif isinstance(one, dict) and one.get('what') == 'localrule_fired':
                         # (5.62, PROTOCOL.md 16.5) a rule that ran on the gateway itself: said in the events
@@ -17175,11 +17182,35 @@ class EspGateways(object):
     ESP_PS_HHMM = re.compile(r'^([01][0-9]|2[0-3]):[0-5][0-9]$')
     ESP_PS_TICK_S = 2.0
 
-    @staticmethod
-    def esp_ps_board(row, rt=None):
-        """Whether a gateway has the Pirate Audio display: a Raspberry Pi Zero 2 W (its hello's board, else the row's)."""
+    # (esp32 PROTOCOL.md 26.3) the displays that draw these screens: their size, the 6 x 6 grid on it (as the gateway lays
+    # it out, pirate_screens.cpp geoFor), the module that takes them and whether a finger runs a widget's item
+    ESP_PS_GEO = {
+        'rpi-zero2w': {'w': 240, 'h': 240, 'gx': 6, 'gy': 30, 'cw': 38, 'ch': 32, 'module': 'pirateaudio', 'touch': False,
+                       'display': 'the Pirate Audio HAT'},
+        'm5stack-core2': {'w': 320, 'h': 240, 'gx': 4, 'gy': 28, 'cw': 52, 'ch': 33, 'module': 'screen', 'touch': True,
+                          'display': 'the Core2\'s display'}}
+
+    @classmethod
+    def esp_ps_geo(cls, row, rt=None):
+        """The display a gateway draws ZIGMon's screens on (ESP_PS_GEO), by its hello's board, else the row's; None for
+        a gateway without one."""
         hello = (rt or {}).get('hello') or {}
-        return (hello.get('board') or row.get('board')) == 'rpi-zero2w'
+        g = cls.ESP_PS_GEO.get(hello.get('board') or row.get('board'))
+        return dict(g) if g else None
+
+    @classmethod
+    def esp_ps_board(cls, row, rt=None):
+        """Whether a gateway has a display for these screens: a Raspberry Pi Zero 2 W's Pirate Audio HAT, an M5Stack Core2."""
+        return cls.esp_ps_geo(row, rt) is not None
+
+    @classmethod
+    def esp_ps_fits(cls, row, rt=None):
+        """Whether its firmware takes the screens: the Pi's always did (5.93); a Core2 says so in its hello (pscreens,
+        PROTOCOL.md 26.3) - an older one is not sent them."""
+        g = cls.esp_ps_geo(row, rt)
+        if g is None:
+            return False
+        return g['module'] == 'pirateaudio' or isinstance(((rt or {}).get('hello') or {}).get('pscreens'), dict)
 
     def _esp_ps_num(self, item):
         st = (item or {}).get('state') or {}
@@ -17382,6 +17413,7 @@ class EspGateways(object):
         """The screens as the gateway takes them (PROTOCOL.md 26.1), with their data now."""
         rt = rt if rt is not None else self._esp_rt_of(row['id'])
         styled = self.esp_ps_styled(row, rt)
+        touch = bool((self.esp_ps_geo(row, rt) or {}).get('touch'))
         caps = self._esp_deck_inst(row)['caps']
         items = {it['id']: it for it in self.deck_items()}
         out = []
@@ -17415,6 +17447,11 @@ class EspGateways(object):
                 if w['type'] == 'qr':
                     g.pop('text', None)
                 g.update(self._esp_ps_data(row, rt, w, items, caps))
+                # (PROTOCOL.md 26.4) a touch display: a tap on a widget runs its item - one the deck's grants let it run
+                it = items.get(w.get('item')) if w['type'] in self.ESP_PS_ONE else None
+                if touch and it is not None and self.deck_visible(caps, it) and it.get('actions') and self.deck_allowed(caps, it):
+                    g['run'] = it['id'][:47]
+                    g['hold'] = self._esp_needs_hold(caps, it)
                 one['widgets'].append(g)
             out.append(one)
         return {'rev': int(row.get('pscreens_rev') or 0), 'screens': out}
@@ -17434,7 +17471,9 @@ class EspGateways(object):
                         'icon': it.get('icon'), 'cap': it.get('cap'), 'visible': self.deck_visible(caps, it),
                         'value': tile['value'], 'num': self._esp_ps_num(it), 'state': tile['state'],   # (5.93.2) the lamp
                         'kwh': kwh if isinstance(kwh, (int, float)) and not isinstance(kwh, bool) else None})
-        return {'ok': True, 'board': self.esp_ps_board(row, rt), 'screens': row.get('pscreens') or [],
+        geo = self.esp_ps_geo(row, rt) or dict(self.ESP_PS_GEO['rpi-zero2w'])
+        return {'ok': True, 'board': self.esp_ps_board(row, rt), 'geo': geo, 'fits': self.esp_ps_fits(row, rt),
+                'screens': row.get('pscreens') or [],
                 'preview': self.esp_ps_layout(row, rt), 'caps': caps, 'catalog': cat, 'rev': int(row.get('pscreens_rev') or 0),
                 'sent': rt.get('ps_sent'), 'error': rt.get('ps_error') or '', 'types': sorted(self.ESP_PS_TYPES),
                 'styles': list(self.ESP_PS_STYLES), 'styled': self.esp_ps_styled(row, rt),
@@ -17491,13 +17530,18 @@ class EspGateways(object):
     def _esp_ps_push(self, row, rt, force=False):
         """The screens when they changed (or the gateway restarted), else each screen's values when its refresh is due."""
         row = self.esp_row(row['id']) or row
-        if not self.esp_ps_board(row, rt) or not row.get('pscreens_rev'):
+        geo = self.esp_ps_geo(row, rt)
+        if geo is None or not row.get('pscreens_rev'):
             return
+        if not self.esp_ps_fits(row, rt):
+            rt['ps_error'] = 'its firmware does not draw ZIGMon\'s screens yet: update it (Firmware)'
+            return
+        base = '/m/%s/' % geo['module']
         lay = self.esp_ps_layout(row, rt)
         boot = (rt.get('hello') or {}).get('boot')
         now = time.time()
         if force or rt.get('ps_sent') != lay['rev'] or rt.get('ps_boot') != boot:
-            self._esp_call(row, 'POST', '/m/pirateaudio/screens', lay)
+            self._esp_call(row, 'POST', base + 'screens', lay)
             rt['ps_sent'], rt['ps_boot'], rt['ps_error'] = lay['rev'], boot, ''
             log('ESP32 gateway %s: its display screens sent - rev %s, %d screen%s' % (
                 row.get('name'), lay['rev'], len(lay.get('screens') or []),
@@ -17519,14 +17563,21 @@ class EspGateways(object):
                         v[k] = w[k]
                 vals.append(v)
         if vals:
-            self._esp_call(row, 'POST', '/m/pirateaudio/values', {'widgets': vals[:192]})
+            self._esp_call(row, 'POST', base + 'values', {'widgets': vals[:192]})
 
     def _esp_ps_press(self, row, one):
-        """X or Y on one of its screens (the event "pirate_press"): the item run as the deck runs a tile, with the
-        deck's grants for this gateway; the screen's values go back at once."""
+        """X or Y on one of its screens (the event "pirate_press"; a Core2's "screen_press"), or (PROTOCOL.md 26.4) a
+        widget tapped on a touch display: the item run as the deck runs a tile, with the deck's grants for this gateway;
+        the screen's values go back at once."""
         sid, btn, run = str(one.get('screen') or '')[:23], one.get('button'), str(one.get('run') or '')[:47]
+        wid = str(one.get('widget') or '')[:23]
         scr = next((s for s in row.get('pscreens') or [] if s.get('id') == sid), None)
-        act = (scr or {}).get(btn) if btn in ('x', 'y') else None
+        if wid:   # the widget must be on that screen and show that item (its own, or the lamp of an X / Y only screen)
+            w = next((x for x in self.esp_ps_auto(scr or {}) if x.get('id') == wid), None)
+            act = {'run': w.get('item')} if w and w.get('type') in self.ESP_PS_ONE else None
+            btn = 'widget ' + esp_words(wid, 23)
+        else:
+            act = (scr or {}).get(btn) if btn in ('x', 'y') else None
         if not act or act.get('run') != run:
             log('ESP32 gateway %s: a press on screen %s that it does not have' % (row.get('name'), esp_words(sid, 30)), 'info')
             return 404, {'ok': False}
@@ -17547,7 +17598,7 @@ class EspGateways(object):
             log('ESP32 gateway %s: screen %s, %s refused: %s' % (row.get('name'), sid, esp_words(run, 40),
                                                                   esp_words(ans.get('error') or st, 80)), 'info')
         else:
-            log('ESP32 gateway %s: screen %s, %s of %s (%s) ran' % (row.get('name'), sid, btn.upper(), esp_words(run, 40),
+            log('ESP32 gateway %s: screen %s, %s of %s (%s) ran' % (row.get('name'), sid, btn if wid else btn.upper(), esp_words(run, 40),
                                                                    action), 'info')
         rt = self._esp_rt_of(row['id'])
         rt.setdefault('ps_due', {})[sid] = 0

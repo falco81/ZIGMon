@@ -11,6 +11,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 
 namespace gw {
@@ -141,6 +142,100 @@ inline int nextPage(int page, int step, int pages) {
 inline int wifiBars(int rssi) {
   if (rssi == 0 || rssi < -90) return 0;
   return rssi >= -55 ? 4 : rssi >= -65 ? 3 : rssi >= -75 ? 2 : 1;
+}
+
+// (PROTOCOL.md 26) The screen's pages, chosen and ordered (the module's setting "screens"), as the Pi's Pirate Audio HAT
+// has them: home, deck (all its pages), zigmon (the screens laid out in ZIGMon that show now), audio (only while the
+// audio module runs), gateway.
+enum ScrKind : uint8_t { SK_HOME = 0, SK_DECK, SK_ZIGMON, SK_AUDIO, SK_GATEWAY, SK_KINDS };
+inline const char* scrKindName(int k) {
+  static const char* const N[SK_KINDS] = {"home", "deck", "zigmon", "audio", "gateway"};
+  return k >= 0 && k < SK_KINDS ? N[k] : "";
+}
+inline int scrKindOf(const char* s, size_t n) {
+  for (int k = 0; k < SK_KINDS; k++)
+    if (strlen(scrKindName(k)) == n && !strncmp(scrKindName(k), s, n)) return k;
+  return -1;
+}
+struct ScrList {
+  uint8_t kind[SK_KINDS];
+  uint8_t n;
+};
+inline ScrList scrDefault() {
+  ScrList l;
+  const uint8_t k[] = {SK_HOME, SK_DECK, SK_ZIGMON, SK_AUDIO, SK_GATEWAY};
+  l.n = sizeof k;
+  for (int i = 0; i < l.n; i++) l.kind[i] = k[i];
+  return l;
+}
+// "home,deck,zigmon,audio,gateway": false (and out untouched) for a name not known, one twice, none
+inline bool scrParse(const char* s, ScrList* out) {
+  ScrList l;
+  l.n = 0;
+  if (!s) return false;
+  const char* p = s;
+  while (*p) {
+    while (*p == ' ' || *p == ',') p++;
+    if (!*p) break;
+    const char* e = p;
+    while (*e && *e != ',' && *e != ' ') e++;
+    int k = scrKindOf(p, (size_t)(e - p));
+    if (k < 0 || l.n >= SK_KINDS) return false;
+    for (int i = 0; i < l.n; i++)
+      if (l.kind[i] == k) return false;
+    l.kind[l.n++] = (uint8_t)k;
+    p = e;
+  }
+  if (!l.n) return false;
+  *out = l;
+  return true;
+}
+inline void scrText(const ScrList& l, char* out, size_t cap) {
+  size_t at = 0;
+  if (cap) out[0] = 0;
+  for (int i = 0; i < l.n && at + 10 < cap; i++)
+    at += (size_t)snprintf(out + at, cap - at, "%s%s", i ? "," : "", scrKindName(l.kind[i]));
+}
+inline bool scrHas(const ScrList& l, int kind) {
+  for (int i = 0; i < l.n; i++)
+    if (l.kind[i] == kind) return true;
+  return false;
+}
+struct ScrRef {
+  ScrKind kind;
+  int index;   // SK_DECK: which deck page; SK_ZIGMON: which of ZIGMon's screens that show now
+};
+inline int scrKindPages(uint8_t k, bool audio, int deckPages, int zPages) {
+  return k == SK_AUDIO ? (audio ? 1 : 0) : k == SK_DECK ? (deckPages > 0 ? deckPages : 0)
+         : k == SK_ZIGMON ? (zPages > 0 ? zPages : 0) : 1;
+}
+// the pages now: at least one (a list of only kinds with nothing to show still shows home)
+inline int scrPages(const ScrList& l, bool audio, int deckPages, int zPages) {
+  int n = 0;
+  for (int i = 0; i < l.n; i++) n += scrKindPages(l.kind[i], audio, deckPages, zPages);
+  return n > 0 ? n : 1;
+}
+inline ScrRef scrPageAt(const ScrList& l, int page, bool audio, int deckPages, int zPages) {
+  int n = 0;
+  for (int i = 0; i < l.n; i++) n += scrKindPages(l.kind[i], audio, deckPages, zPages);
+  if (n <= 0) return ScrRef{SK_HOME, 0};
+  page = ((page % n) + n) % n;
+  for (int i = 0; i < l.n; i++) {
+    int c = scrKindPages(l.kind[i], audio, deckPages, zPages);
+    if (page < c) return ScrRef{(ScrKind)l.kind[i], (l.kind[i] == SK_DECK || l.kind[i] == SK_ZIGMON) ? page : 0};
+    page -= c;
+  }
+  return ScrRef{SK_HOME, 0};
+}
+// the page a kind starts at (-1: not in the list, or nothing of it shows now) - where the home button goes
+inline int scrFirstOf(const ScrList& l, int kind, bool audio, int deckPages, int zPages) {
+  int at = 0;
+  for (int i = 0; i < l.n; i++) {
+    int c = scrKindPages(l.kind[i], audio, deckPages, zPages);
+    if (l.kind[i] == kind) return c ? at : -1;
+    at += c;
+  }
+  return -1;
 }
 
 // A rectangle.

@@ -24,6 +24,12 @@ g++ -std=gnu++17 -O1 -g -pthread ${SAN:--fsanitize=address} $DEFS -I"$here/inclu
   -x c++ -include Arduino.h "$here/tests/pirate_screens_draw.cpp" "$here/../ZigmonGateway/pirate_screens.cpp" \
   "$here/src/pi_gfx.cpp" "$here/src/arduino.cpp" -o "$out/pirate_screens_draw"
 "$out/pirate_screens_draw"
+# (PROTOCOL.md 26.3 / 26.4) ZIGMon's screens on the Core2's 320 x 240 touch display: the grids, a tap's target, the drawing,
+# the surface's shapes the Pi canvas's pixels (PSCR_DUMP=dir writes the Core2 screen)
+g++ -std=gnu++17 -O1 -g -pthread ${SAN:--fsanitize=address} $DEFS -I"$here/include" -I"$MB/include" -I"$AJ" -I"$here/../ZigmonGateway" \
+  -x c++ -include Arduino.h "$here/tests/pscreens_core2.cpp" "$here/../ZigmonGateway/pirate_screens.cpp" \
+  "$here/src/pi_gfx.cpp" "$here/src/arduino.cpp" -o "$out/pscreens_core2"
+"$out/pscreens_core2"
 # (1.15.5) a deck tile's picture from ZIGMon blitted on the Pirate Audio canvas, the cursor's ring over it
 g++ -std=gnu++17 -O1 -g -pthread ${SAN:--fsanitize=address} $DEFS -I"$here/include" -I"$MB/include" -I"$AJ" -I"$here/../ZigmonGateway" \
   -x c++ -include Arduino.h "$here/tests/deck_image_blit.cpp" "$here/src/pi_gfx.cpp" "$here/src/arduino.cpp" -o "$out/deck_image_blit"

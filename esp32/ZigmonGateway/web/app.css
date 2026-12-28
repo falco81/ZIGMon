@@ -2143,6 +2143,12 @@ button.ident.on svg{color:#ffd866;animation:identPulse .25s steps(2,end) infinit
 .pa-scr.over { border-color: var(--info); box-shadow: 0 0 0 3px rgba(88, 166, 255, .3); }
 .pa-scr-img { position: relative; aspect-ratio: 1; background: #05070a; padding: 10px; }
 .pa-scr-img canvas { width: 100%; height: 100%; display: block; border-radius: 6px; }
+/* (PROTOCOL.md 26) the Core2's pages are 320 x 240; ZIGMon's screens it got */
+.pa-scr-img:has(.c2-shot) { aspect-ratio: 4 / 3; }
+.c2-scrs { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 10px; }
+.c2-scr { display: flex; flex-direction: column; padding: 6px 10px; border-radius: 10px; background: var(--panel2, #1b212b); border: 1px solid var(--line, #262c37); min-width: 96px; }
+.c2-scr b { font-size: 13px; }
+.c2-scr span { font-size: 11px; }
 .pa-scr-n { position: absolute; bottom: 4px; right: 4px; width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center;
   font-weight: 800; font-size: 13px; background: var(--info); color: #06101f; box-shadow: 0 2px 8px rgba(0, 0, 0, .5); }
 .pa-scr-t { padding: 8px 10px 0; display: flex; flex-direction: column; gap: 2px; }

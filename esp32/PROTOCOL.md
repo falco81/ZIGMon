@@ -2915,7 +2915,7 @@ The Pirate Audio HAT's 240 x 240 display shows the gateway's own screens (home, 
 network, system, gateway, chosen and ordered in the module's settings) and, where its list says `zigmon`, the screens
 that ZIGMon lays out: each a name over a 6 x 6 grid of widgets, with X and Y able to run a ZIGMon item each. The gateway
 keeps no layout across a restart: ZIGMon sends it after each hello, then each screen's values every `refresh_s`. Only a
-gateway whose hello says `board: rpi-zero2w` is sent one. The gateway's own admin may push the same JSON
+gateway whose hello says `board: rpi-zero2w` is sent one (26.3: and an M5Stack Core2 whose hello has `pscreens`). The gateway's own admin may push the same JSON
 (`POST /api/m/pirateaudio/x/screens`, `.../x/values`, `GET .../x/screens_status`), to try a layout by hand.
 
 ### 26.1 The calls (signed as every ZIGMon call; `POST|GET /zigmon/v1/m/pirateaudio/<call>`)
@@ -2971,6 +2971,45 @@ else 0. ZIGMon runs an item that asks a hold (its capability's "hold to confirm"
 it also sends `"hold": true` for such a button in the layout, whatever the editor said.
 ZIGMon runs the item as the deck runs a tile (PROTOCOL.md 25.2): with the deck's grants for this gateway; the item's
 new state comes with the screen's next values.
+
+### 26.3 The M5Stack Core2's touch display (module `screen`, additive)
+
+The same screens on an M5Stack Core2's 320 x 240 display, where its Screen module's list of pages (the setting
+`screens`: `home`, `deck`, `zigmon`, `audio`, `gateway`, chosen and ordered; default `home,deck,zigmon,audio,gateway`)
+says `zigmon`. A gateway that draws them says so in its hello:
+`"pscreens":{"w":320,"h":240,"module":"screen","touch":true}` (the Pi: `{"w":240,"h":240,"module":"pirateaudio",
+"touch":false}`). ZIGMon sends a Core2 its screens only when its hello has `pscreens` (an older Core2 is sent nothing,
+and the sheet says why), at `POST|GET /zigmon/v1/m/<module>/<call>`: the calls, SCREEN, WIDGET and DATA of 26.1
+unchanged, the module `screen` on a Core2. On the Core2 `POST screens` and `POST values` take a body of up to 64 KB
+(GW_KNOWN_BODY, read into PSRAM and parsed outside the gateway's lock, nested 10 deep); every other call keeps its
+8 KB. The layout (about 250 KB with 24 screens) lives in PSRAM. The gateway's own admin:
+`GET /api/m/screen/x/screens_status` (26.1's status, and `"shown"`: whether `zigmon` is in its pages, `"w"`, `"h"`).
+
+Where things are, by the display's size (pirate_screens.cpp `geoFor`; ZIGMon's editor draws the same):
+
+| display | grid (6 x 6 cells) | top row |
+|---|---|---|
+| 240 x 240 (Pi) | columns of 38 px from x 6, rows of 32 px from y 30 | the name at (120, 22) |
+| 320 x 240 (Core2) | columns of 52 px from x 4, rows of 33 px from y 28 (8 px left at the bottom for the page dots) | an arrow at each edge (26 px), X's chip at (30, 3) 74 x 20, Y's at (216, 3), the name between |
+
+A widget's card is its cells less 2 px all round. The drawing is the same on both (pscr_canvas.h: the shapes pixel by
+pixel as the Pi's canvas draws them); the Core2 writes its text with M5GFX's fonts (efont up to 18 px, FreeSans above).
+
+### 26.4 Touch: a tap runs a widget's item
+
+On a touch display (`"touch": true`) a widget may carry in WIDGET (not in DATA: `values` do not change it)
+`"run":"<ZIGMon item id>"` (47 bytes, `[A-Za-z0-9:._-]`) and `"hold":bool`. ZIGMon sends them for a widget that shows one
+item (`value`, `gauge`, `spark`, `bar`, `ring`, `state`, `trend`, `energy`, and the `_x` / `_y` lamps) whose item has
+actions and that the deck's grants for this gateway let it run; `hold` when ZIGMon asks a hold for it (as 26.2). A
+display without touch is never sent them.
+
+On the Core2: a tap on such a widget (down and up on it, not a swipe) runs it; one with `"hold": true` runs once held
+0.7 s (a ring fills meanwhile; let go earlier, nothing). X and Y are chips in the top row, tapped (or held) the same way.
+The arrows at the edges, a swipe and the three buttons under the display change the page. A tap is the gateway event
+`screen_press`: `{"what":"screen_press","screen":"<id>","widget":"<id>","run":"<item id>","rev":N,"held_ms":0|700}`, or
+for X / Y `"button":"x"|"y"` instead of `"widget"`. ZIGMon runs it as 26.2 (`pirate_press`): the widget must be on that
+screen and show that item (else 404, nothing runs), with the deck's grants, an item that asks a hold only when
+`held_ms` is 700; the screen's values go back at once.
 
 ## 27. Single sign-on from ZIGMon to the web page (firmware 1.15.5, ZIGMon 5.94.0, additive)
 
