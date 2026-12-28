@@ -569,7 +569,7 @@ class Hid : public Module, public ble::Peripheral {
   }
 
   void overview(JsonObject out) override {
-    char t[96];
+    char t[112];   // (Pico) "Failed: " + g_srvFail (96)
     const char* lvl = "ok";
     uint32_t left = pairLeftS();
     if (g_srvFail[0]) { snprintf(t, sizeof t, "Failed: %s", g_srvFail); lvl = "crit"; }
