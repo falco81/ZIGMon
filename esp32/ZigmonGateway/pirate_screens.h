@@ -93,6 +93,10 @@ void summary(const Layout& l, JsonArray out);
 // one screen into the canvas: its name on top, the widgets in the 6 x 6 grid below; nowUnix and the local time for the
 // clocks and countdowns
 void draw(gfx::Canvas& cv, const Screen& s, uint32_t nowUnix, int localMinute, int localSecond);
+// (1.15.4) a deck tile in a look (Style) in (x, y, w, h): the "Lamp + state" widget - the lamp in the colour col (Col)
+// or the accent, the name and its value
+void drawLook(gfx::Canvas& cv, int x, int y, int w, int h, const char* label, const char* value, int col, int style,
+              bool haveAccent, uint16_t accent);
 
 }  // namespace pscr
 }  // namespace gw

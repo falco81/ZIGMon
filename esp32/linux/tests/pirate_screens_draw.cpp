@@ -142,6 +142,30 @@ int main() {
   deserializeJson(vd, R"({"widgets":[{"id":"r","value":"990","num":990,"sub":"3.1 kWh"}]})");
   ok(pscr::applyValues(vd.as<JsonObjectConst>(), &V) == 1 && !strcmp(V.screens[0].widgets[0].sub, "3.1 kWh") &&
      V.screens[0].widgets[0].haveAccent, "values: the second line taken, the accent kept");
+  // (1.15.4) a deck tile in every look (drawLook): each draws, differently from classic; the lamp in the accent
+  {
+    static uint16_t ref[240 * 240];
+    cv.fill(gfx::BG);
+    pscr::drawLook(cv, 20, 40, 100, 80, "Shed plug", "on", pscr::C_OK, pscr::S_CLASSIC, false, 0);
+    memcpy(ref, cv.px, sizeof ref);
+    ok(inked(20, 40, 100, 80) > 100 * 80 / 3 && count(20, 40, 100, 80, gfx::OK, 1) > 40, "a classic deck tile: drawn, its lamp green");
+    for (int st = 1; st < pscr::S_STYLES; st++) {
+      cv.fill(gfx::BG);
+      pscr::drawLook(cv, 20, 40, 100, 80, "Shed plug", "on", pscr::C_OK, st, false, 0);
+      int diff = 0;
+      for (int i = 0; i < 240 * 240; i++) diff += cv.px[i] != ref[i];
+      char m[64];
+      snprintf(m, sizeof m, "a deck tile in the look %s: drawn, unlike classic", pscr::styleName(st));
+      // (minimal has no card: only its lamp and words)
+      ok((st == pscr::S_MINIMAL || inked(20, 40, 100, 80) > 100 * 80 / 4) && diff > 200, m);
+    }
+    cv.fill(gfx::BG);
+    pscr::drawLook(cv, 20, 40, 100, 80, "Shed plug", "on", pscr::C_OK, pscr::S_NEON, true, gfx::rgb(0xa3, 0x71, 0xf7));
+    ok(count(20, 40, 100, 80, gfx::rgb(0xa3, 0x71, 0xf7), 1) > 40, "the accent drawn in the neon look");
+    cv.fill(gfx::BG);
+    pscr::drawLook(cv, 20, 40, 100, 80, "Siren", "alert", pscr::C_CRIT, pscr::S_GLASS, false, 0);
+    ok(count(20, 40, 100, 80, gfx::CRIT, 2) > 30, "an alert stays red in a look");
+  }
   printf("pirate screens draw: %d checks, %d failed\n", checked, bad);
   return bad ? 1 : 0;
 }

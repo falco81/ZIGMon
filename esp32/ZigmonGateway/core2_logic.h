@@ -196,6 +196,12 @@ struct Tile {
   uint8_t state;            // TileState
   bool hold;                // a press must be held 0.7 s (alarms, sirens)
   bool ro;                  // (1.15.3) shows only (a reading, a status): nothing to run, the cursor passes it by
+  // (1.15.4) the id "-": an empty slot that keeps the grid's positions - nothing drawn, never selected or pressed
+  bool gap;
+  // (1.15.4) the tile's look: the Stream Deck plugin's looks by name (TileStyle) and its colour ("#rrggbb")
+  uint8_t style;
+  bool haveAccent;
+  uint32_t accent;          // 0xRRGGBB
 };
 struct Page {
   char name[DECK_LABEL];
@@ -208,6 +214,81 @@ struct Deck {
   uint32_t rev;             // ZIGMon's revision of the layout
   Page pages[DECK_MAX_PAGES];
 };
+
+// (1.15.4) a tile's look: the Stream Deck plugin's looks, the same names as the Pi display's widgets (PROTOCOL.md 26);
+// one not known is classic (today's tile)
+enum TileStyle : uint8_t { TS_CLASSIC = 0, TS_MINIMAL, TS_FILL, TS_NEON, TS_SPLIT, TS_GLASS, TS_LABEL, TS_DOT, TS_LIGHT,
+                           TS_CONTRAST, TS_STYLES };
+inline const char* tileStyleName(int s) {
+  static const char* const N[TS_STYLES] = {"classic", "minimal", "fill", "neon", "split", "glass", "label", "dot", "light",
+                                           "contrast"};
+  return s >= 0 && s < TS_STYLES ? N[s] : N[0];
+}
+inline uint8_t tileStyleOf(const char* s) {
+  if (s)
+    for (int i = 0; i < TS_STYLES; i++)
+      if (strcmp(s, tileStyleName(i)) == 0) return (uint8_t)i;
+  return TS_CLASSIC;
+}
+// "#rrggbb" into 0xRRGGBB; anything else false (the tile keeps its state's colours)
+inline bool tileAccentOf(const char* s, uint32_t* out) {
+  if (!s || strlen(s) != 7 || s[0] != '#') return false;
+  uint32_t v = 0;
+  for (int i = 1; i < 7; i++) {
+    char c = s[i];
+    int d = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+    if (d < 0) return false;
+    v = v << 4 | (uint32_t)d;
+  }
+  *out = v;
+  return true;
+}
+// (1.15.4) the empty slot's id
+inline bool isGapId(const char* s) { return s && s[0] == '-' && s[1] == 0; }
+// a tile a press may run: not an empty slot, not "shows only"
+inline bool tileRuns(const Tile& t) { return !t.gap && !t.ro; }
+
+// (1.15.4) a tile's colours in its look (0xRRGGBB; NONE: not drawn), for the Core2's screen: the state still reads
+// (lit tiles in their colour, an alert red), the accent replaces the look's colour, "shows only" is quieter
+constexpr uint32_t LOOK_NONE = 0xFFFFFFFFu;
+struct TileLook {
+  uint32_t bg, border, fg, dim, bar, band, dot;
+  bool bigLabel;   // "label": the name large, no icon
+};
+inline uint32_t mix24(uint32_t a, uint32_t b, int t) {   // t 0..255 of b over a
+  uint32_t o = 0;
+  for (int sh = 16; sh >= 0; sh -= 8) {
+    int x = (int)((a >> sh) & 0xFF), y = (int)((b >> sh) & 0xFF);
+    o |= (uint32_t)(x + (y - x) * t / 255) << sh;
+  }
+  return o;
+}
+inline TileLook tileLook(const Tile& t) {
+  const uint32_t BG = 0x0D1117, PANEL = 0x161B22, PANEL2 = 0x1B212B, LINE = 0x262C37, LINE2 = 0x33405A, TEXT = 0xE6E9EF,
+                 DIM = 0x8B94A3, OK = 0x3FB950, CRIT = 0xF85149, INFO = 0x58A6FF, WHITE = 0xFFFFFF, NEAR = 0x05070A,
+                 PAPER = 0xE9EDF2, INK = 0x14181F, INK_DIM = 0x5B6370, PAPER_LINE = 0xC9D0DA;
+  bool lit = t.state == T_ON || t.state == T_ALERT || t.state == T_BUSY;
+  uint32_t sc = t.state == T_ON ? OK : t.state == T_ALERT ? CRIT : t.state == T_BUSY ? INFO : LINE2;
+  uint32_t acc = t.state == T_ALERT ? CRIT : t.haveAccent ? (t.accent & 0xFFFFFF) : lit ? sc : INFO;
+  TileLook k = {PANEL, t.state == T_ON ? OK : LINE, TEXT, DIM, sc, LOOK_NONE, LOOK_NONE, false};
+  switch (t.style) {
+    case TS_MINIMAL: k.bg = BG; k.border = lit ? acc : BG; k.bar = LOOK_NONE; k.dot = lit ? acc : LINE2; break;
+    case TS_FILL: k.bg = lit ? mix24(PANEL, acc, 200) : PANEL2; k.border = k.bg; k.fg = WHITE; k.dim = mix24(WHITE, acc, 60);
+                  k.bar = LOOK_NONE; break;
+    case TS_NEON: k.bg = NEAR; k.border = lit ? acc : mix24(NEAR, acc, 90); k.bar = k.border; k.dim = mix24(DIM, acc, 80); break;
+    case TS_SPLIT: k.band = lit ? mix24(PANEL, acc, 190) : LINE; k.bar = LOOK_NONE; k.border = LINE; break;
+    case TS_GLASS: k.bg = mix24(PANEL2, acc, lit ? 40 : 10); k.border = mix24(LINE2, WHITE, 70); k.bar = lit ? acc : LOOK_NONE; break;
+    case TS_LABEL: k.bigLabel = true; k.bar = lit ? acc : LOOK_NONE; k.border = lit ? acc : LINE; break;
+    case TS_DOT: k.dot = lit ? acc : LINE2; k.bar = LOOK_NONE; k.border = LINE; break;
+    case TS_LIGHT: k.bg = PAPER; k.border = lit ? acc : PAPER_LINE; k.fg = INK; k.dim = INK_DIM; k.bar = lit ? acc : PAPER_LINE; break;
+    case TS_CONTRAST: k.bg = 0x000000; k.border = WHITE; k.fg = WHITE; k.dim = WHITE; k.bar = lit ? WHITE : LOOK_NONE; break;
+    default:   // classic: today's tile, its bar in the accent when one is given
+      if (t.haveAccent) { k.bar = lit ? acc : mix24(PANEL, acc, 120); if (t.state == T_ON) k.border = acc; }
+      break;
+  }
+  if (t.ro) { k.bg = mix24(k.bg, BG, 110); k.fg = mix24(k.fg, k.bg, 60); }   // shows only: quieter
+  return k;
+}
 
 inline bool validTileId(const char* s) {
   size_t n = s ? strlen(s) : 0;
