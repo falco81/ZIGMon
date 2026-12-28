@@ -140,7 +140,7 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           ls -la dist
-          gh release upload "$TAG" dist/*.img.gz dist/*.img.gz.sha256 dist/*.img.xz dist/*.sha256 dist/*.tar.gz --clobber --repo "$REPO"
+          gh release upload "$TAG" dist/*.img.gz dist/*.img.xz dist/*.tar.gz dist/*.sha256 --clobber --repo "$REPO"
 
   # (5.93.3) a release pushed to main: its GitHub release (v<ZIGMon version>) made when missing, the image attached
   publish:
@@ -174,4 +174,4 @@ jobs:
             printf 'ZIGMon %s.\n\nThe Raspberry Pi gateway SD card image (zigmon-gw-pi-*.img.gz with its .sha256) is attached; ZIGMon Notifier writes it to a microSD card.\n' "$ver" > notes.md
             gh release create "$tag" --repo "$REPO" --target "$SHA" --title "ZIGMon $ver" --notes-file notes.md
           fi
-          gh release upload "$tag" dist/*.img.gz dist/*.img.gz.sha256 dist/*.img.xz dist/*.sha256 dist/*.tar.gz --clobber --repo "$REPO"
+          gh release upload "$tag" dist/*.img.gz dist/*.img.xz dist/*.tar.gz dist/*.sha256 --clobber --repo "$REPO"
