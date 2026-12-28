@@ -55681,7 +55681,7 @@ function flShow(step, build, buttons) {
   build(main);
   var t = flTermEl();
   if (FL.termOpen) t.open = true;
-  t.ontoggle = function () { FL.termOpen = t.open; FL.termTouched = true; };
+  t.ontoggle = function () { if (!FL) return; FL.termOpen = t.open; FL.termTouched = true; };  // (5.93.6) the toggle event is queued and can land after the flasher closed
   box.appendChild(t);
   t._pre.textContent = FL.lines.join('\n');
   setTimeout(function () { t._pre.scrollTop = t._pre.scrollHeight; }, 0);
