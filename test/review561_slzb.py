@@ -224,7 +224,11 @@ if dist.exists():
           or sorted((b['chip'], b['board']) for b in got['builds']) == [('esp32', 'm5stack-core2'), ('esp32c5', 'generic'),
                                                                         ('esp32c5', 'ws-c5-wifi6-kit'), ('esp32s3', 'generic'),
                                                                         ('esp32s3', SLZB), ('esp32s3', 'slzb-06u'),
-                                                                        ('linux', 'rpi-zero2w')],   # (5.93) + the Pi
+                                                                        ('linux', 'rpi-zero2w')]   # (5.93) + the Pi
+          or sorted((b['chip'], b['board']) for b in got['builds']) == [('esp32', 'm5stack-core2'), ('esp32c5', 'generic'),
+                                                                        ('esp32c5', 'ws-c5-wifi6-kit'), ('esp32s3', 'generic'),
+                                                                        ('esp32s3', SLZB), ('esp32s3', 'slzb-06u'),
+                                                                        ('linux', 'rpi-zero2w'), ('rp2350', 'rpi-pico2w')],   # (5.94) + the Pico 2 W
           'esp32/dist read: %r' % [(b['chip'], b['board']) for b in got['builds']])
     sb = next(b for b in m['board_builds'] if b['board'] == SLZB)
     wb = next(b for b in m['board_builds'] if b['board'] == 'ws-c5-wifi6-kit')

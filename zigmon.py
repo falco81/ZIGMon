@@ -12890,8 +12890,9 @@ def esp_uf2_problem(data):
     return None
 
 
-# (5.60) The gateway firmware from GitHub: every ZIGMon release carries esp32/dist/ - the compiled
-# image for each chip, the source package for Arduino IDE and firmware.json describing them, signed
+# (5.60) The gateway firmware from GitHub: every ZIGMon release has esp32/dist/ in its repository - the compiled
+# image for each chip, the source package for Arduino IDE and firmware.json describing them (from 5.94 the
+# images and the source zip are left out of the install package itself: they are fetched from here), signed
 # by the release key into firmware.json.sig (tools/build-firmware.sh, tools/make-release.sh). Settings
 # - Devices - Firmware fetches them from the repository upgrade_url names: nothing is taken unless
 # firmware.json's signature checks against the release keys, and then only files exactly as it

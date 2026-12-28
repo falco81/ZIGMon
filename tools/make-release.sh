@@ -201,7 +201,11 @@ print("ESP32 gateway firmware: %s, %s" % (m["version"], ", ".join("%s %d bytes" 
         echo "$FW_SIG is new: it must be committed with the release"
     fi
 fi
-git ls-files | grep -v -E '^(release/|LICENSE.md$|MANIFEST$|MANIFEST.sig$|release.json$)' | while read -r f; do
+# (5.94) the gateway's own images (esp32/dist/ZigmonGateway-*: the app, factory and UF2 images and the Arduino
+# source zip) stay out of the package: ZIGMon fetches each from the repository (GitHub) and checks it against the
+# signed firmware.json, never from its own install - with seven boards they would push the package past the 64 MB
+# an installed ZIGMon takes. firmware.json, its signature and the radio images stay in.
+git ls-files | grep -v -E '^(release/|LICENSE.md$|MANIFEST$|MANIFEST.sig$|release.json$|esp32/dist/ZigmonGateway-)' | while read -r f; do
     [[ -f "$f" ]] || continue
     mkdir -p "$S/$(dirname "$f")"
     cp -p "$f" "$S/$f"

@@ -576,6 +576,17 @@ else:
     got = release(t)
     check(got.returncode == 0 and 'signed by' in got.stdout and 'notifier' not in got.stdout,
           'a release without the app: %s %s' % (got.stdout[-500:], got.stderr[-500:]))
+    # (5.94) the gateway's own images stay out of the package (ZIGMon fetches them from the repository); the
+    # signed firmware.json stays in, and the package stays under the 64 MB an installed ZIGMon takes
+    if got.returncode == 0:
+        pk = t / 'release' / ('zigmon-%s.tar.gz' % V)
+        with tarfile.open(pk) as tar:
+            names = tar.getnames()
+        check(not any('/esp32/dist/ZigmonGateway-' in n for n in names)
+              and ('zigmon-%s/esp32/dist/firmware.json' % V) in names
+              and pk.stat().st_size < 64 * 1024 * 1024,
+              '(5.94) the package: %d bytes, gateway images %r'
+              % (pk.stat().st_size, [n for n in names if '/esp32/dist/ZigmonGateway-' in n][:3]))
     # no signature yet: made, verified, in the package, and to be committed
     t = tree('rel-unsigned', files=True)
     got = release(t)
