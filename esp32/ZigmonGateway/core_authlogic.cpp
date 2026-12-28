@@ -70,6 +70,77 @@ void LoginThrottle::failed(uint32_t now) {
   lockedUntil_ = now + lockS_;
 }
 
+// ---- (1.15.5) SsoTokens ---------------------------------------------------------------------------
+
+void SsoTokens::clear() {
+  secureZero(s_, sizeof s_);
+  seq_ = 0;
+}
+
+void SsoTokens::issue(uint32_t now, const uint8_t random32[32], char out[TOKEN_LEN + 1]) {
+  int slot = -1;
+  for (int i = 0; i < GW_SSO_MAX && slot < 0; i++)
+    if (!live(s_[i], now)) slot = i;
+  if (slot < 0) {   // all live: the oldest goes
+    slot = 0;
+    for (int i = 1; i < GW_SSO_MAX; i++)
+      if (s_[i].seq < s_[slot].seq) slot = i;
+  }
+  base64url(random32, 32, s_[slot].tok);
+  s_[slot].created = now;
+  if (++seq_ == 0) seq_ = 1;
+  s_[slot].seq = seq_;
+  memcpy(out, s_[slot].tok, TOKEN_LEN + 1);
+}
+
+bool SsoTokens::consume(const char* token, uint32_t now) {
+  size_t n = token ? strnlen(token, TOKEN_LEN + 1) : 0;
+  int found = -1;
+  for (int i = 0; i < GW_SSO_MAX; i++) {
+    bool eq = ctStrEqual(token ? token : "", n, s_[i].tok, TOKEN_LEN);   // every slot, every time
+    bool ok = live(s_[i], now);
+    if (ok && eq && n == TOKEN_LEN) found = i;
+    if (s_[i].seq != 0 && !ok) secureZero(&s_[i], sizeof s_[i]);         // expired
+  }
+  if (found < 0) return false;
+  secureZero(&s_[found], sizeof s_[found]);                              // spent
+  return true;
+}
+
+int SsoTokens::count(uint32_t now) const {
+  int c = 0;
+  for (int i = 0; i < GW_SSO_MAX; i++) c += live(s_[i], now) ? 1 : 0;
+  return c;
+}
+
+size_t base64url(const uint8_t* in, size_t n, char* out) {
+  static const char A[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+  size_t o = 0, i = 0;
+  for (; i + 2 < n; i += 3) {
+    uint32_t v = ((uint32_t)in[i] << 16) | ((uint32_t)in[i + 1] << 8) | in[i + 2];
+    out[o++] = A[(v >> 18) & 63]; out[o++] = A[(v >> 12) & 63]; out[o++] = A[(v >> 6) & 63]; out[o++] = A[v & 63];
+  }
+  if (n - i == 1) {
+    uint32_t v = (uint32_t)in[i] << 16;
+    out[o++] = A[(v >> 18) & 63]; out[o++] = A[(v >> 12) & 63];
+  } else if (n - i == 2) {
+    uint32_t v = ((uint32_t)in[i] << 16) | ((uint32_t)in[i + 1] << 8);
+    out[o++] = A[(v >> 18) & 63]; out[o++] = A[(v >> 12) & 63]; out[o++] = A[(v >> 6) & 63];
+  }
+  out[o] = 0;
+  return o;
+}
+
+bool ssoTokenShape(const char* s) {
+  if (!s) return false;
+  size_t i = 0;
+  for (; s[i] && i <= SsoTokens::TOKEN_LEN; i++) {
+    char c = s[i];
+    if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_')) return false;
+  }
+  return i == SsoTokens::TOKEN_LEN;
+}
+
 // ---- PairGate -------------------------------------------------------------------------------
 
 void PairGate::clear() {

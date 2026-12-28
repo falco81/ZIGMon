@@ -23,6 +23,7 @@ namespace auth {
 
 static SessionTable g_sessions;
 static LoginThrottle g_throttle;
+static SsoTokens g_sso;   // (1.15.5) RAM only: never saved, never logged
 static uint32_t g_firstRunUntil = 0;
 
 #if GW_IS_LINUX
@@ -82,6 +83,7 @@ bool setPassword(const char* pw, String& err) {
   secureZero(dk, sizeof dk);
   if (!ok) { err = "could not save to NVS"; return false; }
   g_sessions.clear();
+  g_sso.clear();    // (1.15.5) a sign-in from ZIGMon asked for before the change is void too
   saveSessions();   // (1.15.0) the Pi keeps sessions in a file: cleared there too, or a restart brought them back
   g_throttle.reset();
   g_firstRunUntil = 0;
@@ -121,6 +123,37 @@ Login login(const char* pw, char token[33], char csrfOut[33], uint32_t* waitS) {
   LOGI("auth", "web login");
   return Login::Ok;
 }
+
+bool ssoIssue(char out[44]) {
+  if (!passwordSet()) return false;
+  uint8_t rnd[32];
+  crypto::randomBytes(rnd, sizeof rnd);
+  g_sso.issue(monoS(), rnd, out);
+  secureZero(rnd, sizeof rnd);
+  return true;
+}
+
+Sso ssoLogin(const char* ssoToken, char token[33], char csrfOut[33], uint32_t* waitS) {
+  uint32_t now = monoS();
+  *waitS = g_throttle.waitLeft(now);
+  if (!config::paired()) { g_sso.clear(); return Sso::NotPaired; }
+  if (!passwordSet()) return Sso::NoPassword;
+  if (*waitS) return Sso::Locked;
+  if (!g_sso.consume(ssoToken, now)) {
+    g_throttle.failed(now);   // counted like a wrong password
+    *waitS = g_throttle.waitLeft(now);
+    LOGW("auth", "failed login via ZIGMon: the sign-in expired, was used or is unknown (%lu in a row)",
+         (unsigned long)g_throttle.fails());
+    return Sso::Bad;
+  }
+  g_throttle.succeeded();   // as a password login
+  g_sessions.create(now, token, csrfOut);
+  saveSessions();
+  LOGI("auth", "web login via ZIGMon");
+  return Sso::Ok;
+}
+
+void ssoClear() { g_sso.clear(); }
 
 void newSession(char token[33], char csrfOut[33]) { g_sessions.create(monoS(), token, csrfOut); saveSessions(); }
 

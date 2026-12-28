@@ -74,6 +74,8 @@ contact, an IR blaster, a sensor) needs no change in ZIGMon to be shown and cont
   - **Sessions:** a 128-bit random token in a `HttpOnly; Secure; SameSite=Strict` cookie,
     expiring after 12 h. At most 4 sessions; a new one evicts the oldest.
   - **Brute force:** after 5 failed logins, 60 s lockout, doubling up to 1 h.
+  - **Single sign-on from ZIGMon** (firmware 1.15.5): a one-time token from the signed `POST /zigmon/v1/sso` makes the
+    same session (section 27).
   - **CSRF:** every POST needs the `X-Gw-Csrf` header equal to the session's CSRF token.
   - **Headers:** CSP `default-src 'self'; style-src 'self' 'unsafe-inline'`, plus
     `X-Frame-Options: DENY`.
@@ -158,6 +160,7 @@ The Yeelock page:
 | `POST /zigmon/v1/command` | `{"entity","action","args":{}}` → `202 {"ok":true,"job":"<id>"}`, then the result as an event; or `4xx {"ok":false,"error":"…"}` (busy 409, unknown 404, bad 400) |
 | `POST /zigmon/v1/unpair` | `{"ok":true}` |
 | `POST /zigmon/v1/identify` | `{"seconds": 0-240}` → `{"ok":true,"seconds":n}`: blink the LED (section 9.1, firmware 1.0.1; `hello` says `"identify": true`; 1.7.3: 0 stops it, `hello` has `identify_left` while it runs) |
+| `POST /zigmon/v1/sso` | `{}` → `{"ok":true,"token":"<43 base64url>","ttl":30}`: a one-time sign-in to the web page (section 27, firmware 1.15.5; `hello` says `"sso": 1`) |
 | `POST\|GET /zigmon/v1/known` | what ZIGMon already has by another route, and what the gateway heard of it (11.11) |
 
 ENTITY:
@@ -2962,3 +2965,33 @@ else 0. ZIGMon runs an item that asks a hold (its capability's "hold to confirm"
 it also sends `"hold": true` for such a button in the layout, whatever the editor said.
 ZIGMon runs the item as the deck runs a tile (PROTOCOL.md 25.2): with the deck's grants for this gateway; the item's
 new state comes with the screen's next values.
+
+## 27. Single sign-on from ZIGMon to the web page (firmware 1.15.5, ZIGMon 5.94.0, additive)
+
+ZIGMon's "Web page" button opens the gateway's own web page already signed in; the gateway's address typed into a
+browser still asks for the admin password.
+
+1. **The token.** `POST /zigmon/v1/sso` (signed like every call, body `{}`) answers
+   `{"ok":true,"token":"<43 characters>","ttl":30}`. The token is 32 random bytes as base64url without padding
+   (RFC 4648 section 5), valid 30 s, used once, kept in RAM only (never in NVS, a file or a log). At most 4 are
+   outstanding: a new one evicts the oldest. With no admin password set the call answers 409. `hello` carries
+   `"sso": 1` from 1.15.5 on; an older gateway answers 404 (an unknown route).
+2. **The URL.** ZIGMon opens `https://<address>/#sso=<token>`, optionally `&to=<route>` (a page of the web UI such as
+   `/system`). The token is in the **fragment**: a browser never sends it to a server, so it is in no server log and no
+   `Referer`.
+3. **The page.** On load (and on a `hashchange` to such a fragment) the web UI takes the fragment out of the address
+   bar at once (`history.replaceState`, no history entry), sends `POST /api/sso {"token":"..."}` (unauthenticated,
+   with the `X-Gw-Csrf` header as `/api/login`), and shows the page asked for. On any refusal it shows the password
+   login with "The sign-in from ZIGMon expired; log in with the password".
+4. **`POST /api/sso`.** A live token (constant-time compare over every slot, then spent) makes exactly the session a
+   password login makes (the same `gws` cookie and flags, the same 4-session limit, its CSRF token in the answer:
+   `{"ok":true,"csrf":"..."}`), clears the login throttle as a login does, and is logged `auth: web login via ZIGMon`.
+   A wrong, used or expired token is `401 {"ok":false,"error":...,"wait":s}` and counts as a wrong password (5 free,
+   then 60 s doubling up to 1 h, `429` while locked, the password login locked alike). Not paired: `409`, and the
+   tokens are dropped. Unpairing and a new admin password drop every outstanding token.
+5. **ZIGMon.** `POST /api/esp {"action":"sso","id":"<gateway>"}` (an administrator's, as every `/api/esp` call) answers
+   `{"ok":true,"url":"https://<address>/#sso=<token>","signed_in":true,"ttl":30}` and logs at info
+   `ESP32 gateway <name>: web page opened signed in by <user>` (never the token). When it cannot - not paired, switched
+   off in ZIGMon, offline, a firmware before 1.15.5 (hello without `sso`, or a 404), the call failed - it answers the
+   plain `https://<address>/` with `"signed_in":false` and `"why"`. The dashboard opens the tab in the click (popup
+   blockers), without an opener, then sends it to the URL, and says why in a toast when it is the plain one.

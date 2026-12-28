@@ -26,6 +26,14 @@ Login login(const char* pw, char token[33], char csrf[33], uint32_t* waitS);
 // Creates a session without a password check (right after first-run setup).
 void newSession(char token[33], char csrf[33]);
 
+// (1.15.5, PROTOCOL.md 27) single sign-on from ZIGMon. ssoIssue: a one-time token for POST /zigmon/v1/sso (false
+// with no admin password set). ssoLogin: POST /api/sso - a live token makes the same session a password login makes,
+// a wrong one counts as a wrong password. The tokens are in RAM only; unpairing and a new password drop them.
+bool ssoIssue(char out[44]);
+enum class Sso : uint8_t { Ok, Bad, Locked, NoPassword, NotPaired };
+Sso ssoLogin(const char* ssoToken, char token[33], char csrf[33], uint32_t* waitS);
+void ssoClear();
+
 int session(const char* token);           // slot, or -1
 bool csrfOk(int slot, const char* header);
 const char* csrf(int slot);

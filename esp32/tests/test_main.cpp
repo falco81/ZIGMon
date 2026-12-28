@@ -714,6 +714,77 @@ static void testAuth() {
   CHECK(l.waitLeft(now) == 0 && l.fails() == 0);
 }
 
+// ---- (1.15.5, PROTOCOL.md 27) single sign-on from ZIGMon: the one-time tokens ---------------------------
+static void testSso() {
+  printf("single sign-on: one-time tokens\n");
+  // base64url (RFC 4648 section 10's vectors, in the URL alphabet, no padding)
+  char b[64];
+  CHECK(base64url((const uint8_t*)"", 0, b) == 0 && b[0] == 0);
+  base64url((const uint8_t*)"f", 1, b); CHECK_STR(b, "Zg");
+  base64url((const uint8_t*)"fo", 2, b); CHECK_STR(b, "Zm8");
+  base64url((const uint8_t*)"foo", 3, b); CHECK_STR(b, "Zm9v");
+  base64url((const uint8_t*)"foobar", 6, b); CHECK_STR(b, "Zm9vYmFy");
+  const uint8_t hi[3] = {0xfb, 0xff, 0xbf};
+  base64url(hi, 3, b); CHECK_STR(b, "-_-_");   // the URL alphabet: never + / =
+  uint8_t r32[32];
+  for (int i = 0; i < 32; i++) r32[i] = (uint8_t)(i * 37 + 5);
+  CHECK(base64url(r32, 32, b) == SsoTokens::TOKEN_LEN && ssoTokenShape(b));
+  CHECK(!ssoTokenShape("") && !ssoTokenShape(nullptr) && !ssoTokenShape("abc"));
+  std::string t43(43, 'A');
+  CHECK(ssoTokenShape(t43.c_str()));
+  CHECK(!ssoTokenShape((t43 + "A").c_str()));
+  t43[5] = '+';
+  CHECK(!ssoTokenShape(t43.c_str()));
+
+  SsoTokens s;
+  char t1[44], t2[44];
+  for (int i = 0; i < 32; i++) r32[i] = (uint8_t)i;
+  s.issue(100, r32, t1);
+  CHECK(strlen(t1) == 43 && ssoTokenShape(t1));
+  CHECK(s.count(100) == 1);
+  // single use
+  CHECK(s.consume(t1, 105));
+  CHECK(!s.consume(t1, 105));
+  CHECK(s.count(105) == 0);
+  // expiry: valid GW_SSO_TTL_S (30 s), not a second more
+  r32[0] = 1;
+  s.issue(200, r32, t2);
+  CHECK(!s.consume(t2, 200 + GW_SSO_TTL_S));
+  CHECK(s.count(200 + GW_SSO_TTL_S) == 0);
+  r32[0] = 2;
+  s.issue(300, r32, t2);
+  CHECK(s.consume(t2, 300 + GW_SSO_TTL_S - 1));
+  // nothing else opens it: another token, a prefix, the token with more after it, empty, null
+  r32[0] = 3;
+  s.issue(400, r32, t2);
+  std::string other(t2);
+  other[0] = other[0] == 'A' ? 'B' : 'A';
+  CHECK(!s.consume(other.c_str(), 401));
+  CHECK(!s.consume(std::string(t2, 42).c_str(), 401));
+  CHECK(!s.consume((std::string(t2) + "x").c_str(), 401));
+  CHECK(!s.consume("", 401) && !s.consume(nullptr, 401));
+  CHECK(s.consume(t2, 401));   // the failures above did not spend it
+  // a wiped (free) slot is all zeros: an all-zero "token" of the right length does not match it
+  CHECK(!s.consume(std::string(43, '\0').c_str(), 402));
+  // at most GW_SSO_MAX outstanding: a new one evicts the oldest
+  char many[GW_SSO_MAX + 1][44];
+  for (int i = 0; i <= GW_SSO_MAX; i++) {
+    r32[0] = (uint8_t)(10 + i);
+    s.issue(500, r32, many[i]);   // the same second: the order they were issued in decides
+  }
+  CHECK(s.count(500) == GW_SSO_MAX);
+  CHECK(!s.consume(many[0], 501));
+  for (int i = 1; i <= GW_SSO_MAX; i++) CHECK(s.consume(many[i], 501));
+  // clear() (unpairing, a new password) drops them all
+  s.issue(600, r32, t1);
+  s.clear();
+  CHECK(!s.consume(t1, 600) && s.count(600) == 0);
+  // the constant-time compare it uses: the whole expected length is walked, a length mismatch is a mismatch
+  CHECK(ctStrEqual(t1, 43, t1, 43));
+  CHECK(!ctStrEqual(t1, 42, t1, 43));
+  CHECK(!ctStrEqual("", 0, t1, 43));
+}
+
 // ---- utilities --------------------------------------------------------------------------------------
 static void testUtil() {
   printf("utilities\n");
@@ -2009,6 +2080,7 @@ int main() {
   testEventRing();
   testCli();
   testAuth();
+  testSso();
   testUtil();
   testNetcfg();
   testLed();

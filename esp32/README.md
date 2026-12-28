@@ -180,6 +180,13 @@ the CLI command `webinit`). 8-64 characters; it is stored only as PBKDF2-HMAC-SH
    with the certificate's SHA-256 fingerprint in the browser (click the warning / the padlock >
    certificate details). If they match, accept.
 3. Log in. Five wrong passwords lock the login for 60 s, doubling up to an hour.
+4. (1.15.5, ZIGMon 5.94.0) From ZIGMon you need no password: **Web page** on a paired gateway's tile or in its
+   sheet (Settings → Devices, an administrator's) opens this page already signed in. ZIGMon asks the gateway over
+   its signed API for a one-time sign-in (32 random bytes, valid 30 s, used once, kept in RAM only) and opens
+   `https://<address>/#sso=<token>`; the page takes it out of the address bar at once and trades it for an ordinary
+   session (the log says `web login via ZIGMon`). Typing the address yourself still asks for the password, and a
+   used or expired sign-in shows the password login with a note. Wrong sign-ins count as wrong passwords.
+   PROTOCOL.md section 27.
 
 Pages: **Overview** (Wi-Fi, time, ZIGMon, modules, recent activity), **Wi-Fi** (scan,
 choose), **Network** (address, DNS, hostname, radio, time, network tests: section 8b), **ZIGMon**
@@ -1587,6 +1594,9 @@ rescans (up to *Scan time*) and connects again.
   flash. Keep the gateway where strangers can't take it, or enable flash encryption + NVS
   encryption (ESP-IDF; outside the Arduino IDE's options).
 - Don't expose the gateway to the internet (no port forwarding). ZIGMon reaches it on the LAN.
+- (1.15.5) The single sign-on from ZIGMon (section 6, PROTOCOL.md 27) is only as strong as ZIGMon's own sign-in: an
+  administrator of ZIGMon can open the gateway's page without its password. The token travels in the URL's fragment
+  (never sent to a server, never in a Referer), lives 30 s, works once and only while the gateway is paired.
 - Request bodies are capped at 8 KB, JSON is parsed with nesting limits, all string fields are
   length-checked, and comparisons of secrets are constant-time.
 
