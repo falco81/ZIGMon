@@ -168,9 +168,36 @@ const look = () => {
         await p.waitForFunction(() => { const f = Array.from(document.querySelectorAll('#esp-sheet .esp-sh-sec[data-sec="pscreens"] .esp-fact .v')).map((x) => x.textContent); return f.some((t) => /rev \d+, in sync|waiting to send/.test(t)) && !ESP_PS.dirty; }, null, {timeout: 15000});
         ok(true, W + 'sent');
       }
+      // (5.93.5) the Deck section's grants: the Stream Deck's chips and its Permissions dialog, which opens and saves
+      await p.evaluate((g) => { espGwOpen(g, 'deck'); }, cfg.gw);
+      await p.waitForFunction(() => document.querySelector('#esp-sheet .esp-deck-grants .esp-deck-perm'), null, {timeout: 20000});
+      await wait(300);
+      const g0 = await p.evaluate(() => Array.from(document.querySelectorAll('#esp-sheet .esp-deck-grants .dk-chip')).map((c) => c.textContent.trim()));
+      const had = g0.some((t) => /Switch/.test(t));
+      ok(g0.length >= 1, W + 'the grants as the Stream Deck\'s chips: ' + JSON.stringify(g0));
+      await p.evaluate(() => document.querySelector('#esp-sheet .esp-deck-grants .esp-deck-perm').click());
+      await p.waitForFunction(() => { const z = document.getElementById('zmodal'); return z && !z.hidden && z.querySelector('.dk-caps'); }, null, {timeout: 5000});
+      ok(true, W + 'Permissions opens the grants dialog');
+      if (vw[2] === 'desktop') await p.screenshot({path: cfg.shots + '/zigmon-desktop-deck-grants.png'});
+      await p.evaluate(() => document.querySelector('#zmodal .dk-cap[data-cap="switch"] .dk-cap-sw input').click());
+      await p.evaluate(() => Array.from(document.querySelectorAll('#zmodal-foot button')).filter((x) => /Save/.test(x.textContent))[0].click());
+      await p.waitForFunction((had) => { const z = document.getElementById('zmodal'); return (!z || z.hidden) && Array.from(document.querySelectorAll('#esp-sheet .esp-deck-grants .dk-chip')).some((c) => /Switch/.test(c.textContent)) !== had; }, had, {timeout: 15000});
+      const g1 = await p.evaluate(() => Array.from(document.querySelectorAll('#esp-sheet .esp-deck-grants .dk-chip')).map((c) => c.textContent.trim()));
+      ok(g1.some((t) => /Switch/.test(t)) !== had, W + 'saved: Switch turned ' + (had ? 'off' : 'on') + ' on the sheet: ' + JSON.stringify(g1));
+      // (5.93.5) "On the gateway" comes to "in sync" by itself once the push is done, though the sheet redraws meanwhile
+      await p.waitForFunction(() => Array.from(document.querySelectorAll('#esp-sheet .esp-deck .esp-fact .v')).some((x) => /rev \d+, in sync/.test(x.textContent)), null, {timeout: 20000});
+      ok(true, W + 'the Deck section says in sync by itself');
+      if (vw[2] === 'desktop') await p.screenshot({path: cfg.shots + '/zigmon-desktop-deck-granted.png'});
       ok(!errors.length, W + 'no page errors: ' + JSON.stringify(errors));
     } catch (e) {
-      out.bad.push(W + String(e).slice(0, 400));
+      try { await p.screenshot({path: cfg.shots + '/zigmon-' + vw[2] + '-fail.png'}); } catch (e3) { /* the page went */ }
+      let dbg = '';
+      try { dbg = await p.evaluate(() => JSON.stringify({chips: Array.from(document.querySelectorAll('#esp-sheet .esp-deck-grants .dk-chip')).map((c) => c.textContent),
+        caps: ((ESP_DECK.d || {}).caps || {}).switch, sent: (ESP_DECK.d || {}).sent, rev: (ESP_DECK.d || {}).rev, err: (ESP_DECK.d || {}).error, facts: Array.from(document.querySelectorAll('#esp-sheet .esp-deck .esp-fact .v')).map((x) => x.textContent), sec: (document.querySelector('#esp-sheet .esp-sh-nav .on') || {}).textContent})); } catch (e4) { /* */ }
+      if (dbg) out.bad.push(W + 'the deck then: ' + dbg);
+      let said = '';
+      try { said = await p.evaluate(() => { const z = document.getElementById('zmodal'); return z && !z.hidden ? (z.querySelector('.zm-said, .said, .err, .warn') || {}).textContent || z.textContent.slice(-300) : ''; }); } catch (e2) { /* the page went */ }
+      out.bad.push(W + String(e).slice(0, 400) + (errors.length ? ' - page errors: ' + JSON.stringify(errors) : '') + (said ? ' - the dialog: ' + said.slice(0, 300) : ''));
     }
     await ctx.close();
   }

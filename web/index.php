@@ -7192,6 +7192,7 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .dk-cap-t{display:flex;flex-direction:column;min-width:0;flex:1 1 auto} .dk-cap-t b{font-size:14px}
   .dk-cap-t span{font-size:12px;color:var(--tx-dim);line-height:1.4}
   .dk-cap-more{display:flex;flex-direction:column;gap:8px}
+  .esp-deck-grants{margin-top:14px;align-items:center}.esp-deck-gl{display:flex;flex-direction:column;gap:8px;min-width:0}.esp-deck-gl>b{font-size:13px}
   .dk-scope{display:flex;flex-wrap:wrap;gap:6px}
   .dk-scope-o{display:inline-flex;align-items:center;gap:7px;padding:5px 11px;border-radius:999px;border:1px solid var(--line);
     background:var(--panel);font-size:12.5px;cursor:pointer}
@@ -47908,7 +47909,7 @@ function dkCapsEdit(opts) {
       };
       pick.appendChild(opts_);
       more.appendChild(pick);
-      if (c === 'sms') more.appendChild(dkSmsAsks(opts));
+      if (c === 'sms' && !opts.save) more.appendChild(dkSmsAsks(opts));   // (5.93.5) a gateway's deck asks no desktop app
       if (c !== 'view') {
         var hold = el('label', 'dk-holdo');
         var hb = el('input');
@@ -51901,21 +51902,21 @@ function espDeckDraw(host, g) {
     how.appendChild(el('p', 'dim', 'Tap a tile to run it; hold one that asks to be held (alarm, siren). Tiles marked "shows only" just show.'));
   }
   host.appendChild(how);
-  // (5.93.4) the grants, here: nothing but readings until a capability is allowed - a tile it does not allow only shows
-  var gr = el('div', 'esp-deck-grants');
-  var gt = el('div', '');
-  gt.appendChild(el('b', '', 'What this deck may do'));
-  gt.appendChild(el('span', 'dim', espDeckGrantWords(d.caps)));
-  gr.appendChild(gt);
-  var gb = el('button', 'btn');
-  gb.type = 'button';
-  setButtonIcon(gb, 'shield', 'Grants\u2026');
+  // (5.93.4) the grants, here: nothing but readings until a capability is allowed - a tile it does not allow only shows.
+  // (5.93.5) drawn as a Stream Deck installation's: its capability chips and Permissions…
+  var gr = el('div', 'esp-deck-grants dk-inst-f');
+  var gl = el('div', 'esp-deck-gl');
+  gl.appendChild(el('b', '', 'What this deck may do'));
+  gl.appendChild(dkCapChips(d.caps));
+  gr.appendChild(gl);
+  var gb = cmdButton('Permissions\u2026', 'shield', 'small');
+  gb.classList.add('esp-deck-perm');
   gb.onclick = function () {
     dkCapsEdit({title: 'What ' + (g.name || 'this gateway') + '\u2019s deck may do', items: d.catalog || [], caps: d.caps,
       save: function (out, b, gen) {
         zbusy(b, true);
         espAsk({action: 'deck_set', id: g.id, pages: (ESP_DECK.d || {}).pages || [], caps: out}, null).then(function () {
-          zbusy(b, false); closeZModal(); toast('The deck\u2019s grants are saved and sent to ' + g.name, true);
+          zbusy(b, false); closeZModal(); toast('The deck\u2019s permissions are saved and sent to ' + g.name, true);
           espShDeckReload(host, g);
         }, function (e) { zbusy(b, false); zmodalSaid(e, gen); });
       }});
@@ -51927,19 +51928,23 @@ function espDeckDraw(host, g) {
   espDeckLive(host, g);
 }
 // (5.93.4) what the grants allow, in a line
-function espDeckGrantWords(caps) {
-  var on = DK_ORDER.filter(function (c) { return c !== 'view' && c !== 'status' && (caps || {})[c] && caps[c].on; });
-  return on.length ? 'allowed: ' + on.map(function (c) { return (DK_CAPS[c] || [])[1] || c; }).join(', ')
-                   : 'nothing yet - every tile only shows its value';
-}
 // (5.93.4) whether the gateway has the pages: asked again every 5 s while the section is open (the save's push runs after it)
+// (5.93.5) the section's box now: the sheet draws its sections again every few seconds, so the box a draw was given is soon
+// gone - and the timer is not started again by each redraw (it never fired: a redraw came first, every time)
+function espDeckHost(host) { return host && host.isConnected ? host : (document.querySelector('#esp-sheet .esp-deck') || host); }
 function espDeckLive(host, g) {
+  if (ESP_DECK.timer && ESP_DECK.liveGw === g.id) return;
   clearTimeout(ESP_DECK.timer);
+  ESP_DECK.liveGw = g.id;
+  var stop = function () { ESP_DECK.timer = null; ESP_DECK.liveGw = null; };
   ESP_DECK.timer = setTimeout(function tick() {
-    if (!host.isConnected || ESP_DECK.gw !== g.id) return;
+    host = espDeckHost(host);
+    if (!host.isConnected || ESP_DECK.gw !== g.id) { stop(); return; }
     if (document.hidden) { ESP_DECK.timer = setTimeout(tick, 5000); return; }
     espAsk({action: 'deck_get', id: g.id}, null).then(function (d) {
-      if (!host.isConnected || ESP_DECK.gw !== g.id || !ESP_DECK.d) return;
+      host = espDeckHost(host);
+      if (!host.isConnected || ESP_DECK.gw !== g.id || !ESP_DECK.d) { stop(); return; }
+      ESP_DECK.d.caps = d.caps; ESP_DECK.d.catalog = d.catalog;
       var was = [ESP_DECK.d.sent, ESP_DECK.d.rev, ESP_DECK.d.error].join('|');
       ESP_DECK.d.sent = d.sent; ESP_DECK.d.rev = d.rev; ESP_DECK.d.error = d.error;
       var f = host.querySelector('.esp-facts');
@@ -51948,7 +51953,7 @@ function espDeckLive(host, g) {
       }
       ESP_DECK.timer = setTimeout(tick, 5000);
     }, function () { ESP_DECK.timer = setTimeout(tick, 15000); });
-  }, 5000);
+  }, 1200);   // the first soon: what was kept since the sheet was last open may be old
 }
 function espDeckFacts(d, pages) {
   return espShFacts([
@@ -51958,7 +51963,7 @@ function espDeckFacts(d, pages) {
 }
 function espShDeckReload(host, g) {
   espAsk({action: 'deck_get', id: g.id}, null).then(function (d) {
-    ESP_DECK.d = d; ESP_DECK.pages = JSON.parse(JSON.stringify(d.pages || [])); ESP_DECK.dirty = false; espDeckDraw(host, g);
+    ESP_DECK.d = d; ESP_DECK.pages = JSON.parse(JSON.stringify(d.pages || [])); ESP_DECK.dirty = false; espDeckDraw(espDeckHost(host), g);
   }, zoops);
 }
 function espDeckDirty(host) {

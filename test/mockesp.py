@@ -1016,7 +1016,7 @@ class FakeGateway(object):
             if vkey(self.fw) < (1, 0, 3):
                 return self.answer(h, 404, {'ok': False, 'error': 'unknown'}, nonce)
             return self.section10(h, method, what, url, raw, body, nonce)
-        if what.startswith('m/deck/') and self.board == 'm5stack-core2':
+        if what.startswith('m/deck/') and self.board in ('m5stack-core2', 'rpi-zero2w'):   # (5.93.5) a Pi's HAT has the deck too
             call = what[len('m/deck/'):]
             with self.lock:
                 if call == 'layout' and method == 'POST':

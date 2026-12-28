@@ -180,7 +180,7 @@ try:
           'the change is in the events: %r' % [e for e in d.store.events(20)][:3])
     # (5.93.4) the sheet: its grants editable here, its sync state asked again while open
     page = (HERE / 'web' / 'index.php').read_text()
-    check('function espDeckLive(' in page and 'espDeckLive(host, g);' in page and "'shield', 'Grants\\u2026'" in page
+    check('function espDeckLive(' in page and 'espDeckLive(host, g);' in page and "'Permissions\\u2026', 'shield', 'small'" in page
           and 'if (opts.save) { opts.save(out, b, gen); return; }' in page and "'not granted to run'" in page,
           '(5.93.4) the Deck section: grants, live sync state, "not granted to run"')
 finally:

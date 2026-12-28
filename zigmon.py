@@ -31,7 +31,7 @@ command line for testing:
 """
 
 # Bumped by hand with every change to this file.
-__version__ = '5.93.4'
+__version__ = '5.93.5'
 # (5.44) the level of the system parts this version needs install.sh to have
 # put in - the same number as SYSTEM_LEVEL in install.sh, which writes it to
 # /etc/zigmon-system.json. Raised by a release whose system parts must be put
@@ -16237,11 +16237,11 @@ class EspGateways(object):
         try:
             self._esp_deck_push(row, rt, force)
         except EspError as e:
-            rt['deck_error'] = e.words
-            log('ESP32 gateway %s: its deck: %s' % (row.get('name'), e.words), 'debug')
+            rt['deck_error'] = e.words or e.kind or 'no answer'
+            log('ESP32 gateway %s: its deck could not be sent: %s' % (row.get('name'), rt['deck_error']), 'info')
         except Exception as e:                           # noqa: BLE001 - the long poll goes on
             rt['deck_error'] = type(e).__name__
-            log('ESP32 gateway %s: its deck: %s%s' % (row.get('name'), type(e).__name__, fault_where(e)), 'debug')
+            log('ESP32 gateway %s: its deck could not be sent: %s%s' % (row.get('name'), type(e).__name__, fault_where(e)), 'info')
 
     def _esp_deck_push(self, row, rt, force=False):
         """The layout when it changed (or the gateway restarted), else only the tiles whose state changed."""
