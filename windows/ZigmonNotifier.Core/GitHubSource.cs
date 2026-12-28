@@ -72,7 +72,8 @@ public static class GitHubSource
     public static async Task<byte[]> EspImageAsync(HttpClient http, FactoryBuild want, CancellationToken ct)
     {
         if (want.Size <= 0 || want.Size > MaxEspImage) throw new EspException("the image is larger than any ESP's flash");
-        if (!Regex.IsMatch(want.File, @"^[A-Za-z0-9._-]{1,120}\.bin$")) throw new EspException("not an image's name: " + want.File);
+        if (!Regex.IsMatch(want.File, want.IsUf2 ? @"^[A-Za-z0-9._-]{1,120}\.uf2$" : @"^[A-Za-z0-9._-]{1,120}\.bin$"))
+            throw new EspException("not an image's name: " + want.File);   // (Pico) the Pico 2 W's is a .uf2
         var data = await GetBytesAsync(http, Raw("esp32/dist/" + want.File), MaxEspImage, ct);
         return CheckEsp(data, want);
     }
@@ -82,7 +83,7 @@ public static class GitHubSource
         string got = Convert.ToHexStringLower(SHA256.HashData(data));
         if (data.LongLength != want.Size || got != want.Sha256)
             throw new EspException("the firmware from GitHub is not the one firmware.json describes (SHA-256 " + got[..16] + "…) - nothing written");
-        string? why = EspImage.CheckOwn(data, want.Chip, null).Error;
+        string? why = want.IsUf2 ? Uf2.Problem(data) : EspImage.CheckOwn(data, want.Chip, null).Error;
         if (why != null) throw new EspException(want.File + ": " + why);
         return data;
     }

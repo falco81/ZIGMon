@@ -163,6 +163,8 @@ public static class EspImage
         ["esp32c5/generic"] = ("ESP32-C5 N16R8 board", "Wi-Fi 6 on 2.4 and 5 GHz, Bluetooth 5: 16 MB flash, 8 MB PSRAM."),
         ["esp32c5/ws-c5-wifi6-kit"] = ("Waveshare ESP32-C5-WIFI6-KIT", "Its RGB LED (GPIO 27), BOOT button (GPIO 28) and battery sensor (GPIO 6) known."),
         ["esp32/m5stack-core2"] = ("M5Stack Core2", "Its screen with the gateway's pages and the deck's tiles, its speaker and vibration, Bluetooth Classic audio to a speaker."),
+        // (Pico) its UF2 goes onto the RP2350's BOOTSEL drive, not over esptool
+        ["rp2350/rpi-pico2w"] = ("Raspberry Pi Pico 2 W", "RP2350, 520 KB RAM, 4 MB flash, the CYW43439 for Wi-Fi and Bluetooth (BLE sensors, locks, presence). No display, no second radio, no Wi-Fi sniffer."),
     };
 
     /// <summary>SMLIGHT's SLZB family of each chip, as ZIGMon fetches SLZB-OS for it.</summary>

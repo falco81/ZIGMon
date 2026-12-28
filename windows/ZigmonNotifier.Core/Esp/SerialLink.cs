@@ -30,6 +30,10 @@ public sealed record SerialPortInfo(string Name, string Description, int Vid, in
     /// <summary>A USB-to-UART bridge known to sit in front of an ESP.</summary>
     public bool IsKnownBridge => Vid is 0x10C4 or 0x1A86 or 0x0403 or 0x067B;
     public bool IsEspLike => IsUsbJtag || IsKnownBridge;
+    /// <summary>(Pico) the Raspberry Pi Pico's own USB (the RP2350 running the gateway): its console wants DTR set.</summary>
+    public bool IsPico => Vid == 0x2E8A;
+    /// <summary>A port a gateway's console is likely on: an ESP's, or a Pico 2 W's.</summary>
+    public bool IsGatewayLike => IsEspLike || IsPico;
 
     /// <summary>What the bridge is, in words ("Silicon Labs CP210x").</summary>
     public string BridgeName => Vid switch
@@ -39,6 +43,7 @@ public sealed record SerialPortInfo(string Name, string Description, int Vid, in
         0x10C4 => "Silicon Labs CP210x",
         0x0403 => "FTDI",
         0x067B => "Prolific PL2303",
+        0x2E8A => "Raspberry Pi Pico (RP2350)",
         0 => "",
         _ => "VID " + Vid.ToString("x4", System.Globalization.CultureInfo.InvariantCulture),
     };
@@ -53,7 +58,7 @@ public sealed record SerialPortInfo(string Name, string Description, int Vid, in
     public static IReadOnlyList<SerialPortInfo> Order(IEnumerable<SerialPortInfo> ports)
     {
         var list = new List<SerialPortInfo>(ports);
-        list.Sort((a, b) => a.IsEspLike != b.IsEspLike ? (a.IsEspLike ? -1 : 1) : ComNumber(a.Name).CompareTo(ComNumber(b.Name)));
+        list.Sort((a, b) => a.IsGatewayLike != b.IsGatewayLike ? (a.IsGatewayLike ? -1 : 1) : ComNumber(a.Name).CompareTo(ComNumber(b.Name)));
         return list;
     }
 
