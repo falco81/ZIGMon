@@ -399,7 +399,9 @@ export class ESPLoader {
       const ul = await p.evaluate(() => window.__fl.lines.filter((l) => l && !/^status/.test(l)));
       ok(ul.indexOf('name "Hall"') >= 0 && ul.indexOf('pair') < 0 && !ul.some((l) => /^wifi (set|static)/.test(l)), W + 'only what changed: ' + JSON.stringify(ul));
       await shot('u3-done');
-      await p.evaluate(() => closeZModal());
+      // (5.93.6) the terminal's toggle event is queued: one that lands after the flasher closed must not throw
+      await p.evaluate(() => { const d = document.querySelector('#zmodal details'); closeZModal(); if (d) { d.open = !d.open; d.dispatchEvent(new Event('toggle')); } });
+      await p.waitForTimeout(50);
       // (5.82.1) a name that was its hostname: the new hostname renames it on the gateway, the name typed is set after it
       await p.evaluate(() => { window.__fl.name = window.__fl.host; window.__fl.lines = []; });
       await p.evaluate(() => flUsbSetup());
