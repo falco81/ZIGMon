@@ -14,6 +14,11 @@
 
 #include <Preferences.h>
 #include <Wire.h>
+#include "gw_config.h"
+#if GW_IS_PICO
+#  include "zgw_i2c.h"
+#  define Wire ZgwWire   // (Pico) Wire or Wire1, as the chosen pins say (esp32/pico/ZigmonPico/src/zgw_i2c.h)
+#endif
 
 #include "core_board.h"
 #include "gw_config.h"

@@ -8,7 +8,7 @@
 #include "core_util.h"
 #include "gw_config.h"
 
-#if defined(ESP_PLATFORM)
+#if defined(ESP_PLATFORM) || GW_IS_PICO
 #  include <Arduino.h>
 #  include "freertos/FreeRTOS.h"
 #  include "freertos/task.h"
@@ -192,7 +192,7 @@ namespace {
 
 Job* volatile g_job = nullptr;   // the busy flag: set while a line is queued, runs or waits for its result
 
-#if defined(ESP_PLATFORM)
+#if defined(ESP_PLATFORM) || GW_IS_PICO
 portMUX_TYPE g_jobMux = portMUX_INITIALIZER_UNLOCKED;
 // Short: only pointers, flags and the capture's memcpy happen under it (never a call that may block or allocate).
 struct Lock {

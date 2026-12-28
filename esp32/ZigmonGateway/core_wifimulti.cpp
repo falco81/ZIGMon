@@ -1,5 +1,6 @@
 // ZIGMon ESP32 Gateway - several Wi-Fi networks (see core_wifimulti.h).
 #include "core_wifimulti.h"
+#include "gw_config.h"
 
 #include <Preferences.h>
 #include <WiFi.h>

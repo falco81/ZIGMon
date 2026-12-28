@@ -1,0 +1,17 @@
+// (Pico) What the platform layer shares between its files and with the gateway (as linux_platform.h does on the Pi).
+#pragma once
+#include <stddef.h>
+#include <stdint.h>
+
+[[noreturn]] void gwPicoRestart();     // settings flushed, then the RP2350's watchdog reboot
+void gwPicoNvsFlush();                 // the settings file written now if changed
+bool gwPicoFsBegin();                  // LittleFS mounted (formatted when empty), once
+uint32_t gwPicoAppSlotSize();          // the flash the program may take (the build's sketch size)
+uint32_t gwPicoFsSize();               // LittleFS's size, and free bytes in it
+uint32_t gwPicoFsFree();
+// the OTA staging (pico_ota.cpp): what is waiting to be installed at the next restart
+bool gwPicoOtaPending();
+// the BOOTSEL button (read through the bootrom: it is the flash chip's select line)
+bool gwPicoBootsel();
+// from the gateway (esp32/ZigmonGateway/core_pico.cpp): its version
+const char* gwPicoFwVersion();

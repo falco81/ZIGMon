@@ -3,7 +3,7 @@
 // mbedTLS 3.x (ESP-IDF 5, Arduino core 3.x) and 2.x (ESP-IDF 4.4, core 2.x) both have the
 // mbedtls_md_* API used here, with the same signatures.
 #include "gw_config.h"
-#if defined(ESP_PLATFORM) || GW_IS_LINUX
+#if defined(ESP_PLATFORM) || GW_IS_LINUX || GW_IS_PICO   // (Pico) Mbed TLS as on the ESP and the Pi
 
 #include "core_crypto.h"
 #include "core_util.h"

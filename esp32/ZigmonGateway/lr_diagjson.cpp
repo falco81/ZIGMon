@@ -6,7 +6,12 @@
 #include <WiFi.h>
 
 #include "ble_adv.h"
-#include "lwip/sockets.h"
+#include "gw_config.h"
+#if GW_IS_PICO
+#  include "zgw_sockets.h"   // (Pico) arduino-pico builds lwIP without its socket layer: esp32/pico has one
+#else
+#  include "lwip/sockets.h"
+#endif
 
 namespace gw {
 namespace lr {

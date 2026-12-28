@@ -37,7 +37,11 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
-#include "lwip/sockets.h"
+#if GW_IS_PICO
+#  include "zgw_sockets.h"   // (Pico) arduino-pico builds lwIP without its socket layer: esp32/pico has one
+#else
+#  include "lwip/sockets.h"
+#endif
 
 namespace gw {
 namespace {

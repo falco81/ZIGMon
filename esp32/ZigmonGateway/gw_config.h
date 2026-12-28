@@ -50,6 +50,46 @@
 #else
 #  define GW_IS_LINUX 0
 #endif
+// (Pico) The Raspberry Pi Pico 2 W (RP2350 + CYW43439, 4 MB flash, 520 KB SRAM, no PSRAM): the same firmware on
+// Earle Philhower's arduino-pico core (esp32/pico/, a platform library for the ESP-IDF calls; README section 31).
+// Not an ESP: Bluetooth is BTstack (BLE scanning, a GATT client, A2DP source), no RMT, I2S driver, WS2812, monitor
+// mode, Ethernet or radio chip.
+#define GW_BOARD_PICO2W 8
+#if defined(GW_BOARD) && (GW_BOARD == GW_BOARD_PICO2W)
+#  define GW_IS_PICO 1
+#else
+#  define GW_IS_PICO 0
+#endif
+#if GW_IS_PICO
+#  include "zgw_pico.h"   // (Pico) the ESP32 core's and ESP-IDF's names on arduino-pico (esp32/pico/ZigmonPico)
+// the onboard LED is on the CYW43439's WL_GPIO0, not an RP2350 pin: the status LED's pin in the profile, a number no
+// GPIO has (esp32/pico/ZigmonPico/src/pico_hw.cpp drives it through the Wi-Fi chip)
+#  define GW_PICO_LED 64
+#  ifndef GW_WITH_BT_CLASSIC
+#    define GW_WITH_BT_CLASSIC 0
+#  endif
+#  ifndef GW_WITH_NIMBLE
+#    define GW_WITH_NIMBLE 0
+#  endif
+#  ifndef GW_WITH_DATAFS
+#    define GW_WITH_DATAFS 0
+#  endif
+#  ifndef GW_WITH_IR
+#    define GW_WITH_IR 0
+#  endif
+#  ifndef GW_WITH_RF433
+#    define GW_WITH_RF433 0
+#  endif
+#  ifndef GW_WITH_RGB_LED
+#    define GW_WITH_RGB_LED 0
+#  endif
+#  ifndef GW_WITH_RF24
+#    define GW_WITH_RF24 0
+#  endif
+#  ifndef GW_WITH_ETH
+#    define GW_WITH_ETH 0
+#  endif
+#endif
 #if GW_IS_LINUX
 // the Pi's green ACT LED (/sys/class/leds/ACT, the kernel's): the status LED's pin in the Pi's profile, a number no
 // header GPIO has (esp32/linux/src/arduino.cpp writes it to sysfs)
@@ -91,12 +131,12 @@
 // (Pi) the advertisement-only BLE modules (blesense, blepresence, blesniff) over the shared scanner: NimBLE's on the
 // ESP, BlueZ's on the Raspberry Pi (esp32/linux/src/blescan_bluez.cpp)
 #ifndef GW_WITH_BLESCAN
-#  define GW_WITH_BLESCAN (GW_WITH_NIMBLE || GW_IS_LINUX)
+#  define GW_WITH_BLESCAN (GW_WITH_NIMBLE || GW_IS_LINUX || GW_IS_PICO)
 #endif
 // (Pi) the GATT client the locks use (yeelock, tuyalock) and the BLE job task (core_ble.cpp): NimBLE on the ESP,
 // esp32/linux/src/nimble_bluez.cpp (BlueZ, a GATT client over ATT) on the Raspberry Pi
 #ifndef GW_WITH_BLEGATT
-#  define GW_WITH_BLEGATT (GW_WITH_NIMBLE || GW_IS_LINUX)
+#  define GW_WITH_BLEGATT (GW_WITH_NIMBLE || GW_IS_LINUX || GW_IS_PICO)
 #endif
 #if GW_WITH_BT_CLASSIC && GW_WITH_NIMBLE
 #  error "GW_WITH_BT_CLASSIC needs GW_WITH_NIMBLE 0 (Bluedroid and NimBLE cannot share the controller)"

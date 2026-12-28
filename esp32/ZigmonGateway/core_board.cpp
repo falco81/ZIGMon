@@ -221,6 +221,43 @@ const Profile kPi = {
     "Raspberry Pi Zero 2 W product brief and pinout (raspberrypi.com)",
 };
 
+// (Pico) the Raspberry Pi Pico 2 W (RP2350A, 520 KB SRAM, 4 MB flash, CYW43439 Wi-Fi + Bluetooth 5.2). Its GPIO numbers;
+// the onboard LED is the Wi-Fi chip's WL_GPIO0 (GW_PICO_LED), not a GPIO. GPIO 23-25 and 29 are the CYW43439's SPI
+// (WL_ON, data, CS, clock) and the VSYS sense: not on the header. The BOOTSEL button is the flash chip's CS (read
+// through the bootrom, not a GPIO). Pinout: raspberrypi.com, the Pico 2 W datasheet.
+const Reserved kPicoFixed[] = {
+    {23, "CYW43439 power (WL_ON)"}, {24, "CYW43439 SPI data"}, {25, "CYW43439 SPI chip select"},
+    {29, "CYW43439 SPI clock / VSYS sense"},
+};
+
+const Profile kPico = {
+    GW_BOARD_PICO2W,
+    "rpi-pico2w",
+    "Raspberry Pi Pico 2 W",
+    false,
+    {-1, -1, -1, -1, -1, -1},
+    0,
+    0,                           // Wi-Fi
+    -1,                          // no WS2812
+#if GW_IS_PICO
+    GW_PICO_LED, false, 2,       // the green onboard LED (CYW43439 WL_GPIO0): the status, identify; dark in silent mode
+#else
+    -1, false, 0,
+#endif
+    -1, false,
+    -1, false,
+    -1, true, -1,                // no second radio
+    -1,                          // BOOTSEL is not a GPIO
+    true,                        // the 40-pin edge (GPIO 0-22, 26-28)
+    0,                           // no PSRAM
+    false,
+    false,
+    true,                        // the CLI on the RP2350's USB (CDC)
+    -1, 0, "none (the Pico 2 W has only the green LED)",
+    kPicoFixed, sizeof kPicoFixed / sizeof kPicoFixed[0],
+    "Raspberry Pi Pico 2 W datasheet and pinout (raspberrypi.com)",
+};
+
 bool validKeyChars(const char* s) {
   size_t n = s ? strlen(s) : 0;
   if (n < 3 || n > 16 || !(s[0] >= 'a' && s[0] <= 'z')) return false;
@@ -255,6 +292,8 @@ const Profile& current() {
   return kCore2;
 #elif GW_BOARD == GW_BOARD_RPIZERO2W
   return kPi;
+#elif GW_BOARD == GW_BOARD_PICO2W
+  return kPico;
 #else
   return kGeneric;
 #endif
@@ -262,7 +301,8 @@ const Profile& current() {
 
 const Profile& of(uint8_t id) {
   return id == GW_BOARD_SLZB06MG26U ? kSlzb : id == GW_BOARD_SLZB06U ? kSlzbU : id == GW_BOARD_WS_C5KIT ? kWsC5
-         : id == GW_BOARD_M5CORE2 ? kCore2 : id == GW_BOARD_RPIZERO2W ? kPi : kGeneric;
+         : id == GW_BOARD_M5CORE2 ? kCore2 : id == GW_BOARD_RPIZERO2W ? kPi
+         : id == GW_BOARD_PICO2W ? kPico : kGeneric;
 }
 
 const Profile* byKey(const char* key) {
@@ -274,6 +314,7 @@ const Profile* byKey(const char* key) {
   if (strcmp(k, kWsC5.key) == 0) return &kWsC5;
   if (strcmp(k, kCore2.key) == 0) return &kCore2;
   if (strcmp(k, kPi.key) == 0) return &kPi;
+  if (strcmp(k, kPico.key) == 0) return &kPico;
   return nullptr;
 }
 
