@@ -52,6 +52,11 @@ bool hasPassword();
 bool getPassword(uint8_t salt[16], uint8_t dk[32], uint32_t* rounds);
 bool setPassword(const uint8_t salt[16], const uint8_t dk[32], uint32_t rounds);
 
+// (1.15.5) A clean flash: the first boot of a gateway that had never run before. Every module then starts off
+// (Module::enabledByDefault is only the default an older gateway updated to this firmware keeps). Decided once,
+// on that first boot, and stored.
+bool freshInstall();
+
 // ZIGMon pairing.
 bool paired();
 const uint8_t* deviceKey();     // 32 bytes, valid while paired()

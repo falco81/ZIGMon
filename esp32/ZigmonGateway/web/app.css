@@ -563,6 +563,14 @@ input.toggle:disabled { opacity: .45; cursor: default; }
 
 /* ---- pairing code ---------------------------------------------------------------------------- */
 .code { font: 700 52px/1 var(--mono); letter-spacing: 10px; text-align: center; padding: 18px 0 8px; color: var(--text); }
+/* (1.15.5) the pairing code: highlighted, a click copies it */
+.code-copy { display: flex; flex-direction: column; align-items: center; gap: 8px; width: 100%; margin: 10px 0 4px; padding: 18px 0 12px;
+  background: color-mix(in srgb, var(--info) 12%, transparent); border: 1px solid color-mix(in srgb, var(--info) 55%, transparent);
+  border-radius: 14px; color: var(--info); cursor: pointer; transition: background .15s, transform .1s; }
+.code-copy:hover { background: color-mix(in srgb, var(--info) 20%, transparent); }
+.code-copy:active { transform: scale(.99); }
+.code-copy .code-hint { display: inline-flex; align-items: center; gap: 6px; font: 500 12px/1 inherit; letter-spacing: 0; color: var(--dim); }
+.code-copy .code-hint svg { width: 14px; height: 14px; }
 .ring { width: 100%; height: 6px; background: var(--line); border-radius: 99px; overflow: hidden; flex: none; }
 .ring i { display: block; height: 100%; background: var(--info); transition: width 1s linear; }
 .fp { font-family: var(--mono); font-size: 13px; line-height: 1.7; word-break: break-all; letter-spacing: .5px; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; white-space: pre-line; }

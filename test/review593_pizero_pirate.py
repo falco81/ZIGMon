@@ -174,7 +174,11 @@ try:
     code, ms = web('/modules')
     mods = {m.get('id'): m for m in (ms.get('modules') or [])}
     pm = mods.get('pirateaudio') or {}
-    check(pm and pm.get('enabled') is True, 'listed and on by itself with the DAC there: %r' % pm)
+    # (1.15.5) a clean flash: every module starts off, this one too (DAC there or not); switched on as a user does
+    check(pm and pm.get('enabled') is False, 'a clean flash: off until switched on: %r' % pm)
+    code, en = web('/m/pirateaudio/enabled', {'enabled': True})
+    check(code == 200 and en.get('enabled') is True, 'switched on: %s %r' % (code, en))
+    time.sleep(1.0)
     code, md = web('/m/pirateaudio')
     keys = [f.get('key') for f in ((md.get('schema') or {}).get('settings') or [])]
     check(code == 200 and {'rotation', 'y_pin', 'dark_after_s', 'off_in_silent'} <= set(keys), 'the settings on its page: %r' % keys)

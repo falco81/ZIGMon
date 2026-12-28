@@ -33,6 +33,7 @@ static const char* K_ZNAME = "z_name";
 static const char* K_CERT = "tls_cert";
 static const char* K_TLSKEY = "tls_key";
 static const char* K_LOG = "log";
+static const char* K_FRESH = "modfresh";   // (1.15.5) bool: this gateway started from a clean flash
 // (1.0.2)
 static const char* K_DNSM = "w_dnsm";
 static const char* K_DNS2 = "w_dns2";
@@ -56,6 +57,7 @@ static NetConfig g_net;
 static TimeConfig g_time;
 static uint8_t g_key[32];
 static bool g_paired = false;
+static bool g_fresh = false;
 static char g_zname[65];
 static bool g_hasPw = false;
 static uint8_t g_log = 2;
@@ -104,6 +106,15 @@ void begin() {
     g_paired = p.getBytesLength(K_DEVKEY) == 32 && p.getBytes(K_DEVKEY, g_key, 32) == 32;
     getStr(p, K_ZNAME, g_zname, sizeof g_zname);
     g_log = p.getUChar(K_LOG, 2);
+    // (1.15.5) a clean flash, decided on its first boot: a gateway that ran before has its health record ("boot",
+    // written on every boot since 1.3) or is paired; this runs before health::begin() writes this boot's record
+    if (!p.isKey(K_FRESH)) {
+      bool ranBefore = g_paired;
+      Preferences h;
+      if (h.begin("zgw_health", false)) { ranBefore = ranBefore || h.isKey("boot"); h.end(); }
+      p.putBool(K_FRESH, !ranBefore);
+    }
+    g_fresh = p.getBool(K_FRESH, false);
     // (1.0.2) A 1.0.1 static setup with a DNS entry keeps using it as the manual DNS.
     g_net.dnsManual = p.isKey(K_DNSM) ? p.getBool(K_DNSM, false) : (!g_net.dhcp && !netcfg::isZeroIp(g_net.dns));
     if (p.getBytesLength(K_DNS2) == 4) p.getBytes(K_DNS2, g_net.dns2, 4);
@@ -224,6 +235,7 @@ bool setPassword(const uint8_t salt[16], const uint8_t dk[32], uint32_t rounds) 
 }
 
 bool paired() { return g_paired; }
+bool freshInstall() { return g_fresh; }
 const uint8_t* deviceKey() { return g_key; }
 const char* zigmonName() { return g_zname; }
 

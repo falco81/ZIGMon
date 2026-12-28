@@ -2,6 +2,7 @@
 #include "core_registry.h"
 
 #include "core_board.h"
+#include "core_config.h"
 
 #include "radio_clash.h"
 
@@ -60,7 +61,7 @@ bool wantEnabled(Module* m) {
   if (m->ownsSwitch()) return m->enabled();
   Preferences p;
   String ns = m->nvsNamespace();
-  bool on = m->enabledByDefault();
+  bool on = config::freshInstall() ? false : m->enabledByDefault();   // (1.15.5) a clean flash: every module off
   if (p.begin(ns.c_str(), true)) {
     if (p.isKey("enabled")) on = p.getBool("enabled", on);
     p.end();

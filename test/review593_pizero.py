@@ -152,6 +152,17 @@ try:
 except Exception as e:                                      # noqa: BLE001
     check(False, 'the page: %r' % e)
 
+# (1.15.5) a clean flash: every module starts off; the status LED is switched on here for the checks below
+n0 = len(out())
+cli('modules')
+check(until(lambda: 'localrules' in out()[n0:] and 'yeelock' in out()[n0:], 5), 'the modules list: %s' % out()[-800:])
+time.sleep(0.3)
+mlines = [l for l in out()[n0:].splitlines() if re.match(r'^[a-z0-9]+ \d+\.\d+\.\d+ - ', l)]
+on = [l.split()[0] for l in mlines if not l.rstrip().endswith('[off]')]
+check(len(mlines) >= 8 and not on, 'a clean flash: modules on: %r of %r' % (on, [l.split()[0] for l in mlines]))
+cli('led enable')
+check(until(lambda: 'led is on' in out() or 'led started' in out(), 5), 'led enable: %s' % out()[-400:])
+
 cli('pair')
 m = until(lambda: re.search(r'Pairing code:\s+(\d{6})', out()), 5)
 check(m, 'no pairing code: %s' % out()[-600:])

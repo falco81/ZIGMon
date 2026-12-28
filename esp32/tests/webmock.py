@@ -2291,6 +2291,8 @@ def all_modules():
 # CHURN=1: the live numbers move on every answer (uptime, heap, counters...), so every poll of the page draws
 # something new, as a busy gateway does (test/review562_esp32_ui_refresh.py).
 CHURN = os.environ.get('CHURN') == '1'
+PAIR_AFTER_S = float(os.environ.get('PAIR_AFTER_S') or 0)   # (1.15.5, tests)
+STARTED = time.time()
 CHURN_N = [0]
 CHURN_KEYS = ('uptime', 'heap', 'packets', 'adverts', 'requests', 'int_free', 'age', 'seen', 'count')
 
@@ -2361,6 +2363,17 @@ class H(BaseHTTPRequestHandler):
         return self.api(self.path[4:].split('?')[0], body)
 
     def api(self, p, body):
+        # (1.15.5, tests) a restart that leaves a request hanging: POST /api/__test/reboot {secs, hang}
+        if p == '/__test/reboot' and body is not None:
+            FW['state'] = 'rebooting'
+            FWX['next'] = {'version': FW['running']['version'], 'build': FW['running'].get('build', '')}
+            FWX['reboot_until'] = time.time() + float(body.get('secs') or 8)
+            FWX['hang'] = bool(body.get('hang'))
+            FWX['hang_from'] = time.time() + float(body.get('after') or 0)   # the page loads before it goes away
+            return self.send(200, {'ok': True})
+        if p == '/session' and FWX.get('hang') and FW['state'] == 'rebooting' and FWX.get('hang_from', 0) <= time.time() < FWX['reboot_until']:
+            time.sleep(120)             # the request sent on the socket of the gateway that went away: never answered
+            return None
         if p == '/session' and FW['state'] == 'rebooting' and FWX['reboot_until'] - 4 < time.time() < FWX['reboot_until']:
             return self.send(503, {'ok': False, 'error': 'restarting'})       # "away" while it restarts
         if p == '/fw/boot-other' and body is not None:   # (1.3.0)
@@ -2604,7 +2617,8 @@ class H(BaseHTTPRequestHandler):
                                          'tries': 0, 'last_ok': True, 'last_msg': 'ZIGMon got 192.168.1.50 (it knew it)', 'last_ago': 0}
             body = None
         if p.startswith('/zigmon'):
-            active = MODE == 'pairing'
+            # (1.15.5, tests) PAIR_AFTER_S: ZIGMon takes the code this long after the mock started
+            active = MODE == 'pairing' and not (PAIR_AFTER_S and time.time() - STARTED >= PAIR_AFTER_S)
             return self.send(200, {'ok': True, 'paired': not active, 'zigmon': 'ZIGMon (home)', 'fingerprint': fp.replace(':', '').lower(), 'fingerprint_pretty': fp,
                                    'announce': ANNOUNCE,
                                    'id': 'a1b2c3d4e5f6', 'ip': '192.168.1.50', 'hostname': 'zigmon-gw-d4e5f6',

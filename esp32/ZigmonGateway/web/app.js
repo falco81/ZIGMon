@@ -2114,9 +2114,24 @@ function qsTake(i) {
         else if (token === S.pageToken) render();
       };
       tick();
+      // (1.15.5) once ZIGMon took the code (or it was cancelled elsewhere) the page shows it by itself: no F5
+      const watch = async () => {
+        if (token !== S.pageToken) return;
+        let z2 = null;
+        try { z2 = await api('/zigmon'); } catch (e) { z2 = null; }
+        if (token !== S.pageToken) return;
+        if (z2 && !(z2.pairing || {}).active) {
+          if (z2.paired) toast('Paired with ' + (z2.zigmon || 'ZIGMon'), 'ok');
+          render(); return;
+        }
+        setTimeout(watch, 2000);
+      };
+      setTimeout(watch, 2000);
       add(page, h('div.grid.g2',
         h('div.card', h('h2', icon('key'), 'Pairing code', h('span.right.dim.small', 'valid ', left)),
-          h('div.code', p.code), h('div.ring', ring), h('div.gap'),
+          h('button.code.code-copy', { type: 'button', title: 'Click to copy the code', onclick: () => copyText(String(p.code), 'The code') },
+            h('span', p.code), h('span.code-hint', icon('copy'), 'click to copy')),
+          h('div.ring', ring), h('div.gap'),
           h('ol.steps',
             h('li', 'In ZIGMon: Settings > Devices > ESP32 gateways > Add.'),
             h('li', 'Enter the address ', h('b', z.ip || (z.hostname + '.local')), ' and this code.'),
@@ -3062,20 +3077,26 @@ function qsTake(i) {
 
   // After a reboot: wait for the gateway to answer again, then reload the page (a new login: sessions
   // live in RAM). The page says what is going on meanwhile.
-  function awaitReboot(what, title, back) {
+  function awaitReboot(what, title, back, into) {
     stopPoll();
     const started = Date.now();
     let wentAway = false;
     const card = h('div.card.fw-reboot', h('div.spin'), h('div', h('div.t', 'Restarting…'),
       h('div.help', what + (S.session && S.session.board === 'rpi-zero2w' ? ' The page reloads by itself once the gateway is back (a few seconds: only its service restarts).'
         : ' The page reloads by itself once the gateway is back (usually 10-20 s); log in again then.'))));
-    const view = $('#view');
-    view.textContent = '';
-    view.appendChild(h('div', card));
+    // (1.15.5) drawn into the page being built when the firmware page finds it restarting (the view was replaced by
+    // that page right after, so the card was never seen: an empty page until F5)
+    if (into) add(into, card);
+    else { const view = $('#view'); view.textContent = ''; view.appendChild(h('div', card)); }
     setTitle(title || 'Firmware', badge('Restarting', 'info'));
     const tick = async () => {
       let up = false;
-      try { const r = await fetch('/api/session', { cache: 'no-store', credentials: 'same-origin' }); up = r.ok; } catch (e) { up = false; }
+      // (1.15.5) any answer means it is back: the session lived in RAM, so /api/session answers 401 after a restart
+      // (r.ok never came); and a request on the dead keep-alive socket can hang for minutes, so each try times out
+      const ac = typeof AbortController === 'function' ? new AbortController() : null;
+      const to = ac ? setTimeout(() => ac.abort(), 4000) : 0;
+      try { const r = await fetch('/api/session?t=' + Date.now(), { cache: 'no-store', credentials: 'same-origin', signal: ac ? ac.signal : undefined }); up = r.status > 0; } catch (e) { up = false; }
+      clearTimeout(to);
       if (!up) wentAway = true;
       if (up && (wentAway || Date.now() - started > 20000)) { location.hash = back || '#/firmware'; location.reload(); return; }
       if (Date.now() - started > 180000) { add(card, banner('warn', 'alert', 'The gateway has not come back in 3 minutes. Check its power and the serial console (fw).')); return; }
@@ -3096,7 +3117,7 @@ function qsTake(i) {
     const f = await api('/fw');
     if (token !== S.pageToken) return;
     page.classList.add('fw-page');
-    if (f.state === 'rebooting' && !S.fwSending) { awaitReboot('The gateway is restarting into another firmware.'); return; }
+    if (f.state === 'rebooting' && !S.fwSending) { awaitReboot('The gateway is restarting into another firmware.', undefined, undefined, page); return; }
     const run = f.running || {}, oth = f.other;
     const mine = (f.offer || []).filter((o) => o.chip === run.chip && sameBoard(o.board, run.board)).sort((a, b) => vcmp(b.version, a.version));
     const newest = mine.find((o) => vcmp(o.version, run.version) > 0);
@@ -7652,8 +7673,17 @@ function qsTake(i) {
   const MODE_NAME = { zigmon: 'ZIGMon radio', zigbee_ncp: 'the Zigbee coordinator', zigbee_router: 'the Zigbee router', thread_rcp: 'the Thread RCP' };
   function copyText(t, what) {
     const ok = () => toast(what + ' copied', 'ok');
-    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(t).then(ok, () => toast('Select it and copy it by hand', 'warn'));
-    else toast('Select it and copy it by hand', 'warn');
+    // (1.15.5) the old way too: the gateway's own certificate can leave the page without the clipboard API
+    const old = () => {
+      const ta = h('textarea', { style: 'position:fixed;left:-9999px;top:0', readonly: true });
+      ta.value = t; document.body.appendChild(ta); ta.select();
+      let done = false;
+      try { done = document.execCommand('copy'); } catch (e) { done = false; }
+      ta.remove();
+      if (done) ok(); else toast('Select it and copy it by hand', 'warn');
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText && window.isSecureContext !== false) navigator.clipboard.writeText(t).then(ok, old);
+    else old();
   }
   function efrBridgeUrl(md) {
     const b = (md && md.bridge) || {};
