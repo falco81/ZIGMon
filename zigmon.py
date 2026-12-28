@@ -16135,8 +16135,9 @@ class EspGateways(object):
                 'icon': self.ESP_DECK_ICONS.get(str(item.get('icon') or item.get('kind') or ''), 'dot'),
                 'state': state, 'value': esp_words(text or '', 15),
                 'hold': self._esp_needs_hold(caps, item),
-                # (5.93.3) shows only: a reading or a status (nothing to run) - the HAT's cursor passes it by
-                'ro': not item.get('actions')}
+                # (5.93.3) shows only: a reading or a status (nothing to run) - the HAT's cursor passes it by;
+                # (5.93.4) also one this deck's grants do not let it run (seen through "See the house" alone)
+                'ro': not item.get('actions') or not self.deck_allowed(caps, item)}
 
     def esp_deck_layout(self, row):
         """The layout pushed to the gateway: each page with its tiles, looked up in the deck's catalogue now - a tile
@@ -16167,7 +16168,9 @@ class EspGateways(object):
         caps = inst['caps']
         cat = [{'id': it['id'], 'name': it['name'], 'room': it.get('room'), 'kind': it.get('kind'),
                 'icon': it.get('icon'), 'cap': it.get('cap'), 'visible': self.deck_visible(caps, it),
-                'ro': not it.get('actions')}   # (5.93.3) shows only: the editor says so
+                'ro': not it.get('actions'),   # (5.93.3) shows only: the editor says so
+                # (5.93.4) whether its grants let a press run it ("not granted to run" in the editor)
+                'allowed': bool(it.get('actions')) and self.deck_allowed(caps, it)}
                for it in self.deck_items()]
         return {'ok': True, 'board': self.esp_deck_board(row, rt), 'pages': row.get('deck_pages') or [],
                 'caps': caps, 'catalog': cat, 'rev': int(row.get('deck_rev') or 0),
@@ -16250,8 +16253,14 @@ class EspGateways(object):
             return                                       # never laid out: its screen says it waits for ZIGMon
         boot = (rt.get('hello') or {}).get('boot')
         if force or rt.get('deck_sent') != lay['rev'] or rt.get('deck_boot') != boot:
+            why = 'asked' if force else 'its restart' if rt.get('deck_boot') not in (None, boot) else 'rev %s' % rt.get('deck_sent')
             self._esp_call(row, 'POST', '/m/deck/layout', lay)
             rt['deck_sent'], rt['deck_boot'], rt['deck_error'] = lay['rev'], boot, ''
+            # (5.93.4) for troubleshooting: what went, and why
+            log('ESP32 gateway %s: its deck sent - rev %d, %d page%s, %d tile%s (%s)' % (
+                row.get('name'), lay['rev'], len(lay['pages']), '' if len(lay['pages']) == 1 else 's',
+                sum(len(p['tiles']) for p in lay['pages']),
+                '' if sum(len(p['tiles']) for p in lay['pages']) == 1 else 's', why), 'info')
             rt['deck_states'] = {t['id']: (t['state'], t['value']) for p in lay['pages'] for t in p['tiles']}
             return
         was = rt.get('deck_states') or {}
@@ -16260,6 +16269,9 @@ class EspGateways(object):
         if diff:
             self._esp_call(row, 'POST', '/m/deck/state', {'rev': lay['rev'], 'tiles': diff[:48]})
             rt['deck_states'] = now
+            log('ESP32 gateway %s: its deck - %d tile state%s sent (%s)' % (
+                row.get('name'), len(diff), '' if len(diff) == 1 else 's',
+                ', '.join('%s %s' % (esp_words(d['id'], 24), d['state']) for d in diff[:4])), 'debug')
 
     def _esp_deck_press(self, row, one):
         """A tile pressed on the gateway (its event "deck_press"): run as the Stream Deck runs a key, with this
@@ -16275,10 +16287,23 @@ class EspGateways(object):
         action = next((a for a in ('toggle', 'press', 'run', 'on') if a in acts), acts[0] if acts else 'toggle')
         body = {'deck': inst['decks'][0]['id'], 'id': tile, 'action': action, 'held_ms': self.DECK_HOLD_MS}
         st, ans = self.deck_do(inst, body)
+        rt = self._esp_rt_of(row['id'])
         if st != 200:
-            log('ESP32 gateway %s: deck press of %s refused: %s' % (row.get('name'), esp_words(tile, 40),
-                                                                    esp_words(ans.get('error') or st, 80)), 'info')
-        threading.Thread(target=self._esp_deck_push_safe, args=(row, self._esp_rt_of(row['id'])), daemon=True).start()
+            log('ESP32 gateway %s: deck press of %s (%s) refused: %s' % (row.get('name'), esp_words(tile, 40), action,
+                                                                         esp_words(ans.get('error') or st, 80)), 'info')
+            # (5.93.4) the display says why ("Light: not granted") instead of waiting 8 s for nothing: the tile's
+            # value says it until the next tick puts the real one back
+            why = 'not granted' if ans.get('allowed') is False else 'refused' if st in (403, 404) else 'failed'
+            tl = next((t for p in lay['pages'] for t in p['tiles'] if t['id'] == tile), None)
+            try:
+                self._esp_call(row, 'POST', '/m/deck/state', {'rev': lay['rev'], 'tiles': [
+                    {'id': tile, 'state': (tl or {}).get('state') or 'unknown', 'value': why}]})
+                (rt.get('deck_states') or {}).pop(tile, None)
+            except Exception as e:                       # noqa: BLE001 - the screen's own 8 s still says something
+                log('ESP32 gateway %s: the refusal could not reach its screen: %s' % (row.get('name'), type(e).__name__), 'debug')
+        else:
+            log('ESP32 gateway %s: deck press of %s (%s) ran' % (row.get('name'), esp_words(tile, 40), action), 'info')
+        threading.Thread(target=self._esp_deck_push_safe, args=(row, rt), daemon=True).start()
         return st, ans
 
     # ---- (5.93, PROTOCOL.md 26) screens for a Raspberry Pi's Pirate Audio display --------------------------------------
@@ -16628,6 +16653,9 @@ class EspGateways(object):
         if force or rt.get('ps_sent') != lay['rev'] or rt.get('ps_boot') != boot:
             self._esp_call(row, 'POST', '/m/pirateaudio/screens', lay)
             rt['ps_sent'], rt['ps_boot'], rt['ps_error'] = lay['rev'], boot, ''
+            log('ESP32 gateway %s: its display screens sent - rev %s, %d screen%s' % (
+                row.get('name'), lay['rev'], len(lay.get('screens') or []),
+                '' if len(lay.get('screens') or []) == 1 else 's'), 'info')
             rt['ps_due'] = {s['id']: now + s['refresh_s'] for s in lay['screens']}
             return
         due = rt.setdefault('ps_due', {})
@@ -16672,6 +16700,9 @@ class EspGateways(object):
         if st != 200:
             log('ESP32 gateway %s: screen %s, %s refused: %s' % (row.get('name'), sid, esp_words(run, 40),
                                                                   esp_words(ans.get('error') or st, 80)), 'info')
+        else:
+            log('ESP32 gateway %s: screen %s, %s of %s (%s) ran' % (row.get('name'), sid, btn.upper(), esp_words(run, 40),
+                                                                   action), 'info')
         rt = self._esp_rt_of(row['id'])
         rt.setdefault('ps_due', {})[sid] = 0
         threading.Thread(target=self._esp_ps_push_safe, args=(row, rt), daemon=True).start()

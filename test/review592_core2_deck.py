@@ -130,12 +130,22 @@ try:
     # the switch capability is off by default: the tile is shown with its state (seen, as on a Stream Deck), a press refused
     check(bool(lay) and [t['id'] for t in lay['pages'][0]['tiles']] == [lid] and lay['pages'][0]['tiles'][0]['icon'] == 'power',
           'the tile shown with its state: %r' % (lay or {}).get('pages'))
+    # (5.93.4) not granted to run: it only shows (the HAT's X passes it by), the editor says so, the push is in the log
+    check(bool(lay) and lay['pages'][0]['tiles'][0].get('ro') is True, '(5.93.4) a tile not granted to run shows only: %r'
+          % ((lay or {}).get('pages') or [{}])[0].get('tiles'))
+    cat0 = call('/api/esp', {'action': 'deck_get', 'id': GW1}, S)[1].get('catalog') or []
+    check(any(it['id'] == lid and it.get('allowed') is False for it in cat0), '(5.93.4) the catalogue: not allowed to run')
+    check(until(lambda: any('its deck sent - rev 1' in x for x in LOG), 5), '(5.93.4) the push in the log: %r' % LOG[-5:])
     check(not s3.deck_layouts, 'nothing pushed to the S3')
     check(len([x for x in core2.deck_layouts if not x.get('rev')]) == 0, 'nothing pushed before it was laid out')
     before = core2.states['led.status'].get('value')
     core2.push_gateway('deck_press', {'tile': lid, 'rev': 1})
     time.sleep(2.5)
     check(core2.states['led.status'].get('value') == before, 'without the grant nothing ran')
+    # (5.93.4) and the screen is told why, not left to wait for an answer that never comes
+    check(until(lambda: any(t.get('id') == lid and t.get('value') == 'not granted' for x in core2.deck_states
+                            for t in (x.get('tiles') or [])), 5), '(5.93.4) "not granted" sent to its screen: %r' % core2.deck_states[-2:])
+    check(any('refused' in x and 'deck press' in x for x in LOG), '(5.93.4) the refusal in the log')
 
     print('granted: shown, pressed, the state back')
     caps = d.deck_default_caps()
@@ -148,9 +158,9 @@ try:
     check(len(tile) == 1 and tile[0]['id'] == lid and tile[0]['label'] == 'Status LED' and tile[0]['state'] in ('on', 'off', 'unknown')
           and tile[0]['hold'] is False and tile[0].get('ro') is False, 'the tile: %r' % tile)
     # (5.93.3) "ro": a reading or a status shows only - a plug-like item with actions runs
-    t_ro = d._esp_deck_tile(caps, {'id': 'made-up:reading', 'name': 'Made-up reading', 'kind': 'reading', 'actions': [],
+    t_ro = d._esp_deck_tile(caps, {'id': 'made-up:reading', 'name': 'Made-up reading', 'kind': 'reading', 'cap': 'view', 'actions': [],
                                    'state': {'value': 21.5}})
-    t_run = d._esp_deck_tile(caps, {'id': 'made-up:plug', 'name': 'Made-up plug', 'kind': 'socket', 'actions': ['toggle', 'on', 'off'],
+    t_run = d._esp_deck_tile(caps, {'id': 'made-up:plug', 'name': 'Made-up plug', 'kind': 'socket', 'cap': 'switch', 'actions': ['toggle', 'on', 'off'],
                                     'state': {'on': True}})
     check(t_ro.get('ro') is True and t_run.get('ro') is False, 'ro marks the reading only: %r %r' % (t_ro, t_run))
     cat = call('/api/esp', {'action': 'deck_get', 'id': GW1}, S)[1].get('catalog') or []
@@ -161,10 +171,18 @@ try:
     check(until(lambda: core2.states['led.status'].get('value') != before, 10), 'the press flipped the switch: %r -> %r'
           % (before, core2.states['led.status'].get('value')))
     check(until(lambda: len(core2.deck_states) > n_states, 10), 'the new state sent back: %r' % core2.deck_states[-1:])
+    check(any('deck press of' in x and ' ran' in x for x in LOG), '(5.93.4) the press that ran is in the log')
+    cat1 = call('/api/esp', {'action': 'deck_get', 'id': GW1}, S)[1].get('catalog') or []
+    check(any(it['id'] == lid and it.get('allowed') is True for it in cat1), '(5.93.4) granted: allowed to run')
     core2.push_gateway('deck_press', {'tile': 'led.mode-not-here', 'rev': 2})
     check(until(lambda: any('not on its deck' in x for x in LOG), 5), 'a tile not on its deck refused')
     check(any('its deck - 1 page' in str(e.get('detail') or e.get('text') or '') for e in d.store.events(200)),
           'the change is in the events: %r' % [e for e in d.store.events(20)][:3])
+    # (5.93.4) the sheet: its grants editable here, its sync state asked again while open
+    page = (HERE / 'web' / 'index.php').read_text()
+    check('function espDeckLive(' in page and 'espDeckLive(host, g);' in page and "' Grants\\u2026'" in page
+          and 'if (opts.save) { opts.save(out, b, gen); return; }' in page and "'not granted to run'" in page,
+          '(5.93.4) the Deck section: grants, live sync state, "not granted to run"')
 finally:
     for g in (core2, s3):
         try:

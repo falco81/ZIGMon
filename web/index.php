@@ -47794,9 +47794,10 @@ function dkSummary(caps) {
    only the ones chosen in a list to search grouped by room, and the hold. For a pairing
    request, the name and the decks approved with it come first. */
 function dkCapsEdit(opts) {
-  var d = DK.d || {};
-  var items = d.items || [];
-  var base = (opts.install && opts.install.caps) || d.default_caps || {};
+  var d = (typeof DK !== 'undefined' && DK.d) || {};
+  // (5.93.4) a gateway's deck brings its own catalogue, grants and save
+  var items = opts.items || d.items || [];
+  var base = opts.caps || (opts.install && opts.install.caps) || d.default_caps || {};
   var caps = JSON.parse(JSON.stringify(base));
   DK_ORDER.forEach(function (c) {
     caps[c] = Object.assign(DK_SIMPLE[c] ? {on: false} : {on: false, all: false, targets: []}, caps[c] || {});
@@ -47966,7 +47967,7 @@ function dkCapsEdit(opts) {
     (opts.pair.decks || []).forEach(function (x) { ticks[x.id] = true; });
   }
   var gen;
-  var title = opts.pair ? 'Approve ' + (opts.pair.computer || 'the Stream Deck') : 'What ' + (opts.install.name || 'it') + ' may do';
+  var title = opts.title || (opts.pair ? 'Approve ' + (opts.pair.computer || 'the Stream Deck') : 'What ' + (opts.install.name || 'it') + ' may do');
   zmodal(title, function (body) {
     body.classList.add('dk-dlg', 'ntf-dlg');
     if (opts.pair) {
@@ -48011,6 +48012,7 @@ function dkCapsEdit(opts) {
         });
         var bad = DK_ORDER.filter(function (c) { return !DK_SIMPLE[c] && out[c].on && !out[c].all && !out[c].targets.length; });
         if (bad.length) { zmodalSaid(new Error('choose at least one thing under ' + DK_CAPS[bad[0]][1] + ', or Every'), gen); return; }
+        if (opts.save) { opts.save(out, b, gen); return; }
         var body = opts.pair ? {action: 'approve', pair: opts.pair.pair, name: name.value.trim(), decks: Object.keys(ticks), caps: out}
                              : {action: 'caps', install: opts.install.id, caps: out};
         dkAsk(body, b).then(function (x) { closeZModal(); toast(x.message || 'saved', true); }, function (e) { zmodalSaid(e, gen); });
@@ -51815,10 +51817,7 @@ function espDeckItem(id) { return ((ESP_DECK.d || {}).catalog || []).filter(func
 function espDeckDraw(host, g) {
   host.textContent = '';
   var d = ESP_DECK.d, pages = ESP_DECK.pages;
-  host.appendChild(espShFacts([
-    ['Pages', pages.length + ' of 8'],
-    ['On the gateway', d.sent === d.rev && d.rev ? 'rev ' + d.rev + ', in sync' : d.rev ? 'waiting to send rev ' + d.rev : 'nothing sent yet', d.sent === d.rev ? 'ok' : ''],
-    ['Last error', d.error || 'none', d.error ? 'warn' : '']]));
+  host.appendChild(espDeckFacts(d, pages));
   pages.forEach(function (pg, pi) {
     var card = el('div', 'esp-deck-page');
     var head = el('div', 'esp-deck-ph');
@@ -51856,7 +51855,8 @@ function espDeckDraw(host, g) {
         t.appendChild(el('b', '', it.name));
         t.appendChild(el('span', 'dim', [it.room, it.kind].filter(Boolean).join(' \u00b7 ')));
         if (!it.visible) t.appendChild(el('span', 'esp-deck-warn', 'not granted'));
-        else if (it.ro) t.appendChild(el('span', 'esp-deck-ro', 'shows only'));   // (5.93.3) a reading: nothing to run
+        else if (it.ro) t.appendChild(el('span', 'esp-deck-ro', 'shows only'));
+        else if (it.allowed === false) t.appendChild(el('span', 'esp-deck-warn', 'not granted to run'));   // (5.93.4)   // (5.93.3) a reading: nothing to run
         t.title = 'Change or clear this tile';
       } else {
         t.appendChild(el('span', 'plus', '+'));
@@ -51901,9 +51901,60 @@ function espDeckDraw(host, g) {
     how.appendChild(el('p', 'dim', 'Tap a tile to run it; hold one that asks to be held (alarm, siren). Tiles marked "shows only" just show.'));
   }
   host.appendChild(how);
-  host.appendChild(el('p', 'dim', 'Grants: what this deck may do is set like a Stream Deck\u2019s - switches, scenes, heating, locks, '
-    + 'the alarm, audio - each off until you allow it (Settings \u2192 Stream Deck shows the same items). A tile marked "not granted" '
-    + 'is left off the screen.'));
+  // (5.93.4) the grants, here: nothing but readings until a capability is allowed - a tile it does not allow only shows
+  var gr = el('div', 'esp-deck-grants');
+  var gt = el('div', '');
+  gt.appendChild(el('b', '', 'What this deck may do'));
+  gt.appendChild(el('span', 'dim', espDeckGrantWords(d.caps)));
+  gr.appendChild(gt);
+  var gb = el('button', 'btn');
+  gb.type = 'button';
+  gb.appendChild(icon('shield')); gb.appendChild(document.createTextNode(' Grants\u2026'));
+  gb.onclick = function () {
+    dkCapsEdit({title: 'What ' + (g.name || 'this gateway') + '\u2019s deck may do', items: d.catalog || [], caps: d.caps,
+      save: function (out, b, gen) {
+        zbusy(b, true);
+        espAsk({action: 'deck_set', id: g.id, pages: (ESP_DECK.d || {}).pages || [], caps: out}, null).then(function () {
+          zbusy(b, false); closeZModal(); toast('The deck\u2019s grants are saved and sent to ' + g.name, true);
+          espShDeckReload(host, g);
+        }, function (e) { zbusy(b, false); zmodalSaid(e, gen); });
+      }});
+  };
+  gr.appendChild(gb);
+  host.appendChild(gr);
+  host.appendChild(el('p', 'dim', 'Grants work as a Stream Deck\u2019s: switches, scenes, heating, locks, the alarm, audio - each off '
+    + 'until you allow it. A tile marked "not granted" shows its value but X passes it by, and Y on it does nothing.'));
+  espDeckLive(host, g);
+}
+// (5.93.4) what the grants allow, in a line
+function espDeckGrantWords(caps) {
+  var on = DK_ORDER.filter(function (c) { return c !== 'view' && c !== 'status' && (caps || {})[c] && caps[c].on; });
+  return on.length ? 'allowed: ' + on.map(function (c) { return (DK_CAPS[c] || [])[1] || c; }).join(', ')
+                   : 'nothing yet - every tile only shows its value';
+}
+// (5.93.4) whether the gateway has the pages: asked again every 5 s while the section is open (the save's push runs after it)
+function espDeckLive(host, g) {
+  clearTimeout(ESP_DECK.timer);
+  ESP_DECK.timer = setTimeout(function tick() {
+    if (!host.isConnected || ESP_DECK.gw !== g.id) return;
+    if (document.hidden) { ESP_DECK.timer = setTimeout(tick, 5000); return; }
+    espAsk({action: 'deck_get', id: g.id}, null).then(function (d) {
+      if (!host.isConnected || ESP_DECK.gw !== g.id || !ESP_DECK.d) return;
+      var was = [ESP_DECK.d.sent, ESP_DECK.d.rev, ESP_DECK.d.error].join('|');
+      ESP_DECK.d.sent = d.sent; ESP_DECK.d.rev = d.rev; ESP_DECK.d.error = d.error;
+      var f = host.querySelector('.esp-facts');
+      if (f && was !== [d.sent, d.rev, d.error].join('|')) {
+        f.replaceWith(espDeckFacts(ESP_DECK.d, ESP_DECK.pages));
+      }
+      ESP_DECK.timer = setTimeout(tick, 5000);
+    }, function () { ESP_DECK.timer = setTimeout(tick, 15000); });
+  }, 5000);
+}
+function espDeckFacts(d, pages) {
+  return espShFacts([
+    ['Pages', pages.length + ' of 8'],
+    ['On the gateway', d.sent === d.rev && d.rev ? 'rev ' + d.rev + ', in sync' : d.rev ? 'waiting to send rev ' + d.rev : 'nothing sent yet', d.sent === d.rev && d.rev ? 'ok' : ''],
+    ['Last error', d.error || 'none', d.error ? 'warn' : '']]);
 }
 function espShDeckReload(host, g) {
   espAsk({action: 'deck_get', id: g.id}, null).then(function (d) {
