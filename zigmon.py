@@ -31,7 +31,7 @@ command line for testing:
 """
 
 # Bumped by hand with every change to this file.
-__version__ = '5.94.2'
+__version__ = '5.94.3'
 # (5.44) the level of the system parts this version needs install.sh to have
 # put in - the same number as SYSTEM_LEVEL in install.sh, which writes it to
 # /etc/zigmon-system.json. Raised by a release whose system parts must be put
@@ -17805,11 +17805,15 @@ class EspGateways(object):
             # what an allowed request runs, Ignore lets it go - an administrator's (ALWAYS_LOCKED /api/esp, its CSRF)
             return self.esp_req_decide(gwid, act == 'req_send', by)
         if act == 'fw_github':
+            if body.get('bg') is True:
+                return self.esp_fw_github_start(by)      # (5.94.3) in the background, with its progress dialog
             return self.esp_fw_github(by)                # (5.60) Get latest from GitHub
         if act == 'fw_source':
             return self.esp_fw_source(by)                # (5.60) Download source for Arduino IDE
         if act == 'fw_flash_builds':
             return self.esp_fw_flash_builds(by)          # (5.81) Flash a new ESP: what there is to flash
+        if act == 'fw_gh_link':
+            return self.esp_gh_link(body)                # (5.94.3) a release file's address on GitHub, for the browser
         if act == 'fw_pi_fetch':
             return self.esp_pi_image_fetch(by)           # (5.94.2) the SD card image into ZIGMon's storage
         if act == 'fw_pi_image':
@@ -17817,7 +17821,8 @@ class EspGateways(object):
             # release's .img.gz with its SHA-256 - the browser downloads it from GitHub itself, nothing passes through here
             return self.notifier_pi_image()
         if act == 'fw_factory':
-            return self.esp_fw_factory(body.get('chip'), body.get('board'), by)   # (5.81) ... its factory image
+            return self.esp_fw_factory(body.get('chip'), body.get('board'), by,   # (5.81) ... its factory image
+                                       'github' if body.get('from') == 'github' else 'zigmon')   # (5.94.3) or GitHub's
         if act == 'fw_slzb_factory':
             return self.esp_fw_slzb_factory(body.get('family'), by)   # (5.83) ... or SMLIGHT's SLZB-OS back
         if act == 'fw_update':
@@ -18292,6 +18297,110 @@ class EspGateways(object):
         self.__dict__['_esp_gh_raw'] = (man, sig)
         return base, parsed, key
 
+    def esp_gh_link(self, body):
+        """(5.94.3) "Downloads from: GitHub": the address of a release file on GitHub, for the browser to fetch itself -
+        found in the signed firmware.json by its SHA-256 (a repository entry's, the factory image of a chip and board,
+        the source zip). Nothing passes through here; a file uploaded by hand has no GitHub copy and is said so."""
+        base, man, key = self._esp_gh_manifest()
+        raw = json.loads(self.__dict__['_esp_gh_raw'][0].decode('utf-8'))
+        files = []
+
+        def walk(x):
+            if isinstance(x, dict):
+                if isinstance(x.get('file'), str) and isinstance(x.get('sha256'), str):
+                    files.append(x)
+                for v in x.values():
+                    walk(v)
+            elif isinstance(x, list):
+                for v in x:
+                    walk(v)
+        walk(raw)
+        want = ''
+        kind = str(body.get('kind') or '')
+        if kind == 'source':
+            want = (man.get('source') or {}).get('sha256') or ''
+        elif kind == 'factory':
+            b = next((x for x in man['builds'] if x['chip'] == body.get('chip') and x['board'] == body.get('board')), None)
+            want = ((b or {}).get('factory') or {}).get('sha256') or ''
+        else:
+            fid = str(body.get('id') or '')
+            entry = next((r for r in self.esp_fw_repo() + self.esp_rfw_repo() + self.esp_rimg_repo() if r.get('id') == fid), None)
+            if entry is None:
+                raise ValueError('no such file in the repository')
+            want = entry.get('sha256') or ''
+        hit = next((f for f in files if f['sha256'] == want and ESP_GH_FILE_RE.match(f['file'])), None) if want else None
+        if hit is None:
+            raise ValueError('GitHub\'s release %s has no copy of this file (uploaded by hand, or from an older release) - '
+                             'download it from ZIGMon' % man['version'])
+        return {'ok': True, 'url': base + hit['file'], 'file': hit['file'], 'sha256': hit['sha256'], 'size': hit.get('size'),
+                'version': man['version'], 'signed_by': key}
+
+    # -- (5.94.3) Get latest from GitHub with a progress dialog: each file a line (fetching, new, already here, failed),
+    # the SD card image with its MB; the page asks for it while the dialog is open (esp_fw_view's github_job)
+    def _esp_gh_prog_start(self, man, auto):
+        items = [{'key': 'fw:%s:%s' % (b['chip'], b['board']), 'label': 'Firmware %s · %s' % (man['version'], esp_fw_for(b)),
+                  'size': b.get('size'), 'state': 'queued'} for b in man['builds']]
+        items.append({'key': 'radio', 'label': 'Radio firmware and images', 'size': None, 'state': 'queued'})
+        items.append({'key': 'files', 'label': 'Factory images, Pico UF2 and the Arduino source', 'size': None, 'state': 'queued'})
+        items.append({'key': 'sd', 'label': 'Raspberry Pi SD card image', 'size': None, 'state': 'queued'})
+        job = self.__dict__.setdefault('_esp_gh_job', {})
+        if not auto:
+            job.update(items=items, version=man['version'])
+        return job
+
+    def _esp_gh_step(self, key, state, note=None, size=None):
+        job = self.__dict__.get('_esp_gh_job') or {}
+        for it in job.get('items') or []:
+            if it['key'] == key:
+                it['state'] = state
+                if note is not None:
+                    it['note'] = note
+                if size is not None:
+                    it['size'] = size
+        self.bump()
+
+    def esp_gh_job_view(self):
+        job = self.__dict__.get('_esp_gh_job') or {}
+        if not job.get('started'):
+            return None
+        items = [dict(it) for it in job.get('items') or []]
+        pi = self.esp_pi_image_state()
+        for it in items:
+            if it['key'] == 'sd':
+                if pi.get('fetching'):
+                    it.update(state='fetching', size=pi['fetching'].get('size'), got=pi['fetching'].get('got'),
+                              note='SD card image %s' % (pi['fetching'].get('version') or ''))
+                elif it['state'] == 'fetching':          # its fetch ended since
+                    k = pi.get('kept') or {}
+                    if pi.get('error') and pi.get('error_at', 0) >= job.get('started', 0):
+                        it.update(state='failed', note=pi['error'])
+                    else:
+                        it.update(state='new', size=k.get('size'), note='SD card image %s' % (k.get('version') or ''))
+        return {'started': job['started'], 'ended': job.get('ended') or 0, 'running': bool(job.get('running')) or bool(pi.get('fetching')),
+                'error': job.get('error') or '', 'version': job.get('version') or '', 'items': items}
+
+    def esp_fw_github_start(self, by=''):
+        """(5.94.3) Get latest from GitHub for the page: started in the background, its progress in esp_fw_view."""
+        job = self.__dict__.setdefault('_esp_gh_job', {})
+        if job.get('running'):
+            return {'ok': True, 'message': 'fetching from GitHub already', 'job': self.esp_gh_job_view()}
+        job.clear()
+        job.update(running=True, started=time.time(), items=[], error='')
+
+        def go():
+            try:
+                self.esp_fw_github(by)
+            except Exception as e:                       # noqa: BLE001 - said in the dialog
+                job['error'] = esp_words(str(getattr(e, 'words', None) or e), 300)
+                for it in job.get('items') or []:
+                    if it['state'] in ('queued', 'fetching', 'checked'):
+                        it['state'] = 'failed' if it['state'] == 'fetching' else 'skipped'
+            finally:
+                job.update(running=False, ended=time.time())
+                self.bump()
+        threading.Thread(target=go, name='esp-github', daemon=True).start()
+        return {'ok': True, 'message': 'fetching from GitHub', 'job': self.esp_gh_job_view()}
+
     def esp_fw_github(self, by='', auto=False):
         """Get latest from GitHub: firmware.json checked, each build of a chip ZIGMon knows fetched and
         checked, and kept in the repository as its built-in entry (origin "github") - the previous
@@ -18307,7 +18416,14 @@ class EspGateways(object):
                 pi = self.esp_pi_image_fetch(by, auto=True)
                 if pi.get('ok') and 'fetching' in str(pi.get('message') or '') and isinstance(out, dict):
                     out['message'] = '%s; %s' % (out.get('message') or 'done', pi['message'])
+                    self._esp_gh_step('sd', 'fetching')
+                elif pi.get('ok'):
+                    k = (pi.get('pi_image') or {}).get('kept') or {}
+                    self._esp_gh_step('sd', 'same', note='SD card image %s' % (k.get('version') or ''), size=k.get('size'))
+                else:
+                    self._esp_gh_step('sd', 'failed', note=str(pi.get('error') or '')[:200])
             except Exception as e:                       # noqa: BLE001
+                self._esp_gh_step('sd', 'failed', note=esp_words(str(e), 200))
                 log('the SD card image was not fetched: %s' % esp_words(str(e), 200), 'warn')
             return out
         except ValueError as e:
@@ -18326,8 +18442,10 @@ class EspGateways(object):
         directory = self.esp_fw_dir()
         directory.mkdir(parents=True, exist_ok=True)
         got, said = [], []
+        prog = self._esp_gh_prog_start(man, auto)
         for b in man['builds']:
             tmp = directory / ('.github-%s.part' % secrets.token_hex(4))
+            self._esp_gh_step('fw:%s:%s' % (b['chip'], b['board']), 'fetching')
             try:
                 try:
                     esp_gh_get(base + b['file'], ESP_FW_MOST_LINUX if b.get('chip') == 'linux' else ESP_FW_MOST, into=tmp)
@@ -18349,12 +18467,16 @@ class EspGateways(object):
                 raise ValueError('%s carries firmware %s for %s, firmware.json says %s for %s - refused'
                                  % (b['file'], info['version'], esp_fw_for(info), man['version'], esp_fw_for(b)))
             got.append((info, data))
+            self._esp_gh_step('fw:%s:%s' % (b['chip'], b['board']), 'checked')
         # (5.62) the radio images of radio_builds: checked and kept the same way
+        self._esp_gh_step('radio', 'fetching')
         radio_added, radio_said = self._esp_rfw_github(base, man, key, by, directory)
         said += radio_said
         # (esp32 PROTOCOL.md 14.8) the radio modes' third-party images the release ships beside them
         img_added, img_said = self._esp_rimg_github(base, man, key, by, directory)
         said += img_said
+        self._esp_gh_step('radio', 'new' if (radio_added or img_added) else 'same',
+                          note='%d new' % len(radio_added + img_added) if (radio_added or img_added) else 'nothing new')
         added = []
         with self._esp_lock:
             repo = self.esp_fw_repo()
@@ -18428,10 +18550,95 @@ class EspGateways(object):
             self._esp_fw_offer_all()
         if added or radio_added or img_added:
             self.bump()
+        # (5.94.3) the release's other files into ZIGMon's storage too
+        self._esp_gh_step('files', 'fetching')
+        fnew, fsame, fbad = self._esp_kept_release(base, man)
+        self._esp_gh_step('files', 'failed' if fbad else 'new' if fnew else 'same',
+                          note='; '.join(fbad)[:300] if fbad else '%d kept in ZIGMon%s' % (fnew + fsame, ' (%d new)' % fnew if fnew else ''))
+        said += fbad
+        new_keys = {'fw:%s:%s' % (f['chip'], f['board']) for f in added}
+        for b in man['builds']:
+            k = 'fw:%s:%s' % (b['chip'], b['board'])
+            self._esp_gh_step(k, 'new' if k in new_keys else 'same')
         msg = '; '.join(['firmware %s for %s fetched from GitHub' % (f['version'], esp_fw_for(f)) for f in added] +
                         ['radio firmware %s for %s fetched from GitHub' % (f['version'], esp_rfw_for(f)) for f in radio_added] +
                         ['%s %s for %s fetched from GitHub' % (f['product'], f['version'], esp_rfw_for(f)) for f in img_added] + said)
         return {'ok': True, 'message': msg or 'nothing new', 'added': [f['id'] for f in added + radio_added + img_added], 'github': st}
+
+    # -- (5.94.3) every file of a release kept in ZIGMon's storage: the factory images, the Pico's UF2 and the Arduino
+    # source zip as well as the update images (and SMLIGHT's SLZB-OS once fetched) - each under its SHA-256 in
+    # <data>/esp-firmware/files, checked when it is written and again when it is read; GitHub only when it is not here
+    def esp_files_dir(self):
+        return self.esp_fw_dir() / 'files'
+
+    def _esp_kept_read(self, sha, size):
+        f = self.esp_files_dir() / ('%s.bin' % sha)
+        try:
+            if f.stat().st_size != size:
+                return None
+            data = f.read_bytes()
+        except OSError:
+            return None
+        return data if hashlib.sha256(data).hexdigest() == sha else None
+
+    def _esp_kept_write(self, sha, data):
+        d = self.esp_files_dir()
+        d.mkdir(parents=True, exist_ok=True)
+        tmp = d / ('.%s.part' % sha)
+        tmp.write_bytes(data)
+        os.replace(str(tmp), str(d / ('%s.bin' % sha)))
+
+    def _esp_kept_or_fetch(self, url, name, sha, size, most, github=False):
+        """A release file: from ZIGMon's storage when it is there (its SHA-256 checked), else fetched from GitHub, checked
+        against the signed size and SHA-256, and kept. (bytes, 'zigmon' or 'github')"""
+        data = None if github else self._esp_kept_read(sha, size)   # github: asked of GitHub itself, as chosen
+        if data is not None:
+            return data, 'zigmon'
+        try:
+            data = esp_gh_get(url, most)
+        except Exception as e:                           # noqa: BLE001
+            code = getattr(e, 'code', None)
+            raise ValueError('%s: %s' % (name, ('HTTP %d' % code) if isinstance(code, int)
+                                         else _webproxy_error(getattr(e, 'reason', None) or e)))
+        if len(data) != size or hashlib.sha256(data).hexdigest() != sha:
+            raise ValueError('%s is not the file firmware.json describes (its size or SHA-256 differs) - refused' % name)
+        try:
+            self._esp_kept_write(sha, data)
+        except OSError as e:
+            log('ESP32 gateway firmware: %s not kept here: %s' % (name, e), 'warn')
+        return data, 'github'
+
+    def _esp_kept_release(self, base, man):
+        """Get latest from GitHub: the factory images, the UF2s and the source zip into ZIGMon's storage too; the files
+        of an older release (not SLZB-OS) go. A file already kept is not fetched again."""
+        want = []
+        for b in man['builds']:
+            fac = b.get('factory') if isinstance(b.get('factory'), dict) else None
+            if fac:
+                most = ESP_UF2_MOST if fac.get('kind') == 'uf2' else ESP_FW_MOST + ESP_FACTORY_HEAD
+                want.append((fac['file'], fac['sha256'], fac['size'], most))
+        if man.get('source'):
+            src = man['source']
+            want.append((src['file'], src['sha256'], src['size'], ESP_GH_SRC_MOST))
+        new = same = 0
+        problems = []
+        for name, sha, size, most in want:
+            if self._esp_kept_read(sha, size) is not None:
+                same += 1
+                continue
+            try:
+                self._esp_kept_or_fetch(base + name, name, sha, size, most)
+                new += 1
+            except ValueError as e:
+                problems.append(str(e)[:200])
+        keep = {'%s.bin' % w[1] for w in want}
+        try:
+            for f in self.esp_files_dir().iterdir():
+                if f.name.endswith('.bin') and not f.name.startswith('slzbos-') and f.name not in keep:
+                    f.unlink()
+        except OSError:
+            pass
+        return new, same, problems
 
     def esp_fw_source(self, by=''):
         """Download source for Arduino IDE: the zip firmware.json describes, fetched and checked
@@ -18440,18 +18647,11 @@ class EspGateways(object):
         src = man['source']
         if not src:
             raise ValueError('firmware.json %s carries no source package' % man['version'])
-        try:
-            data = esp_gh_get(base + src['file'], ESP_GH_SRC_MOST)
-        except Exception as e:                           # noqa: BLE001
-            code = getattr(e, 'code', None)
-            raise ValueError('%s: %s' % (src['file'], ('HTTP %d' % code) if isinstance(code, int)
-                                         else _webproxy_error(getattr(e, 'reason', None) or e)))
-        if len(data) != src['size'] or hashlib.sha256(data).hexdigest() != src['sha256']:
-            raise ValueError('%s is not the file firmware.json describes (its size or SHA-256 differs) - refused' % src['file'])
+        data, came = self._esp_kept_or_fetch(base + src['file'], src['file'], src['sha256'], src['size'], ESP_GH_SRC_MOST)
         if data[:4] != b'PK\x03\x04':
             raise ValueError('%s is not a zip' % src['file'])
-        self.store.add_event('device', 'ESP32 gateway firmware %s source package downloaded from GitHub by %s'
-                             % (man['version'], esp_words(by, 60) or 'somebody'), 'info')
+        self.store.add_event('device', 'ESP32 gateway firmware %s source package downloaded (%s) by %s'
+                             % (man['version'], 'kept in ZIGMon' if came == 'zigmon' else 'from GitHub', esp_words(by, 60) or 'somebody'), 'info')
         return {'ok': True, 'file': 'ZigmonGateway.zip', 'version': man['version'], 'size': len(data),
                 'sha256': src['sha256'], 'signed_by': key, 'data': base64.b64encode(data).decode('ascii'),
                 'core': man['core'], 'libs': man['libs']}
@@ -18467,7 +18667,7 @@ class EspGateways(object):
                for b in man['builds'] if b.get('factory')]
         return {'ok': True, 'version': man['version'], 'signed_by': key, 'builds': out}
 
-    def esp_fw_factory(self, chip, board, by=''):
+    def esp_fw_factory(self, chip, board, by='', src='zigmon'):
         """(5.81) Flash a new ESP: the factory image of one build, fetched from the release repository and checked
         against the signed firmware.json (its size, its SHA-256) and as an image (bootloader, partition table, app for
         that chip) - for the browser, which writes it at 0x0 over Web Serial. Nothing of the ESP comes here."""
@@ -18484,24 +18684,20 @@ class EspGateways(object):
             raise ValueError('firmware %s carries no factory image for %s, board %s (from 1.7.2 every build has one)'
                              % (man['version'], chip, board))
         uf2 = fac.get('kind') == 'uf2'
-        try:
-            data = esp_gh_get(base + fac['file'], ESP_UF2_MOST if uf2 else ESP_FW_MOST + ESP_FACTORY_HEAD)
-        except Exception as e:                           # noqa: BLE001
-            code = getattr(e, 'code', None)
-            raise ValueError('%s: %s' % (fac['file'], ('HTTP %d' % code) if isinstance(code, int)
-                                         else _webproxy_error(getattr(e, 'reason', None) or e)))
-        if len(data) != fac['size'] or hashlib.sha256(data).hexdigest() != fac['sha256']:
-            raise ValueError('%s is not the file firmware.json describes (its size or SHA-256 differs) - refused' % fac['file'])
+        data, came = self._esp_kept_or_fetch(base + fac['file'], fac['file'], fac['sha256'], fac['size'],
+                                             ESP_UF2_MOST if uf2 else ESP_FW_MOST + ESP_FACTORY_HEAD, github=src == 'github')
         why = esp_uf2_problem(data) if uf2 else esp_factory_problem(data, chip)
         if why:
             raise ValueError('%s: %s - refused' % (fac['file'], why))
-        self.store.add_event('device', 'ESP32 gateway firmware %s for %s (%s) fetched from GitHub by %s to flash an ESP '
+        self.store.add_event('device', 'ESP32 gateway firmware %s for %s (%s) %s by %s to flash an ESP '
                              'over USB' % (man['version'], chip, ESP_FW_BOARD_NAMES.get(board, board),
+                                           'taken from ZIGMon\'s storage' if came == 'zigmon' else 'fetched from GitHub',
                                            esp_words(by, 60) or 'somebody'), 'info')
         return {'ok': True, 'file': fac['file'], 'version': man['version'], 'chip': chip, 'board': board,
                 'board_name': ESP_FW_BOARD_NAMES.get(board, board), 'size': len(data), 'sha256': fac['sha256'],
                 'signed_by': key, 'data': base64.b64encode(data).decode('ascii'),
-                'kind': 'uf2' if uf2 else 'esptool'}   # (Pico) uf2: the browser copies it to the RP2350 drive
+                'kind': 'uf2' if uf2 else 'esptool',   # (Pico) uf2: the browser copies it to the RP2350 drive
+                'from': came}                          # (5.94.3) zigmon: its storage; github: fetched now
 
     def esp_fw_slzb_factory(self, family, by=''):
         """(5.83) Flash an SLZB back to SMLIGHT's own firmware over USB: the newest SLZB-OS full image for the family
@@ -18511,20 +18707,42 @@ class EspGateways(object):
         if family not in SLZB_OS_FAMILY:
             raise ValueError('which SLZB family: u (the ESP32-S3 SLZB-06U, -06Mg26U...) or classic (the ESP32 SLZB-06, -06M...)')
         chip = SLZB_OS_FAMILY[family][0]
+        # (5.94.3) the newest SLZB-OS fetched is kept in ZIGMon's storage (slzbos-<family>-<version>.bin): taken from
+        # there when SMLIGHT lists that version still, or does not answer at all
+        kept = sorted(self.esp_files_dir().glob('slzbos-%s-*.bin' % family)) if self.esp_files_dir().is_dir() else []
+        kept_ver = kept[-1].name[len('slzbos-%s-' % family):-4] if kept else ''
+        ver, data, url, offline = '', None, '', ''
         try:
             listing = json.loads(esp_gh_get(SLZB_OS_API, 512 * 1024).decode('utf-8', 'replace'))
+            ver = slzb_os_latest(listing)
         except Exception as e:                           # noqa: BLE001
-            raise ValueError('SMLIGHT\'s update service did not answer: %s' % _webproxy_error(getattr(e, 'reason', None) or e))
-        ver = slzb_os_latest(listing)
+            offline = 'SMLIGHT\'s update service did not answer: %s' % _webproxy_error(getattr(e, 'reason', None) or e)
+        if not ver and kept_ver and offline:              # SMLIGHT did not answer: the copy kept here
+            ver = kept_ver
         if not ver:
-            raise ValueError('SMLIGHT\'s update service lists no SLZB-OS release')
+            raise ValueError(offline or 'SMLIGHT\'s update service lists no SLZB-OS release')
         url = slzb_os_url(family, ver)
-        try:
-            data = esp_gh_get(url, SLZB_OS_MOST)
-        except Exception as e:                           # noqa: BLE001
-            code = getattr(e, 'code', None)
-            raise ValueError('%s: %s' % (url.rsplit('/', 1)[-1], ('HTTP %d' % code) if isinstance(code, int)
-                                         else _webproxy_error(getattr(e, 'reason', None) or e)))
+        if ver == kept_ver:
+            try:
+                data = kept[-1].read_bytes()
+            except OSError:
+                data = None
+        if data is None:
+            try:
+                data = esp_gh_get(url, SLZB_OS_MOST)
+            except Exception as e:                       # noqa: BLE001
+                code = getattr(e, 'code', None)
+                raise ValueError('%s: %s' % (url.rsplit('/', 1)[-1], ('HTTP %d' % code) if isinstance(code, int)
+                                             else _webproxy_error(getattr(e, 'reason', None) or e)))
+            if not esp_factory_problem(data, chip) and re.fullmatch(r'[0-9A-Za-z._-]{1,40}', ver):
+                try:
+                    d = self.esp_files_dir()
+                    d.mkdir(parents=True, exist_ok=True)
+                    for old in d.glob('slzbos-%s-*.bin' % family):
+                        old.unlink()
+                    (d / ('slzbos-%s-%s.bin' % (family, ver))).write_bytes(data)
+                except OSError as e:
+                    log('SLZB-OS %s not kept here: %s' % (ver, e), 'warn')
         why = esp_factory_problem(data, chip)
         if why:
             raise ValueError('%s: %s - refused' % (url.rsplit('/', 1)[-1], why))
@@ -19459,7 +19677,8 @@ class EspGateways(object):
         # (5.63) the gateways' install requests waiting for an administrator, the newest first
         requests = sorted([dict(v, gw=r['id'], name=r.get('name') or r['id']) for r in self.esp_rows()
                            for v in [self.esp_req_view(r)] if v], key=lambda x: -(x.get('at') or 0))
-        return {'pi_image': self.esp_pi_image_state(),   # (5.94.2) the Zero's SD card image kept here
+        return {'github_job': self.esp_gh_job_view(),     # (5.94.3) Get latest from GitHub's progress
+                'pi_image': self.esp_pi_image_state(),   # (5.94.2) the Zero's SD card image kept here
                 'repo': repo, 'radio': radio, 'radio_targets': dict(ESP_RADIO_TARGETS), 'radio_names': dict(ESP_RADIO_NAMES),
                 'radio_most': ESP_RADIO_MOST, 'settings': self.esp_fw_settings(), 'busy': self.esp_fw_busy(), 'requests': requests,
                 'github': {'at': gh.get('at'), 'ok': gh.get('ok'), 'error': gh.get('error') or '',

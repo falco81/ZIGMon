@@ -7960,6 +7960,15 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   @keyframes fl-flow{to{background-position:22px 0}}
   .fl-spin{display:inline-flex;animation:fl-pulse 1.4s ease-in-out infinite}
   @keyframes fl-pulse{0%,100%{opacity:.45;transform:scale(.94)}50%{opacity:1;transform:scale(1)}}
+  .espfw-dlfrom{display:flex;align-items:center;gap:5px;flex-wrap:wrap;flex:1 1 100%;justify-content:flex-end}
+  .espfw-dlfrom-l{font-size:12px;font-weight:650;color:var(--tx-dim);margin-right:3px}
+  .espfw-dlfrom-b{padding:4px 11px;border-radius:999px;border:1px solid var(--line);background:var(--panel);color:inherit;font:inherit;font-size:12px;cursor:pointer}
+  .espfw-dlfrom-b.on{border-color:var(--accent);color:var(--accent);box-shadow:0 0 0 1px var(--accent) inset}
+  .fl-src{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:10px 0 2px}
+  .fl-src-l{font-size:12px;font-weight:650;color:var(--tx-dim);margin-right:4px}
+  .fl-src-b{padding:5px 12px;border-radius:999px;border:1px solid var(--line);background:var(--panel);color:inherit;font:inherit;font-size:12.5px;cursor:pointer}
+  .fl-src-b.on{border-color:var(--accent);color:var(--accent);box-shadow:0 0 0 1px var(--accent) inset}
+  .fl-src-n{font-size:11.5px;opacity:.65;margin-left:6px}
   .fl-kind{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:12px}
   .fl-kind-c{display:flex;gap:11px;align-items:flex-start;text-align:left;padding:12px 14px;border-radius:12px;background:var(--panel);
     border:1px solid var(--line);color:inherit;font:inherit;cursor:pointer}
@@ -45180,6 +45189,47 @@ function sbkOrphans(list, busy) {
 // (5.94.1) the Raspberry Pi Zero 2 W's whole SD card image - Raspberry Pi OS with the gateway, set up on its first
 // boot from zigmon-gw.txt on the card. (5.94.2) Kept in ZIGMon's storage (Get latest from GitHub fetches it, its
 // SHA-256 checked): downloaded from ZIGMon; while it is fetched, how far; none yet, Fetch brings it in.
+// (5.94.3) Downloads from: ZIGMon (its storage - the default) or GitHub (the signed release's own file, fetched by the
+// browser): every download of the Firmware section and the flasher follow it; kept in this browser
+function espDlFrom() { try { return localStorage.getItem('zigmonEspDlFrom') === 'github' ? 'github' : 'zigmon'; } catch (e) { return 'zigmon'; } }
+function espDlSet(v) { try { localStorage.setItem('zigmonEspDlFrom', v); } catch (e) { /* private mode: this page only */ } }
+function espDlGo(url, name) {
+  var a = el('a'); a.href = url; a.rel = 'noopener'; if (name) a.setAttribute('download', name);
+  document.body.appendChild(a); a.click(); a.remove();
+}
+function espDlGithub(body, btn) {
+  espAsk(Object.assign({action: 'fw_gh_link'}, body), btn).then(function (r) {
+    espDlGo(r.url, r.file);
+    toast(r.file + ' from GitHub (' + r.version + ') - SHA-256 ' + String(r.sha256 || '').slice(0, 12) + '…', true);
+  }, zoops);
+}
+function espDlPiGithub() {
+  espAsk({action: 'fw_pi_image'}).then(function (r) {
+    if (!r || !r.ok) { zoops(new Error((r && r.error) || 'no image')); return; }
+    espDlGo(r.url, r.name);
+    toast(r.name + ' from GitHub - SHA-256 ' + String(r.sha256 || '').slice(0, 12) + '…', true);
+  }, zoops);
+}
+function espDlHook(a, body) {
+  a.addEventListener('click', function (e) {
+    if (espDlFrom() !== 'github') return;
+    e.preventDefault();
+    espDlGithub(body, null);
+  });
+  if (espDlFrom() === 'github') a.title += ' - from GitHub';
+}
+function espDlPick() {
+  var now = espDlFrom(), w = el('div', 'espfw-dlfrom');
+  w.appendChild(el('span', 'espfw-dlfrom-l', 'Downloads from'));
+  [['zigmon', 'ZIGMon', 'The copies kept in ZIGMon (Get latest from GitHub keeps every file of the release)'],
+   ['github', 'GitHub', 'The signed release\'s own files, fetched by this browser from GitHub']].forEach(function (o) {
+    var b = el('button', 'espfw-dlfrom-b' + (o[0] === now ? ' on' : ''), o[1]); b.type = 'button'; b.dataset.from = o[0]; b.title = o[2];
+    b.setAttribute('aria-pressed', o[0] === now ? 'true' : 'false');
+    b.onclick = function () { if (espDlFrom() === o[0]) return; espDlSet(o[0]); ESP.fwSig = ''; drawEspFw(); };
+    w.appendChild(b);
+  });
+  return w;
+}
 function espFwPiImageBtn() {
   var pi = espFwData().pi_image || {}, k = pi.kept, f = pi.fetching;
   var b = el('button', 'btn small espfw-sdimg'); b.type = 'button';
@@ -45204,6 +45254,7 @@ function espFwPiImageBtn() {
   b.title = 'The whole SD card image ' + k.version + ' for a Raspberry Pi Zero 2 W (recovery or a new card), kept in ZIGMon ('
     + sizeText(k.size) + ', from GitHub ' + (k.release || '') + '). Write it with the desktop app (Devices - Raspberry Pi SD card) or any card writer.';
   b.onclick = function () {
+    if (espDlFrom() === 'github') { espDlPiGithub(); return; }   // (5.94.3) as chosen in Downloads from
     var a = el('a'); a.href = '?api=esp-pi-image&name=' + encodeURIComponent(k.name); a.setAttribute('download', k.name);
     document.body.appendChild(a); a.click(); a.remove();
     zmodal('SD card image ' + k.version, function (body) {
@@ -45214,7 +45265,8 @@ function espFwPiImageBtn() {
       body.appendChild(sh);
       body.appendChild(el('p', 'note', 'Write it with the desktop app (Devices - Raspberry Pi SD card - A file on this computer) '
         + 'or any card writer; zigmon-gw.txt on the card takes the Wi-Fi for the first boot.'));
-    }, [{words: 'Close', close: true}]);
+    }, [{words: 'From GitHub instead', icon: 'cloud', go: function () { espDlPiGithub(); }},   // (5.94.3)
+      {words: 'Close', close: true}]);
   };
   return b;
 }
@@ -45225,6 +45277,7 @@ function espFwUf2Btn(f) {
   b.innerHTML = espSvg('download', 13) + ' UF2';
   b.title = 'The UF2 image for the first install: hold BOOTSEL, plug the Pico 2 W in, copy the file to the RPI-RP2 drive';
   b.onclick = function () {
+    if (espDlFrom() === 'github') { espDlGithub({kind: 'factory', chip: f.chip, board: f.board}, b); return; }   // (5.94.3)
     espAsk({action: 'fw_factory', chip: f.chip, board: f.board}, b).then(function (r) {
       var bin = atob(r.data || ''), u8 = new Uint8Array(bin.length);
       for (var i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
@@ -54263,6 +54316,7 @@ function drawEspFw() {
       dl.href = '?api=esp-fw-file&id=' + encodeURIComponent(f.id) + '&name=' + encodeURIComponent('ZigmonGateway-' + f.version + '-' + f.chip
         + (f.board && f.board !== 'generic' ? '-' + f.board : '') + '.bin');
       dl.setAttribute('download', '');
+      espDlHook(dl, {id: f.id});                       // (5.94.3) or from GitHub, as chosen
       if (f.chip === 'linux') dl.title += ' - the gateway program only, for an update; the SD image beside it is a whole card';
       if (f.chip === 'rp2350') dl.title += ' - the image for an update; UF2 beside it is the first install';
       acts.appendChild(dl);
@@ -54304,12 +54358,18 @@ function espFwGithubRow(g) {
   get.title = 'Fetches firmware.json and its signature from ' + (g.base || 'the release repository') + ', checks the signature, then each image, into the repository as its built-in entry.';
   get.onclick = function () {
     espGo('Get the gateway firmware from GitHub', '', function () {
-      return espAsk({action: 'fw_github'}, get).then(function (r) { ESP.fwSig = ''; drawEspFw(); return r.message || 'done'; });
+      // (5.94.3) in the background, each file a line in a progress dialog - not one long message at the end
+      return espAsk({action: 'fw_github', bg: true}, get).then(function (r) {
+        if (r && r.job) { ESP.d.firmware = Object.assign({}, ESP.d.firmware || {}, {github_job: r.job}); }
+        espGhDialog();
+        return '';
+      });
     });
   };
   var src = espBtn('Download source for Arduino IDE', 'download', 'espfw-gh-src');
   src.title = 'ZigmonGateway.zip - a folder per board (ESP32-S3, SLZB-06Mg26U, SLZB-06U, ESP32-C5, Waveshare ESP32-C5-WIFI6-KIT), each with the sketch to open in Arduino IDE and its Tools settings in ARDUINO-IDE.txt; checked against the signed firmware.json';
   src.onclick = function () {
+    if (espDlFrom() === 'github') { espDlGithub({kind: 'source'}, src); return; }   // (5.94.3)
     espGo('Download the gateway source', '', function () {
       return espAsk({action: 'fw_source'}, src).then(function (r) {
         var bin = atob(r.data || ''), u8 = new Uint8Array(bin.length);
@@ -54336,6 +54396,7 @@ function espFwGithubRow(g) {
   acts.appendChild(src);
   acts.appendChild(get);
   row.appendChild(acts);
+  row.appendChild(espDlPick());                       // (5.94.3) ZIGMon's copies or GitHub's, for every download
   return row;
 }
 function espFwBatchBox(b, inDlg) {
@@ -54619,6 +54680,7 @@ function espRfwTable(fw) {
     dl.title = 'Download radio firmware ' + f.version + ' (' + espRfwFor(f) + ')';
     dl.href = '?api=esp-fw-file&id=' + encodeURIComponent(f.id) + '&name=' + encodeURIComponent('zigmon-radio-' + f.version + '-' + f.target + '.gbl');
     dl.setAttribute('download', '');
+    espDlHook(dl, {id: f.id});
     acts.appendChild(dl);
     var del = el('button', 'btn small danger'); del.type = 'button'; del.innerHTML = espSvg('trash', 13);
     del.title = (f.running_on || []).length ? 'Kept while ' + espRunOnWords(f.running_on) + ' run' + (f.running_on.length === 1 ? 's' : '') + ' it' : 'Delete it from the repository';
@@ -54676,6 +54738,7 @@ function espRimgTable(imgs) {
     dl.title = 'Download ' + (f.name || 'the image');
     dl.href = '?api=esp-fw-file&id=' + encodeURIComponent(f.id) + '&name=' + encodeURIComponent(f.name || (f.mode + '.gbl'));
     dl.setAttribute('download', '');
+    espDlHook(dl, {id: f.id});
     acts.appendChild(dl);
     var del = el('button', 'btn small danger'); del.type = 'button'; del.innerHTML = espSvg('trash', 13);
     del.title = 'Delete it from the repository';
@@ -56044,6 +56107,70 @@ function espTplApplyDialog(C, t) {
 
 /* an administrator's action from these panes: what it says said once (a toast); an error already
    said in its own dialog ({stopped: true}) not said again */
+// (5.94.3) Get latest from GitHub: what is fetched, file by file - fetching (its bar moving), new, already here, failed -
+// the SD card image with its MB, a bar over the whole; asked of ZIGMon every second while the dialog is open
+var ESP_GH_WORDS = {queued: ['Waiting', 'dim'], fetching: ['Fetching', 'busy'], checked: ['Checked', 'busy'], 'new': ['New', 'ok'],
+                    same: ['Already here', 'ok'], failed: ['Failed', 'crit'], skipped: ['Not fetched', 'warn']};
+function espGhDialog() {
+  var timer = null, open = true;
+  function paint(body) {
+    var job = (ESP.d && ESP.d.firmware && ESP.d.firmware.github_job) || null;
+    body.innerHTML = '';
+    if (!job) { body.appendChild(el('p', 'note', 'Asking GitHub…')); return; }
+    var items = job.items || [], done = items.filter(function (it) { return /^(new|same|failed|skipped)$/.test(it.state); }).length;
+    var over = !job.running;
+    var head = el('div', 'espfw-item ' + (job.error ? 'crit' : over ? 'ok' : 'busy'));
+    var hh = el('div', 'espfw-item-h');
+    hh.appendChild(espIcon('cloud', 16));
+    hh.appendChild(el('b', '', job.version ? 'Release ' + job.version : 'From GitHub'));
+    var w = job.error ? ['Failed', 'crit'] : over ? ['Done', 'ok'] : ['Fetching ' + done + ' of ' + (items.length || '…'), 'busy'];
+    var st = el('span', 'espfw-st ' + w[1]); st.appendChild(el('i')); st.appendChild(document.createTextNode(w[0])); hh.appendChild(st);
+    head.appendChild(hh);
+    var bar = el('div', 'espfw-bar'), fill = el('span'); fill.style.width = (items.length ? Math.round(100 * done / items.length) : 3) + '%';
+    if (!over && !items.length) fill.classList.add('pulse');
+    bar.appendChild(fill); head.appendChild(bar);
+    if (job.error) head.appendChild(el('div', 'espfw-say', job.error));
+    body.appendChild(head);
+    items.forEach(function (it) {
+      var ww = ESP_GH_WORDS[it.state] || [it.state, 'dim'];
+      var box = el('div', 'espfw-item espfw-gh-it ' + (ww[1] === 'dim' ? '' : ww[1]));
+      box.dataset.key = it.key;
+      var h = el('div', 'espfw-item-h');
+      h.appendChild(espIcon(it.key === 'sd' ? 'disk' : it.key === 'radio' ? 'radio' : 'chip', 15));
+      h.appendChild(el('b', '', it.label));
+      if (it.size) h.appendChild(el('span', 'espfw-ft', sizeText(it.size)));
+      var s2 = el('span', 'espfw-st ' + ww[1]); s2.appendChild(el('i')); s2.appendChild(document.createTextNode(ww[0])); h.appendChild(s2);
+      box.appendChild(h);
+      if (it.state === 'fetching' || it.state === 'checked') {
+        var b2 = el('div', 'espfw-bar'), f2 = el('span');
+        if (it.got && it.size) f2.style.width = Math.min(100, Math.round(100 * it.got / it.size)) + '%';
+        else { f2.style.width = '100%'; f2.classList.add('pulse'); }
+        b2.appendChild(f2); box.appendChild(b2);
+        if (it.got && it.size) box.appendChild(el('div', 'espfw-say', sizeText(it.got) + ' of ' + sizeText(it.size)));
+      }
+      if (it.note && it.state !== 'fetching') box.appendChild(el('div', 'espfw-say', it.note));
+      body.appendChild(box);
+    });
+  }
+  function tick() {
+    if (!open) return;
+    api('esp-admin').then(function (d) {
+      if (!open) return;
+      ESP.d = d; ESP.fwSig = '';
+      var b = document.querySelector('#zmodal-body.espfw-gh-dlg');
+      if (b) paint(b);
+      var job = d.firmware && d.firmware.github_job;
+      if (job && !job.running) { drawEsp(); return; }
+      timer = setTimeout(tick, 1000);
+    }, function () { timer = setTimeout(tick, 3000); });
+  }
+  zmodal('Get latest from GitHub', function (body) {
+    body.classList.add('espfw-dlg', 'espfw-gh-dlg');
+    paint(body);
+  }, [{words: 'Close', close: true, go: function () { open = false; if (timer) clearTimeout(timer); }}], 'medium');
+  ZM.onClose = function () { open = false; if (timer) clearTimeout(timer); };
+  timer = setTimeout(tick, 600);
+}
 function espGo(title, text, fn) {
   if (!signedIn()) { withPin(title, text, fn); return; }
   fn('').then(function (m) { if (m) toast(m, true); }, function (e) { if (!(e && e.stopped)) zoops(e); });
@@ -56265,7 +56392,7 @@ function flHero(icon, title, words, more) {
 function flashNewEsp() {
   if (FL && FL.busy) return;
   FL = {mode: 'flash', steps: FL_STEPS, title: 'Flash a new ESP', step: 1, lines: [], secrets: [], gen: -1, termOpen: false, builds: null, buildsErr: '',
-        erase: true, backup: false};
+        erase: true, backup: false, src: espDlFrom()};   // (5.94.3) the image from ZIGMon or GitHub, as Downloads from says
   // what there is to flash: asked of ZIGMon (it reads the signed firmware.json) while the person plugs the ESP in
   FL.buildsAsk = post('esp-admin', {action: 'fw_flash_builds'}).then(function (r) { if (FL) FL.builds = r; return r; },
     function (e) { if (FL) FL.buildsErr = String((e && e.message) || e); return null; });
@@ -56481,6 +56608,21 @@ function flConnectStep(err) {
 }
 // (5.94.1) the board kind, the flasher's first choice: an ESP (ESP32-S3, ESP32-C5, SLZB, M5Stack Core2 - its serial port,
 // esptool) or a Raspberry Pi Pico 2 W (its UF2 copied to the RP2350 drive) - each a card, the other one click away
+// (5.94.3) where the signed image comes from: ZIGMon's storage (kept by Get latest from GitHub, the default) or GitHub
+// itself, as the desktop app offers - either way checked against the signed firmware.json's SHA-256
+function flSrcPick(mine, redraw) {
+  var now = mine.src === 'github' ? 'github' : 'zigmon';
+  var w = el('div', 'fl-src');
+  w.appendChild(el('span', 'fl-src-l', 'Image from'));
+  [['zigmon', 'ZIGMon', 'kept in ZIGMon by Get latest from GitHub'], ['github', 'GitHub', 'fetched from the release now']].forEach(function (o) {
+    var b = el('button', 'fl-src-b' + (o[0] === now ? ' on' : ''), o[1]); b.type = 'button'; b.dataset.src = o[0]; b.title = o[2];
+    b.setAttribute('aria-pressed', o[0] === now ? 'true' : 'false');
+    b.onclick = function () { if (mine.src === o[0] || (!mine.src && o[0] === 'zigmon')) return; mine.src = o[0]; redraw(); };
+    w.appendChild(b);
+  });
+  w.appendChild(el('span', 'fl-src-n', 'checked against the signed SHA-256 either way'));
+  return w;
+}
 function flKindPick(now) {
   var w = el('div', 'fl-kind');
   [['esp', 'chip', 'An ESP32', 'ESP32-S3, ESP32-C5, SLZB-06U / 06Mg26U, M5Stack Core2 - over its USB serial port'],
@@ -56771,6 +56913,7 @@ function flBoardStep() {
         tg.appendChild(tchoice('own', 'upload', 'Your own image', 'A full image from your computer - a build to try before it is '
           + 'released, or another firmware - written at 0x0. Not signed by ZIGMon: checked for this chip, its SHA-256 shown.', ''));
         main.appendChild(tg);
+        if (mine.target === 'zigmon' && builds.length) main.appendChild(flSrcPick(mine, draw));
       }
       if (mine.target === 'slzbos') return;
       if (mine.target === 'own') return flOwnPicker(main, mine, draw);
@@ -57146,7 +57289,7 @@ function flFlashRun() {
   phase('get', 'now');
   var slzbos = mine.target === 'slzbos';
   (ownImg ? flOwnBytes(mine) : post('esp-admin', slzbos ? {action: 'fw_slzb_factory', family: (FL_SLZB[mine.chip] || {}).family}
-                           : {action: 'fw_factory', chip: mine.chip, board: mine.board})).then(function (f) {
+                           : {action: 'fw_factory', chip: mine.chip, board: mine.board, from: mine.src || 'zigmon'})).then(function (f) {
     if (FL !== mine) throw {stopped: true};
     if (ownImg) return f;
     var bin = atob(f.data || ''), u8 = new Uint8Array(bin.length);
@@ -57895,7 +58038,7 @@ function flPicoTouch(port) {
   }).then(function () { return flDelay(200); }).then(close);
 }
 function flPicoGetUf2(mine) {
-  return post('esp-admin', {action: 'fw_factory', chip: 'rp2350', board: 'rpi-pico2w'}).then(function (f) {
+  return post('esp-admin', {action: 'fw_factory', chip: 'rp2350', board: 'rpi-pico2w', from: mine.src || 'zigmon'}).then(function (f) {
     if (f.kind !== 'uf2') throw new Error('ZIGMon sent no UF2 for the Pico 2 W');
     var bin = atob(f.data || ''), u8 = new Uint8Array(bin.length);
     for (var i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
@@ -57920,7 +58063,8 @@ function flPicoStart() {
   if (FL && FL.busy) return;
   var keep = FL ? {builds: FL.builds, buildsAsk: FL.buildsAsk} : {};
   FL = {mode: 'flash', target: 'pico', steps: FL_STEPS, title: 'Flash a Raspberry Pi Pico 2 W', step: 1, lines: [], secrets: [], gen: -1,
-        termOpen: false, builds: keep.builds || null, buildsErr: '', chip: 'rp2350', chipName: 'RP2350', board: 'rpi-pico2w', erase: false};
+        termOpen: false, builds: keep.builds || null, buildsErr: '', chip: 'rp2350', chipName: 'RP2350', board: 'rpi-pico2w', erase: false,
+        src: espDlFrom()};
   FL.buildsAsk = keep.buildsAsk || post('esp-admin', {action: 'fw_flash_builds'}).then(function (r) { if (FL) FL.builds = r; return r; },
     function (e) { if (FL) FL.buildsErr = String((e && e.message) || e); return null; });
   flPicoConnect();
@@ -57929,6 +58073,7 @@ function flPicoConnect(err) {
   var mine = FL, why = flPicoSupported();
   flShow(1, function (main) {
     main.appendChild(flKindPick('pico'));                     // (5.94.1) back to an ESP from here
+    main.appendChild(flSrcPick(mine, function () { flPicoConnect(err); }));   // (5.94.3) ZIGMon's copy or GitHub's
     main.appendChild(flHero('usb', 'Put the Pico 2 W into its bootloader',
       'Hold the white BOOTSEL button, plug the USB cable in (a cable that carries data), then let go: a drive named RP2350 appears. '
       + 'ZIGMon writes its gateway firmware onto that drive - nothing to install.',

@@ -433,6 +433,17 @@ try:
           and all(n == 'README.txt' or n.split('/')[0] in [v[0] for v in esp32_fw_dist.VARIANTS] + [esp32_fw_dist.WEB_FOLDER] for n in names)
           and 'web-sources/app.js' in names and not any('/ZigmonGateway/web/' in n for n in names), 'the zip: %r' % names[:5])
     release('1.0.6', tamper='zip')
+    # (5.94.3) the zip fetched before is kept in ZIGMon and served from there (checked again as it is read); GitHub's
+    # changed copy is asked only once that is gone - and refused
+    code, out = esp({'action': 'fw_source'})
+    check(code == 200 and base64.b64decode(out.get('data') or '') == SRC_ZIP.read_bytes(), 'the zip kept in ZIGMon: %s' % code)
+    # (5.94.3) Downloads from: GitHub - the release file's own address, found in the signed firmware.json by its SHA-256
+    code, out = esp({'action': 'fw_gh_link', 'kind': 'source'})
+    check(code == 200 and out.get('url', '').startswith('https://') and out['url'].endswith('.zip') and out.get('sha256'),
+          'the source zip on GitHub: %s %r' % (code, out))
+    code, out = esp({'action': 'fw_gh_link', 'id': 'nope'})
+    check(code == 400 and 'no such file' in out.get('error', ''), 'a link for no file: %s %r' % (code, out))
+    shutil.rmtree(str(W / 'esp-firmware' / 'files'), ignore_errors=True)
     code, out = esp({'action': 'fw_source'})
     check(code == 400 and 'is not the file firmware.json describes' in out.get('error', ''), 'a changed zip: %s %r' % (code, out))
     release('1.0.6', src=False)

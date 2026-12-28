@@ -54,6 +54,33 @@ fs.mkdirSync(cfg.shots, {recursive: true});
       ok(tag && /1\.0\.8 esp32s3 from GitHub, signed|1\.0\.8 esp32c3 from GitHub, signed/.test(tag), W + 'the built-in entry: ' + tag);
       const said = await p.evaluate(() => document.querySelector('#esp-fw-host .espfw-gh-t').textContent);
       ok(/Last fetched .*firmware 1\.0\.8, signed by zigmon-release-test/.test(said), W + 'the row after: ' + said);
+      // (5.94.3) a progress dialog, a line per file, each ending new or already here - not a long message
+      await p.waitForFunction(() => { const b = document.querySelector('#zmodal-body.espfw-gh-dlg');
+        return b && !/Fetching \d+ of/.test(b.textContent) && /Done|Failed/.test(b.textContent); }, null, {timeout: 30000}).catch(() => {});
+      const dlg = await p.evaluate(() => {
+        const b = document.querySelector('#zmodal-body.espfw-gh-dlg');
+        return b ? {lines: Array.from(b.querySelectorAll('.espfw-gh-it')).map((x) => x.dataset.key + ':' + x.querySelector('.espfw-st').textContent),
+                    head: b.querySelector('.espfw-item .espfw-st').textContent} : null;
+      });
+      ok(dlg && dlg.head === 'Done' && dlg.lines.some((l) => /^fw:esp32s3:generic:(New|Already here)$/.test(l))
+         && dlg.lines.some((l) => /^files:/.test(l)) && dlg.lines.some((l) => /^sd:/.test(l)),
+         W + '(5.94.3) Get latest shows its progress, file by file: ' + JSON.stringify(dlg));
+      await p.screenshot({path: cfg.shots + '/' + vw[2] + '-github-progress.png'});
+      await p.evaluate(() => closeZModal());
+      // (5.94.3) Downloads from: ZIGMon by default; GitHub sends the browser to the release's own file
+      const from = await p.evaluate(() => Array.from(document.querySelectorAll('#esp-fw-host .espfw-dlfrom-b')).map((b) => b.dataset.from + (b.classList.contains('on') ? '*' : '')).join());
+      ok(from === 'zigmon*,github', W + '(5.94.3) Downloads from: ' + from);
+      await p.click('#esp-fw-host .espfw-dlfrom-b[data-from=github]');
+      const went = await p.evaluate(async () => {
+        const real = HTMLAnchorElement.prototype.click; let to = '';
+        HTMLAnchorElement.prototype.click = function () { to = this.href; };
+        document.querySelector('#esp-fw-host .espfw-gh-src').click();
+        await new Promise((r) => setTimeout(r, 1500));
+        HTMLAnchorElement.prototype.click = real;
+        return to;
+      });
+      ok(/\/esp32\/dist\/ZigmonGateway-1\.0\.8\.zip$|\/ZigmonGateway[^/]*\.zip$/.test(went), W + '(5.94.3) the source from GitHub: ' + went);
+      await p.click('#esp-fw-host .espfw-dlfrom-b[data-from=zigmon]');
     }
     // Download source: a file named ZigmonGateway.zip, the size of the signed zip
     const [dl] = await Promise.all([p.waitForEvent('download', {timeout: 60000}), p.click('#esp-fw-host .espfw-gh-src')]);

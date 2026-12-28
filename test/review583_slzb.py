@@ -19,6 +19,7 @@ Fails before: there was no fw_slzb_factory, no SLZB-06U, no TI image.
 import base64
 import hashlib
 import json
+import shutil
 import struct
 import subprocess
 import sys
@@ -109,6 +110,26 @@ d.store.flush(5)
 with d.store.lock:
     ev = [x[0] for x in d.store.db.execute('SELECT detail FROM events ORDER BY id').fetchall()]
 check(any('SLZB-OS v3.4.8 (esp32s3) fetched from updates.smlight.tech by owner' in e for e in ev), 'the event: %r' % ev[-3:])
+# (5.94.3) the newest SLZB-OS fetched is kept in ZIGMon: taken from there while SMLIGHT lists that version still, and
+# when SMLIGHT does not answer at all
+kept = sorted(p.name for p in d.esp_files_dir().glob('slzbos-*.bin'))
+check(kept == ['slzbos-classic-v3.4.8.bin', 'slzbos-u-v3.4.8.bin'], 'SLZB-OS kept in ZIGMon: %r' % kept)
+n_asked = len(asked)
+serve[zigmon.slzb_os_url('u', 'v3.4.8')] = b'changed on the server'
+r = d.esp_fw_slzb_factory('u', 'owner')
+check(base64.b64decode(r['data']) == s3 and not any('slzb-os-u' in u for u in asked[n_asked:]), 'not taken from ZIGMon: %r' % asked[n_asked:])
+real_get = zigmon.esp_gh_get
+
+
+def offline(url, most, into=None):
+    raise OSError('no route to host')
+
+
+zigmon.esp_gh_get = offline
+r = d.esp_fw_slzb_factory('classic', 'owner')
+check(r['version'] == 'v3.4.8' and base64.b64decode(r['data']) == cl, 'SMLIGHT offline: not the copy kept here')
+zigmon.esp_gh_get = real_get
+shutil.rmtree(str(d.esp_files_dir()))           # what follows asks SMLIGHT itself
 for fam, img, why in (('u', cl, 'another chip'), ('nope', s3, 'family')):
     serve[zigmon.slzb_os_url('u', 'v3.4.8')] = img
     try:
