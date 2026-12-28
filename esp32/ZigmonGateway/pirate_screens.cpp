@@ -673,6 +673,23 @@ void drawLook(gfx::Canvas& cv, int x, int y, int w, int h, const char* label, co
   wd.accent = accent;
   copyText(wd.label, sizeof wd.label, label);
   copyText(wd.value, sizeof wd.value, value);
+  if (wd.style == S_LABEL || wd.style == S_DOT) {
+    // the name is the tile ("label": large, its value under it; "dot": the state as a dot in the corner, the name and
+    // value centred) - the lamp widget would draw these two as classic
+    uint16_t lamp = wd.col == C_DIM ? gfx::LINE2 : (haveAccent && wd.col != C_CRIT ? accent : colRgb(wd.col));
+    cv.round(x, y, w, h, 8, gfx::PANEL);
+    if (wd.style == S_LABEL) {
+      cv.rect(x + 6, y + 5, w - 12, 3, lamp);
+      float sz = fit(cv, wd.label, h >= 60 ? 19.0f : 15.0f, w - 10, true);
+      cv.text(x + w / 2, y + h / 2 + (wd.value[0] ? 0 : (int)(sz * 0.36f)), wd.label, sz, gfx::TEXT, gfx::CENTER, true, w - 10);
+      if (wd.value[0]) cv.text(x + w / 2, y + h / 2 + (int)sz + 2, wd.value, 11, wd.col == C_DIM ? gfx::DIM : lamp, gfx::CENTER, false, w - 10);
+    } else {
+      cv.disc(x + w - 10, y + 10, 5, lamp);
+      cv.text(x + w / 2, y + h / 2 + 3, wd.label, h >= 60 ? 13.5f : 12, gfx::TEXT, gfx::CENTER, true, w - 22);
+      if (wd.value[0]) cv.text(x + w / 2, y + h / 2 + 19, wd.value, 11, gfx::DIM, gfx::CENTER, false, w - 12);
+    }
+    return;
+  }
   drawWidgetAt(cv, wd, x, y, w, h, 0, 0, 0);
 }
 
