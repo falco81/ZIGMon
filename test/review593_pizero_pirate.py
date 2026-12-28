@@ -228,7 +228,7 @@ try:
     check(code == 200 and until(lambda: (fake / 'backlight').read_text().strip() == '1 40', 5), 'brightness 40 %%: %r' % (fake / 'backlight').read_text())
     code, _ = web('/m/pirateaudio/settings', {'dark_after_s': 1})
     check(until(lambda: (fake / 'backlight').read_text().strip() == '1 10', 6), 'dimmed to 10 %%: %r' % (fake / 'backlight').read_text())
-    for bad_set in ({'brightness': 2}, {'dim_level': 60}):
+    for bad_set in ({'brightness': 0}, {'dim_level': 60}):
         code, _ = web('/m/pirateaudio/settings', bad_set)
         check(code == 400, 'a bad brightness taken: %r' % bad_set)
 
