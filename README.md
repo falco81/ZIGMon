@@ -2423,7 +2423,9 @@ H&T Gen3 and a Plug M Gen3 over `shellies/`:
 * a polled sensor, GET and POST webhook pushes, and a push carrying nothing usable
 * the installer's dry run
 
-Current version: **5.95.1**
+Current version: **5.95.2**
+
+5.95.2 — **A GitHub download that stalls is asked again.** Get latest from GitHub could fail one file with "The read operation timed out" (raw.githubusercontent.com stopped sending for 60 s in the middle of the 15 MB Arduino source zip - not a rate limit, which is a 403 / 429, and not something a GitHub key changes: ZIGMon asks GitHub's API once for the releases, kept 10 minutes). Every GitHub download - the firmware, the radio images, the factory images, the source zip - is now asked again when it stalls, drops or GitHub answers 429 / 5xx: three tries in all, 3 s and 10 s apart; a 404 or a refusal of ours is not.
 
 5.95.1 — **Gentle start for an update; the Wi-Fi power on the Wi-Fi page** (gateway firmware 1.15.8). A gateway on a weak power supply browns out at its start's peak current, and a reset while a new firmware is on trial sends it back to the one before ("it did not start properly and went back by itself"). **Gentle start** in Update… and Update all… (off by default, for that update only): the new firmware starts its Wi-Fi at 8.5 dBm and takes its own TX power back once it is confirmed - or after a rollback - and the switch is off again for the next update; the card says "gentle start". Gateways from firmware 1.15.8 (it is kept by the firmware that receives the update and used by the one it starts). **The Wi-Fi radio on the Wi-Fi page**: its TX power (Automatic, or 2 to 19.5 dBm) and power save are a Radio card on the gateway's Wi-Fi page, tried first and undone in 60 s if the gateway loses the network; the Network page has them no more (one place), a link instead.
 

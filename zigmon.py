@@ -31,7 +31,7 @@ command line for testing:
 """
 
 # Bumped by hand with every change to this file.
-__version__ = '5.95.1'
+__version__ = '5.95.2'
 # (5.44) the level of the system parts this version needs install.sh to have
 # put in - the same number as SYSTEM_LEVEL in install.sh, which writes it to
 # /etc/zigmon-system.json. Raised by a release whose system parts must be put
@@ -13010,7 +13010,40 @@ def esp_gh_base(url=None):
     return 'https://%s%s/esp32/dist/' % (u.netloc, path)
 
 
-def esp_gh_get(url, limit, into=None):
+ESP_GH_TRIES = 3          # (5.95.2) a stalled or dropped download from GitHub asked again, this many times in all
+ESP_GH_PAUSE_S = (3, 10)  # the pauses between the tries
+
+
+def esp_gh_transient(e):
+    """(5.95.2) Whether a GitHub download failed in a way worth asking again: a read that stalled (no byte for 60 s),
+    a connection dropped or refused on the way, or GitHub's own 429 / 5xx - not a 404, not a refusal of ours."""
+    import urllib.error
+    code = getattr(e, 'code', None)
+    if isinstance(e, urllib.error.HTTPError):
+        return code == 429 or (isinstance(code, int) and 500 <= code <= 599)
+    if isinstance(e, (socket.timeout, TimeoutError, ConnectionError, http.client.IncompleteRead,
+                      http.client.RemoteDisconnected, ssl.SSLError)):
+        return True
+    if isinstance(e, urllib.error.URLError):
+        return isinstance(e.reason, (socket.timeout, TimeoutError, ConnectionError, OSError))
+    return False
+
+
+def esp_gh_get(url, limit, into=None, pause=time.sleep):
+    """The bytes at an https:// address (or into a file), at most limit of them - asked again (ESP_GH_TRIES in all)
+    when the download stalls or drops on the way (esp_gh_transient); a file being written starts afresh."""
+    for n in range(ESP_GH_TRIES):
+        try:
+            return _esp_gh_get_once(url, limit, into)
+        except Exception as e:                           # noqa: BLE001 - the last one goes up as it is
+            if n + 1 >= ESP_GH_TRIES or not esp_gh_transient(e):
+                raise
+            log('GitHub: %s - %s, asked again' % (url.rsplit('/', 1)[-1][:80], esp_words(str(getattr(e, 'reason', None) or e), 80)),
+                'info')
+            pause(ESP_GH_PAUSE_S[min(n, len(ESP_GH_PAUSE_S) - 1)])
+
+
+def _esp_gh_get_once(url, limit, into=None):
     """The bytes at an https:// address (or into a file), at most limit of them. A redirect is
     followed only to https:// on the same host or one of GitHub's (ESP_GH_HOSTS), at most 3."""
     import urllib.request
