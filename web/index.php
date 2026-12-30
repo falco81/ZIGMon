@@ -61869,6 +61869,7 @@ function audRepeatWords(r) {
 function audDoLabel(a) {
   var s = String(a || '');
   if (s === 'stop-sound') return '\u23f9 stop the sound (and the siren)';
+  if (s === 'stop-record') return '\u23f9 stop recording';
   if (/^record:\d+$/.test(s)) return '\u23fa record ' + s.slice(7) + ' s';
   var p = audDoParts(s);
   if (!p) return null;
@@ -61883,7 +61884,8 @@ function audDoOptions(st, target, current) {
            ['sound:b-doorbell;p=2;r=once', '\ud83d\udd14 doorbell chime'],
            ['stop-sound', '\u23f9 stop the sound (and the siren)'],
            ['record:', '\u23fa record \u2026 s'],
-           ['record:30', '\u23fa record 30 s']];
+           ['record:30', '\u23fa record 30 s'],
+           ['stop-record', '\u23f9 stop recording']];   // (5.96.3) record until a PIR clears: this in the other rule
   return o;
 }
 function audIsTarget(target) { return String(target || '').indexOf('audio:') === 0; }

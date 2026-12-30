@@ -4580,7 +4580,7 @@ def valid_action(do):
         return 'box:%s' % boxed[0] + (':' + '.'.join(str(i) for i in boxed[1]) if boxed[1] is not None else '')
     if do.lower() in ESP_ACTION_WORDS:          # (5.59.4) an ESP32 gateway's entity: its own action
         return do.lower()
-    if re.match(r'^(sound:|record:|stop-sound$|siren:)', do.lower()):   # (5.90) a gateway's audio module
+    if re.match(r'^(sound:|record:|stop-sound$|stop-record$|siren:)', do.lower()):   # (5.90) a gateway's audio module; (5.96.3) stop-record
         return audio_do_clean(do)
     tv_do = SamsungTVs.tv_valid_do(do)          # a Samsung TV: power:, key:, app:, volume:, channel:
     if tv_do:
@@ -28473,11 +28473,14 @@ def audio_do_clean(do):
     """(5.90) The audio actions as every editor writes them, in one form, or None:
       sound:<id>[;v=0-100][;p=0-3][;r=once|nN|sN|loop]   play a sound (p=3 is the siren's priority)
       record:<seconds>                                   record what a gateway hears
-      stop-sound                                         stop what plays (and the siren)"""
+      stop-sound                                         stop what plays (and the siren)
+      stop-record                                        (5.96.3) end a recording: a PIR clear, a second press"""
     s = str(do or '').strip()
     low = s.lower()
     if low in ('stop-sound', 'siren:off'):
         return 'stop-sound'
+    if low == 'stop-record':
+        return 'stop-record'
     if low == 'siren:on':
         return 'sound:%s;p=3;r=loop' % AUDIO_SIREN
     m = re.match(r'^record:(\d{1,4})$', low)
@@ -29754,6 +29757,11 @@ class AudioMixin(object):
         try:
             if clean == 'stop-sound':
                 self.audio_stop(None if gws == '*' else gws, origin=origin)
+            elif clean == 'stop-record':
+                # (5.96.3) "record until the PIR clears": one rule records (record:3600), the other ends it here
+                rows = self.audio_rows() if gws == '*' else [self._aud_row(g) for g in gws]
+                for r in rows:
+                    self.audio_capture_stop(r['id'], origin=origin, quiet=True)
             elif clean.startswith('record:'):
                 rows = self.audio_rows() if gws == '*' else [self._aud_row(g) for g in gws]
                 for r in rows:

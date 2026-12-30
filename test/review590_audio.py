@@ -454,7 +454,8 @@ try:
              {'device': 'zigmon-test', 'key': 'occupancy', 'op': '==', 'value': 1, 'plug': 'audio:' + GW2 + ',' + GW1,
               'do': 'sound:B-PING;r=n2;v=50'},
              {'device': 'zigmon-test', 'key': 'occupancy', 'op': '==', 'value': 1, 'plug': 'audio:' + GW2, 'do': 'record:30'},
-             {'device': 'zigmon-test', 'key': 'occupancy', 'op': '==', 'value': 0, 'plug': 'audio:*', 'do': 'stop-sound'}]
+             {'device': 'zigmon-test', 'key': 'occupancy', 'op': '==', 'value': 0, 'plug': 'audio:*', 'do': 'stop-sound'},
+             {'device': 'zigmon-test', 'key': 'occupancy', 'op': '==', 'value': 0, 'plug': 'audio:' + GW2, 'do': 'stop-record'}]
     try:
         clean = d._validate_rules(rules)
     except ValueError as e:
@@ -462,7 +463,8 @@ try:
         check(False, 'the audio rules refused: %s' % e)
     check([(r['plug'], r['do']) for r in clean] == [('audio:*', 'sound:b-siren-wail;p=3;r=loop'),
                                                     ('audio:%s,%s' % (GW1, GW2), 'sound:b-ping;v=50;p=1;r=n2'),
-                                                    ('audio:' + GW2, 'record:30'), ('audio:*', 'stop-sound')],
+                                                    ('audio:' + GW2, 'record:30'), ('audio:*', 'stop-sound'),
+                                                    ('audio:' + GW2, 'stop-record')],
           'the rules as kept: %r' % [(r['plug'], r['do']) for r in clean])
     for badr, why in (({'do': 'sound:b-ping;p=9'}, 'priority 9'), ({'do': 'record:0'}, 'record 0'),
                       ({'do': 'sound:../x'}, 'a path for a sound'), ({'plug': 'audio:ffffffffffff'}, 'an unknown gateway')):
@@ -484,6 +486,12 @@ try:
     rc = next((c for c in d._aud()['caps'].values() if c['gw'] == GW2), None)
     check(rc and rc['trigger'] == 'rule' and rc['rule'] == 'PIR hall at night' and rc['record'], 'its trigger kept: %r'
           % ({k: rc[k] for k in ('trigger', 'rule', 'record')} if rc else None))
+    # (5.96.3) record until the PIR clears: the other rule ends the recording
+    ncs = garage.audio_capture_stops
+    d._fire_target(('audio', GW2), 'stop-record', 'rule: PIR hall clear')
+    check(until(lambda: garage.audio_capture_stops > ncs, 5), 'stop-record ended the recording on the gateway')
+    check(until(lambda: not any(c['gw'] == GW2 and not c['ended'] for c in d._aud()['caps'].values()), 5),
+          'its capture ended in ZIGMon too')
     ns = len(hall.audio_stops)
     d._fire_target(('audio', '*'), 'stop-sound', 'rule: everybody home')
     check(until(lambda: len(hall.audio_stops) > ns, 5), 'the stop rule ran')
