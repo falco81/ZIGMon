@@ -482,3 +482,104 @@ void gwPicoRestart() {
 
 // Mbed TLS's millisecond clock (MBEDTLS_PLATFORM_MS_TIME_ALT)
 extern "C" int64_t mbedtls_ms_time(void) { return (int64_t)(time_us_64() / 1000u); }
+
+// ---- setup() and loop() on a stack of their own (pico_platform.h) ---------------------------------------------------
+extern void setup();
+extern void loop();
+static TaskHandle_t g_mainTask = nullptr;
+static void gwMainTask(void*) {
+  g_mainTask = xTaskGetCurrentTaskHandle();
+  setup();
+  for (;;) loop();
+}
+bool gwPicoMoveToMainTask(uint32_t stackBytes) {
+  if (g_mainTask && xTaskGetCurrentTaskHandle() == g_mainTask) return false;   // in it: the start goes on
+  TaskHandle_t h = nullptr;
+  // the core's own priority and core (core 0, as lwIP's and USB's tasks)
+  BaseType_t r;
+#if configUSE_CORE_AFFINITY && configNUMBER_OF_CORES > 1
+  r = xTaskCreateAffinitySet(gwMainTask, "main", (stackBytes + 3) / 4, nullptr, uxTaskPriorityGet(nullptr), 1 << 0, &h);
+#else
+  r = xTaskCreate(gwMainTask, "main", (stackBytes + 3) / 4, nullptr, uxTaskPriorityGet(nullptr), &h);
+#endif
+  if (r != pdPASS || !h) return false;   // no memory for it: the start goes on here
+  g_mainTask = h;
+  vTaskDelete(nullptr);   // the core's task ends here: its loop() never runs
+  return true;
+}
+
+// ---- crashes: kept for the next start, then an immediate watchdog reset (pico_platform.h) ---------------------------
+// arduino-pico's own handlers stop the core for good: the RP2350's hard fault handler is a breakpoint loop, and
+// FreeRTOS's stack overflow and failed-allocation hooks call panic(), which prints over USB with interrupts off and
+// then spins. USB stops answering (the port stays listed, a terminal hangs opening it) until the cable is pulled.
+namespace {
+struct CrashRec {
+  uint32_t magic;
+  uint32_t kind, pc, lr;
+  char task[16];
+  uint32_t check;
+};
+const uint32_t CRASH_MAGIC = 0x5a434831;   // "ZCH1"
+__attribute__((section(".uninitialized_data.zgwcrash"))) CrashRec g_crash;
+volatile uint32_t g_rtosAllocFails = 0;
+uint32_t crashCheck(const CrashRec& c) { return c.magic ^ c.kind ^ c.pc ^ c.lr ^ 0xa5a5a5a5u; }
+[[noreturn]] void crashReset() {
+  // the watchdog with the shortest delay: the reset reason reads "watchdog", so the next start counts this one as a crash
+  watchdog_enable(1, false);
+  for (;;) {}
+}
+}  // namespace
+
+extern "C" [[noreturn]] void gwPicoHardFault(uint32_t* frame) {
+  g_crash.magic = CRASH_MAGIC;
+  g_crash.kind = GW_PICO_CRASH_FAULT;
+  g_crash.pc = frame ? frame[6] : 0;   // the exception frame: r0-r3, r12, lr, pc, xpsr
+  g_crash.lr = frame ? frame[5] : 0;
+  g_crash.task[0] = 0;
+  g_crash.check = crashCheck(g_crash);
+  crashReset();
+}
+// the frame is on the stack that was in use: the process stack (a task) or the main stack (an interrupt)
+extern "C" __attribute__((naked)) void isr_hardfault(void) {
+  __asm volatile(
+      "movs r0, #4      \n"
+      "mov r1, lr       \n"
+      "tst r0, r1       \n"
+      "beq 1f           \n"
+      "mrs r0, psp      \n"
+      "b 2f             \n"
+      "1: mrs r0, msp   \n"
+      "2: ldr r1, =gwPicoHardFault \n"
+      "bx r1            \n");
+}
+
+extern "C" void vApplicationStackOverflowHook(TaskHandle_t, char* name) {
+  g_crash.magic = CRASH_MAGIC;
+  g_crash.kind = GW_PICO_CRASH_STACK;
+  g_crash.pc = g_crash.lr = 0;
+  size_t i = 0;
+  for (; name && name[i] && i + 1 < sizeof g_crash.task; i++) g_crash.task[i] = name[i];
+  g_crash.task[i] = 0;
+  g_crash.check = crashCheck(g_crash);
+  crashReset();
+}
+
+// a failed pvPortMalloc: xTaskCreate and the queue calls return their error, as on the ESP32
+extern "C" void vApplicationMallocFailedHook(void) { g_rtosAllocFails++; }
+uint32_t gwPicoRtosAllocFails() { return g_rtosAllocFails; }
+
+bool gwPicoLastCrash(uint32_t* kind, uint32_t* pc, uint32_t* lr, char* task, size_t taskLen) {
+  CrashRec c = g_crash;
+  g_crash.magic = 0;
+  if (c.magic != CRASH_MAGIC || c.check != crashCheck(c) || (c.kind != GW_PICO_CRASH_FAULT && c.kind != GW_PICO_CRASH_STACK))
+    return false;
+  if (kind) *kind = c.kind;
+  if (pc) *pc = c.pc;
+  if (lr) *lr = c.lr;
+  if (task && taskLen) {
+    size_t i = 0;
+    for (; i + 1 < taskLen && i + 1 < sizeof c.task && c.task[i]; i++) task[i] = c.task[i];
+    task[i] = 0;
+  }
+  return true;
+}

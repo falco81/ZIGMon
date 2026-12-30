@@ -9,6 +9,7 @@
 
 #include "core_auth.h"
 #include "core_board_hw.h"
+#include "core_bootcrumb.h"
 #include "core_eth.h"
 #include "core_cert.h"
 #include "core_cliline.h"
@@ -139,6 +140,7 @@ static const Cmd kCmds[] = {
     {"datafs", "datafs | datafs on erase | datafs off",
      "the data partition (1.3.0, off by default): the persistent log, events kept for ZIGMon; switching it on ERASES it"},
     {"coredump", "coredump | coredump clear", "the core dump of the last crash: task, cause, backtrace"},
+    {"boot", "boot | boot normal", "where the last start stopped (a hang or a crash), rescue mode; `boot normal` leaves it"},
     {"reboot", "reboot", "restart the gateway"},
     {"factory-reset", "factory-reset", "erase everything (asked twice: factory-reset, then factory-reset YES)"},
 };
@@ -210,6 +212,7 @@ static void cmdStatus() {
   }
   if (config::paired()) O().printf("  ZIGMon    paired with \"%s\"\n", config::zigmonName());
   else O().println("  ZIGMon    not paired (pair)");
+  if (bootcrumb::summary()[0]) O().printf("  boot      %s\n", bootcrumb::summary());
   O().print("  modules  ");
   for (size_t i = 0; i < registry::count(); i++)
     O().printf(" %s %s%s", registry::at(i)->id(), registry::at(i)->version(), registry::at(i)->enabled() ? "" : " (off)");
@@ -238,6 +241,7 @@ static void cmdStatusJson() {
   if (config::paired()) d["zigmon"] = config::zigmonName();
   d["pending"] = net::pending();
   d["fingerprint"] = cert::fingerprint();
+  if (bootcrumb::summary()[0]) bootcrumb::toJson(d["boot"].to<JsonObject>());   // (Pico) a start that stopped, rescue mode
   JsonObject w = d["wifi"].to<JsonObject>();
   w["ssid"] = n.ssid;
   w["connected"] = net::wifiConnected();
@@ -696,6 +700,8 @@ static void run(char* line) {
     } else {
       O().println("datafs | datafs on erase | datafs off");
     }
+  } else if (strcmp(c, "boot") == 0) {
+    bootcrumb::command(argc, argv, O());
   } else if (strcmp(c, "coredump") == 0) {  // (1.3.0)
     String err;
     if (argc == 2 && strcmp(argv[1], "clear") == 0) {

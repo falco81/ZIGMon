@@ -2609,6 +2609,7 @@ function qsTake(i) {
         h('div.gap'), kv([['Address', h('span.mono', 'https://' + s.hostname + '.local/')]]))),
       s.host ? piStorageCard(s.host, s.storage) : s.storage ? storageCard(s.storage, s) : null,
       s.host ? null : coredumpCard(s.coredump),
+      bootCard(s.boot),
       s.board ? [section('Board'), s.host ? piBoardCard(s.host) : boardCard(s.board)] : null,
       unavailableCard(s.unavailable),
       section('Settings'), h('div.grid.g2', names, pwForm),
@@ -3099,6 +3100,16 @@ function qsTake(i) {
         ['ZIGMon', q.away ? 'away: events are kept' : 'here']]),
       h('div.row', { style: 'margin-top:8px;flex-wrap:wrap;gap:6px' }, dlButton('Log', { what: 'log' }, false), off)]);
     return box;
+  }
+  // (Pico) Where the last start stopped (a hang or a crash the watchdog reset), and rescue mode: what it skips.
+  function bootCard(b) {
+    if (!b || !(b.stopped_at || b.rescue)) return null;
+    return h('div.card', h('h2', icon('bug'), 'Last start', h('span.right', badge(b.rescue ? 'Rescue mode' : 'Stopped', b.rescue ? 'crit' : 'warn'))),
+      kv([['Ended by', b.last_reset || ''], ['Stopped at', b.stopped_at_name || b.stopped_at || ''], ['In a row', String(b.repeat || 0)],
+        ['Skipped now', (b.skipped || []).join(', ') || 'nothing']]),
+      h('div.help', b.rescue
+        ? 'Two starts in a row stopped at the same step, so this one skips it and what needs it. Fix the cause (a setting, a module), then type boot normal on the USB console - or power the gateway off and on - to start normally.'
+        : 'The watchdog reset the gateway after it stopped there. Once more at the same step and the next start skips it (rescue mode). The USB console command boot shows the same.'));
   }
   // (1.3.0) What the last crash left in the coredump partition.
   function coredumpCard(c) {
