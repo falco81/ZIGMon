@@ -119,6 +119,64 @@ for name in ('yeelock_key_dump.py', 'tuya_key_dump.py'):
           '%s: asks for the account, holds none' % name)
     check('do not share' in src, '%s: says the file holds secrets' % name)
 
+# (5.96.1) a refused sign-in: tried once more by itself, then the password asked again (the cloud refused a right one once)
+import asyncio, types  # noqa: E401,E402
+posts = []
+
+
+class _Resp(object):
+    def __init__(self, st, body):
+        self.status, self._b = st, body
+
+    async def text(self):
+        return self._b
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *a):
+        return False
+
+
+class _Sess(object):
+    def __init__(self, *a, **k):
+        pass
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *a):
+        return False
+
+    def post(self, url, data=None, headers=None):
+        posts.append(data)
+        ok = len(posts) >= 3
+        return _Resp(200, '{"access_token":"t1"}') if ok else _Resp(400, '{"error":"invalid_email_or_password_parameter."}')
+
+    def get(self, url, headers=None):
+        return _Resp(200, '[{"lock_name":"Shed","lock_sn":"B2AbCdEfGh","ble_sign_key":"00112233445566778899aabbccddeeff"}]')
+
+
+fake = types.ModuleType('aiohttp')
+fake.ClientSession, fake.ClientTimeout, fake.ClientError = _Sess, (lambda **k: None), Exception
+sys.modules['aiohttp'] = fake
+asked = []
+answers = iter(['420', '600000000', 'pw-one', 'pw-two'])
+yd.ask = lambda label, default='', **k: (asked.append(label), next(answers))[1]
+import tempfile, os  # noqa: E401,E402
+cwd = os.getcwd()
+tmpd = tempfile.mkdtemp()
+os.chdir(tmpd)
+_sleep = asyncio.sleep
+asyncio.sleep = lambda s: _sleep(0)
+try:
+    rc = asyncio.run(yd.run())
+finally:
+    asyncio.sleep = _sleep
+    os.chdir(cwd)
+check(rc == 0 and len(posts) == 3, 'refused, tried again by itself, then the password asked again - signed in: rc %r, %d tries' % (rc, len(posts)))
+check(any('again' in a for a in asked), 'the password asked again: %r' % asked)
+
 if bad:
     print('\n%d FAILED' % len(bad))
     sys.exit(1)
