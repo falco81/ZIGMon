@@ -1,5 +1,6 @@
 // ZIGMon ESP32 Gateway - (1.14.0) the M5Stack Core2's own parts (see core_core2.h).
 #include "core_core2.h"
+#include "core_net.h"
 
 #if GW_WITH_SCREEN
 #include <Arduino.h>
@@ -308,6 +309,7 @@ void cpuApply() {
 void cpuDark(bool d) {
   g_dark = d;
   cpuApply();
+  net::darkSave(d);   // (1.16.3) Wi-Fi modem sleep while dark too: connected, a little slower to answer
 }
 void cpuBoost(bool on) {
   portENTER_CRITICAL(&g_cpuMux);

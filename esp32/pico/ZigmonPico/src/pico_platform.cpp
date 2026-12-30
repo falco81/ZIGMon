@@ -516,7 +516,7 @@ namespace {
 struct CrashRec {
   uint32_t magic;
   uint32_t kind, pc, lr;
-  char task[16];
+  char task[32];
   uint32_t check;
 };
 const uint32_t CRASH_MAGIC = 0x5a434831;   // "ZCH1"
@@ -579,6 +579,40 @@ extern "C" [[noreturn]] void __wrap_panic(const char* fmt, ...) {
   crashReset();
 }
 
+// (1.16.3) a freeze: the feeder (core_bootcrumb.cpp) silent for 5 s - a task that never yields, both cores busy, a
+// lock never let go. The alarm interrupt keeps what each core was running, then resets (before the watchdog's 8 s).
+static volatile uint32_t g_fedMs = 0;
+static repeating_timer_t g_hangTimer;
+static void taskOf(int core, char* out, size_t n) {
+  TaskHandle_t h = xTaskGetCurrentTaskHandleForCore(core);
+  const char* nm = h ? pcTaskGetName(h) : "?";
+  size_t i = 0;
+  for (; nm && nm[i] && i + 1 < n; i++) out[i] = nm[i];
+  out[i] = 0;
+}
+static bool hangCheck(repeating_timer_t*) {
+  uint32_t now = to_ms_since_boot(get_absolute_time());
+  uint32_t fed = g_fedMs;
+  if (fed && now - fed > 5000) {
+    char a[12], b[12];
+    taskOf(0, a, sizeof a);
+    taskOf(1, b, sizeof b);
+    g_crash.magic = CRASH_MAGIC;
+    g_crash.kind = GW_PICO_CRASH_HANG;
+    g_crash.pc = now - fed;
+    g_crash.lr = 0;
+    snprintf(g_crash.task, sizeof g_crash.task, "%s / %s", a, b);
+    g_crash.check = crashCheck(g_crash);
+    crashReset();
+  }
+  return true;
+}
+void gwPicoFed() { g_fedMs = to_ms_since_boot(get_absolute_time()); }
+void gwPicoHangWatch() {
+  gwPicoFed();
+  add_repeating_timer_ms(-500, hangCheck, nullptr, &g_hangTimer);
+}
+
 // (1.16.3) abort() too (a failed `new`, std::terminate): kept as a panic "abort" with its caller (-Wl,--wrap=abort)
 extern "C" [[noreturn]] void __wrap_abort(void) {
   g_crash.magic = CRASH_MAGIC;
@@ -597,7 +631,7 @@ uint32_t gwPicoRtosAllocFails() { return g_rtosAllocFails; }
 bool gwPicoLastCrash(uint32_t* kind, uint32_t* pc, uint32_t* lr, char* task, size_t taskLen) {
   CrashRec c = g_crash;
   g_crash.magic = 0;
-  if (c.magic != CRASH_MAGIC || c.check != crashCheck(c) || (c.kind != GW_PICO_CRASH_FAULT && c.kind != GW_PICO_CRASH_STACK && c.kind != GW_PICO_CRASH_PANIC))
+  if (c.magic != CRASH_MAGIC || c.check != crashCheck(c) || (c.kind != GW_PICO_CRASH_FAULT && c.kind != GW_PICO_CRASH_STACK && c.kind != GW_PICO_CRASH_PANIC && c.kind != GW_PICO_CRASH_HANG))
     return false;
   if (kind) *kind = c.kind;
   if (pc) *pc = c.pc;

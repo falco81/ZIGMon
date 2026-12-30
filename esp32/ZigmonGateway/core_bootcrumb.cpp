@@ -29,7 +29,7 @@ bool g_stable = false;
 uint32_t g_setupMs = 0;
 bool g_watchdog = false;
 char g_sum[260];
-char g_crash[80];                // (Pico) what the crash handler kept: "a hard fault at 0x...", "a stack overflow in ..."
+char g_crash[96];                // (Pico) what the crash handler kept: "a hard fault at 0x...", "a stack overflow in ..."
 
 #if GW_IS_PICO
 const uint32_t WD_MS = 8000;             // the hardware watchdog
@@ -43,6 +43,7 @@ void put() {
 // lock held, or core 0's tick gone), so a crash resets in about 8 s; a step that hangs, after STEP_*_MS.
 void feeder(void*) {
   for (;;) {
+    gwPicoFed();   // (1.16.3) the freeze watch: this task still runs
     uint32_t lim = g_setupDone ? STEP_LOOP_MS : STEP_SETUP_MS;
     if (millis() - g_beat < lim) watchdog_update();
     vTaskDelay(pdMS_TO_TICKS(500));
@@ -94,9 +95,11 @@ void begin() {
   StartKind k = kindOf(esp_reset_reason());
   g_d = onStart(g_valid, last, k);
   uint32_t ck = 0, pc = 0, lr = 0;
-  char task[16];
+  char task[32];
   if (gwPicoLastCrash(&ck, &pc, &lr, task, sizeof task) && k == SK_CRASH) {
     if (ck == GW_PICO_CRASH_STACK) snprintf(g_crash, sizeof g_crash, "a stack overflow in the task \"%s\"", task);
+    else if (ck == GW_PICO_CRASH_HANG)
+      snprintf(g_crash, sizeof g_crash, "a freeze of %lu ms: the cores ran \"%s\"", (unsigned long)pc, task);
     else if (ck == GW_PICO_CRASH_PANIC) snprintf(g_crash, sizeof g_crash, "a panic \"%s\" called from 0x%08lx", task, (unsigned long)lr);
     else snprintf(g_crash, sizeof g_crash, "a hard fault at pc 0x%08lx, lr 0x%08lx", (unsigned long)pc, (unsigned long)lr);
   }
@@ -107,6 +110,7 @@ void begin() {
   g_watchdog = true;
   TaskHandle_t h = nullptr;
   xTaskCreate(feeder, "wdfeed", 1024, nullptr, configMAX_PRIORITIES - 3, &h);   // bytes (zgw_pico.h); on either core
+  gwPicoHangWatch();
 #else
   kindOf(esp_reset_reason());
 #endif

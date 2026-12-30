@@ -49,7 +49,9 @@ void pendingJson(JsonObject o); // {"active","left","outcome":"kept"|"reverted"|
 // ---- (1.0.2) radio, time ---------------------------------------------------------------------
 void applyRadio();     // TX power and modem sleep from config::net()
 void bleStarting();    // NimBLE is about to start: modem sleep is required from now on
-bool sleepForced();    // ... and it is
+bool sleepForced();
+// (1.16.3) a Core2 whose display is dark and saving: Wi-Fi modem sleep too (it stays connected, answers a little later)
+void darkSave(bool on);    // ... and it is
 void applyTime();      // TZ + NTP servers + interval from config::timeCfg(); restarts SNTP
 uint32_t lastSync();   // Unix time of the last NTP sync, 0 = none since boot
 uint32_t syncCount();

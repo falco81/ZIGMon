@@ -3272,7 +3272,7 @@ class H(BaseHTTPRequestHandler):
             return self.send(200, {'ok': True, 'lines': LOG[a - oldest:], 'first': a, 'next': nxt})
         if p == '/system':
             return self.send(200, {'ok': True, 'fw': FW['running']['version'], 'model': 'esp32s3', 'cores': 2, 'revision': 2 if not SLZB else 0, 'flash': 16777216,
-                                   'psram': MEM['psram_total'], 'board': BOARD, 'sd_slot': MODE == 'core2',
+                                   'psram': MEM['psram_total'], 'board': dict(BOARD, id='m5stack-core2', name='M5Stack Core2') if MODE == 'core2' else BOARD, 'sd_slot': MODE == 'core2',
                                    'heap': 187392, 'heap_min': 151000, 'uptime': 93784, 'hostname': 'zigmon-gw-d4e5f6', 'name': 'Hall gateway', 'id': 'a1b2c3d4e5f6',
                                    'fingerprint': fp.replace(':', '').lower(), 'fingerprint_pretty': fp, 'time_set': True, 'now': NOW(), 'log_level': 'info',
                                    'sdk': 'v5.3.2', 'log': LOG, 'identify': True, 'identify_left': max(0, int(IDENT['until'] - NOW())), 'silent': SILENT['active'], 'silent_set': SILENT, 'mem': MEM, 'storage': storage(),

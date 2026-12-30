@@ -2598,6 +2598,12 @@ function qsTake(i) {
     const reset = h('button.danger', { onclick: () => factoryReset() }, icon('trash'), 'Factory reset');
     const ident = s.identify ? identToggle(s.identify_left || 0) : null;   // (1.7.3) on until pressed again
 
+    const sysBat = s.board && (s.board.id || s.board.key) === 'm5stack-core2' ? h('div.card.c2-batcard', { 'data-card': 'battery' }) : null;
+    if (sysBat) {
+      const bctx = { c2Bat: sysBat };
+      core2Battery(bctx);
+      const tick = setInterval(() => { if (token !== S.pageToken) { clearInterval(tick); return; } if (!document.hidden) core2Battery(bctx); }, 10000);
+    }
     add(page, [h('div.grid.g3',
       h('div.card', h('h2', icon('chip'), 'Gateway', h('span.right', badge('v' + s.fw, 'plain'))), kv(s.host
         ? piRows(s.host).concat([['Kernel', s.host.kernel], ['Up', dur(s.uptime) + (s.host.uptime ? ' (the Pi ' + dur(s.host.uptime) + ')' : '')],
@@ -2612,6 +2618,8 @@ function qsTake(i) {
       h('div.card', h('h2', icon('shield'), 'Certificate'), h('div.fp', fpLines(s.fingerprint_pretty)),
         h('div.help', { style: 'margin-top:12px' }, 'SHA-256 of the HTTPS certificate this gateway made for itself. Browsers and ZIGMon show the same when they ask; the CLI command ', h('code', 'fingerprint'), ' too.'),
         h('div.gap'), kv([['Address', h('span.mono', 'https://' + s.hostname + '.local/')]]))),
+      // (1.16.3) the Core2's battery and power chip, here with the gateway's own state (was on the Screen page)
+      sysBat ? h('div', { style: 'margin-top:16px' }, sysBat) : null,
       s.host ? piStorageCard(s.host, s.storage) : s.storage ? storageCard(s.storage, s) : null,
       sd ? sd.el : null,   // (sdcard 1.1.0) the Core2's microSD card: the card, Format, the file manager
       s.host ? null : coredumpCard(s.coredump),
@@ -8166,8 +8174,8 @@ function qsTake(i) {
   }
   function core2Page(page, ctx) {
     ctx.c2 = h('div');
-    ctx.c2Bat = h('div.card.c2-batcard', { 'data-card': 'battery' });
-    add(page, [section('Battery'), ctx.c2Bat, section('ZIGMon screens'), ctx.c2]);
+    // (1.16.3) the battery is the gateway's, not the screen's: on the System page (the display keeps its Battery page)
+    add(page, [section('ZIGMon screens'), ctx.c2]);
     core2Refresh(ctx);
   }
   // (screen 1.4.0) the Core2's power chip in full: the gauge, what it reads (only what it can), the estimate, the chart

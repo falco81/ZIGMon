@@ -60535,7 +60535,9 @@ function audCanIn(g) {
   return audIsBt(g) ? g.role === 'headphones' : g.role !== 'speaker';
 }
 function audOutRole(g) { return !!g.out && g.role !== 'headphones' && g.role !== 'microphone'; }
-function audInRole(g) { return !!g.in && (audIsBt(g) ? g.role === 'headphones' : g.role !== 'speaker'); }
+// (5.96.3) a Core2 records from its built-in microphone in the speaker role too (its "built-in" and "Bluetooth speaker"
+// modes); only off hears nothing
+function audInRole(g) { return !!g.in && (g.board === 'm5stack-core2' ? g.role !== 'off' && g.role !== '' : audIsBt(g) ? g.role === 'headphones' : g.role !== 'speaker'); }
 function audBoardShort(g) {
   if (g.board === 'm5stack-core2') return 'Core2';   // (5.92)
   if (g.board === 'rpi-zero2w') return 'Pi Zero 2 W';   // (5.93.2)

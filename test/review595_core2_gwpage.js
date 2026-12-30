@@ -48,8 +48,16 @@ const look = () => ({
       await p.waitForSelector('.pa-set .pa-scr', {timeout: 20000});
       await p.waitForSelector('.c2-scrs', {timeout: 20000});
       // the page may be drawn twice while it loads: settled once both halves stay
-      const settled = () => p.waitForFunction(() => document.querySelector('.c2-scrs') && document.querySelector('.pa-set .pa-scr') &&
-        document.querySelector('.c2-batcard h2'), null, {timeout: 20000});
+      const settled = () => p.waitForFunction(() => document.querySelector('.c2-scrs') && document.querySelector('.pa-set .pa-scr'), null, {timeout: 20000});
+      // (1.16.3) the battery card is on the System page, not the Screen page
+      const onSystem = async (fn) => {
+        await p.evaluate(() => { location.hash = '#/system'; });
+        await p.waitForFunction(() => document.querySelector('.c2-batcard h2') && /\d+ %/.test(document.querySelector('.c2-batcard').innerText), null, {timeout: 20000});
+        const r = await p.evaluate(fn);
+        await p.evaluate(() => { location.hash = '#/m/screen'; });
+        await settled();
+        return r;
+      };
       await settled();
       await wait(700);
       await settled();
@@ -152,7 +160,8 @@ const look = () => ({
         await wait(800);
         ok(previews.slice(pv).some((x) => x.rotation === 180) && saves[n] && saves[n].rotation === '180', W + '180 tried and saved: ' + JSON.stringify(previews.slice(pv)) + JSON.stringify(saves.slice(n)));
         // the Battery card: the values the chip reads, the estimate, the chart
-        const bt = await p.evaluate(() => { const c = document.querySelector('.c2-batcard'); return c ? {t: c.innerText, pts: (c.querySelector('canvas.c2-chart') || {dataset: {}}).dataset.points, w: (c.querySelector('.c2-gauge i') || {style: {}}).style.width} : null; });
+        ok(!(await p.evaluate(() => !!document.querySelector('.c2-batcard'))), W + 'no battery card on the Screen page');
+        const bt = await onSystem(() => { const c = document.querySelector('.c2-batcard'); return c ? {t: c.innerText, pts: (c.querySelector('canvas.c2-chart') || {dataset: {}}).dataset.points, w: (c.querySelector('.c2-gauge i') || {style: {}}).style.width} : null; });
         ok(bt && /72 %/.test(bt.t) && /Charging/.test(bt.t) && /4\.10 V/.test(bt.t) && /\+182 mA/.test(bt.t) && /745 mW/.test(bt.t), W + 'the Battery card\'s values: ' + JSON.stringify(bt));
         ok(bt && /5\.02 V\s+310 mA/.test(bt.t) && /41\.3 \u00b0C/.test(bt.t) && /\+12 mAh/.test(bt.t) && /System rail\s*4\.90 V/.test(bt.t) && /~1 h 20 min/.test(bt.t) && /estimate from the current/.test(bt.t) && /AXP192/.test(bt.t), W + 'USB, the chip, the estimate: ' + JSON.stringify(bt));
         ok(bt && bt.pts === '37' && bt.w === '72%', W + 'the chart\'s points and the gauge: ' + JSON.stringify(bt));
@@ -233,7 +242,7 @@ const look = () => ({
         await wait(800);
         ok(saves[n2] && saves[n2].save_power === false, W + 'Save power off saved: ' + JSON.stringify(saves.slice(n2)));
         await p.evaluate(() => fetch('/api/m/screen/settings', {method: 'POST', headers: {'Content-Type': 'application/json'}, credentials: 'same-origin', body: JSON.stringify({save_power: true})}));
-        const cpu = await p.evaluate(() => (document.querySelector('.c2-batcard') || {}).innerText || '');
+        const cpu = await onSystem(() => (document.querySelector('.c2-batcard') || {}).innerText || '');
         ok(/CPU\s*240 MHz/.test(cpu) && /80 MHz while the display is dark/.test(cpu), W + 'the Battery card shows the CPU clock: ' + cpu.slice(0, 300));
       }
       // (audio 1.3.0) the Audio module's microSD card: its state, the files (the shared search box), Play, Rename,

@@ -25,7 +25,11 @@ bool gwPicoMoveToMainTask(uint32_t stackBytes);
 // (Pico) How the last start crashed, kept in RAM through the watchdog reset that follows (pico_platform.cpp): a hard
 // fault (the instruction's address pc, lr), a task's stack overflow (its name). False when nothing was kept (a power
 // cycle, a hang the watchdog reset, another program before). Read once: cleared by the read.
-enum GwPicoCrashKind : uint32_t { GW_PICO_CRASH_FAULT = 1, GW_PICO_CRASH_STACK = 2, GW_PICO_CRASH_PANIC = 3 };
+enum GwPicoCrashKind : uint32_t { GW_PICO_CRASH_FAULT = 1, GW_PICO_CRASH_STACK = 2, GW_PICO_CRASH_PANIC = 3, GW_PICO_CRASH_HANG = 4 };
+// (1.16.3) the watchdog's feeder says it ran; a timer interrupt that finds it silent 5 s keeps which tasks each core
+// was running (a freeze said nothing before the reset)
+void gwPicoFed();
+void gwPicoHangWatch();
 bool gwPicoLastCrash(uint32_t* kind, uint32_t* pc, uint32_t* lr, char* task, size_t taskLen);
 // FreeRTOS allocations that failed (a task or a queue not made): counted, no longer fatal
 uint32_t gwPicoRtosAllocFails();

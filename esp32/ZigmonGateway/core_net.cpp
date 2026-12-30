@@ -37,6 +37,7 @@ static bool g_mdns = false;
 static uint32_t g_lastAttempt = 0;
 static bool g_scanning = false;
 static volatile bool g_bleUp = false;
+static volatile bool g_darkSave = false;   // (1.16.3)
 static uint32_t g_dnsCheckAt = 0;
 
 static volatile uint32_t g_lastSync = 0, g_syncCount = 0;
@@ -276,7 +277,7 @@ void applyRadio() {
   if (!g_wifiOn) return;
   NetConfig& c = config::net();
   // Modem sleep is required while BLE runs (Wi-Fi/BLE coexistence); off only until then.
-  WiFi.setSleep(c.powerSave || g_bleUp);
+  WiFi.setSleep(c.powerSave || g_bleUp || g_darkSave);
   if (ota::gentleStart()) {
     // (1.15.8) a new firmware on trial, asked to start gently: a low TX power until it is confirmed
     if (!c.txPower || c.txPower > 34) WiFi.setTxPower((wifi_power_t)34);   // WIFI_POWER_8_5dBm
@@ -295,6 +296,14 @@ void bleStarting() {
 }
 
 bool sleepForced() { return g_bleUp && !config::net().powerSave; }
+
+void darkSave(bool on) {
+  if (g_darkSave == on) return;
+  g_darkSave = on;
+  if (!g_wifiOn || config::net().powerSave || g_bleUp) return;   // already sleeping between beacons
+  WiFi.setSleep(on);
+  LOGD("wifi", "modem sleep %s (the display %s)", on ? "on" : "off", on ? "dark: saving" : "lit");
+}
 
 // ---- time -----------------------------------------------------------------------------------
 
