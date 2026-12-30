@@ -2538,7 +2538,9 @@ function qsTake(i) {
     const pi = !!s.host;
     const reboot = h('button', { onclick: async () => {
       if (!await confirmSheet(pi ? 'Reboot the Raspberry Pi?' : 'Reboot the gateway?', pi ? 'The whole Pi restarts: back in about 40-60 seconds.' : 'It is back in about 10 seconds. Running BLE jobs are dropped.', 'Reboot')) return;
-      withBusy(reboot, async () => { await api('/system/reboot', {}); toast('Rebooting...', 'ok'); setTimeout(boot, pi ? 50000 : 12000); });
+      // (1.16.1) waits for the gateway and reloads by itself (it tried once after a fixed 12 s / 50 s: too early, and the
+      // page stayed as it was until F5)
+      withBusy(reboot, async () => { await api('/system/reboot', {}); awaitReboot(pi ? 'The whole Pi restarts.' : 'The gateway restarts.', 'System', location.hash || '#/system'); });
     } }, icon('power'), 'Reboot');
     // (Pi) only the gateway's service, or a safe power-off (pulling the power can harm the SD card)
     const svc = pi ? h('button', { onclick: () => withBusy(svc, async () => { await api('/system/restart-service', {}); toast('Restarting the service...', 'ok'); setTimeout(boot, 4000); }) }, icon('refresh'), 'Restart the gateway service') : null;
@@ -7359,7 +7361,7 @@ function qsTake(i) {
     if (st.reboot_needed) {
       const rb = st.can_reboot ? h('button.primary', { onclick: async () => {
         if (!await confirmSheet('Reboot the Raspberry Pi?', 'The HAT\'s settings in config.txt take effect: back in about 40-60 seconds.', 'Reboot now')) return;
-        withBusy(rb, async () => { await api('/system/reboot', {}); toast('Rebooting...', 'ok'); setTimeout(boot, 50000); });
+        withBusy(rb, async () => { await api('/system/reboot', {}); awaitReboot('The whole Pi restarts.', 'Pirate Audio', location.hash || '#/'); });
       } }, icon('power'), 'Reboot now') : null;
       // (1.15.3) a HAT that runs already only has new lines waiting (the backlight's hardware PWM): said so, calmly
       if (st.reboot_apply) add(ctx.pa, banner('info', 'power', h('b', 'The HAT runs. '), 'New settings for it are in config.txt (hardware PWM for the backlight); a reboot applies them, whenever it suits you. ', rb));
