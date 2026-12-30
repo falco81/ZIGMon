@@ -6,6 +6,7 @@
 #include <Arduino.h>
 #include <esp_http_server.h>
 #include <esp_https_server.h>
+#include <esp_heap_caps.h>
 
 #include <mbedtls/ctr_drbg.h>
 #include <mbedtls/entropy.h>
@@ -317,6 +318,15 @@ void acceptLoop(HServer* s) {
     if (fd < 0) continue;
     int one = 1;
     setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+    // (Pico) a connection takes its thread's stack and, with TLS, about 30 KB more (context, outgoing records, the
+    // handshake's numbers): without that room it is refused here (the browser asks again) - out of memory, the gateway
+    // stopped a while after a page opened several connections at once
+    const uint32_t stack = (s->cfg.stack_size ? (uint32_t)s->cfg.stack_size : 4096u) + 6144u;
+    const size_t need = stack + (s->secure ? 32768u : 4096u) + 24576u;   // and a reserve for the rest of the gateway
+    if (heap_caps_get_free_size(MALLOC_CAP_INTERNAL) < need || heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) < stack + 4096u) {
+      close(fd);
+      continue;
+    }
     auto c = std::make_shared<Conn>();
     c->srv = s;
     c->fd = fd;
@@ -341,8 +351,16 @@ void acceptLoop(HServer* s) {
       s->conns.push_back(c);
     }
     // the handler runs on this task: the firmware's HTTPS stack size plus this layer's own buffers
-    uint32_t stack = (s->cfg.stack_size ? (uint32_t)s->cfg.stack_size : 4096u) + 6144u;
-    zstd::thread([c] { handleConn(c); }, stack, s->secure ? "httpsc" : "httpc", 2).detach();
+    zstd::thread th([c] { handleConn(c); }, stack, s->secure ? "httpsc" : "httpc", 2);
+    if (!th.joinable()) {   // no room for its task: not left in the list with its socket open
+      {
+        std::lock_guard<zstd::mutex> g(s->mx);
+        s->conns.remove(c);
+      }
+      close(fd);
+      continue;
+    }
+    th.detach();
   }
 }
 

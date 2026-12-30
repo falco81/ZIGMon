@@ -129,6 +129,11 @@ void configTime(long gmtOffset_sec, int daylightOffset_sec, const char* server1,
 #define WiFiClient ZgwWiFiClient
 #define WiFiClientSecure ZgwWiFiClientSecure
 #endif
+// (Pico) the USB console with "\r\n" line ends (zgw_console.h)
+#if defined(ARDUINO_ARCH_RP2040) && defined(__cplusplus)
+#include "zgw_console.h"
+#define Serial gwConsole
+#endif
 #if defined(ARDUINO_ARCH_RP2040)
 #ifndef OUTPUT_OPEN_DRAIN
 #define OUTPUT_OPEN_DRAIN OUTPUT_OPENDRAIN

@@ -247,6 +247,18 @@ static void testAdvAndMapping() {
   CHECK(batteryFrom(u, makeDp(8, DT_VALUE, 95)) == 95);
   CHECK(batteryFrom(u, makeDp(8, DT_VALUE, 300)) == -1);
   CHECK(batteryFrom(u, makeDp(8, DT_ENUM, 0)) == 10);
+  {   // (1.16.2) a sudden 0 % held back until said again; a gentle fall and a first reading taken at once
+    int held = -1;
+    CHECK(batteryAccept(-1, 0, &held) == 0);        // nothing known: taken
+    held = -1;
+    CHECK(batteryAccept(100, 0, &held) == 100 && held == 0);   // held back
+    CHECK(batteryAccept(100, 100, &held) == 100 && held == -1);  // the real level next: the 0 forgotten
+    CHECK(batteryAccept(100, 0, &held) == 100);
+    CHECK(batteryAccept(100, 2, &held) == 2 && held == -1);    // said twice (within 5): taken
+    CHECK(batteryAccept(30, 25, &held) == 25);      // an ordinary fall
+    CHECK(batteryAccept(15, 4, &held) == 4);        // already low: taken
+    CHECK(batteryAccept(100, -1, &held) == 100);    // nothing said
+  }
   const uint8_t ids1[] = {8, 21, 47};
   const uint8_t ids2[] = {8, 21};
   CHECK(decideAuto(ids1, 3) == P_AUTO_LOCK && decideAuto(ids2, 2) == P_UNLOCK_CHECK);

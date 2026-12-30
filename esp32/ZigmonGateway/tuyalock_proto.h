@@ -211,6 +211,11 @@ uint8_t decideAuto(const uint8_t* ids, size_t n);
 int stateFrom(const Mapping& m, const Dp& d);
 // The battery from a report: 0-100, -1 not said.
 int batteryFrom(const Mapping& m, const Dp& d);
+// (1.16.2) A reading kept or held: a lock now and then reports 0 % (or a sudden drop to a few %) right after it wakes,
+// then its real level - one such reading raised a low-battery alarm. `prev`: the level kept (-1 none); `held`: the
+// reading held back last time (-1 none), updated. Returns the level to keep: a low reading that drops 20 points or
+// more is taken only when the next one says the same (within 5).
+int batteryAccept(int prev, int got, int* held);
 
 // "8=95 47=1 21=…" (at most cap), for the check's message: what the lock reported.
 void dpsText(const Dp* dps, size_t n, char* out, size_t cap);
