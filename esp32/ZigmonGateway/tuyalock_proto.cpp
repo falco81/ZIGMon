@@ -673,15 +673,6 @@ int batteryFrom(const Mapping& m, const Dp& d) {
   return (int)v;
 }
 
-int batteryAccept(int prev, int got, int* held) {
-  if (got < 0) return prev;
-  bool suspect = got <= 5 && prev >= 0 && prev - got >= 20;
-  if (!suspect) { *held = -1; return got; }
-  if (*held >= 0 && (*held > got ? *held - got : got - *held) <= 5) { *held = -1; return got; }   // said twice: real
-  *held = got;
-  return prev;
-}
-
 void dpsText(const Dp* dps, size_t n, char* out, size_t cap) {
   size_t p = 0;
   if (cap) out[0] = 0;

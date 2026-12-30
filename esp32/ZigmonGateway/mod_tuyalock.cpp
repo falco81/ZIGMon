@@ -99,7 +99,6 @@ struct Lock {
   char addr[18];
   uint8_t addrType;
   int battery;
-  int batteryHeld;     // (1.16.2) a sudden low reading held back until the next one says the same (-1 none)
   int rssi;
   Value value;
   bool available;
@@ -610,7 +609,6 @@ class TuyaLock : public Module {
       l->used = true;
       copyStr(l->id, sizeof l->id, id);
       l->battery = -1;
-      l->batteryHeld = -1;
       l->available = true;
       l->value = V_UNKNOWN;
     }
@@ -1029,7 +1027,6 @@ class TuyaLock : public Module {
       copyStr(l.addr, sizeof l.addr, r.addr);
       l.addrType = r.addrType;
       l.battery = -1;
-      l.batteryHeld = -1;
       // (1.10.5) the battery it last reported, kept across restarts: a lock that locks itself reports it only after
       // it opens, so after a restart it read "unknown" until the next Open
       char bk[4] = {'b', (char)('0' + i), 0};
@@ -1675,10 +1672,8 @@ void TuyaLock::runAction(const char* lockId, Act act, const char* job) {
       if (!l) return;
       if (late) {
         if (battery >= 0) {
-          int keep = batteryAccept(l->battery, battery, &l->batteryHeld);
-          if (keep != battery) LOGI(MOD_ID, "%s: battery %d %% held back (was %d %%): taken when it reads so again", l->name, battery, l->battery);
-          bool changed = l->battery != keep;
-          l->battery = keep;
+          bool changed = l->battery != battery;
+          l->battery = battery;
           l->lastBatteryMs = millis() ? millis() : 1;
           if (changed) saveBattery(*l);
         }
@@ -1706,10 +1701,8 @@ void TuyaLock::runAction(const char* lockId, Act act, const char* job) {
       }
       if (rssi) l->rssi = rssi;
       if (battery >= 0) {
-        int keep = batteryAccept(l->battery, battery, &l->batteryHeld);
-        if (keep != battery) LOGI(MOD_ID, "%s: battery %d %% held back (was %d %%): taken when it reads so again", l->name, battery, l->battery);
-        bool changed = l->battery != keep;
-        l->battery = keep;
+        bool changed = l->battery != battery;
+        l->battery = battery;
         l->lastBatteryMs = millis() ? millis() : 1;
         if (changed) saveBattery(*l);
       }
