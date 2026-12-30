@@ -264,6 +264,7 @@ CLOUD = [
     {'sn': 'TEST0001', 'name': 'Front drawer', 'key': 'set (..3f)', 'has_key': True, 'known': True, 'in_range': True, 'rssi': -61},
 ]
 # (firmware 1.4.0) the Tuya locks module (MODE "tuya"): its schema as mod_tuyalock.cpp gives it; made-up uuids
+BLE_TX = [9]   # (1.15.8) the Bluetooth TX power, dBm
 TUYA_MOD = {'id': 'tuyalock', 'name': 'Tuya locks', 'version': '1.1.0', 'icon': 'lock'}
 TUYA_SCHEMA = {
     'settings': [
@@ -2526,6 +2527,14 @@ class H(BaseHTTPRequestHandler):
                 lr_command(eid, body.get('action', ''), body.get('args'))
             led_command(eid, body.get('action', ''), body.get('args'))
             return self.send(202, {'ok': True, 'job': 'jdeadbeef'})
+        if p == '/system/ble':                        # (1.15.8) the Bluetooth TX power
+            if body is not None:
+                v = body.get('tx_dbm')
+                if not isinstance(v, int) or isinstance(v, bool) or v not in (-12, -9, -6, -3, 0, 3, 6, 9):
+                    return self.send(400, {'ok': False, 'error': 'tx_dbm: -12, -9, -6, -3, 0, 3, 6 or 9'})
+                BLE_TX[0] = v
+            return self.send(200, {'ok': True, 'available': True, 'up': True, 'tx_dbm': BLE_TX[0], 'max': 9,
+                                   'steps': [-12, -9, -6, -3, 0, 3, 6, 9]})
         if p == '/system/silent' and body is None:   # (1.6.4) GET
             return self.send(200, dict({'ok': True, 'rj45_on': BOARD.get('settings', {}).get('rj45_leds', True)}, **SILENT))
         if p == '/system/silent' and body is not None and 'led' in body:   # (1.7.2) one LED's polarity

@@ -54,6 +54,12 @@ template <class C> void connectTimeout(C* c, uint32_t seconds) {
 template <class D> auto maxPower(int) -> decltype(D::setPower(int8_t(9)), void()) { D::setPower(int8_t(9)); }       // 2.x: dBm
 template <class D> auto maxPower(long) -> decltype(D::setPower(ESP_PWR_LVL_P9), void()) { D::setPower(ESP_PWR_LVL_P9); }  // 1.4
 inline void maxPower() { maxPower<NimBLEDevice>(0); }
+// (1.15.8) a TX power of the steps (dBm): -12 ... +9 in 3 dB steps, as ESP_PWR_LVL_N12 ... P9
+template <class D> auto setPower(int8_t dbm, int) -> decltype(D::setPower(int8_t(9)), void()) { D::setPower(dbm); }  // 2.x: dBm
+template <class D> auto setPower(int8_t dbm, long) -> decltype(D::setPower(ESP_PWR_LVL_P9), void()) {             // 1.4
+  D::setPower((esp_power_level_t)((dbm + 12) / 3));     // ESP_PWR_LVL_N12 = 0 ... ESP_PWR_LVL_P9 = 7
+}
+inline void setPower(int8_t dbm) { setPower<NimBLEDevice>(dbm, 0); }
 
 // (1.1.0) The full GATT discovery - the fallback when a characteristic's service is not known: the
 // characteristics `ua` and `ub` of any service, and the UUID of the service that holds `ua`.

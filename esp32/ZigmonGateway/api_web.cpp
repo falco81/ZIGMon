@@ -5,6 +5,7 @@
 // cross-site without a CORS preflight, which this server never grants. Everything else needs
 // a live session, and every POST the session's own CSRF token.
 #include "api.h"
+#include "core_ble.h"
 
 #include <WiFi.h>
 
@@ -591,6 +592,27 @@ void systemSilent(Ctx& c, bool post) {
   ok(*c.r, d);
 }
 
+// (1.15.8) GET /api/system/ble: the Bluetooth TX power - the one set, the steps, whether BLE is here and started.
+// POST {"tx_dbm": n}: one of the steps, kept and applied at once (on the BLE task)
+void systemBle(Ctx& c, bool post) {
+  if (post) {
+    JsonVariantConst v = c.in["tx_dbm"];
+    String err;
+    if (!v.is<int>() || !ble::setTxPower(v.as<int>(), "web UI", err)) {
+      https::error(*c.r, 400, err.length() ? err.c_str() : "tx_dbm: -12, -9, -6, -3, 0, 3, 6 or 9");
+      return;
+    }
+  }
+  JsonDocument d(jsonAlloc());
+  d["available"] = ble::available();
+  d["up"] = ble::up();
+  d["tx_dbm"] = ble::txPower();
+  d["max"] = ble::TX_MAX;
+  JsonArray st = d["steps"].to<JsonArray>();
+  for (int8_t s : ble::TX_STEPS) st.add(s);
+  ok(*c.r, d);
+}
+
 // POST /api/system/identify {"seconds": 1-240}: blink its LEDs (default 10 s); (1.7.3) 0 stops it.
 void systemIdentify(Ctx& c) {
   uint32_t s = 10;
@@ -970,6 +992,7 @@ esp_err_t web(httpd_req_t* req) {
     else if (strcmp(route, "/log") == 0 && !post) logSince(c);                                   // (1.5.1)
     else if (strcmp(route, "/system/identify") == 0 && post) systemIdentify(c);
     else if (strcmp(route, "/system/silent") == 0) systemSilent(c, post);                         // (1.6.4)
+    else if (strcmp(route, "/system/ble") == 0) systemBle(c, post);                               // (1.15.8)
     else if (strcmp(route, "/system/reboot") == 0 && post) systemReboot(c);
 #if GW_IS_LINUX
     else if (strcmp(route, "/system/restart-service") == 0 && post) systemRestartService(c);

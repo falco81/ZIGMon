@@ -10,6 +10,7 @@
 #include <Arduino.h>
 
 #include "gw_config.h"
+#include "ble_power.h"
 
 namespace gw {
 namespace ble {
@@ -59,6 +60,11 @@ class Peripheral {
   virtual void afterJob() {}
 };
 void setPeripheral(Peripheral* p);   // one at most; nullptr removes it. With the gateway lock.
+
+// (1.15.8) The Bluetooth (BLE) TX power (its steps: ble_power.h). Kept in NVS (zgw_ble/tx), applied when NimBLE starts
+// and at once when set.
+int8_t txPower();                                        // the one set
+bool setTxPower(int dbm, const char* who, String& err);  // false + err when it is not a step or BLE is not here
 
 }  // namespace ble
 }  // namespace gw

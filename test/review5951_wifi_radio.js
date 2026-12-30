@@ -27,7 +27,7 @@ fs.mkdirSync(cfg.shots, {recursive: true});
         return {title: card.querySelector('h2').textContent, opts: [...sel.options].map((o) => o.value), now: sel.value,
                 ps: !!card.querySelector('input[type=checkbox]'), wide: document.documentElement.scrollWidth > window.innerWidth + 1};
       });
-      ok(/Radio/.test(s.title) && /19\.5 dBm now/.test(s.title), W + 'the Radio card and the power now: ' + s.title);
+      ok(/Wi-Fi radio/.test(s.title) && /19\.5 dBm now/.test(s.title), W + 'the Radio card and the power now: ' + s.title);
       ok(s.opts[0] === 'auto' && s.opts.indexOf('8.5') > 0 && s.opts.indexOf('2') > 0, W + 'the steps, Automatic first: ' + s.opts);
       ok(s.ps, W + 'power save');
       ok(!s.wide, W + 'the page scrolls sideways');
@@ -40,6 +40,23 @@ fs.mkdirSync(cfg.shots, {recursive: true});
       const last = posts[posts.length - 1] || {};
       ok(last.tx_power === want && 'hostname' in last && 'mode' in last && 'dns_mode' in last,
          W + 'Save tries the new power with the other settings as they are: ' + JSON.stringify(last));
+      // (1.15.8) the Bluetooth radio beside it: its TX power from the steps, the strongest by default, taken at once
+      const bl = await p.evaluate(() => {
+        const btn = document.querySelector('button[data-act=ble-radio]'); if (!btn) return null;
+        const card = btn.closest('.card'), sel = card.querySelector('select');
+        return {title: card.querySelector('h2').textContent, opts: [...sel.options].map((o) => o.value), now: sel.value};
+      });
+      ok(bl && /Bluetooth radio/.test(bl.title) && bl.opts[0] === '9' && bl.opts.indexOf('-12') >= 0,
+         W + 'the Bluetooth radio card, its steps strongest first: ' + JSON.stringify(bl));
+      if (bl) {
+        const want2 = bl.now === '3' ? '0' : '3';
+        const blePosts = [];
+        p.on('request', (r) => { if (r.method() === 'POST' && /\/api\/system\/ble$/.test(r.url())) blePosts.push(JSON.parse(r.postData() || '{}')); });
+        await p.selectOption('button[data-act=ble-radio] >> xpath=ancestor::div[contains(@class,"card")] >> select', want2);
+        await p.click('button[data-act=ble-radio]');
+        for (let i = 0; i < 40 && !blePosts.length; i++) await new Promise((r) => setTimeout(r, 150));
+        ok(blePosts.length && blePosts[0].tx_dbm === Number(want2), W + 'Save sends the Bluetooth power as a number: ' + JSON.stringify(blePosts));
+      }
       await p.screenshot({path: cfg.shots + '/wifi-radio-' + vw[2] + '.png', fullPage: true});
       // the Network page has them no more (one place): a link to the Wi-Fi page instead
       await p.evaluate(() => { location.hash = '#/net'; });

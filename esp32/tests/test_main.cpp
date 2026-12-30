@@ -23,6 +23,7 @@
 #include "../ZigmonGateway/core_otalogic.h"
 #include "../ZigmonGateway/core_proto.h"
 #include "../ZigmonGateway/core_util.h"
+#include "../ZigmonGateway/ble_power.h"
 #include "../ZigmonGateway/led_logic.h"
 #include "../ZigmonGateway/yeelock_codes.h"
 #include "../ZigmonGateway/yeelock_fast.h"
@@ -2095,6 +2096,14 @@ static void testLocalEvents() {
 }
 
 // (1.15.6) a JSON answer made valid UTF-8: a neighbour's Wi-Fi name in Latin-1 or cut mid-character made ZIGMon refuse it
+// (1.15.8) the Bluetooth TX power: only the controller's steps, the strongest the default; the ESP_PWR_LVL index of each
+static void testBleTxSteps() {
+  CHECK(gw::ble::txStepOk(9) && gw::ble::txStepOk(-12) && gw::ble::txStepOk(0) && gw::ble::TX_MAX == 9);
+  CHECK(!gw::ble::txStepOk(10) && !gw::ble::txStepOk(-13) && !gw::ble::txStepOk(1) && !gw::ble::txStepOk(127));
+  int i = 0;
+  for (int8_t s : gw::ble::TX_STEPS) { CHECK((s + 12) / 3 == i); i++; }   // ESP_PWR_LVL_N12 = 0 ... P9 = 7
+}
+
 static void testUtf8Repair() {
   auto fix = [](std::string x) { size_t n = gw::utf8Repair(&x[0], x.size()); return std::make_pair(x, n); };
   CHECK(fix("plain ascii").second == 0);
@@ -2115,6 +2124,7 @@ static void testUtf8Repair() {
 
 int main() {
   testUtf8Repair();
+  testBleTxSteps();
   testButton();
   testLocalEvents();
   testRequestSig();

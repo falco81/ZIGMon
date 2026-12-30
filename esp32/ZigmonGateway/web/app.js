@@ -1703,9 +1703,34 @@ function qsTake(i) {
     add(page, h('div.grid.g2',
       h('div.card', h('h2', icon('wifi'), 'Now', h('span.right', w.connected ? bars(w.rssi) : null)), kv([['Network', w.ssid || 'not set'], ['Status', w.connected ? 'connected' : wm === 'off' ? 'radio off (Ethernet only)' : wm === 'sniffer' ? 'the sniffer has the radio' : 'not connected'], ['IP', w.ip], ['Signal', w.connected ? w.rssi + ' dBm' : ''], ['Name', w.hostname + '.local'], ['Address', w.dhcp ? 'DHCP' : 'static']])),
       form));
-    if (wm !== 'off') add(page, await wifiRadioCard());   // (1.15.8) its TX power and power save, here too
+    // (1.15.8) the radios' power: Wi-Fi's (TX power, power save) and Bluetooth's (TX power), side by side
+    const wr = wm !== 'off' ? await wifiRadioCard() : null, br = await bleRadioCard();
+    if (wr || br) add(page, h('div.grid.g2', wr, br));
     add(page, [section('Networks around', scanBtn), netsHint, nets]);
     await wifiNetsCard(page);   // (1.3) the fallback networks
+  }
+
+  // (1.15.8) Bluetooth's TX power: the strongest by default (locks in drawers are behind wood); lower only against a weak
+  // supply or to keep a nearby radio quieter. Applied at once; none on a gateway without Bluetooth LE of its own.
+  async function bleRadioCard() {
+    const b = await api('/system/ble').catch(() => null);
+    if (!b || !b.available) return null;
+    const sel = h('select', { 'aria-label': 'Bluetooth TX power' }, (b.steps || []).slice().reverse().map((v) => {
+      const o = h('option', { value: v }, (v > 0 ? '+' : '') + v + ' dBm' + (v === b.max ? ' (maximum)' : ''));
+      if (v === b.tx_dbm) o.selected = true;
+      return o;
+    }));
+    const save = h('button.primary', { type: 'button', 'data-act': 'ble-radio' }, 'Save');
+    save.addEventListener('click', () => withBusy(save, async () => {
+      const r = await api('/system/ble', { tx_dbm: Number(sel.value) });
+      toast('Bluetooth TX power ' + (r.tx_dbm > 0 ? '+' : '') + r.tx_dbm + ' dBm', 'ok');
+      render();
+    }));
+    return h('div.card', h('h2', icon('bluetooth'), 'Bluetooth radio',
+      h('span.right', badge((b.tx_dbm > 0 ? '+' : '') + b.tx_dbm + ' dBm' + (b.up ? '' : ' · not started'), 'plain'))),
+      fld('TX power', sel, 'The strongest by default: locks in drawers are often behind wood. Lower it only on a weak power supply, '
+        + 'or when the locks and sensors are close. Taken at once.'),
+      foot(save));
   }
 
   // (1.15.8) The Wi-Fi radio on the Wi-Fi page: its TX power and power save - the same settings as the Network page's,
@@ -1732,7 +1757,7 @@ function qsTake(i) {
       if (r.pending && r.pending.active) watchPending(r.pending, null);
       else { toast('Saved', 'ok'); render(); }
     }));
-    return h('div.card', h('h2', icon('wifi'), 'Radio', h('span.right', st.tx_dbm ? badge(st.tx_dbm + ' dBm now', 'plain') : null)),
+    return h('div.card', h('h2', icon('wifi'), 'Wi-Fi radio', h('span.right', st.tx_dbm ? badge(st.tx_dbm + ' dBm now', 'plain') : null)),
       fld('TX power', tx, 'Lower it when the router is close, or the gateway is on a weak power supply (its log says the power dipped): '
         + 'less current at each send. Automatic is the most the chip sends.'),
       switchFld(ps, 'Power save', n.sleep_forced ? 'Off is stored, but Bluetooth is running: power save stays on until a reboot (Bluetooth needs it).'

@@ -4,6 +4,7 @@
 #include "gw_config.h"
 #if GW_WITH_BLEGATT
 #include <NimBLEDevice.h>
+#include <Preferences.h>
 #include "core_nimble.h"
 
 #include "freertos/FreeRTOS.h"
@@ -48,7 +49,7 @@ static void bringUp() {
   net::bleStarting();                    // Wi-Fi modem sleep is required with BLE
   NimBLEDevice::init("");                // no advertising name: we are a central only
   LOGI("ble", "NimBLE host up; setting the TX power");
-  nb::maxPower();                        // max TX power; drawers are often behind wood
+  nb::setPower(txPower());               // (1.15.8) the set TX power - the strongest unless lowered (drawers are behind wood)
   g_up = true;
   LOGI("ble", "NimBLE ready");
   mem::log("ble", "after NimBLE");
@@ -89,8 +90,11 @@ void setPeripheral(Peripheral* p) {
   wake();
 }
 
+static void applyTxIfDirty();   // (1.15.8) below, beside the TX power it applies
+
 static void task(void*) {
   for (;;) {
+    applyTxIfDirty();
     Job* j = nullptr;
     uint32_t w = blescan::idleWaitMs();
     Peripheral* per = g_periph;
@@ -148,6 +152,44 @@ bool begin() {
 
 bool available() { return g_ok; }
 
+// (1.15.8) the TX power, kept in NVS; read once, set at once on the BLE task's next turn (NimBLE's own calls stay there)
+static int8_t g_tx = 127;
+static volatile bool g_txDirty = false;
+int8_t txPower() {
+  if (g_tx == 127) {
+    Preferences p;
+    int v = TX_MAX;
+    if (p.begin("zgw_ble", true)) {
+      v = p.getChar("tx", TX_MAX);
+      p.end();
+    }
+    g_tx = txStepOk(v) ? (int8_t)v : TX_MAX;
+  }
+  return g_tx;
+}
+static void applyTxIfDirty() {   // on the BLE task: NimBLE's own calls stay there
+  if (!g_txDirty || !g_up) return;
+  g_txDirty = false;
+  nb::setPower(g_tx);
+}
+bool setTxPower(int dbm, const char* who, String& err) {
+  if (!txStepOk(dbm)) {
+    err = "tx_dbm: -12, -9, -6, -3, 0, 3, 6 or 9";
+    return false;
+  }
+  Preferences p;
+  if (p.begin("zgw_ble", false)) {
+    if (dbm == TX_MAX) p.remove("tx");
+    else p.putChar("tx", (int8_t)dbm);
+    p.end();
+  }
+  g_tx = (int8_t)dbm;
+  g_txDirty = true;
+  LOGI("ble", "TX power %+d dBm%s by %s", dbm, dbm == TX_MAX ? " (the strongest)" : "", who ? who : "?");
+  wake();
+  return true;
+}
+
 bool submit(Job* job) {
   if (!g_ok || xQueueSend(g_q, &job, 0) != pdTRUE) {
     job->dropped();
@@ -170,6 +212,11 @@ namespace ble {
 
 bool begin() { return false; }
 bool available() { return false; }
+int8_t txPower() { return TX_MAX; }
+bool setTxPower(int, const char*, String& err) {
+  err = "this gateway has no Bluetooth LE of its own";
+  return false;
+}
 bool submit(Job* job) {
   if (job) job->dropped();
   return false;
