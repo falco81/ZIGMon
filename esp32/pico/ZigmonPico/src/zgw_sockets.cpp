@@ -17,7 +17,11 @@
 #include "lwip/ip4_addr.h"
 #include "lwip/pbuf.h"
 #include "lwip/tcp.h"
+#include "lwip/priv/tcp_priv.h"
 #include "lwip/udp.h"
+#include <functional>
+
+void lwip_callback(std::function<void(void)> cb);   // arduino-pico's lwip_wrap.h (its Arduino.h clashes with ours here): runs cb in the lwIP task, back when done
 
 extern "C" int _close(int fd);
 
@@ -209,6 +213,37 @@ void onUdp(void* arg, udp_pcb* pcb, pbuf* p, const ip_addr_t* addr, u16_t port) 
   unlockS();
 }
 
+// ---- a socket's PCB, only ever used in the lwIP task ----------------------------------------------------------------
+// A PCB belongs to lwIP: it frees one on a reset or a timeout (onErr), and one in TIME-WAIT without a word to anybody -
+// after our shutdown(), when its time is up or when a new connection needs its place (there are only 5). A task that
+// read s->pcb and then posted a call could so hand lwIP a freed PCB, or one that is somebody else's by now: its lists
+// got tied in a knot (a panic in tcp_input(), or the lwIP task walking a ring for ever, core 0 with it). So the check
+// and every call that uses the PCB run as one piece in the lwIP task.
+template <class F>
+void inLwip(F&& f) {
+  auto* fp = &f;
+  lwip_callback(std::function<void(void)>([fp] { (*fp)(); }));   // one pointer: std::function allocates nothing
+}
+bool inList(tcp_pcb* l, tcp_pcb* p) {
+  for (; l; l = l->next)
+    if (l == p) return true;
+  return false;
+}
+// (in the lwIP task) the socket's PCB if lwIP still has it for this socket, else nullptr and the socket is told
+tcp_pcb* live(Sock* s) {
+  tcp_pcb* p = s->pcb;
+  if (!p) return nullptr;
+  if ((inList(tcp_active_pcbs, p) || inList(tcp_tw_pcbs, p) || inList(tcp_listen_pcbs.pcbs, p) || inList(tcp_bound_pcbs, p)) &&
+      p->callback_arg == s)
+    return p;
+  lockS();
+  s->pcb = nullptr;
+  s->connected = false;
+  s->fin = true;
+  unlockS();
+  return nullptr;
+}
+
 // ---- helpers ------------------------------------------------------------------------------------------------------
 
 bool readable(Sock* s) {
@@ -303,25 +338,30 @@ int bind(int fd, const sockaddr* name, socklen_t namelen) {
 int listen(int fd, int backlog) {
   Sock* s = get(fd);
   if (!s || s->kind != K_TCP) return fail(EBADF);
-  tcp_pcb* p = tcp_new();
-  if (!p) return fail(ENOMEM);
-  if (s->reuse) ip_set_option(p, SOF_REUSEADDR);
-  if (tcp_bind(p, &s->boundIp, s->boundPort) != ERR_OK) {
-    tcp_close(p);
-    return fail(EADDRINUSE);
-  }
   if (backlog < 1) backlog = 1;
   if (backlog > ACCEPTQ) backlog = ACCEPTQ;
-  tcp_pcb* l = tcp_listen_with_backlog(p, (u8_t)backlog);
-  if (!l) {
-    tcp_close(p);
-    return fail(ENOMEM);
-  }
-  s->pcb = l;
-  s->listening = true;
-  tcp_arg(l, s);
-  tcp_accept(l, onAccept);
-  return 0;
+  int e = 0;
+  inLwip([&] {
+    tcp_pcb* p = tcp_new();
+    if (!p) { e = ENOMEM; return; }
+    if (s->reuse) ip_set_option(p, SOF_REUSEADDR);
+    if (tcp_bind(p, &s->boundIp, s->boundPort) != ERR_OK) {
+      tcp_close(p);
+      e = EADDRINUSE;
+      return;
+    }
+    tcp_pcb* l = tcp_listen_with_backlog(p, (u8_t)backlog);
+    if (!l) {
+      tcp_close(p);
+      e = ENOMEM;
+      return;
+    }
+    tcp_arg(l, s);
+    tcp_accept(l, onAccept);
+    s->pcb = l;
+    s->listening = true;
+  });
+  return e ? fail(e) : 0;
 }
 
 int accept(int fd, sockaddr* addr, socklen_t* addrlen) {
@@ -340,10 +380,13 @@ int accept(int fd, sockaddr* addr, socklen_t* addrlen) {
   s->aqLen--;
   unlockS();
   Sock* n = get(nfd);
-  if (n && n->pcb) {
-    tcp_backlog_accepted(n->pcb);
-    if (addr && addrlen) toSockaddr(&n->pcb->remote_ip, n->pcb->remote_port, addr, addrlen);
-  }
+  if (n)
+    inLwip([&] {
+      tcp_pcb* p = live(n);
+      if (!p) return;   // gone already: the first recv() says so
+      tcp_backlog_accepted(p);
+      if (addr && addrlen) toSockaddr(&p->remote_ip, p->remote_port, addr, addrlen);
+    });
   return nfd;
 }
 
@@ -360,20 +403,25 @@ int connect(int fd, const sockaddr* name, socklen_t namelen) {
   }
   if (s->connected) return fail(EISCONN);
   if (s->connecting) return fail(EALREADY);
-  tcp_pcb* p = tcp_new();
-  if (!p) return fail(ENOMEM);
-  s->pcb = p;
-  setupPcb(s, p);
-  if (s->boundPort) tcp_bind(p, &s->boundIp, s->boundPort);
-  s->connecting = true;
-  s->err = 0;
-  if (tcp_connect(p, &ip, port, onConnected) != ERR_OK) {
-    s->connecting = false;
-    tcp_arg(p, nullptr);
-    tcp_abort(p);
-    s->pcb = nullptr;
-    return fail(ECONNREFUSED);
-  }
+  int ce = 0;
+  inLwip([&] {
+    tcp_pcb* p = tcp_new();
+    if (!p) { ce = ENOMEM; return; }
+    setupPcb(s, p);
+    if (s->boundPort) tcp_bind(p, &s->boundIp, s->boundPort);
+    s->pcb = p;
+    s->connecting = true;
+    s->err = 0;
+    if (tcp_connect(p, &ip, port, onConnected) != ERR_OK) {
+      s->connecting = false;
+      s->pcb = nullptr;
+      tcp_arg(p, nullptr);
+      tcp_err(p, nullptr);
+      tcp_abort(p);
+      ce = ECONNREFUSED;
+    }
+  });
+  if (ce) return fail(ce);
   if (s->nonblock) return fail(EINPROGRESS);
   waitFor([&] { return !s->connecting; }, s->sndTimeoutMs ? s->sndTimeoutMs : 20000);
   lockS();
@@ -382,19 +430,23 @@ int connect(int fd, const sockaddr* name, socklen_t namelen) {
   unlockS();
   if (!ok) {
     if (s->connecting) {   // timed out
-      s->connecting = false;
-      tcp_pcb* q = s->pcb;
-      s->pcb = nullptr;
-      if (q) {
-        tcp_arg(q, nullptr);
-        tcp_abort(q);
-      }
+      inLwip([&] {
+        tcp_pcb* q = live(s);
+        s->connecting = false;
+        s->pcb = nullptr;
+        if (q) {
+          tcp_arg(q, nullptr);
+          tcp_err(q, nullptr);
+          tcp_abort(q);
+        }
+      });
       return fail(ETIMEDOUT);
     }
     s->err = 0;
     return fail(e ? e : ECONNREFUSED);
   }
-  if (s->noDelay) tcp_nagle_disable(s->pcb);
+  if (s->noDelay)
+    inLwip([&] { if (tcp_pcb* p = live(s)) tcp_nagle_disable(p); });
   return 0;
 }
 
@@ -414,49 +466,36 @@ ssize_t send(int fd, const void* data, size_t size, int flags) {
   bool nb = s->nonblock || (flags & MSG_DONTWAIT);
   uint32_t t0 = nowMs();
   while (done < size) {
-    lockS();
-    tcp_pcb* p = s->pcb;
-    int e = s->err;
-    bool conn = s->connected;
-    unlockS();
-    if (!p || !conn) {
-      if (done) return (ssize_t)done;
-      return fail(e ? e : EPIPE);
-    }
-    size_t room = tcp_sndbuf(p);
-    if (room == 0 || tcp_sndqueuelen(p) >= TCP_SND_QUEUELEN - 1) {
-      if (nb) {
-        if (done) return (ssize_t)done;
-        return fail(EAGAIN);
+    enum { SENT, FULL, GONE, FAILED } r = GONE;
+    size_t n = 0;
+    inLwip([&] {
+      tcp_pcb* p = live(s);
+      if (!p || !s->connected) return;
+      size_t room = tcp_sndbuf(p);
+      if (room == 0 || tcp_sndqueuelen(p) >= TCP_SND_QUEUELEN - 1) {
+        tcp_output(p);
+        r = FULL;
+        return;
       }
-      if (s->sndTimeoutMs && nowMs() - t0 > s->sndTimeoutMs) {
-        if (done) return (ssize_t)done;
-        return fail(EAGAIN);
-      }
-      tcp_output(p);
-      nap();
+      n = size - done;
+      if (n > room) n = room;
+      if (n > 0xffff) n = 0xffff;
+      err_t we = tcp_write(p, b + done, (u16_t)n, TCP_WRITE_FLAG_COPY);
+      r = we == ERR_OK ? SENT : we == ERR_MEM ? FULL : FAILED;
+      if (we == ERR_OK || we == ERR_MEM) tcp_output(p);
+    });
+    if (r == SENT) {
+      done += n;
+      t0 = nowMs();
       continue;
     }
-    size_t n = size - done;
-    if (n > room) n = room;
-    if (n > 0xffff) n = 0xffff;
-    err_t we = tcp_write(p, b + done, (u16_t)n, TCP_WRITE_FLAG_COPY);
-    if (we == ERR_MEM) {
-      tcp_output(p);
-      nap();
-      continue;
-    }
-    if (we != ERR_OK) {
-      if (done) return (ssize_t)done;
-      return fail(EIO);
-    }
-    done += n;
-    t0 = nowMs();
+    if (done && (r != FULL || nb)) return (ssize_t)done;
+    if (r == GONE) return fail(s->err ? s->err : EPIPE);
+    if (r == FAILED) return fail(EIO);
+    if (nb) return fail(EAGAIN);
+    if (s->sndTimeoutMs && nowMs() - t0 > s->sndTimeoutMs) return done ? (ssize_t)done : fail(EAGAIN);
+    nap();
   }
-  lockS();
-  tcp_pcb* p = s->pcb;
-  unlockS();
-  if (p) tcp_output(p);
   return (ssize_t)done;
 }
 
@@ -515,7 +554,6 @@ ssize_t recv(int fd, void* mem, size_t len, int flags) {
     }
     s->rxOff = off;
   }
-  tcp_pcb* pcb = s->pcb;
   unlockS();
   if (freeList) {
     // the detached part: free each pbuf separately (their refs are one each in a cat chain)
@@ -528,7 +566,11 @@ ssize_t recv(int fd, void* mem, size_t len, int flags) {
       c = nx;
     }
   }
-  if (!peek && pcb && got) tcp_recved(pcb, (u16_t)got);
+  if (!peek && got)
+    inLwip([&] {
+      tcp_pcb* t = live(s);
+      if (t && t->state != TIME_WAIT) tcp_recved(t, (u16_t)got);
+    });
   return (ssize_t)got;
 }
 
@@ -552,7 +594,8 @@ ssize_t recvfrom(int fd, void* mem, size_t len, int flags, sockaddr* from, sockl
   if (!s) return fail(EBADF);
   if (s->kind != K_UDP) {
     ssize_t n = recv(fd, mem, len, flags);
-    if (n >= 0 && from && fromlen && s->pcb) toSockaddr(&s->pcb->remote_ip, s->pcb->remote_port, from, fromlen);
+    if (n >= 0 && from && fromlen)
+      inLwip([&] { if (tcp_pcb* p = live(s)) toSockaddr(&p->remote_ip, p->remote_port, from, fromlen); });
     return n;
   }
   bool nb = s->nonblock || (flags & MSG_DONTWAIT);
@@ -574,39 +617,45 @@ int shutdown(int fd, int how) {
   Sock* s = get(fd);
   if (!s) return fail(EBADF);
   lockS();
-  tcp_pcb* p = s->kind == K_TCP && !s->listening ? s->pcb : nullptr;
   if (how == SHUT_RD || how == SHUT_RDWR) s->fin = true;   // a reader blocked on it wakes (as on Linux)
   if (how == SHUT_RDWR) s->connected = false;
   unlockS();
-  if (p && (how == SHUT_WR || how == SHUT_RDWR)) tcp_shutdown(p, 0, 1);
+  if (s->kind == K_TCP && !s->listening && (how == SHUT_WR || how == SHUT_RDWR))
+    inLwip([&] {
+      tcp_pcb* p = live(s);
+      if (p && p->state != TIME_WAIT) tcp_shutdown(p, 0, 1);
+    });
   return 0;
 }
 
 int close(int fd) {
   Sock* s = get(fd);
   if (!s) return _close(fd);
-  lockS();
-  tcp_pcb* p = s->pcb;
-  udp_pcb* u = s->upcb;
-  bool listening = s->listening;
   int pending[ACCEPTQ];
-  int np = s->aqLen;
-  memcpy(pending, s->acceptQ, sizeof pending);
-  s->aqLen = 0;
-  s->pcb = nullptr;
-  s->upcb = nullptr;
-  unlockS();
-  if (p) {
-    tcp_arg(p, nullptr);
-    if (!listening) {
-      tcp_recv(p, nullptr);
-      tcp_err(p, nullptr);
-    } else {
-      tcp_accept(p, nullptr);
+  int np = 0;
+  inLwip([&] {   // one piece: nothing of lwIP's runs between the check, the callbacks taken off and the close
+    tcp_pcb* p = live(s);
+    udp_pcb* u = s->upcb;
+    lockS();
+    np = s->aqLen;
+    memcpy(pending, s->acceptQ, sizeof pending);
+    s->aqLen = 0;
+    s->pcb = nullptr;
+    s->upcb = nullptr;
+    unlockS();
+    if (p) {
+      tcp_arg(p, nullptr);
+      if (p->state == LISTEN) {
+        tcp_accept(p, nullptr);
+        tcp_close(p);
+      } else if (p->state != TIME_WAIT) {   // (TIME-WAIT: lwIP's alone from here)
+        tcp_recv(p, nullptr);
+        tcp_err(p, nullptr);
+        if (tcp_close(p) != ERR_OK) tcp_abort(p);
+      }
     }
-    if (tcp_close(p) != ERR_OK) tcp_abort(p);
-  }
-  if (u) udp_remove(u);
+    if (u) udp_remove(u);
+  });
   for (int i = 0; i < np; i++) close(pending[i]);
   freeRx(s);
   lockS();
@@ -624,10 +673,12 @@ int setsockopt(int fd, int level, int optname, const void* optval, socklen_t opt
       case SO_REUSEADDR: s->reuse = v != 0; return 0;
       case SO_KEEPALIVE:
         s->keepAlive = v != 0;
-        if (s->pcb && !s->listening) {
-          if (v) ip_set_option(s->pcb, SOF_KEEPALIVE);
-          else ip_reset_option(s->pcb, SOF_KEEPALIVE);
-        }
+        inLwip([&] {
+          tcp_pcb* p = s->listening ? nullptr : live(s);
+          if (!p) return;
+          if (v) ip_set_option(p, SOF_KEEPALIVE);
+          else ip_reset_option(p, SOF_KEEPALIVE);
+        });
         return 0;
       case SO_RCVTIMEO:
       case SO_SNDTIMEO: {
@@ -644,14 +695,16 @@ int setsockopt(int fd, int level, int optname, const void* optval, socklen_t opt
     switch (optname) {
       case TCP_NODELAY:
         s->noDelay = v != 0;
-        if (s->pcb && !s->listening) {
-          if (v) tcp_nagle_disable(s->pcb);
-          else tcp_nagle_enable(s->pcb);
-        }
+        inLwip([&] {
+          tcp_pcb* p = s->listening ? nullptr : live(s);
+          if (!p) return;
+          if (v) tcp_nagle_disable(p);
+          else tcp_nagle_enable(p);
+        });
         return 0;
-      case TCP_KEEPIDLE: if (s->pcb && !s->listening) s->pcb->keep_idle = (u32_t)v * 1000u; return 0;
-      case TCP_KEEPINTVL: if (s->pcb && !s->listening) s->pcb->keep_intvl = (u32_t)v * 1000u; return 0;
-      case TCP_KEEPCNT: if (s->pcb && !s->listening) s->pcb->keep_cnt = (u32_t)v; return 0;
+      case TCP_KEEPIDLE: inLwip([&] { tcp_pcb* p = s->listening ? nullptr : live(s); if (p) p->keep_idle = (u32_t)v * 1000u; }); return 0;
+      case TCP_KEEPINTVL: inLwip([&] { tcp_pcb* p = s->listening ? nullptr : live(s); if (p) p->keep_intvl = (u32_t)v * 1000u; }); return 0;
+      case TCP_KEEPCNT: inLwip([&] { tcp_pcb* p = s->listening ? nullptr : live(s); if (p) p->keep_cnt = (u32_t)v; }); return 0;
       default: return 0;
     }
   }
@@ -681,9 +734,15 @@ int getsockopt(int fd, int level, int optname, void* optval, socklen_t* optlen) 
 int getpeername(int fd, sockaddr* name, socklen_t* namelen) {
   Sock* s = get(fd);
   if (!s) return fail(EBADF);
-  if (s->kind != K_TCP || !s->pcb) return fail(ENOTCONN);
-  toSockaddr(&s->pcb->remote_ip, s->pcb->remote_port, name, namelen);
-  return 0;
+  if (s->kind != K_TCP) return fail(ENOTCONN);
+  bool ok = false;
+  inLwip([&] {
+    tcp_pcb* p = live(s);
+    if (!p) return;
+    toSockaddr(&p->remote_ip, p->remote_port, name, namelen);
+    ok = true;
+  });
+  return ok ? 0 : fail(ENOTCONN);
 }
 
 int getsockname(int fd, sockaddr* name, socklen_t* namelen) {

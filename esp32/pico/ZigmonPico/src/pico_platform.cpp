@@ -625,23 +625,11 @@ static bool hangCheck(repeating_timer_t*) {
   return true;
 }
 void gwPicoFed() { g_fedMs = to_ms_since_boot(get_absolute_time()); }
-static repeating_timer_t g_hangTimer1;
-static void hangWatchCore1(void*) {
-  // (1.16.3) a second watch on core 1, its own alarm: one core stuck with its interrupts masked still has the other
-  alarm_pool_t* pool = alarm_pool_create_with_unused_hardware_alarm(2);
-  if (pool) {
-    alarm_pool_add_repeating_timer_ms(pool, -500, hangCheck, nullptr, &g_hangTimer1);
-    irq_set_priority(hardware_alarm_get_irq_num(alarm_pool_hardware_alarm_num(pool)), PICO_HIGHEST_IRQ_PRIORITY);
-  }
-  vTaskDelete(nullptr);
-}
 void gwPicoHangWatch() {
+  // (1.16.3) the default alarm pool at its own priority: raised, its handler (in flash) ran during flash writes and
+  // BTstack's and CYW43's timers in the same pool called FreeRTOS from above its syscall level
   gwPicoFed();
   add_repeating_timer_ms(-500, hangCheck, nullptr, &g_hangTimer);
-  // the highest priority: FreeRTOS masks only those at or below its syscall level (BASEPRI), so it runs inside them
-  irq_set_priority(hardware_alarm_get_irq_num(alarm_pool_hardware_alarm_num(alarm_pool_get_default())), PICO_HIGHEST_IRQ_PRIORITY);
-  TaskHandle_t h = nullptr;
-  xTaskCreateAffinitySet(hangWatchCore1, "hangw1", 1024, nullptr, configMAX_PRIORITIES - 2, 1 << 1, &h);
 }
 
 // (1.16.3) abort() too (a failed `new`, std::terminate): kept as a panic "abort" with its caller (-Wl,--wrap=abort)
