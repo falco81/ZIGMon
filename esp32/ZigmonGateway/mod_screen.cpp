@@ -80,6 +80,7 @@ struct Set {
   bool flip = false;          // the picture turned 180 degrees (rotation 180)
   bool powerKey = true;       // the power button's click sleeps / wakes the display
   bool imuWake = false;       // (1.5.0) a pick-up or a shake wakes the dark display (with an IMU)
+  bool savePower = true;      // (1.5.0) the CPU at 80 MHz while the display is dark (nothing playing)
   core2::ScrList screens = core2::scrDefault();   // (PROTOCOL.md 26) which pages, in which order
 };
 
@@ -147,6 +148,7 @@ class Screen : public Module {
       set_.flip = p.getBool("flip", false);
       set_.powerKey = p.getBool("pwrk", true);
       set_.imuWake = p.getBool("imuw", false);
+      set_.savePower = p.getBool("pwrs", true);
       set_.vibStrength = p.getUChar("vibs", 60);
       if (set_.vibStrength < 1 || set_.vibStrength > 100) set_.vibStrength = 60;
       if (set_.brightness < 1 || set_.brightness > 100) set_.brightness = 60;
@@ -214,6 +216,7 @@ class Screen : public Module {
     if (now - lastTick_ < 100) return;
     lastTick_ = now;
     powerButton(now);
+    core2hw::cpuDark(!lit_ && set_.savePower);   // (1.5.0) 80 MHz while dark, 240 when lit or a sound plays
     imuTick(now);
     cardTick(now);
     if (uint8_t v = prevVib_.exchange(0)) core2hw::haptic(core2::HAP_TAP, v);
@@ -474,6 +477,10 @@ class Screen : public Module {
     flagF(f, "power_key", "Power button sleeps the display",
           "A short press of the power button puts the display to sleep (dark, a PIN lock engages), another wakes it. "
           "Held 6 s it still powers off");
+    flagF(f, "save_power", "Save power while the display is dark",
+          "While the display is dark the CPU runs at 80 MHz instead of 240 (Wi-Fi, HTTPS, ZIGMon and the touch keep "
+          "working; full speed again at once when it lights up, a sound plays or a recording runs). The backlight's rail, "
+          "the panel and the speaker's amplifier are off while dark either way.");
     if (core2hw::imu())   // (1.5.0) only with an IMU found
       flagF(f, "imu_wake", "Pick up / shake wakes the display",
             "While the display is dark, picking the Core2 up or shaking it wakes it as a touch does (a PIN lock stays "
@@ -499,6 +506,7 @@ class Screen : public Module {
     v["rotate_s"] = set_.rotateS;
     v["rotation"] = set_.flip ? "180" : "0";
     v["power_key"] = set_.powerKey;
+    v["save_power"] = set_.savePower;
     if (core2hw::imu()) {
       v["imu_wake"] = set_.imuWake;
       v["imu"] = sdlogic::imuName(core2hw::imu());
@@ -550,6 +558,10 @@ class Screen : public Module {
     if (!in["power_key"].isNull()) {
       if (!in["power_key"].is<bool>()) { err = "power_key: true or false"; return false; }
       s.powerKey = in["power_key"].as<bool>();
+    }
+    if (!in["save_power"].isNull()) {
+      if (!in["save_power"].is<bool>()) { err = "save_power: true or false"; return false; }
+      s.savePower = in["save_power"].as<bool>();
     }
     if (!in["imu_wake"].isNull()) {
       if (!in["imu_wake"].is<bool>()) { err = "imu_wake: true or false"; return false; }
@@ -604,6 +616,7 @@ class Screen : public Module {
     p.putBool("flip", s.flip);
     p.putBool("pwrk", s.powerKey);
     p.putBool("imuw", s.imuWake);
+    p.putBool("pwrs", s.savePower);
     p.putUChar("vibs", s.vibStrength);
     p.end();
     if (pinOn >= 0) {
@@ -1107,6 +1120,8 @@ class Screen : public Module {
     }
     out["charging"] = p.charging;
     out["usb"] = p.vbus;
+    out["cpu_mhz"] = core2hw::cpuMhz();      // (1.5.0) 80 while dark and saving, else 240
+    out["save_power"] = set_.savePower;
     out["source"] = core2::powerSource(p);
     if (p.haveVbusMv) out["usb_mv"] = p.vbusMv;
     if (p.haveVbusMa) out["usb_ma"] = p.vbusMa;

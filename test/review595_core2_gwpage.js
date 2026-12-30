@@ -208,6 +208,16 @@ const look = () => ({
         await wait(800);
         ok(saves[n] && saves[n].imu_wake === true && Object.keys(saves[n]).length === 1, W + 'the IMU switch on saved: ' + JSON.stringify(saves.slice(n)));
         await p.evaluate(() => fetch('/api/m/screen/settings', {method: 'POST', headers: {'Content-Type': 'application/json'}, credentials: 'same-origin', body: JSON.stringify({imu_wake: false})}));
+        // (screen 1.5.0) Save power while dark: on by default, switched off and saved; the Battery card says the CPU's clock
+        const sp = await p.evaluate(() => (document.querySelector('.pa-set input[data-key="save_power"]') || {}).checked);
+        ok(sp === true, W + 'Save power while dark: on');
+        const n2 = saves.length;
+        await p.click('.pa-set label.switch:has(input[data-key="save_power"])');
+        await wait(800);
+        ok(saves[n2] && saves[n2].save_power === false, W + 'Save power off saved: ' + JSON.stringify(saves.slice(n2)));
+        await p.evaluate(() => fetch('/api/m/screen/settings', {method: 'POST', headers: {'Content-Type': 'application/json'}, credentials: 'same-origin', body: JSON.stringify({save_power: true})}));
+        const cpu = await p.evaluate(() => (document.querySelector('.c2-batcard') || {}).innerText || '');
+        ok(/CPU\s*240 MHz/.test(cpu) && /80 MHz while the display is dark/.test(cpu), W + 'the Battery card shows the CPU clock: ' + cpu.slice(0, 300));
       }
       // (audio 1.3.0) the Audio module's microSD card: its state, the files (the shared search box), Play, Rename,
       // Download, Delete, Upload, Record to the card, where ZIGMon's recordings go, Format only after FORMAT typed

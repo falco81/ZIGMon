@@ -2831,6 +2831,27 @@ is off by default (11.1) and has the same id and API on every board; `caps` says
 - The web UI only: `POST test` (a short generated beep, three tones, no file: priority 1), `POST monitor {seconds?}` (the
   input's level for ≤ 30 s, nothing sent anywhere).
 
+### 24.4.1 The M5Stack Core2's microSD card (audio 1.3.0, additive)
+
+The card (CS GPIO 4 on the display's SPI bus, sharing it under the Arduino SPI bus lock M5GFX takes per frame) is
+mounted while the audio, deck or screen module runs. **FAT32 only**: the core's FatFs has no exFAT (`FF_FS_EXFAT 0`);
+an exFAT card reports `why` and can be formatted (FAT32) from the gateway's own page only.
+
+- `GET status` gains `caps.sd: true` and `sd {slot, mounted, present, type, fs, size, total, free, why, busy, rev,
+  record_to}` - `rev` changes whenever the card's files change (ask `sd_files` again then, not on every status).
+- `GET sd_files` -> `{card, record_to, formats: ["wav","mp3"], files: [{path, name, dir: "sounds"|"rec", size, ms,
+  mtime, kind: "wav"|"mp3"}]}`; paths are `/sounds/<name>` or `/rec/<name>`, a name 1-63 of `[A-Za-z0-9 ._()+-]`, no
+  `..`, ending `.wav`/`.wave`/`.mp3`.
+- `POST play` takes `"url": "sd:/sounds/x.wav"`: the gateway plays its own file (WAV PCM 8/16 bit, mono/stereo,
+  8-48 kHz; MP3 Layer III through the core's Helix decoder), resampled to 22 050 Hz, through the same player
+  (priorities, ducking, volume), `loop` / `until_ms` as for any play. 404 when the file is not on its card.
+- `POST sd_play {path}`, `sd_delete {path}`, `sd_rename {path, name}`, `sd_upload {name, offset, total, data
+  (base64, at most 4 KB), replace?}` / `sd_upload_abort` (also ZIGMon's). The page only: `sd_record {seconds}`,
+  `sd_pick {path}` + `POST /api/dl {"what":"sdfile"}`, `sd_format {confirm: "FORMAT"}`.
+- Setting `record_to`: `zigmon` (default) | `sd` | `both`. `POST capture` answers `to` (`zigmon`|`sd`|`both`) and
+  `file`; with `to: "sd"` no chunk comes to ZIGMon (live listening always goes to ZIGMon). A card with less than 1 MB
+  free stops the recording on it and says so (`last_error`).
+
 ### 24.5 The gateway's calls to ZIGMon: their signature
 
 `X-Gw-Id: <gateway id>`, `X-Gw-Ts: <Unix s, 0 while the clock is not set>`, `X-Gw-Nonce: <32 hex>`, `X-Gw-Sig` =
@@ -2941,6 +2962,18 @@ The tiles' sizes ZIGMon draws at: the Core2 - `w = (320 - 6 (cols + 1)) / cols`,
 1)) / cols`, `h = (176 - 6 (rows - 1)) / rows`. The key is square: ZIGMon draws it in the largest square the tile holds,
 centred, the rest in the screen's background (#0d1117). A gateway before 1.15.5 answers 404 to `image` and is never sent one.
 
+
+### 25.5 The microSD card's cache (deck 1.4.0, screen 1.5.0, additive)
+
+With a card the gateway writes ZIGMon's layout (`/zigmon/deck.bin`), each finished tile picture
+(`/zigmon/deck/p<page>-<tile>.pic`) and ZIGMon's screens (`/zigmon/screens.bin`) once each (to a `.tmp`, renamed;
+CRC-checked when read; tile states and widget values are never written). After a restart it shows them from the card at
+once and its hello says `cache: {deck: <rev>, screens: <rev>}` (only those that came from the card since the start).
+An image piece may carry `sha` (ZIGMon's SHA of the key, on the piece at y = 0); `GET status` lists
+`img.held: [[page, tile, sha, w, h], ...]`. ZIGMon, finding `cache.deck` equal to its revision after the gateway's
+restart, does not send the layout again: it seeds what the gateway has from `img.held`, sends every tile's state and
+only the pictures that changed; `cache.screens` equal: only the values. Pictures beyond the PSRAM budget may leave
+PSRAM for the card (the page furthest from the one shown) and are read back when their page is shown.
 
 ## 26. Screens laid out in ZIGMon for the Raspberry Pi's Pirate Audio display (module `pirateaudio`, firmware 1.14.0 on the Pi, ZIGMon 5.93, additive)
 

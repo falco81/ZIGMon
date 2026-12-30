@@ -285,6 +285,11 @@ class FakeGateway(object):
         self.pscreens = pscreens
         self.fw = fw or ('1.1.0' if ir or rf433 else FW if led else '1.0.0')
         self.booted_at = None             # set by a restart of its own: hello's uptime counts from it
+        # (esp32 deck 1.4.0, screen 1.5.0) a microSD card's cache: hello's "cache" ({deck, screens}: the revisions it
+        # brought back after a restart), the deck status' img.held ([page, tile, sha, w, h]); the tests set them
+        self.cache = None
+        self.deck_held = []
+        self.hello_boot = False           # hello's "boot" (the real firmware always says it; off for the older tests)
         # (firmware 1.0.3) the OTA writer, the offer, a request; what the tests turn
         self.fw_other = None              # {'version', 'build', 'valid'}: the other partition
         self.fw_partition = 'ota_0'
@@ -848,6 +853,12 @@ class FakeGateway(object):
         self.audio_state = {'role': 'speaker' if audio in ('bt', 'pi') else 'both', 'state': 'connected' if audio == 'bt'
                             else 'idle', 'volume': 60, 'playing': None, 'queue': [], 'capturing': None, 'last_error': ''}
         self.audio_deaf = False          # (5.93.2) plays are taken but nothing plays (a speaker that went away)
+        # (esp32 audio 1.3.0) a Core2's microSD card: its files, their rev, where recordings go; every sd_files asked
+        self.sd_rev, self.sd_record_to, self.sd_lists = 1, 'zigmon', 0
+        self.sd_files = [{'path': '/sounds/doorbell.wav', 'name': 'doorbell.wav', 'dir': 'sounds', 'size': 88244, 'ms': 2000,
+                          'mtime': 1798600000, 'kind': 'wav'},
+                         {'path': '/rec/rec-20261230-174502.wav', 'name': 'rec-20261230-174502.wav', 'dir': 'rec', 'size': 960044,
+                          'ms': 30000, 'mtime': 1798651502, 'kind': 'wav'}] if audio == 'core2' else []
         if audio == 'pi':                # (5.93.2) the Raspberry Pi: BlueZ, a Bluetooth speaker as its output
             self.audio_peer = {'mac': 'AA:BB:CC:11:22:33', 'name': 'Fake Pi speaker', 'rssi': None, 'connected': True}
             self.audio_state.update({'output': 'bluetooth', 'record_from': 'bluetooth', 'bt_target': 'AA:BB:CC:11:22:33'})
@@ -861,6 +872,8 @@ class FakeGateway(object):
              'psram': True, 'tls_stream': True}
         if self.audio == 'pi':
             c['bluez'] = True
+        if self.audio == 'core2':          # (esp32 audio 1.3.0) the M5Stack Core2: built-in speaker, a microSD card
+            c.update(bt_classic=True, a2dp_source=True, a2dp_sink=True, i2s_out=True, i2s_in=True, sd=True)
         return c
 
     def audio_status(self):
@@ -871,15 +884,28 @@ class FakeGateway(object):
             s['queue'] = list(s['queue'])
             if 'level' in s:                       # (PROTOCOL.md 24.4) the input's level is level_db
                 s['level_db'] = s.pop('level')
+            if self.audio == 'core2':
+                s['output'] = 'builtin'
+                s['sd'] = {'slot': True, 'mounted': True, 'rev': self.sd_rev, 'type': 'SDHC/SDXC', 'fs': 'FAT32',
+                           'total': 31902400512, 'free': 31000000000, 'record_to': self.sd_record_to}
             return s
 
     def audio_handle(self, method, what, url, body):
         """status, play, stop, volume, capture, capture/stop, bt/scan, bt/pair, bt/forget, bt/paired."""
         if what == 'status' and method == 'GET':
             return 200, self.audio_status()
+        if what == 'sd_files' and method == 'GET' and self.audio == 'core2':
+            with self.lock:
+                self.sd_lists += 1
+                return 200, {'card': {'mounted': True, 'rev': self.sd_rev}, 'files': [dict(f) for f in self.sd_files]}
         if what == 'play' and method == 'POST':
             if not isinstance(body.get('url'), str) or not isinstance(body.get('id'), str):
                 return 400, {'ok': False, 'error': 'id and url'}
+            if body['url'].startswith('sd:'):      # (esp32 audio 1.3.0) a file on its own card
+                if self.audio != 'core2':
+                    return 400, {'ok': False, 'error': 'url: http:// or https://'}
+                if not any(f['path'] == body['url'][3:] for f in self.sd_files):
+                    return 404, {'ok': False, 'error': body['url'][3:] + ': not on the card'}
             p = body.get('priority', 1)
             if not isinstance(p, int) or not 0 <= p <= 3:
                 return 400, {'ok': False, 'error': 'priority 0-3'}
@@ -918,6 +944,8 @@ class FakeGateway(object):
                 self.audio_captures.append(dict(body))
                 self.audio_state['capturing'] = {'id': body.get('id'), 'since': int(time.time()), 'live': bool(body.get('live'))}
                 self.audio_state['state'] = 'capturing'
+                if self.audio == 'core2' and self.sd_record_to == 'sd' and not body.get('live'):
+                    return 200, {'ok': True, 'to': 'sd', 'file': '/rec/rec-20261230-190000.wav', 'seconds': body['seconds']}
             return 200, {'ok': True}
         if what == 'capture/stop' and method == 'POST':
             with self.lock:
@@ -1038,6 +1066,10 @@ class FakeGateway(object):
                 hello['net'] = 'eth'
             if self.pscreens:
                 hello['pscreens'] = dict(self.pscreens)
+            if self.cache:
+                hello['cache'] = dict(self.cache)
+            if self.hello_boot:
+                hello['boot'] = self.boot
             if self.say_hostname:
                 hello['hostname'] = self.config['system']['hostname']   # (PROTOCOL.md 15) additive
             if self.announce:
@@ -1066,7 +1098,8 @@ class FakeGateway(object):
                 if call == 'status':
                     last = self.deck_layouts[-1] if self.deck_layouts else None
                     return self.answer(h, 200, {'on': True, 'have': last is not None, 'rev': (last or {}).get('rev', 0),
-                                                'pages': len((last or {}).get('pages') or []), 'presses': 0}, nonce)
+                                                'pages': len((last or {}).get('pages') or []), 'presses': 0,
+                                                'img': {'held': [list(x) for x in self.deck_held], 'sha': True}}, nonce)
             return self.answer(h, 404, {'ok': False, 'error': 'not found'}, nonce)
         if (what.startswith('m/pirateaudio/') and self.board == 'rpi-zero2w') or (
                 what.startswith('m/screen/') and self.board == 'm5stack-core2' and self.pscreens):

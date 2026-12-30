@@ -9574,6 +9574,7 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .aud-pad.bl{background:linear-gradient(160deg,#0f2540,#11151c);border-color:#24507f;color:#79c0ff}
   .aud-pad.gr{background:linear-gradient(160deg,#0f2c18,#11151c);border-color:#23602f;color:#56d364}
   .aud-pad.up{background:linear-gradient(160deg,#1c2230,#11151c);border-color:#2f3a4d;color:#c9d1d9}
+  .aud-pad.sd{border-style:dashed}   /* (esp32 audio 1.3.0) on a gateway's microSD card */
   .aud-pad.dropz{grid-column:span 2;border-style:dashed;border-color:rgba(88,166,255,.5);background:rgba(88,166,255,.05);color:var(--tx-dim);
     justify-content:center;align-items:center;text-align:center;gap:6px}
   .aud-pad.dropz b{color:var(--tx);font-size:13.5px}
@@ -59913,8 +59914,28 @@ function audTakeStatus(r) {
   var ended = Object.keys(before).some(function (k) { return before[k] !== now[k]; });
   AUD.capsSeen = now;
   if (ended && AUD.data && r.sounds === undefined) audLoad();
+  // (esp32 audio 1.3.0) the gateways' microSD sounds changed: their pads again
+  var sig = JSON.stringify(audSdSounds().map(function (x) { return [x.id, x.gws]; }));
+  if (sig !== AUD.sdSig) { AUD.sdSig = sig; if (AUD.data && $('aud-lib')) audPaintPads(); }
 }
-function audSoundOf(id) { return ((AUD.data || {}).sounds || []).filter(function (s) { return s.id === id; })[0] || null; }
+/* (esp32 audio 1.3.0) the sounds on the gateways' own microSD cards (an M5Stack Core2): a pad each ("sd:/sounds/x.wav"),
+   played by the gateways whose card has it - nothing streamed */
+function audSdSounds() {
+  var by = {};
+  AUD.gws.forEach(function (g) {
+    ((g.sd && g.sd.mounted && g.sd.files) || []).forEach(function (f) {
+      if (f.dir !== 'sounds') return;
+      var id = 'sd:' + f.path;
+      var x = by[id] || (by[id] = {id: id, name: f.name, len_ms: f.ms || 0, kind: 'sd', sd: true, gws: [], where: []});
+      x.gws.push(g.id); x.where.push(g.name);
+    });
+  });
+  return Object.keys(by).sort().map(function (k) { return by[k]; });
+}
+function audSoundOf(id) {
+  if (String(id || '').indexOf('sd:') === 0) return audSdSounds().filter(function (s) { return s.id === id; })[0] || null;
+  return ((AUD.data || {}).sounds || []).filter(function (s) { return s.id === id; })[0] || null;
+}
 function audSoundByTitle(t) { return ((AUD.data || {}).sounds || []).filter(function (s) { return s.name === t; })[0] || null; }
 function audGw(id) { return AUD.gws.filter(function (g) { return g.id === id; })[0] || null; }
 function audIsBt(g) { return !!(g.caps && g.caps.bt_classic); }
@@ -60657,6 +60678,37 @@ function audPaintPads() {
     grid.appendChild(pad);
     pad._wave = function () { audWave(cv, snd.peaks, getComputedStyle(pad).color); };
   });
+  audSdSounds().forEach(function (snd) {   // (esp32 audio 1.3.0) on a gateway's microSD card
+    var pad = el('div', 'aud-pad up sd' + (snd.id === AUD.cue.sound ? ' hot' : ''));
+    pad.tabIndex = 0;
+    pad.setAttribute('role', 'button');
+    pad.dataset.sound = snd.id;
+    pad.title = 'On the microSD card of ' + snd.where.join(', ') + ': played from there';
+    pad.setAttribute('aria-label', snd.name + ' on the microSD card of ' + snd.where.join(', ') + ' - click to put it on the cue');
+    pad.draggable = true;
+    var top = el('div', 'top');
+    top.innerHTML = audSvg('chip', 17);
+    top.appendChild(el('span', 'n', 'SD'));
+    pad.appendChild(top);
+    pad.appendChild(el('div', 'dim', snd.where.join(', ')));
+    var bot = el('div', 'bot');
+    bot.appendChild(el('b', '', snd.name));
+    bot.appendChild(el('small', '', snd.len_ms ? audMs(snd.len_ms) : 'microSD'));
+    pad.appendChild(bot);
+    var pick = function () {
+      AUD.cue.sound = snd.id; audKeep();
+      Array.prototype.forEach.call(document.querySelectorAll('#aud-pads .aud-pad'), function (p) { p.classList.toggle('hot', p.dataset.sound === snd.id); });
+      audPaintCue();
+    };
+    pad.onclick = pick;
+    pad.onkeydown = function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pick(); } };
+    pad.addEventListener('dragstart', function (e) {
+      e.dataTransfer.setData('text/x-zigmon-sound', snd.id);
+      e.dataTransfer.setData('text/plain', snd.name);
+      e.dataTransfer.effectAllowed = 'copy';
+    });
+    grid.appendChild(pad);
+  });
   AUD.uploading.forEach(function (u) {
     var pad = el('div', 'aud-pad up busy');
     var top = el('div', 'top'); top.innerHTML = audSvg('up', 17); top.appendChild(el('span', 'n', u.pct + ' %'));
@@ -60865,6 +60917,10 @@ function audPaintCue() {
     play.onclick = function () {
       var to = audRouted(), snd = audSoundOf(AUD.cue.sound);
       if (!snd) { toast('Pick a pad first', false); return; }
+      if (snd.sd) {   // (esp32 audio 1.3.0) a card's sound: only the routed gateways whose card has it
+        to = to.filter(function (g) { return snd.gws.indexOf(g.id) >= 0; });
+        if (!to.length) { toast('No routed output has ' + snd.name + ' on its microSD card', false); return; }
+      }
       if (!to.length) { toast('No output is routed and online', false); return; }
       audDo({action: 'play', sound: snd.id, gateways: to.map(function (g) { return g.id; }), volume: AUD.cue.volume, priority: AUD.cue.priority,
              repeat: AUD.cue.repeat}, '\u201c' + snd.name + '\u201d plays on ' + to.map(function (g) { return g.name; }).join(', '));

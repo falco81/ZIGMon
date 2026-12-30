@@ -183,12 +183,54 @@ inline bool btNeeded(uint8_t role, bool core2, bool outBuiltin, bool inBuiltin) 
   bool plays = role == R_SPEAKER || role == R_BOTH;
   return (plays && !outBuiltin) || !inBuiltin;
 }
-// ... and whether there is room for it now (after the network and HTTPS took theirs): it takes about 70 KB of internal
-// RAM in pieces of up to ~32 KB, and 20 KB must stay free for the rest of the gateway
+// ... and whether there is room for it now (after the network and HTTPS took theirs). Without PSRAM (the WROOM-32)
+// all of Bluedroid is internal: about 70 KB in pieces of up to ~32 KB, and 20 KB must stay free for the rest.
 const size_t BT_CLASSIC_NEED = 90 * 1024, BT_CLASSIC_BLOCK = 32 * 1024;
-inline bool btRoom(size_t freeInternal, size_t largestBlock) {
+// (audio 1.3.0) With PSRAM (the M5Stack Core2) Bluedroid's allocations are plain malloc() (the core's sdkconfig has no
+// CONFIG_BT_ALLOCATION_FROM_SPIRAM_FIRST, so osi_malloc is malloc), and the gateway sends every malloc() over its
+// threshold to PSRAM: what must be internal is its tasks' stacks (a classic ESP32 cannot run a task on a PSRAM stack
+// here), their control blocks, the allocations under the threshold and a margin. From the core's sdkconfig (ESP-IDF
+// 5.5): CONFIG_BT_BTC_TASK_STACK_SIZE 8192 (the A2DP source and sink run on the BTC task), CONFIG_BT_BTU_TASK_STACK_SIZE
+// 8192, the HCI host task 2048 (HCI_HOST_TASK_STACK_SIZE), the controller's task 3584 (ESP_TASK_BT_CONTROLLER_STACK);
+// the controller's own memory is its static region (kept at boot when Bluetooth is wanted, not heap).
+struct BtNeed {
+  size_t stacks, tcbs, small, margin;
+  size_t total() const { return stacks + tcbs + small + margin; }
+  size_t block() const { return 8192 + 1024; }   // the largest single piece: an 8 KB task stack (and its header)
+};
+constexpr size_t BT_STACK_BTC = 8192, BT_STACK_BTU = 8192, BT_STACK_HCI = 2048, BT_STACK_CTRL = 3584;
+inline BtNeed btNeedPsram() {
+  BtNeed n;
+  n.stacks = BT_STACK_BTC + BT_STACK_BTU + BT_STACK_HCI + BT_STACK_CTRL;   // 22 016
+  n.tcbs = 4 * 400;                     // FreeRTOS's TCB (~350 B on the ESP32) of each task, rounded up
+  n.small = 8 * 1024;                   // Bluedroid's control blocks, timers and queues under the malloc threshold
+  n.margin = 16 * 1024;                 // what the rest of the gateway keeps (Wi-Fi bursts, a TLS record)
+  return n;                             // 48 192 bytes, the largest piece 9 KB
+}
+inline bool btRoom(size_t freeInternal, size_t largestBlock, bool psram = false) {
+  if (psram) {
+    BtNeed n = btNeedPsram();
+    return freeInternal >= n.total() && largestBlock >= n.block();
+  }
   return freeInternal >= BT_CLASSIC_NEED && largestBlock >= BT_CLASSIC_BLOCK;
 }
+// (audio 1.3.0) The safety net: NVS "bt_try" is RUNNING from just before Bluetooth starts until it ran 90 s with the
+// gateway alive. Found RUNNING at a boot, the gateway died while or after starting it: it stays off (BLOCKED, kept)
+// until the settings choose Bluetooth again - a failed start never becomes a restart loop.
+enum BtTry : uint8_t { BTTRY_IDLE = 0, BTTRY_RUNNING = 1, BTTRY_BLOCKED = 2 };
+constexpr uint32_t BTTRY_SETTLE_MS = 90000;
+// At boot: may Bluetooth start, and what to store now (*now); *died: it was found RUNNING (say why)
+inline bool btTryBoot(uint8_t stored, uint8_t* now, bool* died) {
+  *died = stored == BTTRY_RUNNING;
+  if (stored == BTTRY_IDLE || stored > BTTRY_BLOCKED) { *now = BTTRY_IDLE; return true; }
+  *now = BTTRY_BLOCKED;
+  return false;
+}
+// Up since upMs and still alive at nowMs: the net cleared
+inline bool btTrySettled(uint32_t upMs, uint32_t nowMs) { return upMs != 0 && nowMs - upMs >= BTTRY_SETTLE_MS; }
+// A settings change: Bluetooth chosen again (the output, the recording's source or the role given and they want it)
+// re-arms it; anything else keeps what is stored
+inline uint8_t btTryAfterSettings(uint8_t stored, bool btChosen) { return btChosen ? (uint8_t)BTTRY_IDLE : stored; }
 const char* roleName(uint8_t r);           // "off" | "speaker" | "headphones" | "both"
 int parseRole(const char* s);              // -1 if unknown ("microphone" is taken as "headphones")
 

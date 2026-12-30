@@ -9,6 +9,10 @@
 #include <time.h>
 
 #include "core_log.h"
+#include "core_ota.h"
+
+#include <atomic>
+#include <mutex>
 
 namespace gw {
 namespace core2hw {
@@ -281,6 +285,34 @@ bool rtcWrite(uint32_t utc) {
   return ok;
 }
 
+namespace {
+std::atomic<int> g_boosts{0};
+std::atomic<bool> g_dark{false};
+std::atomic<uint32_t> g_mhz{0};
+portMUX_TYPE g_cpuMux = portMUX_INITIALIZER_UNLOCKED;
+std::mutex g_cpuMx;
+void cpuApply() {
+  std::lock_guard<std::mutex> l(g_cpuMx);   // one change at a time, whichever task asks
+  uint32_t want = core2::cpuMhzFor(g_dark, true, g_boosts, ota::busy());
+  if (want == g_mhz.load()) return;
+  g_mhz = want;
+  setCpuFrequencyMhz(want);
+  LOGD("core2", "CPU %lu MHz (%s)", (unsigned long)want, want == core2::CPU_SAVE ? "the display dark: saving" : "full speed");
+}
+}  // namespace
+void cpuDark(bool d) {
+  g_dark = d;
+  cpuApply();
+}
+void cpuBoost(bool on) {
+  portENTER_CRITICAL(&g_cpuMux);
+  g_boosts += on ? 1 : -1;
+  if (g_boosts < 0) g_boosts = 0;
+  portEXIT_CRITICAL(&g_cpuMux);
+  if (on) cpuApply();   // at once: the task that asked runs at full speed from here (lowered again by the screen's loop)
+}
+uint32_t cpuMhz() { return g_mhz.load() ? g_mhz.load() : getCpuFrequencyMhz(); }
+
 sdlogic::Imu imu() { return g_imu; }
 bool imuAccel(int32_t* x, int32_t* y, int32_t* z) {
   if (!g_ready || !g_imu) return false;
@@ -334,6 +366,9 @@ bool panelSleep(bool) { return true; }
 bool panelAsleep() { return false; }
 void haptic(core2::Haptic, uint8_t) {}
 bool rtcWrite(uint32_t) { return false; }
+void cpuDark(bool) {}
+void cpuBoost(bool) {}
+uint32_t cpuMhz() { return 0; }
 sdlogic::Imu imu() { return sdlogic::IMU_NONE; }
 bool imuAccel(int32_t*, int32_t*, int32_t*) { return false; }
 void loop() {}

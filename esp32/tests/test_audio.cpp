@@ -485,6 +485,24 @@ static void testBtNeeded() {
   CHECK(!btRoom(81 * 1024, 79 * 1024));                                                    // the Core2 after HTTPS
   CHECK(!btRoom(150 * 1024, 20 * 1024));                                                   // no large enough block
   CHECK(btRoom(120 * 1024, 64 * 1024));
+  // (audio 1.3.0) with PSRAM: the internal need is the tasks' stacks, their TCBs, the small allocations, a margin
+  BtNeed n = btNeedPsram();
+  CHECK(n.stacks == 8192 + 8192 + 2048 + 3584 && n.stacks == 22016);
+  CHECK(n.total() == 22016 + 1600 + 8192 + 16384 && n.total() == 48192 && n.block() == 9216);
+  CHECK(btRoom(81 * 1024, 79 * 1024, true));                                               // the Core2 after HTTPS: room now
+  CHECK(!btRoom(81 * 1024, 79 * 1024, false));                                             // ... not without PSRAM
+  CHECK(!btRoom(47 * 1024, 40 * 1024, true) && btRoom(48 * 1024, 9 * 1024, true) && !btRoom(80 * 1024, 8 * 1024, true));
+  // the safety net: found RUNNING at a boot -> off and kept off (BLOCKED) until chosen again
+  uint8_t now = 9;
+  bool died = true;
+  CHECK(btTryBoot(BTTRY_IDLE, &now, &died) && now == BTTRY_IDLE && !died);
+  CHECK(!btTryBoot(BTTRY_RUNNING, &now, &died) && now == BTTRY_BLOCKED && died);
+  CHECK(!btTryBoot(BTTRY_BLOCKED, &now, &died) && now == BTTRY_BLOCKED && !died);           // the next boot: still off
+  CHECK(btTryBoot(77, &now, &died) && now == BTTRY_IDLE);                                   // garbage: as none
+  CHECK(!btTrySettled(0, 500000) && !btTrySettled(1000, 90999) && btTrySettled(1000, 91000));
+  CHECK(btTrySettled(0xFFFFF000u, 0xFFFFF000u + 90000u));                                   // across millis()'s wrap
+  CHECK(btTryAfterSettings(BTTRY_BLOCKED, true) == BTTRY_IDLE && btTryAfterSettings(BTTRY_BLOCKED, false) == BTTRY_BLOCKED);
+  CHECK(btTryAfterSettings(BTTRY_RUNNING, false) == BTTRY_RUNNING);
 }
 
 int main() {

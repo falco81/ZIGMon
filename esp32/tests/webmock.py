@@ -876,7 +876,7 @@ def small_module(p, body):
 SCR_MOD = {'id': 'screen', 'name': 'Screen', 'version': '1.3.0', 'icon': 'monitor'}
 SCR_SET = {'brightness': 60, 'dark_after_s': 60, 'dim_level': 10, 'night_level': 10, 'night_from': 22, 'night_to': 7,
            'off_in_silent': True, 'buzz': True, 'vib_strength': 60, 'rotate_s': 0, 'rotation': '0', 'power_key': True,
-           'screens': 'home,deck,zigmon,audio,gateway,battery', 'pin_lock': True, 'imu_wake': False, 'imu': 'MPU6886'}
+           'screens': 'home,deck,zigmon,audio,gateway,battery', 'pin_lock': True, 'imu_wake': False, 'imu': 'MPU6886', 'save_power': True}
 # (screen 1.4.0) the screen lock: a PIN set on the display (never its value), the wrong tries; every pin_remove POST
 SCR_PIN = {'set': True, 'fails': 2, 'removed': 0}
 SCR_PREVIEWS = []   # every POST /m/screen/x/preview: its body (the tests)
@@ -891,6 +891,7 @@ SCR_SCHEMA = {'settings': [
     {'key': 'rotate_s', 'label': 'Next screen by itself', 'type': 'number', 'min': 0, 'max': 60, 'unit': 's', 'help': '0 = never'},
     {'key': 'rotation', 'label': 'Rotation', 'type': 'select', 'options': ['0', '180'], 'help': '180: upside down'},
     {'key': 'power_key', 'label': 'Power button sleeps the display', 'type': 'bool', 'help': 'A short press sleeps / wakes it'},
+    {'key': 'save_power', 'label': 'Save power while the display is dark', 'type': 'bool', 'help': '80 MHz while dark'},
     {'key': 'imu_wake', 'label': 'Pick up / shake wakes the display', 'type': 'bool', 'help': 'With an IMU only'},
     {'key': 'buzz', 'label': 'Touch vibration', 'type': 'bool', 'help': 'A short pulse when a button or a tile is pressed'},
     {'key': 'vib_strength', 'label': 'Vibration strength', 'type': 'number', 'min': 1, 'max': 100, 'unit': '%', 'help': '2.5 .. 3.3 V'},
@@ -899,7 +900,7 @@ SCR_SCHEMA = {'settings': [
 # (screen 1.4.0) an AXP192 Core2 charging: what the Battery card shows, the last minutes
 SCR_POWER = {'ok': True, 'pmic': 'AXP192', 'battery': True, 'mv': 4097, 'pct': 72, 'pct_from': 'voltage', 'charging': True, 'usb': True,
              'source': 'USB, charging', 'usb_mv': 5020, 'usb_ma': 310, 'batt_ma': 182, 'batt_mw': 745, 'usb_mw': 1556, 'chip_c': 41.3,
-             'eta_min': 80, 'eta_is': 'to_full', 'eta_from': 'current', 'capacity_mah': 390, 'every_s': 10, 'counted_mah': 12, 'sys_mv': 4900,
+             'cpu_mhz': 240, 'save_power': True, 'eta_min': 80, 'eta_is': 'to_full', 'eta_from': 'current', 'capacity_mah': 390, 'every_s': 10, 'counted_mah': 12, 'sys_mv': 4900,
              'h_mv': [4060 + i for i in range(37)], 'h_ma': [190 - (i % 5) for i in range(37)], 'h_pct': [70 + i // 20 for i in range(37)]}
 SCR_POSTS = []   # every POST /m/screen/settings: its body (the tests)
 

@@ -739,5 +739,15 @@ struct MicFilter {
   }
 };
 
+// ---- (screen 1.5.0) power while the display is dark ------------------------------------------------------------
+// The prebuilt core has no CONFIG_PM_ENABLE (no esp_pm dynamic scaling, no automatic light sleep), so the CPU clock is
+// set by hand: 80 MHz while the display is dark, "Save power while dark" is on and nothing needs speed (a sound or a
+// recording runs, a firmware update is received); else 240. At 80 MHz the APB stays 80 MHz: Wi-Fi, I2S, SPI and the
+// UART keep their clocks; HTTPS, the long poll and the touch / power key wake keep running.
+constexpr uint32_t CPU_FAST = 240, CPU_SAVE = 80;
+inline uint32_t cpuMhzFor(bool dark, bool saveOn, int boosts, bool updating) {
+  return dark && saveOn && boosts <= 0 && !updating ? CPU_SAVE : CPU_FAST;
+}
+
 }  // namespace core2
 }  // namespace gw

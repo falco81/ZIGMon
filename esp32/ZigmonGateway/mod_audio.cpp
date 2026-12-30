@@ -602,12 +602,24 @@ class Audio : public Module {
 #endif
     LOGI(MOD, "%s; role %s, volume %u%%", GW_IS_LINUX ? "ALSA + BlueZ" : caps_.btClassic ? "Bluetooth Classic" : "I2S", roleName(set_.role),
          (unsigned)set_.volume);
+#if GW_WITH_BT_CLASSIC
+    {   // (1.3.0) the safety net: Bluetooth found starting at the last boot (the gateway died then) stays off
+      uint8_t stored = btTryGet(), now = BTTRY_IDLE;
+      bool died = false;
+      bool may = btTryBoot(stored, &now, &died);
+      if (now != stored) btTrySet(now);
+      btBlocked_ = !may;
+      if (died) LOGW(MOD, "Bluetooth Classic stopped the gateway last time (out of internal RAM): it stays off until you "
+                          "choose it again");
+    }
+#endif
   }
 
   bool fitsToStart(char* why, size_t cap) override {
 #if GW_WITH_BT_CLASSIC
     size_t freeInt = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    if (freeInt < 90 * 1024) {
+    // (1.3.0) with PSRAM (the Core2) Bluetooth starts later and only when wanted (btMaybeStart checks its room)
+    if (!havePsram() && freeInt < 90 * 1024) {
       snprintf(why, cap, "not enough internal RAM for Bluetooth Classic: %u KB free, it takes about 70 KB and 20 KB "
                "must stay free", (unsigned)(freeInt / 1024));
       return false;
@@ -883,6 +895,20 @@ class Audio : public Module {
       }
       Lk l;
       micBuiltin_ = rf == core2::REC_BUILTIN;
+    }
+#endif
+#if GW_WITH_BT_CLASSIC
+    {   // (1.3.0) Bluetooth chosen again (its output, its recording source, the role): the safety net re-armed
+      bool chosen = (!in["output"].isNull() || !in["record_from"].isNull() || !in["role"].isNull());
+      int rr = in["role"].isNull() ? set_.role : parseRole(in["role"] | "");
+      if (chosen && rr >= 0 && btNeeded((uint8_t)rr, GW_IS_CORE2 != 0, builtin_, micBuiltin_)) {
+        uint8_t st = btTryGet(), nx = btTryAfterSettings(st, true);
+        if (nx != st) {
+          btTrySet(nx);
+          LOGI(MOD, "Bluetooth Classic chosen again: it may start (a restart may be needed)");
+        }
+        if (btBlocked_) { btBlocked_ = false; btTried_ = false; }
+      }
     }
 #endif
 #if GW_WITH_SDCARD
@@ -1186,6 +1212,37 @@ class Audio : public Module {
   // Bluetooth
   bool btOk_ = false;
   bool btWant_ = false, btTried_ = false;   // (1.15.9) Bluetooth Classic wanted by the settings; its start tried once
+  // (1.3.0) the safety net (NVS "bt_try", audio::BtTry) and what Bluetooth took (logged once it is up / connected)
+  bool btBlocked_ = false, btConnLogged_ = false;
+#if GW_WITH_BT_CLASSIC
+  uint32_t btUpAt_ = 0;
+  size_t btBeforeInt_ = 0, btBeforePs_ = 0;
+  static uint8_t btTryGet() {
+    Preferences p;
+    uint8_t v = BTTRY_IDLE;
+    if (p.begin("m_audio", true)) {
+      v = p.getUChar("bt_try", BTTRY_IDLE);
+      p.end();
+    }
+    return v;
+  }
+  static void btTrySet(uint8_t v) {
+    Preferences p;
+    if (p.begin("m_audio", false)) {
+      p.putUChar("bt_try", v);
+      p.end();
+    }
+  }
+  static void memLine(const char* what, size_t* intOut = nullptr, size_t* psOut = nullptr) {
+    size_t fi = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    size_t li = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    size_t fp = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
+    LOGI(MOD, "%s: internal %u KB free (largest %u KB), PSRAM %u KB free", what, (unsigned)(fi / 1024), (unsigned)(li / 1024),
+         (unsigned)(fp / 1024));
+    if (intOut) *intOut = fi;
+    if (psOut) *psOut = fp;
+  }
+#endif
   void btMaybeStart();
   bool srcInit_ = false, sinkInit_ = false;
   bool linkUp_ = false, linking_ = false, mediaUp_ = false, mediaAsk_ = false, absVol_ = false, avrcUp_ = false;
@@ -2493,7 +2550,18 @@ struct Out {
 };
 }  // namespace
 
+#if GW_IS_CORE2
+// (1.3.0) the Core2's CPU at full speed while a sound plays or a recording runs (the screen lowers it while dark)
+struct CpuBoost {
+  CpuBoost() { core2hw::cpuBoost(true); }
+  ~CpuBoost() { core2hw::cpuBoost(false); }
+};
+#endif
+
 void Audio::playTask() {
+#if GW_IS_CORE2
+  CpuBoost boost;
+#endif
   static int16_t* buf = nullptr;     // 1024 samples (2 KB), kept
   if (!buf) buf = (int16_t*)bigAlloc(2048 + 2);
 #if GW_WITH_BT_CLASSIC
@@ -2777,6 +2845,9 @@ bool Audio::startCapTask() {
 }
 
 void Audio::capTask() {
+#if GW_IS_CORE2
+  CpuBoost boost;
+#endif
   Capture c;
   {
     Lk l;
@@ -2991,8 +3062,20 @@ void Audio::btMaybeStart() {
   bool want = btNeeded(set_.role, GW_IS_CORE2 != 0, builtin_, micBuiltin_);   // the settings may have changed
   if (want && !btWant_) btTried_ = false;                                     // newly wanted: tried again
   btWant_ = want;
+  if (btOk_ && btUpAt_ && btTrySettled(btUpAt_, millis())) {   // (1.3.0) 90 s up, alive: the net cleared
+    btUpAt_ = 0;
+    btTrySet(BTTRY_IDLE);
+    memLine("Bluetooth Classic ran 90 s");
+  }
   if (!btWant_ || btOk_ || btTried_ || !signal::httpsUp() || millis() < 8000) return;
   btTried_ = true;
+  if (btBlocked_) {
+    const char* t = "Bluetooth Classic stopped the gateway last time (out of internal RAM): it stays off until you choose "
+                    "it again (the Bluetooth speaker or the Bluetooth link in the settings)";
+    LOGW(MOD, "%s", t);
+    lastError(t);
+    return;
+  }
   if (btMemReleased(BT_MODE_CLASSIC_BT)) {   // (1.15.10) its memory given back at the start (no Bluetooth wanted then)
     const char* t = "Bluetooth's memory was given to the gateway at its start (no Bluetooth was wanted then): restart "
                     "the gateway to use Bluetooth";
@@ -3002,16 +3085,32 @@ void Audio::btMaybeStart() {
   }
   size_t fr = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
   size_t lb = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-  if (!btRoom(fr, lb)) {
-    char t[200];
-    snprintf(t, sizeof t, "not enough internal RAM for Bluetooth Classic: %u KB free (largest %u KB), it takes about 70 KB "
-             "and 20 KB must stay free - the built-in speaker and microphone work without it", (unsigned)(fr / 1024),
-             (unsigned)(lb / 1024));
+  bool ps = havePsram();
+  if (!btRoom(fr, lb, ps)) {
+    char t[220];
+    size_t need = ps ? btNeedPsram().total() : BT_CLASSIC_NEED, blk = ps ? btNeedPsram().block() : BT_CLASSIC_BLOCK;
+    snprintf(t, sizeof t, "not enough internal RAM for Bluetooth Classic: %u KB free (largest %u KB), it needs %u KB (a "
+             "piece of %u KB) - the built-in speaker and microphone work without it", (unsigned)(fr / 1024),
+             (unsigned)(lb / 1024), (unsigned)(need / 1024), (unsigned)(blk / 1024));
     LOGW(MOD, "%s", t);
     lastError(t);
     return;
   }
-  if (!btUp()) lastError("Bluetooth did not start (see the log)");
+  // (1.3.0) what Bluetooth takes, measured: before, after it came up, after the first A2DP connection
+  memLine("before Bluetooth Classic", &btBeforeInt_, &btBeforePs_);
+  btTrySet(BTTRY_RUNNING);   // cleared 90 s after it came up with the gateway alive
+  if (!btUp()) {
+    btTrySet(BTTRY_IDLE);    // it failed without taking the gateway down: no reason to keep it off
+    lastError("Bluetooth did not start (see the log)");
+    return;
+  }
+  btUpAt_ = millis() | 1;
+  {
+    size_t ai, ap;
+    memLine("after Bluetooth Classic", &ai, &ap);
+    LOGI(MOD, "Bluetooth Classic up: took %d KB internal, %d KB PSRAM", (int)((long)(btBeforeInt_ - ai) / 1024),
+         (int)((long)(btBeforePs_ - ap) / 1024));
+  }
 #endif
 }
 
@@ -3549,6 +3648,12 @@ void Audio::onA2d(esp_a2d_cb_event_t ev, esp_a2d_cb_param_t* p) {
       Lk l;
       esp_a2d_connection_state_t s = p->conn_stat.state;
       if (s == ESP_A2D_CONNECTION_STATE_CONNECTED) {
+        if (!btConnLogged_) {   // (1.3.0) what the first connection took on top
+          btConnLogged_ = true;
+          size_t fi = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT), fp = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
+          LOGI(MOD, "the first A2DP connection: since before Bluetooth %d KB internal, %d KB PSRAM taken (%u KB internal free)",
+               (int)((long)(btBeforeInt_ - fi) / 1024), (int)((long)(btBeforePs_ - fp) / 1024), (unsigned)(fi / 1024));
+        }
         linkUp_ = true;
         linking_ = false;
         memcpy(peer_, p->conn_stat.remote_bda, 6);
@@ -3968,6 +4073,8 @@ extern "C" bool btClassicInUse(void) {
     if (nvs_get_blob(h, "cfg", &st, &n) == ESP_OK && n == sizeof st && st.ver == 1) role = st.role;
     if (nvs_get_u8(h, "c2out", &out) != ESP_OK) out = 1;
     if (nvs_get_u8(h, "c2in", &in) != ESP_OK) in = 1;
+    uint8_t tr = 0;   // (1.3.0) the safety net: Bluetooth killed the gateway (or was kept off since): its memory back
+    if (nvs_get_u8(h, "bt_try", &tr) == ESP_OK && tr != gw::audio::BTTRY_IDLE) on = 0;
     nvs_close(h);
   }
   return on != 0 && gw::audio::btNeeded(role, GW_IS_CORE2 != 0, out != 0, in != 0);

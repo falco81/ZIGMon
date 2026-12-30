@@ -7719,6 +7719,8 @@ function qsTake(i) {
     if (pw.usb_mv != null) rows.push(['USB', v(pw.usb_mv) + (pw.usb_ma != null ? '  ' + pw.usb_ma + ' mA' : '') + (pw.usb_mw != null ? '  (' + pw.usb_mw + ' mW)' : '')]);
     if (pw.sys_mv != null) rows.push(['System rail', v(pw.sys_mv)]);
     if (pw.chip_c != null) rows.push(['Power chip', pw.chip_c.toFixed(1) + ' \u00b0C']);
+    // (screen 1.5.0) the CPU's clock: 80 MHz while the display is dark and saving (the draw above shows the effect)
+    if (pw.cpu_mhz) rows.push(['CPU', pw.cpu_mhz + ' MHz' + (pw.cpu_mhz <= 80 ? ' \u00b7 saving power (the display is dark)' : pw.save_power ? ' \u00b7 80 MHz while the display is dark' : '')]);
     if (pw.counted_mah != null) rows.push(['Counted since start', (pw.counted_mah > 0 ? '+' : '') + pw.counted_mah + ' mAh (the coulomb counter)']);
     if (pw.eta_min != null) rows.push([pw.eta_is === 'to_full' ? 'Full in' : 'Time left', h('span.c2-eta', '~' + mins(pw.eta_min) + ' ', h('span.dim.small', '(estimate from the ' + (pw.eta_from === 'current' ? 'current' : 'trend') + ', ' + pw.capacity_mah + ' mAh)'))]);
     const fill = h('i' + (pw.charging ? '.chg' : pct < 20 ? '.low' : pct < 40 ? '.mid' : ''), { style: 'width:' + (bat ? Math.max(4, Math.min(100, pct)) : 0) + '%' });
@@ -7766,7 +7768,7 @@ function qsTake(i) {
   function core2Settings(page, ctx, fields) {
     displaySettings(page, ctx, fields, {
       mod: 'screen', slot: 'c2Set', defs: C2_SCREENS, shot: c2Shot, poke: 'touch',
-      known: ['pin_lock', 'power_key', 'buzz', 'vib_strength', 'imu_wake'],
+      known: ['pin_lock', 'power_key', 'buzz', 'vib_strength', 'imu_wake', 'save_power'],
       saved: () => { ctx.c2Sig = ''; core2Refresh(ctx); },
       dimHelp: ' Dimmed or dark, a screen lock (below) engages.',
       orient: (P, keys) => {
@@ -7804,6 +7806,7 @@ function qsTake(i) {
           onchange: (e) => { const o = {}; o[key] = e.target.checked; P.save(o); } })), h('div', h('b', title), h('div.help', help)));
         return [keys.has('power_key') ? sw('power_key', 'Power button sleeps the display', 'A short press of the power button (left side) puts the display to sleep (dark: a screen lock engages), another wakes it. Held 6 s it still powers off.') : null,
           // (screen 1.5.0) only when the Core2's IMU answered (the module leaves the setting out otherwise)
+          keys.has('save_power') ? sw('save_power', 'Save power while the display is dark', 'The CPU runs at 80 MHz instead of 240 while the display is dark; Wi-Fi, HTTPS, ZIGMon and the touch keep working, and it is at full speed again at once when the display lights up, a sound plays or a recording runs. The Battery card below shows the draw.') : null,
           keys.has('imu_wake') ? sw('imu_wake', 'Pick up / shake wakes the display', 'While the display is dark, picking the Core2 up or shaking it wakes it, as a touch does (a screen lock stays locked). The ' + (P.v.imu || 'IMU') + ' is read 10 times a second only while the display is dark.') : null,
           keys.has('buzz') ? sw('buzz', 'Touch vibration', 'A short pulse of the vibration motor when a button or a tile is pressed; two when a hold fires.') : null,
           keys.has('vib_strength') ? P.slider('vib_strength', 'Vibration strength', 'bell', 1, 100, ' %', 'vibrate', 'Felt on the Core2 while you drag; saved when you let go. 1 % = 2.5 V on the motor (gentle), 100 % = 3.3 V.') : null];

@@ -392,8 +392,19 @@ static void testBacklight() {
   CHECK(x == 314 && y == 260 && touchButton(x, y) == 2);
 }
 
+// (screen 1.5.0) the CPU's clock: 80 MHz only while dark, saving, nothing playing or recording, no update coming
+static void testCpu() {
+  CHECK(cpuMhzFor(true, true, 0, false) == 80);
+  CHECK(cpuMhzFor(false, true, 0, false) == 240);    // lit
+  CHECK(cpuMhzFor(true, false, 0, false) == 240);    // the setting off
+  CHECK(cpuMhzFor(true, true, 1, false) == 240);     // a sound plays (a boost held)
+  CHECK(cpuMhzFor(true, true, 2, false) == 240 && cpuMhzFor(true, true, -1, false) == 80);
+  CHECK(cpuMhzFor(true, true, 0, true) == 240);      // a firmware update comes in
+}
+
 int main() {
   printf("== the M5Stack Core2 (core2_logic.h)\n");
+  testCpu();
   testScreenList();
   testLooks();
   testPmic();

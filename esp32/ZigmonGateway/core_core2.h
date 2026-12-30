@@ -51,6 +51,11 @@ void flip(bool on);
 // answered. imuAccel(): the acceleration in mg (one 6-byte read); false when it did not answer.
 sdlogic::Imu imu();
 bool imuAccel(int32_t* x, int32_t* y, int32_t* z);
+// (screen 1.5.0) the CPU's clock: the screen says whether it is dark and saving (dark()), a task that needs speed holds
+// a boost (the audio's play and capture tasks); applied at once (core2::cpuMhzFor). cpuMhz(): what it runs at now.
+void cpuDark(bool darkAndSaving);
+void cpuBoost(bool on);
+uint32_t cpuMhz();
 // From loop(): ends a vibration on time, keeps the battery fresh.
 void loop();
 

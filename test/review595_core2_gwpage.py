@@ -3,7 +3,10 @@
 esp32/tests/webmock.py "core2": ZIGMon's screens it got, its pages (home, deck, zigmon, audio, gateway) as thumbnails in
 the Pirate Audio HAT's style - shown or hidden, reordered - and the "ZIGMon screens" switch; every change saved;
 (screen 1.4.0) the screen lock's card: on / locked, its switch posted, a forgotten PIN removed after a confirmation, the
-PIN never shown (test/review595_core2_gwpage.js, a desktop and a phone).
+PIN never shown; (audio 1.3.0) the Audio page's microSD card: files with the shared search box, play, rename, download,
+delete, upload in 4 KB pieces, record to the card, recordings to ZIGMon / microSD / both, Format only after FORMAT is
+typed; (screen 1.5.0) the IMU wake and Save power switches, the CPU's clock on the Battery card
+(test/review595_core2_gwpage.js, a desktop and a phone).
 
     python3 test/review595_core2_gwpage.py < /dev/null
     SHOTS=/some/dir python3 test/review595_core2_gwpage.py < /dev/null     # keeps the screenshots
