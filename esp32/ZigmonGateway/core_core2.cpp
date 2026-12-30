@@ -107,6 +107,31 @@ void readPower() {
   g_powAt = g_battAt = millis() | 1;
 }
 
+// (screen 1.5.0) the IMU, found once: an MPU6886 (WHO_AM_I) or a BMI270 (CHIP_ID), set to measure the acceleration
+// only (the gyroscope off: a few uA more than asleep)
+sdlogic::Imu g_imu = sdlogic::IMU_NONE;
+void imuFind() {
+  auto who = lgfx::i2c::readRegister8(I2C_PORT, sdlogic::IMU_ADDR, 0x75, I2C_FREQ);
+  auto cid = who.has_value() && who.value() == 0x19 ? who : lgfx::i2c::readRegister8(I2C_PORT, sdlogic::IMU_ADDR, 0x00, I2C_FREQ);
+  g_imu = sdlogic::imuFrom(who.has_value() ? who.value() : -1, cid.has_value() ? cid.value() : -1);
+  auto w = [](uint8_t reg, uint8_t v) { lgfx::i2c::writeRegister8(I2C_PORT, sdlogic::IMU_ADDR, reg, v, 0, I2C_FREQ); };
+  if (g_imu == sdlogic::IMU_MPU6886) {
+    w(0x6B, 0x00);   // PWR_MGMT_1: awake
+    delay(10);
+    w(0x6B, 0x01);   // the PLL clock
+    w(0x1C, 0x10);   // ACCEL_CONFIG: +-8 g
+    w(0x1D, 0x00);   // ACCEL_CONFIG2: the default filter
+    w(0x6C, 0x07);   // PWR_MGMT_2: the gyroscope's three axes off
+  } else if (g_imu == sdlogic::IMU_BMI270) {
+    w(0x7C, 0x00);   // PWR_CONF: no advanced power save
+    delay(2);
+    w(0x40, 0xA8);   // ACC_CONF: 100 Hz, normal
+    w(0x41, 0x01);   // ACC_RANGE: +-4 g
+    w(0x7D, 0x04);   // PWR_CTRL: the accelerometer on
+  }
+  if (g_imu) LOGI("core2", "IMU: %s at 0x68", sdlogic::imuName(g_imu));
+}
+
 // (screen 1.4.0) the BM8563: the system clock from it when nothing set it yet (no NTP so early)
 void clockFromRtc() {
   if (time(nullptr) >= (time_t)GW_CLOCK_VALID_FROM) return;
@@ -147,6 +172,7 @@ bool begin() {
   g_ready = true;
   readPower();
   clockFromRtc();
+  imuFind();
   LOGI("core2", "display %dx%d, power chip %s, battery %u mV%s", (int)g_gfx.width(), (int)g_gfx.height(), core2::pmicName(g_pmic),
        (unsigned)g_battMv, g_charging ? " (charging)" : "");
   return true;
@@ -255,6 +281,15 @@ bool rtcWrite(uint32_t utc) {
   return ok;
 }
 
+sdlogic::Imu imu() { return g_imu; }
+bool imuAccel(int32_t* x, int32_t* y, int32_t* z) {
+  if (!g_ready || !g_imu) return false;
+  uint8_t b[6];
+  if (!readRegs(sdlogic::IMU_ADDR, g_imu == sdlogic::IMU_MPU6886 ? 0x3B : 0x0C, b, sizeof b)) return false;
+  sdlogic::imuAccel(g_imu, b, x, y, z);
+  return true;
+}
+
 void loop() {
   if (!g_ready) return;
   // the haptic pattern's next segment
@@ -299,6 +334,8 @@ bool panelSleep(bool) { return true; }
 bool panelAsleep() { return false; }
 void haptic(core2::Haptic, uint8_t) {}
 bool rtcWrite(uint32_t) { return false; }
+sdlogic::Imu imu() { return sdlogic::IMU_NONE; }
+bool imuAccel(int32_t*, int32_t*, int32_t*) { return false; }
 void loop() {}
 }  // namespace core2hw
 }  // namespace gw

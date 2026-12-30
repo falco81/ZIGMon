@@ -18,6 +18,8 @@
 #include "core_zbnames.h"
 #include "mod_wifisniff.h"
 #include "mod_screen.h"
+#include "mod_deck.h"
+#include "core_sdcard.h"
 #include "core_log.h"
 #include "core_mem.h"
 #include "core_net.h"
@@ -180,6 +182,17 @@ static void hello(https::Response& r) {
     ps["h"] = 240;
     ps["module"] = GW_IS_LINUX ? "pirateaudio" : "screen";
     ps["touch"] = !GW_IS_LINUX;
+  }
+#endif
+#if GW_WITH_SDCARD
+  {   // (PROTOCOL.md 25.5) additive: the deck's layout / the screens shown came from the microSD card after the start
+      // (their revisions): ZIGMon sends again only what is not the same
+    uint32_t dr = deck::cardRev(), sr = screen::cardRev();
+    if (dr || sr) {
+      JsonObject c = d["cache"].to<JsonObject>();
+      if (dr) c["deck"] = dr;
+      if (sr) c["screens"] = sr;
+    }
   }
 #endif
   fallback::hello(d.as<JsonObject>());  // (PROTOCOL.md 20) POST /fallback-rules: format 1, the set's hash, what they did

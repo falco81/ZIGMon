@@ -48,6 +48,8 @@
 #include "core_util.h"
 #include "irrf_common.h"
 #include "core_https.h"
+#include "core_sdcard.h"
+#include "sd_logic.h"
 #include "mod_deck.h"
 #include "mod_screen.h"
 #include "pirate_screens.h"
@@ -77,6 +79,7 @@ struct Set {
   uint8_t rotateS = 0;        // the next page by itself every this many s untouched (0 = never)
   bool flip = false;          // the picture turned 180 degrees (rotation 180)
   bool powerKey = true;       // the power button's click sleeps / wakes the display
+  bool imuWake = false;       // (1.5.0) a pick-up or a shake wakes the dark display (with an IMU)
   core2::ScrList screens = core2::scrDefault();   // (PROTOCOL.md 26) which pages, in which order
 };
 
@@ -119,7 +122,7 @@ class Screen : public Module {
  public:
   const char* id() const override { return MOD; }
   const char* name() const override { return "Screen"; }
-  const char* version() const override { return "1.4.0"; }
+  const char* version() const override { return "1.5.0"; }
   const char* icon() const override { return "monitor"; }
   const char* description() const override {
     return "The M5Stack Core2's display and touch panel: the clock, the gateway's state, the deck's tiles, the screens "
@@ -143,6 +146,7 @@ class Screen : public Module {
       set_.rotateS = p.getUChar("rot_s", 0);
       set_.flip = p.getBool("flip", false);
       set_.powerKey = p.getBool("pwrk", true);
+      set_.imuWake = p.getBool("imuw", false);
       set_.vibStrength = p.getUChar("vibs", 60);
       if (set_.vibStrength < 1 || set_.vibStrength > 100) set_.vibStrength = 60;
       if (set_.brightness < 1 || set_.brightness > 100) set_.brightness = 60;
@@ -182,10 +186,14 @@ class Screen : public Module {
     flipped_ = set_.flip;
     touchedAt_ = millis();
     dirty_ = true;
+    sdcard::want(sdcard::U_SCREEN, true);   // (1.5.0) ZIGMon's screens back from the card at once
+    cardLoadWant_ = true;
+    cardLoadAt_ = millis();
     return true;
   }
   bool stop() override {
     core2hw::backlight(0);
+    sdcard::want(sdcard::U_SCREEN, false);
     return true;
   }
 
@@ -206,6 +214,8 @@ class Screen : public Module {
     if (now - lastTick_ < 100) return;
     lastTick_ = now;
     powerButton(now);
+    imuTick(now);
+    cardTick(now);
     if (uint8_t v = prevVib_.exchange(0)) core2hw::haptic(core2::HAP_TAP, v);
     if (net::syncCount() != syncSeen_) {   // (1.4.0) NTP answered: the RTC keeps the time while offline
       syncSeen_ = net::syncCount();
@@ -323,6 +333,7 @@ class Screen : public Module {
       out["shown"] = core2::scrHas(set_.screens, core2::SK_ZIGMON);   // "zigmon" in the list of pages
       out["w"] = core2::SCREEN_W;
       out["h"] = core2::SCREEN_H;
+      if (layFromCard_) out["from_card"] = true;   // (1.5.0)
       {
         std::lock_guard<std::mutex> pg(pmx_);
         out["pin_lock"] = lock_.engaged();   // (1.4.0) on or off only: never the PIN
@@ -341,12 +352,29 @@ class Screen : public Module {
         old = lay_;
         lay_ = l;
         layHave_ = true;
+        layFromCard_ = false;
         layChanges_++;
       }
       bigFree(old);
       LOGI(MOD, "screens from ZIGMon: %u (rev %lu)", (unsigned)l->n, (unsigned long)l->rev);
       out["ok"] = true;
       out["rev"] = l->rev;
+      // (1.5.0) onto the card, once per new layout (the values that follow are never written)
+      if (sdcard::mounted()) {
+        struct Job { sdlogic::BlobHead h; pscr::Layout l; };
+        Job* j = (Job*)bigAlloc(sizeof(Job));
+        if (j) {
+          memcpy(&j->l, l, sizeof j->l);
+          j->h = sdlogic::blobHead(BLOB_SCREENS, l->rev, &j->l, sizeof j->l);
+          sdcard::post([](void* a) {
+            Job* jj = (Job*)a;
+            sdcard::mkdirs("/zigmon");
+            if (sdcard::writeAtomic(SCREENS_FILE, &jj->h, sizeof jj->h, &jj->l, sizeof jj->l))
+              LOGI(MOD, "the screens (rev %lu) written to the card", (unsigned long)jj->h.rev);
+            bigFree(jj);
+          }, j, [](void* a) { bigFree(a); });
+        }
+      }
       return 200;
     }
     if (!strcmp(call, "values")) {
@@ -446,6 +474,10 @@ class Screen : public Module {
     flagF(f, "power_key", "Power button sleeps the display",
           "A short press of the power button puts the display to sleep (dark, a PIN lock engages), another wakes it. "
           "Held 6 s it still powers off");
+    if (core2hw::imu())   // (1.5.0) only with an IMU found
+      flagF(f, "imu_wake", "Pick up / shake wakes the display",
+            "While the display is dark, picking the Core2 up or shaking it wakes it as a touch does (a PIN lock stays "
+            "locked). The IMU is read 10 times a second only while the display is dark.");
     flagF(f, "buzz", "Touch vibration", "A short pulse of the vibration motor when a button or a tile is pressed (a hold that fires: two)");
     numF(f, "vib_strength", "Vibration strength", 1, 100, "%", "1 = gentle (2.5 V on the motor) .. 100 = strong (3.3 V)");
     JsonObject sc = f.add<JsonObject>();
@@ -467,6 +499,10 @@ class Screen : public Module {
     v["rotate_s"] = set_.rotateS;
     v["rotation"] = set_.flip ? "180" : "0";
     v["power_key"] = set_.powerKey;
+    if (core2hw::imu()) {
+      v["imu_wake"] = set_.imuWake;
+      v["imu"] = sdlogic::imuName(core2hw::imu());
+    }
     v["buzz"] = set_.buzz;
     v["vib_strength"] = set_.vibStrength;
     char sc[64];
@@ -515,6 +551,11 @@ class Screen : public Module {
       if (!in["power_key"].is<bool>()) { err = "power_key: true or false"; return false; }
       s.powerKey = in["power_key"].as<bool>();
     }
+    if (!in["imu_wake"].isNull()) {
+      if (!in["imu_wake"].is<bool>()) { err = "imu_wake: true or false"; return false; }
+      if (!core2hw::imu() && in["imu_wake"].as<bool>()) { err = "imu_wake: this Core2 has no IMU that answers"; return false; }
+      s.imuWake = in["imu_wake"].as<bool>();
+    }
     if (!in["dim_level"].isNull()) {
       if (!jsonLong(in["dim_level"], &n) || n < 0 || n > 50) { err = "dim_level: 0 to 50"; return false; }
       s.dimLevel = (uint8_t)n;
@@ -562,6 +603,7 @@ class Screen : public Module {
     p.putUChar("rot_s", s.rotateS);
     p.putBool("flip", s.flip);
     p.putBool("pwrk", s.powerKey);
+    p.putBool("imuw", s.imuWake);
     p.putUChar("vibs", s.vibStrength);
     p.end();
     if (pinOn >= 0) {
@@ -923,6 +965,76 @@ class Screen : public Module {
     }
   }
   // ---- (1.4.0) the slider's preview, the power button, the battery ---------------------------------------------
+  // (1.5.0) about 10 Hz, only while the display is dark and the setting is on: a pick-up or a shake wakes it (as a
+  // touch would: a PIN lock stays locked)
+  void imuTick(uint32_t now) {
+    if (!set_.imuWake || !core2hw::imu() || imuDead_ || lit_) {
+      motion_.reset();
+      return;
+    }
+    int32_t x, y, z;
+    if (!core2hw::imuAccel(&x, &y, &z)) return;
+    if (motion_.feed(x, y, z)) {
+      touchedAt_ = now;
+      pkey_.touched();
+      dirty_ = true;
+      LOGI(MOD, "a pick-up or a shake woke the display");
+    } else if (motion_.badRun() >= 50) {   // 5 s of no sensible reading: the IMU does not measure
+      imuDead_ = true;
+      LOGW(MOD, "the IMU (%s) gives no readings: the pick-up wake is off", sdlogic::imuName(core2hw::imu()));
+    }
+  }
+  // (1.5.0) once the card is mounted after the start: ZIGMon's screens from it, unless ZIGMon sent them first
+  void cardTick(uint32_t now) {
+    if (!cardLoadWant_) return;
+    if (!sdcard::mounted()) {
+      if (now - cardLoadAt_ > 30000) cardLoadWant_ = false;
+      return;
+    }
+    cardLoadWant_ = false;
+    {
+      std::lock_guard<std::mutex> g(lmx_);
+      if (layHave_) return;
+    }
+    sdcard::post([](void* self) { ((Screen*)self)->cardLoad(); }, this, nullptr);
+  }
+ public:
+  void cardLoad() {
+    uint32_t t0 = millis();
+    long len = sdcard::size(SCREENS_FILE);
+    if (len != (long)(sizeof(sdlogic::BlobHead) + sizeof(pscr::Layout))) return;
+    pscr::Layout* l = (pscr::Layout*)bigAlloc(sizeof(pscr::Layout));
+    FILE* f = l ? sdcard::open(SCREENS_FILE, "rb") : nullptr;
+    bool ok = false;
+    if (f) {
+      sdlogic::BlobHead h;
+      ok = fread(&h, 1, sizeof h, f) == sizeof h && sdlogic::blobHeadOk(h, BLOB_SCREENS, sizeof(pscr::Layout)) &&
+           fread(l, 1, sizeof *l, f) == sizeof *l && sdlogic::blobBodyOk(h, l) && l->rev == h.rev &&
+           l->n <= pscr::MAX_SCREENS;
+      fclose(f);
+    }
+    if (ok) {
+      std::lock_guard<std::mutex> g(lmx_);
+      if (!layHave_) {
+        lay_ = l;
+        l = nullptr;
+        layHave_ = true;
+        layFromCard_ = true;
+        layChanges_++;
+        LOGI(MOD, "screens from the card: %u (rev %lu), %lu ms", (unsigned)lay_->n, (unsigned long)lay_->rev,
+             (unsigned long)(millis() - t0));
+      }
+    }
+    if (l) bigFree(l);
+  }
+  uint32_t cardRev() {
+    std::lock_guard<std::mutex> g(lmx_);
+    return layHave_ && layFromCard_ ? lay_->rev : 0;
+  }
+ private:
+  static constexpr const char* SCREENS_FILE = "/zigmon/screens.bin";
+  static constexpr uint16_t BLOB_SCREENS = 2;
+
   bool previewing(uint32_t now) {
     if (!previewUntil_) return false;
     if ((int32_t)(previewUntil_ - now) > 0) return true;
@@ -1762,6 +1874,11 @@ class Screen : public Module {
   core2::PowerRing ring_;
   core2::Power pow_ = {};
   uint16_t battSent_ = 0;
+  // (1.5.0) the IMU's pick-up wake; ZIGMon's screens from the card
+  sdlogic::Motion motion_;
+  bool imuDead_ = false;
+  bool cardLoadWant_ = false, layFromCard_ = false;
+  uint32_t cardLoadAt_ = 0;
   static constexpr core2::Rect kSirenRect = {20, 198, 280, 34};
 };
 
@@ -1775,6 +1892,10 @@ Module* screenModule() {
 }
 
 namespace screen {
+uint32_t cardRev() {
+  Module* m = screenModule();
+  return m && m->enabled() ? g_screen->cardRev() : 0;
+}
 // (PROTOCOL.md 26) POST /zigmon/v1/m/screen/screens | values with a body up to 64 KB (read into PSRAM, signature
 // checked): parsed here, outside the gateway's lock, nested as deep as screens > widgets > items go
 void zigmonBig(const char* call, const uint8_t* body, size_t len, https::Response& r) {

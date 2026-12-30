@@ -199,6 +199,126 @@ const look = () => ({
         s = await p.evaluate(look);
         ok(s.lock && /not set/.test(s.lock.text) && s.lock.swOff === true && !s.wide, W + 'the lock card on a phone, after the removal: ' + JSON.stringify(s.lock));
       }
+      // (screen 1.5.0) the IMU's switch: shown (the Core2 has one), off by default, saved when switched on
+      if (vw[2] === 'desktop') {
+        const imu = await p.evaluate(() => { const i = document.querySelector('.pa-set input[data-key="imu_wake"]'); const r = i && i.closest('.pa-row'); return i ? {on: i.checked, t: r ? r.innerText : ''} : null; });
+        ok(imu && imu.on === false && /Pick up \/ shake wakes the display/.test(imu.t) && /MPU6886/.test(imu.t), W + 'the IMU switch, off, naming the chip: ' + JSON.stringify(imu));
+        const n = saves.length;
+        await p.click('.pa-set label.switch:has(input[data-key="imu_wake"])');
+        await wait(800);
+        ok(saves[n] && saves[n].imu_wake === true && Object.keys(saves[n]).length === 1, W + 'the IMU switch on saved: ' + JSON.stringify(saves.slice(n)));
+        await p.evaluate(() => fetch('/api/m/screen/settings', {method: 'POST', headers: {'Content-Type': 'application/json'}, credentials: 'same-origin', body: JSON.stringify({imu_wake: false})}));
+      }
+      // (audio 1.3.0) the Audio module's microSD card: its state, the files (the shared search box), Play, Rename,
+      // Download, Delete, Upload, Record to the card, where ZIGMon's recordings go, Format only after FORMAT typed
+      {
+        const aposts = [];
+        const onReq = (r) => { if (r.method() === 'POST' && /\/api\/(m\/audio\/|dl$)/.test(r.url())) aposts.push([r.url().replace(/.*\/api\//, ''), JSON.parse(r.postData() || '{}')]); };
+        await p.evaluate(() => fetch('/api/m/audio/x/sd_reset', {method: 'POST', headers: {'Content-Type': 'application/json'}, credentials: 'same-origin', body: '{}'}));
+        p.on('request', onReq);
+        await p.evaluate(() => { location.hash = '#/m/audio'; });
+        await p.waitForSelector('.au-sd .au-sd-file', {timeout: 20000});
+        await wait(500);
+        const sdLook = () => p.evaluate(() => {
+          const c = document.querySelector('.au-sd');
+          return c ? {badge: (c.querySelector('h2 .badge') || {}).textContent, text: c.innerText, files: [...c.querySelectorAll('.au-sd-file')].map((f) => f.dataset.path),
+            to: [...c.querySelectorAll('.au-sd-to button')].map((b) => b.dataset.recto + (b.classList.contains('on') ? '+' : '')),
+            qs: !!c.querySelector('.qs .qs-f'), wide: document.documentElement.scrollWidth > window.innerWidth + 1} : null;
+        });
+        let a = await sdLook();
+        ok(a && a.badge === 'mounted' && /SDHC\/SDXC/.test(a.text) && /FAT32/.test(a.text) && /exFAT is not supported/.test(a.text), W + 'the card: mounted, SDHC, FAT32, no exFAT said: ' + JSON.stringify(a && a.text.slice(0, 400)));
+        ok(a && a.files.length === 3 && a.files[0] === '/sounds/doorbell.wav' && a.files[2].startsWith('/rec/'), W + 'three files, sounds first: ' + JSON.stringify(a && a.files));
+        ok(a && /0:02/.test(a.text) && /3:16/.test(a.text) && /MP3/.test(a.text), W + 'their lengths and kinds: ' + JSON.stringify(a && a.text));
+        ok(a && a.qs && a.to.join(',') === 'zigmon+,sd,both' && !a.wide, W + 'the shared search box, recordings to ZIGMon: ' + JSON.stringify(a && a.to));
+        if (vw[2] === 'desktop') {
+          // the filter: the shared syntax (field:value)
+          await p.fill('.au-sd .qs input', 'folder:rec');
+          await wait(300);
+          a = await sdLook();
+          ok(a.files.length === 1 && a.files[0].startsWith('/rec/'), W + 'folder:rec leaves the recording: ' + JSON.stringify(a.files));
+          await p.fill('.au-sd .qs input', 'kind:mp3 OR doorbell');
+          await wait(300);
+          a = await sdLook();
+          ok(a.files.length === 2 && !a.files.some((f) => f.startsWith('/rec/')), W + 'kind:mp3 OR doorbell: ' + JSON.stringify(a.files));
+          await p.fill('.au-sd .qs input', '');
+          await wait(300);
+          // Play
+          let n = aposts.length;
+          await p.click('.au-sd .au-sd-file[data-path="/sounds/doorbell.wav"] button[data-act="sd-play"]');
+          await wait(700);
+          ok(aposts.slice(n).some((x) => /sd_play$/.test(x[0]) && x[1].path === '/sounds/doorbell.wav'), W + 'Play posted the path: ' + JSON.stringify(aposts.slice(n)));
+          // Recordings to: both
+          n = aposts.length;
+          await p.click('.au-sd .au-sd-to button[data-recto="both"]');
+          await p.waitForFunction(() => !!document.querySelector('.au-sd .au-sd-to button[data-recto="both"].on'), null, {timeout: 5000});
+          ok(aposts.slice(n).some((x) => /audio\/settings$/.test(x[0]) && x[1].record_to === 'both' && Object.keys(x[1]).length === 1), W + 'record_to both saved: ' + JSON.stringify(aposts.slice(n)));
+          // Rename
+          n = aposts.length;
+          await p.click('.au-sd .au-sd-file[data-path="/sounds/doorbell.wav"] button[data-act="sd-rename"]');
+          await p.waitForSelector('#sheet input[data-key="sd_name"]', {timeout: 5000});
+          await p.fill('#sheet input[data-key="sd_name"]', 'front door.wav');
+          await p.click('#sheet .actions button.primary');
+          await p.waitForSelector('.au-sd .au-sd-file[data-path="/sounds/front door.wav"]', {timeout: 8000});
+          ok(aposts.slice(n).some((x) => /sd_rename$/.test(x[0]) && x[1].name === 'front door.wav'), W + 'renamed: ' + JSON.stringify(aposts.slice(n)));
+          // Download: the file picked, then the one-time link
+          n = aposts.length;
+          await p.click('.au-sd .au-sd-file[data-path="/sounds/front door.wav"] button[data-act="sd-download"]');
+          await wait(900);
+          const dl = aposts.slice(n);
+          ok(dl.length >= 2 && /sd_pick$/.test(dl[0][0]) && dl[0][1].path === '/sounds/front door.wav' && dl[1][0] === 'dl' && dl[1][1].what === 'sdfile', W + 'download: picked, then /dl sdfile: ' + JSON.stringify(dl));
+          // Delete: asked first
+          n = aposts.length;
+          await p.click('.au-sd .au-sd-file[data-path="/rec/rec-20261230-174502.wav"] button[data-act="sd-delete"]');
+          await p.waitForSelector('#sheet .actions button.danger', {timeout: 5000});
+          await p.click('#sheet .actions button:not(.danger)');
+          await wait(400);
+          ok(!aposts.slice(n).some((x) => /sd_delete$/.test(x[0])), W + 'delete cancelled: nothing posted');
+          await p.click('.au-sd .au-sd-file[data-path="/rec/rec-20261230-174502.wav"] button[data-act="sd-delete"]');
+          await p.waitForSelector('#sheet .actions button.danger', {timeout: 5000});
+          await p.click('#sheet .actions button.danger');
+          await p.waitForFunction(() => !document.querySelector('.au-sd .au-sd-file[data-path="/rec/rec-20261230-174502.wav"]'), null, {timeout: 8000});
+          ok(aposts.slice(n).some((x) => /sd_delete$/.test(x[0]) && x[1].path === '/rec/rec-20261230-174502.wav'), W + 'deleted after the question');
+          // Upload: a 10 000-byte WAV in three pieces of at most 4 KB
+          n = aposts.length;
+          const wav = Buffer.alloc(10000);
+          wav.write('RIFF', 0);
+          await p.setInputFiles('.au-sd input[type=file]', {name: 'chime 2.wav', mimeType: 'audio/wav', buffer: wav});
+          await p.waitForSelector('.au-sd .au-sd-file[data-path="/sounds/chime 2.wav"]', {timeout: 10000});
+          const ups = aposts.slice(n).filter((x) => /sd_upload$/.test(x[0]));
+          ok(ups.length === 3 && ups[0][1].offset === 0 && ups[0][1].name === 'chime 2.wav' && ups[1][1].offset === 4096 && ups[2][1].offset === 8192 &&
+            ups.every((x) => x[1].total === 10000 && x[1].data.length <= 5464), W + 'uploaded in 3 pieces: ' + JSON.stringify(ups.map((x) => [x[1].offset, x[1].data.length])));
+          // Record to the card
+          n = aposts.length;
+          await p.fill('.au-sd input[aria-label="Seconds to record"]', '20');
+          await p.click('.au-sd button[data-act="sd-record"]');
+          await wait(800);
+          ok(aposts.slice(n).some((x) => /sd_record$/.test(x[0]) && x[1].seconds === 20), W + 'Record to the card, 20 s: ' + JSON.stringify(aposts.slice(n)));
+          // Format: the button stays off until FORMAT is typed exactly
+          n = aposts.length;
+          await p.click('.au-sd button[data-act="sd-format"]');
+          await p.waitForSelector('#sheet input[data-key="sd_confirm"]', {timeout: 5000});
+          const dis = async () => p.evaluate(() => document.querySelector('#sheet button[data-act="sd-format-go"]').disabled);
+          ok(await dis(), W + 'Format off before anything is typed');
+          await p.fill('#sheet input[data-key="sd_confirm"]', 'format');
+          ok(await dis(), W + 'Format still off for "format"');
+          const said = await p.evaluate(() => document.querySelector('#sheet').innerText);
+          ok(/Every file on the card is erased/.test(said) && /FAT32/.test(said), W + 'the sheet says what it does: ' + said.slice(0, 200));
+          await p.fill('#sheet input[data-key="sd_confirm"]', 'FORMAT');
+          ok(!(await dis()), W + 'Format on once FORMAT is typed');
+          await p.click('#sheet button[data-act="sd-format-go"]');
+          await p.waitForFunction(() => /formatting/.test(((document.querySelector('.au-sd h2 .badge') || {}).textContent) || ''), null, {timeout: 5000});
+          ok(aposts.slice(n).filter((x) => /sd_format$/.test(x[0])).length === 1 && aposts.slice(n).find((x) => /sd_format$/.test(x[0]))[1].confirm === 'FORMAT', W + 'sd_format posted once with FORMAT');
+          await p.waitForFunction(() => /mounted/.test(((document.querySelector('.au-sd h2 .badge') || {}).textContent) || '') && !document.querySelector('.au-sd .au-sd-file') &&
+            /No sounds on the card yet/.test((document.querySelector('.au-sd') || {}).innerText || ''), null, {timeout: 10000}).catch(() => {});
+          a = await sdLook();
+          ok(/No sounds on the card yet/.test(a.text), W + 'formatted: empty, mounted again: ' + JSON.stringify(a.text.slice(0, 300)));
+          await p.screenshot({path: cfg.shots + '/core2-' + vw[2] + '-microsd.png', fullPage: true});
+        } else {
+          await p.screenshot({path: cfg.shots + '/core2-' + vw[2] + '-microsd.png', fullPage: true});
+        }
+        p.off('request', onReq);
+        await p.evaluate(() => { location.hash = '#/m/screen'; });
+      }
       // back as it was for the next viewport
       await p.evaluate(() => fetch('/api/m/screen/settings', {method: 'POST', headers: {'Content-Type': 'application/json'}, credentials: 'same-origin',
         body: JSON.stringify({screens: 'home,deck,zigmon,audio,gateway,battery'})}));

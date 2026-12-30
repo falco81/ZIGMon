@@ -6609,6 +6609,194 @@ function qsTake(i) {
     return h('div.card.au-input', h('h2', icon(bt ? 'headphones' : 'mic'), bt ? 'Sound from the TV' : 'Microphone', h('span.right', ui.levelV)),
       ui.meter, ui.inNote, ui.capKv.el, foot(h('div.left', ui.monStop), ui.mon));
   }
+  // ---- (audio 1.3.0) the M5Stack Core2's microSD card: its state, the sounds and recordings on it (the shared search
+  // box), play / rename / download / delete, an upload from here, a recording onto it, where ZIGMon's recordings go,
+  // and Format (FAT32 - the word FORMAT typed). The list is asked again only when the card's "rev" changed.
+  const AU_SD_QS = (rows) => ({ rows,
+    text: (f) => [f.name, f.dir, f.kind].join(' '),
+    fields: [
+      { k: 'name', label: 'Name', ex: 'doorbell.wav, rec-2026', get: (f) => f.name },
+      { k: 'folder', label: 'Folder', also: ['dir'], ex: 'sounds, rec', get: (f) => f.dir },
+      { k: 'kind', label: 'Kind', also: ['type'], ex: 'wav, mp3', get: (f) => f.kind },
+      { k: 'length', label: 'Length', also: ['len'], ex: '0:05, 1:30', get: (f) => auSdLen(f.ms), suggest: false },
+      { k: 'date', label: 'Date', ex: '2026-12-30', get: (f) => auSdDate(f.mtime), suggest: false }] });
+  function auSdLen(ms) { if (!ms) return ''; const t = Math.round(ms / 1000); return Math.floor(t / 60) + ':' + String(t % 60).padStart(2, '0'); }
+  function auSdDate(t) {
+    if (!t || t < 1600000000) return '';
+    const d = new Date(t * 1000), p = (n) => String(n).padStart(2, '0');
+    return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
+  }
+  function auSdCard(ctx, ui) {
+    ctx.au.sd = { files: [], rev: -1, card: null, recTo: 'zigmon' };
+    ui.sdBadge = h('span.badge.plain', '...');
+    ui.sdKv = liveKv([['type', 'Card'], ['fs', 'File system'], ['size', 'Size'], ['free', 'Free'], ['why', 'Why not']]);
+    ui.sdNote = h('div.help', 'This gateway reads FAT32 only (exFAT is not supported: an SDXC card over 32 GB comes exFAT - Format it here). The card is used while the audio module runs; it also keeps the deck and the screens from ZIGMon, so they show at once after a restart.');
+    ui.sdRecTo = h('div.tabs.seg.au-roles.au-sd-to', { role: 'group', 'aria-label': 'Recordings to' });
+    ui.sdRecBtns = {};
+    for (const [k, name, sub] of [['zigmon', 'ZIGMon', 'uploaded, as before'], ['sd', 'microSD', 'WAV in /rec'], ['both', 'Both', 'ZIGMon and the card']]) {
+      const b = h('button', { type: 'button', 'data-recto': k, onclick: async () => {
+        if (b.classList.contains('on')) return;
+        await withBusy(b, async () => { await api('/m/audio/settings', { record_to: k }); toast('Recordings to: ' + name, 'ok'); ctx.au.sd.rev = -1; await audioRefresh(ctx, true); });
+      } }, h('span.seg-main', name), h('span.seg-sub', sub));
+      ui.sdRecBtns[k] = b;
+      ui.sdRecTo.appendChild(b);
+    }
+    ui.sdSecs = h('input', { type: 'number', min: 1, max: 3600, value: 30, 'aria-label': 'Seconds to record', style: 'width:6em' });
+    ui.sdRec = h('button', { type: 'button', 'data-act': 'sd-record', onclick: (e) => auPost(ctx, 'sd_record', { seconds: Number(ui.sdSecs.value) || 30 }, e.currentTarget, 'Recording onto the card') }, icon('mic'), 'Record to the card');
+    ui.sdUpInp = h('input', { type: 'file', accept: '.wav,.wave,.mp3,audio/wav,audio/mpeg', hidden: true, multiple: true });
+    ui.sdUpInp.addEventListener('change', () => { const fs = [...ui.sdUpInp.files]; ui.sdUpInp.value = ''; auSdUpload(ctx, fs); });
+    ui.sdUp = h('button', { type: 'button', 'data-act': 'sd-upload', onclick: () => ui.sdUpInp.click() }, icon('upload'), 'Upload sounds');
+    ui.sdProg = h('div.au-prog.au-sd-prog', { hidden: true }, h('i'));
+    ui.sdProgT = h('div.dim.small', { hidden: true });
+    ui.sdFormat = h('button.danger', { type: 'button', 'data-act': 'sd-format', onclick: () => auSdFormat(ctx) }, icon('trash'), 'Format…');
+    const box = h('input', { type: 'search', placeholder: 'Filter: name, folder, kind', 'aria-label': 'Filter the files on the card', autocomplete: 'off', spellcheck: 'false' });
+    ui.sdQ = box;
+    ui.sdQs = AU_SD_QS(() => ctx.au.sd.files);
+    box.addEventListener('input', () => auSdDrawList(ctx));
+    ui.sdCount = h('span.au-sec-n');
+    ui.sdList = h('div.list.au-sd-files');
+    return h('div.card.au-sd', { 'data-card': 'microsd' }, h('h2', icon('disk'), 'microSD card', h('span.right', ui.sdBadge)),
+      ui.sdKv.el, ui.sdNote,
+      h('div.au-sec', icon('mic'), h('span', 'ZIGMon\'s recordings to')), ui.sdRecTo,
+      h('div.au-sec', icon('disk'), h('span', 'Sounds and recordings'), ui.sdCount),
+      h('div.ws-bar.au-bar', h('label.ws-search', icon('search'), qsAttach(box, ui.sdQs))), ui.sdList, ui.sdProg, ui.sdProgT,
+      foot(h('div.left', ui.sdFormat), h('span.au-sd-rec', ui.sdSecs, h('span.dim.small', ' s '), ui.sdRec), ui.sdUp, ui.sdUpInp));
+  }
+  // the status' "sd": the badge, the facts, the switch; the file list fetched again when the card's rev moved
+  function auSdState(ctx, force) {
+    const ui = ctx.au.ui, st = ctx.au.st, c = st.sd || {};
+    if (!ui || !ui.sdBadge) return;
+    const fmt = c.busy === 'formatting';
+    ui.sdBadge.className = 'badge ' + (fmt ? 'warn' : c.mounted ? 'ok' : c.present ? 'warn' : 'plain');
+    setText(ui.sdBadge, fmt ? 'formatting…' : c.mounted ? 'mounted' : c.present ? 'not usable' : 'no card');
+    ui.sdKv.set('type', c.mounted ? c.type || '' : '');
+    ui.sdKv.set('fs', c.mounted ? c.fs || '' : '');
+    ui.sdKv.set('size', c.mounted && c.total ? bytes(c.total) : '');
+    ui.sdKv.set('free', c.mounted && c.total ? bytes(c.free) + ' (' + Math.round(100 * c.free / c.total) + ' %)' : '');
+    ui.sdKv.set('why', !c.mounted ? (fmt ? 'formatting the card (FAT32): wait' : c.why || '') : '');
+    const to = c.record_to || 'zigmon';
+    for (const k in ui.sdRecBtns) ui.sdRecBtns[k].classList.toggle('on', k === to);
+    ui.sdRec.disabled = !c.mounted || !!st.capturing;
+    ui.sdUp.disabled = !c.mounted || !!ctx.au.sdUploading;
+    ui.sdFormat.disabled = fmt || !(c.present || c.mounted);
+    if (fmt && !ctx.au.sdFmtWait) {   // the format runs on the card's task: asked again until it ended
+      ctx.au.sdFmtWait = setInterval(() => { if (ctx.token !== S.pageToken) { clearInterval(ctx.au.sdFmtWait); return; } audioRefresh(ctx, false); }, 1500);
+    } else if (!fmt && ctx.au.sdFmtWait) {
+      clearInterval(ctx.au.sdFmtWait);
+      ctx.au.sdFmtWait = 0;
+      toast(c.format_error ? 'Format failed: ' + c.format_error : 'The card is formatted (FAT32)', c.format_error ? 'crit' : 'ok');
+    }
+    const rev = c.mounted ? c.rev : 0;
+    if (force || rev !== ctx.au.sd.rev) {
+      ctx.au.sd.rev = rev;
+      if (!c.mounted) { ctx.au.sd.files = []; auSdDrawList(ctx); return; }
+      api('/m/audio/x/sd').then((d) => { if (ctx.token !== S.pageToken) return; ctx.au.sd.files = d.files || []; auSdDrawList(ctx); }).catch(() => {});
+    }
+  }
+  function auSdDrawList(ctx) {
+    const ui = ctx.au.ui, files = ctx.au.sd.files;
+    if (!ui || !ui.sdList) return;
+    const m = qsCompile(ui.sdQ.value, ui.sdQs);
+    const shown = (m ? files.filter(m) : files.slice()).sort((a, b) => (a.dir === b.dir ? 0 : a.dir === 'sounds' ? -1 : 1) || (b.mtime || 0) - (a.mtime || 0) || a.name.localeCompare(b.name));
+    setText(ui.sdCount, files.length ? (shown.length === files.length ? String(files.length) : shown.length + ' / ' + files.length) : '');
+    clear(ui.sdList);
+    if (!shown.length) {
+      add(ui.sdList, h('div.empty.au-empty', h('div.dim', files.length ? 'Nothing matches the filter.' : (ctx.au.st.sd || {}).mounted ? 'No sounds on the card yet: upload WAV or MP3 files, or record one.' : 'No card mounted.')));
+      return;
+    }
+    const playing = (ctx.au.st.playing || {}).id || '';
+    for (const f of shown) {
+      const play = h('button.small' + (f.dir === 'sounds' ? '.primary' : ''), { type: 'button', 'data-act': 'sd-play', title: 'Play it on this gateway (its output: ' + ((ctx.au.st.output === 'bluetooth') ? 'the Bluetooth speaker' : 'the built-in speaker') + ')',
+        onclick: (e) => auPost(ctx, 'sd_play', { path: f.path }, e.currentTarget, 'Playing ' + f.name) }, icon('play'), 'Play');
+      const ren = h('button.small', { type: 'button', 'data-act': 'sd-rename', title: 'Rename', onclick: () => auSdRename(ctx, f) }, icon('edit'));
+      const dl = h('button.small', { type: 'button', 'data-act': 'sd-download', title: 'Download', onclick: (e) => withBusy(e.currentTarget, async () => { await api('/m/audio/x/sd_pick', { path: f.path }); await download({ what: 'sdfile' }); }) }, icon('download'));
+      const del = h('button.small.danger', { type: 'button', 'data-act': 'sd-delete', title: 'Delete', onclick: async (e) => {
+        const b = e.currentTarget;
+        if (!await confirmSheet('Delete ' + f.name + '?', 'It is removed from the card for good.', 'Delete', 'danger')) return;
+        await auPost(ctx, 'sd_delete', { path: f.path }, b, f.name + ' deleted');
+        ctx.au.sd.rev = -1;
+      } }, icon('trash'));
+      ui.sdList.appendChild(h('div.item.au-dev.au-sd-file' + (playing.startsWith('sd-') && (ctx.au.st.playing || {}).title === f.name ? '.on' : ''), { 'data-path': f.path },
+        h('div.ent-icon' + (f.dir === 'rec' ? '' : '.on'), icon(f.dir === 'rec' ? 'mic' : 'speaker')),
+        h('div.au-dev-txt', h('div.au-dev-n', f.name), h('div.s', [f.dir === 'rec' ? 'recording' : 'sound', f.kind.toUpperCase(), auSdLen(f.ms), bytes(f.size), auSdDate(f.mtime)].filter(Boolean).map((x) => h('span', x)))),
+        h('div.au-pc-act.au-sd-act', play, ren, dl, del)));
+    }
+  }
+  async function auSdRename(ctx, f) {
+    openSheet((p, close) => {
+      const inp = h('input', { type: 'text', value: f.name, maxlength: 63, 'data-key': 'sd_name', autocomplete: 'off', spellcheck: 'false' });
+      const go = h('button.primary', { type: 'button', onclick: () => withBusy(go, async () => {
+        const v = inp.value.trim();
+        if (!v || v === f.name) { close(); return; }
+        await api('/m/audio/x/sd_rename', { path: f.path, name: v });
+        toast('Renamed to ' + v, 'ok');
+        close();
+        ctx.au.sd.rev = -1;
+        await audioRefresh(ctx, true);
+      }) }, 'Rename');
+      add(p, [h('h2', 'Rename ' + f.name), h('label.field', h('span', 'New name'), inp,
+        h('div.help', 'Letters, digits, space and - _ . ( ) +, up to 63 characters; it keeps its ending (.' + f.kind + ').')),
+        h('div.actions', h('button', { type: 'button', onclick: close }, 'Cancel'), go)]);
+    });
+  }
+  // Format: the whole card as FAT32, after the word FORMAT was typed (the gateway checks it again)
+  function auSdFormat(ctx) {
+    openSheet((p, close) => {
+      const inp = h('input', { type: 'text', placeholder: 'FORMAT', 'data-key': 'sd_confirm', autocomplete: 'off', spellcheck: 'false', autocapitalize: 'characters' });
+      const go = h('button.danger', { type: 'button', disabled: true, 'data-act': 'sd-format-go', onclick: () => withBusy(go, async () => {
+        await api('/m/audio/x/sd_format', { confirm: inp.value });
+        toast('Formatting the card (FAT32)…', 'warn');
+        close();
+        await audioRefresh(ctx, true);
+      }) }, icon('trash'), 'Format the card');
+      inp.addEventListener('input', () => { go.disabled = inp.value !== 'FORMAT'; });
+      add(p, [h('h2', 'Format the microSD card?'),
+        h('p.lead', 'Every file on the card is erased: the sounds, the recordings and the cache of the deck and the screens. It becomes FAT32 (the one this gateway reads; exFAT is not supported).'),
+        h('label.field', h('span', 'Type FORMAT to go on'), inp),
+        h('div.actions', h('button', { type: 'button', onclick: close }, 'Cancel'), go)]);
+    });
+  }
+  // Sounds from this computer onto the card: in pieces of 4 KB (each a call within the 8 KB body), one file at a time
+  async function auSdUpload(ctx, files) {
+    const ui = ctx.au.ui;
+    for (const file of files) {
+      if (!/\.(wav|wave|mp3)$/i.test(file.name)) { toast(file.name + ': WAV or MP3 only', 'crit'); continue; }
+      const name = file.name.replace(/[^A-Za-z0-9 ._()+-]/g, '_').replace(/\.\.+/g, '.').replace(/^[ .]+/, '').slice(-63);
+      const buf = new Uint8Array(await file.arrayBuffer());
+      let replace = false;
+      if (ctx.au.sd.files.some((f) => f.dir === 'sounds' && f.name === name)) {
+        if (!await confirmSheet('Replace ' + name + '?', 'A sound of that name is on the card already.', 'Replace', 'danger')) continue;
+        replace = true;
+      }
+      ctx.au.sdUploading = true;
+      showEl(ui.sdProg, true);
+      showEl(ui.sdProgT, true);
+      try {
+        const piece = 4096;
+        for (let o = 0; o < buf.length || o === 0; o += piece) {
+          const part = buf.subarray(o, Math.min(buf.length, o + piece));
+          let bin = '';
+          for (let i = 0; i < part.length; i++) bin += String.fromCharCode(part[i]);
+          const body = { name, offset: o, total: buf.length, data: btoa(bin) };
+          if (o === 0 && replace) body.replace = true;
+          const r = await api('/m/audio/x/sd_upload', body);
+          ui.sdProg.firstChild.style.width = Math.round(100 * Math.min(buf.length, o + piece) / buf.length) + '%';
+          setText(ui.sdProgT, 'Uploading ' + name + ': ' + bytes(Math.min(buf.length, o + piece)) + ' of ' + bytes(buf.length));
+          if (r.done) { toast(name + ' is on the card' + (r.warning ? ' (it will not play: ' + r.warning + ')' : ''), r.warning ? 'warn' : 'ok'); break; }
+          if (ctx.token !== S.pageToken) { api('/m/audio/x/sd_upload_abort', {}).catch(() => {}); return; }
+        }
+      } catch (e) {
+        api('/m/audio/x/sd_upload_abort', {}).catch(() => {});
+        fail(e);
+      } finally {
+        ctx.au.sdUploading = false;
+        showEl(ui.sdProg, false);
+        showEl(ui.sdProgT, false);
+      }
+    }
+    ctx.au.sd.rev = -1;
+    await audioRefresh(ctx, true);
+  }
   // Bluetooth (1.15.1): the paired devices on top - every one, on or off, as cards with their state and Connect now /
   // Disconnect / Use / Forget - then what a scan hears nearby (the shared search box, audio devices first, a changing
   // LE address hidden under "audio only"), a bar while the scan runs
@@ -6789,10 +6977,12 @@ function qsTake(i) {
       clear(ctx.auTop);
       add(ctx.auTop, [h('div.grid.g2.au-top', auHeroCard(ctx, ui), auVolumeCard(ctx, ui)),
         h('div.grid.g2.au-mid', auNowCard(ctx, ui), auInputCard(ctx, ui, bt)),
+        st.caps.sd ? auSdCard(ctx, ui) : null,
         bt || lx ? auBtCard(ctx, ui) : auWiringCard(ctx, ui)]);
       if (bt || lx) auScanLoad(ctx);
     }
     const ui = ctx.au.ui;
+    if (st.caps.sd) auSdState(ctx, force);   // (audio 1.3.0) the microSD card: its files again when they changed
     const [kind, word] = AU_STATE[st.state] || ['plain', st.state];
     ui.badge.className = 'badge ' + kind;
     setText(ui.badge, word);
@@ -7571,7 +7761,7 @@ function qsTake(i) {
   function core2Settings(page, ctx, fields) {
     displaySettings(page, ctx, fields, {
       mod: 'screen', slot: 'c2Set', defs: C2_SCREENS, shot: c2Shot, poke: 'touch',
-      known: ['pin_lock', 'power_key', 'buzz', 'vib_strength'],
+      known: ['pin_lock', 'power_key', 'buzz', 'vib_strength', 'imu_wake'],
       saved: () => { ctx.c2Sig = ''; core2Refresh(ctx); },
       dimHelp: ' Dimmed or dark, a screen lock (below) engages.',
       orient: (P, keys) => {
@@ -7608,6 +7798,8 @@ function qsTake(i) {
         const sw = (key, title, help) => h('div.pa-row.pa-sil', h('label.switch', h('input', { type: 'checkbox', checked: !!P.v[key], 'data-key': key,
           onchange: (e) => { const o = {}; o[key] = e.target.checked; P.save(o); } })), h('div', h('b', title), h('div.help', help)));
         return [keys.has('power_key') ? sw('power_key', 'Power button sleeps the display', 'A short press of the power button (left side) puts the display to sleep (dark: a screen lock engages), another wakes it. Held 6 s it still powers off.') : null,
+          // (screen 1.5.0) only when the Core2's IMU answered (the module leaves the setting out otherwise)
+          keys.has('imu_wake') ? sw('imu_wake', 'Pick up / shake wakes the display', 'While the display is dark, picking the Core2 up or shaking it wakes it, as a touch does (a screen lock stays locked). The ' + (P.v.imu || 'IMU') + ' is read 10 times a second only while the display is dark.') : null,
           keys.has('buzz') ? sw('buzz', 'Touch vibration', 'A short pulse of the vibration motor when a button or a tile is pressed; two when a hold fires.') : null,
           keys.has('vib_strength') ? P.slider('vib_strength', 'Vibration strength', 'bell', 1, 100, ' %', 'vibrate', 'Felt on the Core2 while you drag; saved when you let go. 1 % = 2.5 V on the motor (gentle), 100 % = 3.3 V.') : null];
       },

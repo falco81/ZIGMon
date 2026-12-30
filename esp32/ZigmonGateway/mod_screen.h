@@ -13,5 +13,7 @@ namespace screen {
 // (PROTOCOL.md 26) POST /zigmon/v1/m/screen/screens | values: ZIGMon's screens and their values, a body of up to
 // 64 KB already read and its signature checked; parsed and answered outside the gateway's lock (api_zigmon.cpp)
 void zigmonBig(const char* call, const uint8_t* body, size_t len, https::Response& r);
+// (screen 1.5.0) the screens' revision when they came from the microSD card (ZIGMon sent none since the start), else 0
+uint32_t cardRev();
 }  // namespace screen
 }  // namespace gw

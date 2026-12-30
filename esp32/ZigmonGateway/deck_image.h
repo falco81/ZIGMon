@@ -17,6 +17,7 @@
 #include <string.h>
 
 #include "core2_logic.h"
+#include "sd_logic.h"
 
 namespace gw {
 namespace deckimg {
@@ -90,6 +91,15 @@ struct Image {
   uint32_t img = 0;   // ZIGMon's number of this picture
 };
 
+// (deck 1.4.0) A picture as the deck status lists it: ZIGMon's SHA of the key, so after a restart it does not send
+// again what the card brought back.
+struct Held {
+  int page, tile;
+  const char* id;
+  const char* sha;
+  uint16_t w, h;
+};
+
 typedef void* (*AllocFn)(size_t);
 typedef void (*FreeFn)(void*);
 
@@ -103,8 +113,11 @@ class Store {
 
   // One piece of ZIGMon's rows. 0 when taken (*done: it was the last, the picture is the tile's now), else an HTTP
   // status with *err in words: 400 a piece that is wrong, 409 out of order (start again at y = 0), 507 no room.
+  // (deck 1.4.0) sha: ZIGMon's SHA-256 of the key (hex, may be empty), kept with the picture. With spill() on (a card
+  // holds the pictures already written there), a picture that finds no room makes it: the pictures of the page
+  // furthest from the one shown leave PSRAM (they stay on the card, loaded again by adopt()).
   int put(int page, int tile, const char* id, uint32_t img, int w, int h, int y, int rows, Fmt fmt, const uint8_t* data,
-          size_t len, const char** err, bool* done) {
+          size_t len, const char** err, bool* done, const char* sha = nullptr) {
     *done = false;
     if (page < 0 || page >= core2::DECK_MAX_PAGES || tile < 0 || tile >= core2::DECK_MAX_TILES) return fail(err, "page, tile: out of the deck", 400);
     if (w < 1 || h < 1 || w > MAX_SIDE || h > MAX_SIDE) return fail(err, "w, h: 1-320", 400);
@@ -115,7 +128,7 @@ class Store {
     if (y == 0) {
       drop(s.next);
       size_t need = (size_t)w * (size_t)h * 2;
-      if (bytes() + need > budget_) return fail(err, "no room for more pictures", 507);
+      if (!makeRoom(need, page)) return fail(err, "no room for more pictures", 507);
       s.next.px = (uint16_t*)alloc_(need);
       if (!s.next.px) return fail(err, "no memory for the picture", 507);
       s.next.w = (uint16_t)w;
@@ -124,6 +137,7 @@ class Store {
       s.rowsDone = 0;
       strncpy(s.id, id, sizeof s.id - 1);
       s.id[sizeof s.id - 1] = 0;
+      copySha(s.nextSha, sha);
     } else if (!s.next.px || s.next.img != img || s.next.w != w || s.next.h != h || s.rowsDone != y || strcmp(s.id, id)) {
       return fail(err, "a piece out of order: start again at y 0", 409);
     }
@@ -140,14 +154,21 @@ class Store {
       s.cur = s.next;
       s.next = Image{};
       memcpy(s.curId, s.id, sizeof s.curId);
+      memcpy(s.curSha, s.nextSha, sizeof s.curSha);
+      s.onCard = false;
+      s.spilled = false;
       *done = true;
     }
     return 0;
   }
   void clear(int page, int tile) {
     if (page < 0 || page >= core2::DECK_MAX_PAGES || tile < 0 || tile >= core2::DECK_MAX_TILES) return;
-    drop(slots_[page][tile].cur);
-    drop(slots_[page][tile].next);
+    Slot& s = slots_[page][tile];
+    drop(s.cur);
+    drop(s.next);
+    s.curSha[0] = 0;
+    s.curId[0] = 0;
+    s.onCard = s.spilled = false;
   }
   void clearAll() {
     for (int p = 0; p < core2::DECK_MAX_PAGES; p++)
@@ -160,6 +181,70 @@ class Store {
     if (!s.cur.px || !id || strcmp(s.curId, id)) return nullptr;
     return &s.cur;
   }
+  // ---- (deck 1.4.0) the card behind PSRAM ----------------------------------------------------------------------
+  void spill(bool on) { spill_ = on; }
+  void shown(int page) { shown_ = page; }
+  // The picture of this tile was written to the card (only while it is still the one shown: img the same).
+  void onCard(int page, int tile, uint32_t img) {
+    if (!in(page, tile)) return;
+    Slot& s = slots_[page][tile];
+    if ((s.cur.px || s.spilled) && s.cur.img == img) s.onCard = true;
+  }
+  // A picture read back from the card, its pixels allocated by alloc (taken over: freed here). false: no room, the
+  // place taken by a newer one, or bad - then px is freed.
+  bool adopt(int page, int tile, const char* id, uint32_t img, int w, int h, const char* sha, uint16_t* px) {
+    if (!in(page, tile) || !px || w < 1 || h < 1 || w > MAX_SIDE || h > MAX_SIDE || !core2::validTileId(id)) {
+      if (px) free_(px);
+      return false;
+    }
+    Slot& s = slots_[page][tile];
+    bool back = s.spilled && s.cur.img == img && !strcmp(s.curId, id);   // a spilled one coming back
+    if ((s.cur.px || s.spilled) && !back) {   // ZIGMon sent this place one already: it wins
+      free_(px);
+      return false;
+    }
+    if (!makeRoom((size_t)w * h * 2, page)) {
+      free_(px);
+      return false;
+    }
+    s.cur.px = px;
+    s.cur.w = (uint16_t)w;
+    s.cur.h = (uint16_t)h;
+    s.cur.img = img;
+    strncpy(s.curId, id, sizeof s.curId - 1);
+    s.curId[sizeof s.curId - 1] = 0;
+    copySha(s.curSha, sha);
+    s.onCard = true;
+    s.spilled = false;
+    return true;
+  }
+  // The tiles of a page whose pictures are on the card but not in PSRAM (spilled): their numbers into out.
+  int missing(int page, int* out, int cap) const {
+    if (page < 0 || page >= core2::DECK_MAX_PAGES) return 0;
+    int n = 0;
+    for (int t = 0; t < core2::DECK_MAX_TILES && n < cap; t++)
+      if (slots_[page][t].spilled) out[n++] = t;
+    return n;
+  }
+  uint32_t imgOf(int page, int tile) const { return in(page, tile) ? slots_[page][tile].cur.img : 0; }
+  // Every picture the gateway has for a tile (in PSRAM or on the card): fn(Held) each.
+  template <class Fn>
+  void held(Fn fn) const {
+    for (int p = 0; p < core2::DECK_MAX_PAGES; p++)
+      for (int t = 0; t < core2::DECK_MAX_TILES; t++) {
+        const Slot& s = slots_[p][t];
+        if (!(s.cur.px || s.spilled) || !s.curSha[0]) continue;
+        fn(Held{p, t, s.curId, s.curSha, s.cur.w, s.cur.h});
+      }
+  }
+  int spilledCount() const {
+    int n = 0;
+    for (int p = 0; p < core2::DECK_MAX_PAGES; p++)
+      for (int t = 0; t < core2::DECK_MAX_TILES; t++) n += slots_[p][t].spilled;
+    return n;
+  }
+  size_t budget() const { return budget_; }
+
   size_t bytes() const {
     size_t n = 0;
     for (int p = 0; p < core2::DECK_MAX_PAGES; p++)
@@ -182,7 +267,44 @@ class Store {
     uint16_t rowsDone = 0;
     char id[core2::DECK_ID] = {0};      // the tile the coming picture is for
     char curId[core2::DECK_ID] = {0};   // the tile the shown one is for
+    char curSha[sdlogic::SHA_LEN] = {0};
+    char nextSha[sdlogic::SHA_LEN] = {0};
+    bool onCard = false;    // (deck 1.4.0) the shown picture is on the card too
+    bool spilled = false;   // ... and only there now (its px freed to make room; cur keeps its w, h, img)
   };
+  static bool in(int page, int tile) {
+    return page >= 0 && page < core2::DECK_MAX_PAGES && tile >= 0 && tile < core2::DECK_MAX_TILES;
+  }
+  static void copySha(char* dst, const char* sha) {
+    if (sha && sdlogic::validSha(sha)) {
+      strncpy(dst, sha, sdlogic::SHA_LEN - 1);
+      dst[sdlogic::SHA_LEN - 1] = 0;
+    } else {
+      dst[0] = 0;
+    }
+  }
+  // Room for `need` more bytes: within the budget, or (spill on) by letting the pictures of far pages go to the card.
+  bool makeRoom(size_t need, int forPage) {
+    while (bytes() + need > budget_) {
+      if (!spill_) return false;
+      uint32_t per[core2::DECK_MAX_PAGES] = {0};
+      for (int p = 0; p < core2::DECK_MAX_PAGES; p++)
+        for (int t = 0; t < core2::DECK_MAX_TILES; t++) {
+          const Slot& s = slots_[p][t];
+          if (s.cur.px && s.onCard) per[p] += (uint32_t)s.cur.w * s.cur.h * 2;
+        }
+      int v = sdlogic::evictPage(per, core2::DECK_MAX_PAGES, shown_, forPage);
+      if (v < 0) return false;
+      for (int t = 0; t < core2::DECK_MAX_TILES; t++) {
+        Slot& s = slots_[v][t];
+        if (!s.cur.px || !s.onCard) continue;
+        free_(s.cur.px);
+        s.cur.px = nullptr;   // w, h, img, id and sha stay: it comes back from the card
+        s.spilled = true;
+      }
+    }
+    return true;
+  }
   static int fail(const char** err, const char* why, int st) {
     *err = why;
     return st;
@@ -194,6 +316,8 @@ class Store {
   AllocFn alloc_;
   FreeFn free_;
   size_t budget_;
+  bool spill_ = false;
+  int shown_ = 0;
   Slot slots_[core2::DECK_MAX_PAGES][core2::DECK_MAX_TILES];
 };
 

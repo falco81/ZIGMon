@@ -7,6 +7,10 @@
 // ZIGMon pushes the layout again when it finds the gateway (its describe), until then the screen says it waits.
 // (1.15.5, PROTOCOL.md 25.4) ZIGMon may send each tile's picture too - the Stream Deck plugin's key drawn for it:
 // POST .../image, kept per tile (deck_image.h) and shown in the tile's place; without one the tile is drawn as before.
+// (1.4.0) With a microSD card (the M5Stack Core2), the layout and every picture are written to it once each
+// (core_sdcard.h, sdlogic's cache files): after a restart the deck shows them from the card at once, the hello says
+// which layout it holds (cache.deck), the status which pictures (img.held: ZIGMon's SHA of each) - ZIGMon then sends
+// only what changed. Without a card nothing changes. Tile states are never written (they come from ZIGMon anew).
 #include "mod_deck.h"
 
 #include <Arduino.h>
@@ -22,6 +26,8 @@
 #include "backup_logic.h"
 #include "deck_image.h"
 #include "irrf_common.h"
+#include "core_sdcard.h"
+#include "sd_logic.h"
 
 #include <mutex>
 #if GW_IS_PICO
@@ -70,6 +76,7 @@ deckimg::Store* imgStore() {   // under g_imx
     g_img = bigNew<deckimg::Store>(&bigAlloc, &bigFree, imgBudget());
 #endif
   }
+  if (g_img) g_img->spill(sdcard::mounted());
   return g_img;
 }
 
@@ -77,6 +84,168 @@ Deck* deckBuf() {
   if (!g_deck) g_deck = bigNew<Deck>();
   return g_deck;
 }
+
+// ---- (1.4.0) the card's cache ---------------------------------------------------------------------------------
+constexpr char LAYOUT_FILE[] = "/zigmon/deck.bin";
+constexpr uint16_t BLOB_DECK = 1;
+volatile bool g_fromCard = false;   // the layout shown came from the card (ZIGMon has not sent one since the start)
+uint32_t g_cardPics = 0;            // pictures read back from the card since the start
+uint32_t g_cardLoadMs = 0;          // how long that took
+
+struct LayoutJob { Deck d; };
+void layoutWrite(void* a) {
+  LayoutJob* j = (LayoutJob*)a;
+  sdcard::mkdirs("/zigmon/deck");
+  sdlogic::BlobHead h = sdlogic::blobHead(BLOB_DECK, j->d.rev, &j->d, sizeof j->d);
+  if (sdcard::writeAtomic(LAYOUT_FILE, &h, sizeof h, &j->d, sizeof j->d))
+    LOGI(MOD, "the layout (rev %lu) written to the card", (unsigned long)j->d.rev);
+  bigFree(j);
+}
+void freeJob(void* a) { bigFree(a); }
+
+struct PicJob {
+  sdlogic::PicHead h;
+  uint16_t* px;
+};
+void picWrite(void* a) {
+  PicJob* j = (PicJob*)a;
+  char path[48];
+  sdlogic::picPath(path, sizeof path, j->h.page, j->h.tile);
+  size_t n = (size_t)j->h.w * j->h.h * 2;
+  if (sdcard::writeAtomic(path, &j->h, sizeof j->h, j->px, n)) {
+    std::lock_guard<DeckMutex> g(g_imx);
+    if (g_img) g_img->onCard(j->h.page, j->h.tile, j->h.img);
+  }
+  bigFree(j->px);
+  bigFree(j);
+}
+void picDrop(void* a) {
+  PicJob* j = (PicJob*)a;
+  bigFree(j->px);
+  bigFree(j);
+}
+struct ClearJob { int page, tile; };
+void picRemove(void* a) {
+  ClearJob* j = (ClearJob*)a;
+  char path[48];
+  sdlogic::picPath(path, sizeof path, j->page, j->tile);
+  sdcard::remove(path);
+  bigFree(j);
+}
+
+#if GW_WITH_SDCARD
+volatile bool g_loadWant = false;   // the module started: read the card once it is mounted
+volatile int g_shown = 0;           // the page the screen shows (the pictures loaded first, kept in PSRAM)
+
+// One picture back from the card: true when it is in PSRAM now (or was already)
+bool picLoad(int page, int tile, uint32_t rev, const char* id) {
+  char path[48];
+  sdlogic::picPath(path, sizeof path, page, tile);
+  long len = sdcard::size(path);
+  if (len < (long)sizeof(sdlogic::PicHead)) return false;
+  FILE* f = sdcard::open(path, "rb");
+  if (!f) return false;
+  sdlogic::PicHead h;
+  bool ok = fread(&h, 1, sizeof h, f) == sizeof h &&
+            sdlogic::picHeadOk(h, rev, page, tile, id, (uint32_t)len, deckimg::MAX_SIDE);
+  uint16_t* px = nullptr;
+  size_t n = ok ? (size_t)h.w * h.h * 2 : 0;
+  if (ok) px = (uint16_t*)bigAlloc(n);
+  ok = ok && px && fread(px, 1, n, f) == n && sdlogic::crc32(px, n) == h.crc;
+  fclose(f);
+  if (!ok) {
+    if (px) bigFree(px);
+    return false;
+  }
+  std::lock_guard<DeckMutex> g(g_imx);
+  return g_img && g_img->adopt(page, tile, h.id, h.img, h.w, h.h, h.sha, px);
+}
+
+// The card's task, once after the start: the layout from the card (when ZIGMon has not sent one yet), then its
+// pictures - the page shown first, then its neighbours outwards
+void cardLoad(void*) {
+  uint32_t t0 = millis();
+  Deck* d = bigNew<Deck>();
+  long len = sdcard::size(LAYOUT_FILE);
+  FILE* f = d && len == (long)(sizeof(sdlogic::BlobHead) + sizeof(Deck)) ? sdcard::open(LAYOUT_FILE, "rb") : nullptr;
+  bool ok = false;
+  if (f) {
+    sdlogic::BlobHead h;
+    ok = fread(&h, 1, sizeof h, f) == sizeof h && sdlogic::blobHeadOk(h, BLOB_DECK, sizeof(Deck)) &&
+         fread(d, 1, sizeof *d, f) == sizeof *d && sdlogic::blobBodyOk(h, d) && d->rev == h.rev &&
+         d->nPages <= core2::DECK_MAX_PAGES;
+    fclose(f);
+  }
+  bool took = false;
+  if (ok) {
+    portENTER_CRITICAL(&g_mux);
+    if (!g_have) {
+      memcpy(deckBuf(), d, sizeof *d);
+      g_have = true;
+      g_fromCard = true;
+      g_changes++;
+      took = true;
+    }
+    portEXIT_CRITICAL(&g_mux);
+  }
+  if (took) {
+    LOGI(MOD, "pages from the card: %u (rev %lu), %lu ms", (unsigned)d->nPages, (unsigned long)d->rev,
+         (unsigned long)(millis() - t0));
+    {
+      std::lock_guard<DeckMutex> g(g_imx);
+      imgStore();
+    }
+    int order[core2::DECK_MAX_PAGES + 1];
+    int sh = g_shown < d->nPages ? g_shown : 0;
+    order[0] = sh;
+    int n = 1 + sdlogic::prefetchOrder(sh, d->nPages, order + 1, core2::DECK_MAX_PAGES);
+    for (int k = 0; k < n; k++) {
+      int p = order[k];
+      int got = 0;
+      for (int t = 0; t < d->pages[p].n; t++) {
+        const Tile& tl = d->pages[p].tiles[t];
+        if (tl.gap) continue;
+        if (!g_fromCard) break;   // ZIGMon's layout came meanwhile: its pictures come from it
+        if (picLoad(p, t, d->rev, tl.id)) { got++; g_cardPics++; }
+      }
+      if (got) {
+        portENTER_CRITICAL(&g_mux);
+        g_changes++;
+        portEXIT_CRITICAL(&g_mux);
+      }
+    }
+    g_cardLoadMs = millis() - t0;
+    LOGI(MOD, "%lu tile pictures from the card in %lu ms", (unsigned long)g_cardPics, (unsigned long)g_cardLoadMs);
+  }
+  if (d) bigFree(d);
+}
+void cardLoadDrop(void*) { g_loadWant = true; }   // the card went away meanwhile: tried again once it is back
+
+// (1.4.0) a page whose pictures left PSRAM (spilled to the card): read back, on the screen's task, before it is drawn
+void pageBack(int page) {
+  int miss[core2::DECK_MAX_TILES];
+  int n;
+  uint32_t rev;
+  {
+    std::lock_guard<DeckMutex> g(g_imx);
+    if (!g_img) return;
+    g_img->shown(page);
+    n = g_img->missing(page, miss, core2::DECK_MAX_TILES);
+  }
+  if (!n) return;
+  sdcard::Hold h;
+  if (!h.ok()) return;
+  char id[core2::DECK_ID];
+  for (int i = 0; i < n; i++) {
+    portENTER_CRITICAL(&g_mux);
+    bool okT = page < g_deck->nPages && miss[i] < g_deck->pages[page].n;
+    if (okT) memcpy(id, g_deck->pages[page].tiles[miss[i]].id, sizeof id);
+    rev = g_deck->rev;
+    portEXIT_CRITICAL(&g_mux);
+    if (okT) picLoad(page, miss[i], rev, id);
+  }
+}
+#endif
 
 // Parses ZIGMon's layout into `d`. false + err on anything wrong (nothing changes then).
 bool parseLayout(JsonObjectConst in, Deck& d, String& err) {
@@ -126,7 +295,7 @@ class DeckMod : public Module {
  public:
   const char* id() const override { return MOD; }
   const char* name() const override { return "Deck"; }
-  const char* version() const override { return "1.3.1"; }
+  const char* version() const override { return "1.4.0"; }
   const char* icon() const override { return "grid"; }
   const char* description() const override {
     return "Touch tiles on the screen that run what you choose in ZIGMon (Settings -> Devices -> this gateway -> Deck "
@@ -138,13 +307,41 @@ class DeckMod : public Module {
     if (!deckBuf()) return false;
     g_on = true;
     g_changes++;
+#if GW_WITH_SDCARD
+    sdcard::want(sdcard::U_DECK, true);   // (1.4.0) the cache: the layout and the pictures back at once
+    g_loadWant = true;
+    loadAt_ = millis();
+#endif
     return true;
   }
   bool stop() override {
     g_on = false;
     g_changes++;
+#if GW_WITH_SDCARD
+    sdcard::want(sdcard::U_DECK, false);
+    g_loadWant = false;
+#endif
     return true;
   }
+#if GW_WITH_SDCARD
+  // (1.4.0) once the card is mounted (it may take a moment after the start): the cache read back, once; the store
+  // told whether the card holds what leaves PSRAM
+  void loop() override {
+    bool m = sdcard::mounted();
+    if (m != spillSeen_) {
+      spillSeen_ = m;
+      std::lock_guard<DeckMutex> g(g_imx);
+      if (g_img) g_img->spill(m);
+    }
+    if (!g_loadWant || !m) {
+      if (g_loadWant && millis() - loadAt_ > 30000) g_loadWant = false;   // no card came: as without one
+      return;
+    }
+    g_loadWant = false;
+    if (g_have) return;   // ZIGMon's layout came first
+    sdcard::post(cardLoad, nullptr, cardLoadDrop);
+  }
+#endif
 
   void describe(JsonArray out) override {
     JsonObject e = entityOut(out, "deck.presses", MOD, "sensor", "Deck presses");
@@ -162,8 +359,8 @@ class DeckMod : public Module {
   void overview(JsonObject out) override {
     char t[80];
     if (!g_have) snprintf(t, sizeof t, "waiting for ZIGMon's pages");
-    else snprintf(t, sizeof t, "%u page%s from ZIGMon (rev %lu)", (unsigned)deckBuf()->nPages,
-                  deckBuf()->nPages == 1 ? "" : "s", (unsigned long)deckBuf()->rev);
+    else snprintf(t, sizeof t, "%u page%s from %s (rev %lu)", (unsigned)deckBuf()->nPages,
+                  deckBuf()->nPages == 1 ? "" : "s", g_fromCard ? "the card" : "ZIGMon", (unsigned long)deckBuf()->rev);
     out["text"] = t;
     out["level"] = g_have ? "ok" : "info";
   }
@@ -235,7 +432,8 @@ class DeckMod : public Module {
       out["rev"] = g_have ? deckBuf()->rev : 0;
       out["pages"] = g_have ? deckBuf()->nPages : 0;
       out["presses"] = g_presses;
-      imgStatus(out["img"].to<JsonObject>());   // (1.15.5)
+      imgStatus(out["img"].to<JsonObject>(), true);   // (1.15.5); (1.4.0) the pictures held
+      if (g_fromCard) out["from_card"] = true;          // (1.4.0) ZIGMon has not sent a layout since the start
       return 200;
     }
     if (!post) { err = "POST"; return 405; }
@@ -253,11 +451,20 @@ class DeckMod : public Module {
       portENTER_CRITICAL(&g_mux);
       memcpy(deckBuf(), d, sizeof *d);
       g_have = true;
+      g_fromCard = false;
       g_changes++;
       portEXIT_CRITICAL(&g_mux);
       LOGI(MOD, "pages from ZIGMon: %u (rev %lu)", (unsigned)d->nPages, (unsigned long)d->rev);
       out["ok"] = true;
       out["rev"] = d->rev;
+      // (1.4.0) onto the card, once (the job owns the copy): the next start shows it at once
+      if (sdcard::mounted()) {
+        LayoutJob* j = (LayoutJob*)bigAlloc(sizeof(LayoutJob));
+        if (j) {
+          memcpy(&j->d, d, sizeof *d);
+          sdcard::post(layoutWrite, j, freeJob);
+        }
+      }
       bigFree(d);
       return 200;
     }
@@ -294,7 +501,7 @@ class DeckMod : public Module {
 
  private:
   // (1.15.5) what the pictures take: how many tiles have one, their memory and the most there is
-  static void imgStatus(JsonObject o) {
+  static void imgStatus(JsonObject o, bool heldToo = false) {
     std::lock_guard<DeckMutex> g(g_imx);
     deckimg::Store* st = imgStore();
     o["fmt"].to<JsonArray>().add("rgb565le");
@@ -307,6 +514,25 @@ class DeckMod : public Module {
     o["max_kb"] = (uint32_t)(imgBudget() / 1024);
 #endif
     o["in"] = g_imgsIn;
+    o["sha"] = true;   // (1.4.0) an image piece may carry "sha": ZIGMon's SHA-256 of the key, listed in "held"
+    if (sdcard::mounted() || g_cardPics) {
+      JsonObject c = o["card"].to<JsonObject>();
+      c["mounted"] = sdcard::mounted();
+      c["loaded"] = g_cardPics;
+      c["load_ms"] = g_cardLoadMs;
+      c["spilled"] = st ? st->spilledCount() : 0;
+    }
+    if (heldToo && st) {   // (1.4.0) [page, tile, sha, w, h] of every picture held (in PSRAM or on the card)
+      JsonArray a = o["held"].to<JsonArray>();
+      st->held([&](const deckimg::Held& h) {
+        JsonArray e = a.add<JsonArray>();
+        e.add(h.page);
+        e.add(h.tile);
+        e.add(String(h.sha));
+        e.add(h.w);
+        e.add(h.h);
+      });
+    }
   }
 
   // (1.15.5, PROTOCOL.md 25.4) POST image: {rev, page, tile, id, img, w, h, y, rows, fmt, data} - rows of a tile's
@@ -332,6 +558,14 @@ class DeckMod : public Module {
       }
     }
     if (in["clear"] == true) {
+      if (sdcard::mounted()) {   // (1.4.0) its file goes too
+        ClearJob* j = (ClearJob*)bigAlloc(sizeof(ClearJob));
+        if (j) {
+          j->page = (int)page;
+          j->tile = (int)tile;
+          sdcard::post(picRemove, j, freeJob);
+        }
+      }
       std::lock_guard<DeckMutex> g(g_imx);
       if (imgStore()) imgStore()->clear((int)page, (int)tile);
       portENTER_CRITICAL(&g_mux);
@@ -361,13 +595,44 @@ class DeckMod : public Module {
     const char* why = "";
     bool done = false;
     int st;
+    const char* sha = in["sha"] | "";   // (1.4.0) ZIGMon's SHA of the key: kept, listed in the status' img.held
+    if (*sha && !sdlogic::validSha(sha)) { bigFree(bin); err = "sha: hex"; return 400; }
+    PicJob* job = nullptr;
     {
       std::lock_guard<DeckMutex> g(g_imx);
       deckimg::Store* s = imgStore();
-      st = s ? s->put((int)page, (int)tile, id, (uint32_t)img, (int)w, (int)h, (int)y, (int)rows, fmt, bin, len, &why, &done)
+      st = s ? s->put((int)page, (int)tile, id, (uint32_t)img, (int)w, (int)h, (int)y, (int)rows, fmt, bin, len, &why, &done, sha)
              : 507;
       if (!s) why = "no memory for the pictures";
+      // (1.4.0) a whole picture: a copy onto the card, once (written by the card's task, then marked as held there)
+      if (!st && done && sdcard::mounted()) {
+        size_t nb = (size_t)w * (size_t)h * 2;
+        job = (PicJob*)bigAlloc(sizeof(PicJob));
+        uint16_t* px = job ? (uint16_t*)bigAlloc(nb) : nullptr;
+        const deckimg::Image* im = px ? s->image((int)page, (int)tile, id) : nullptr;
+        if (im) {
+          memcpy(px, im->px, nb);
+          job->px = px;
+          sdlogic::PicHead& hd = job->h;
+          hd.magic = sdlogic::PIC_MAGIC;
+          hd.ver = sdlogic::CACHE_VER;
+          hd.page = (uint8_t)page;
+          hd.tile = (uint8_t)tile;
+          hd.w = (uint16_t)w;
+          hd.h = (uint16_t)h;
+          hd.rev = (uint32_t)rev;
+          hd.img = (uint32_t)img;
+          hd.crc = sdlogic::crc32(px, nb);
+          strncpy(hd.id, id, sizeof hd.id - 1);
+          strncpy(hd.sha, sha, sizeof hd.sha - 1);
+        } else {
+          if (px) bigFree(px);
+          if (job) bigFree(job);
+          job = nullptr;
+        }
+      }
     }
+    if (job) sdcard::post(picWrite, job, picDrop);
     bigFree(bin);
     if (st) {
       err = why;
@@ -388,6 +653,8 @@ class DeckMod : public Module {
     o["value"] = g_presses;
     o["available"] = (bool)g_on;
   }
+  uint32_t loadAt_ = 0;
+  bool spillSeen_ = false;
 };
 
 DeckMod* g_mod = nullptr;
@@ -405,6 +672,8 @@ bool on() { return g_on; }
 bool waiting() { return g_on && !g_have; }
 int pages() { return g_on && g_have && g_deck ? g_deck->nPages : 0; }
 uint32_t changes() { return g_changes; }
+// (1.4.0) the layout's revision when it came from the card (ZIGMon has not sent one since the start), else 0
+uint32_t cardRev() { return g_fromCard && g_have && g_deck ? g_deck->rev : 0; }
 
 void pageName(int page, char* out, size_t cap) {
   out[0] = 0;
@@ -482,6 +751,12 @@ bool withImage(int page, int tile, void (*fn)(const deckimg::Image&, void*), voi
 #if GW_WITH_SCREEN
 void draw(m5gfx::M5Canvas& c, int page, int pressed, int holdPct) {
   if (page < 0 || page >= pages()) return;
+#if GW_WITH_SDCARD
+  if (page != g_shown) {   // (1.4.0) a page switch: its pictures back from the card if they had left PSRAM
+    g_shown = page;
+    pageBack(page);
+  }
+#endif
   static Page snap;   // the screen's task only: a copy, so a push mid-draw does not tear it
   portENTER_CRITICAL(&g_mux);
   memcpy(&snap, &g_deck->pages[page], sizeof snap);

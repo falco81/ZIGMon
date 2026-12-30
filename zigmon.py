@@ -17251,6 +17251,8 @@ class EspGateways(object):
         if not lay['rev']:
             return                                       # never laid out: its screen says it waits for ZIGMon
         boot = (rt.get('hello') or {}).get('boot')
+        if not force and rt.get('deck_boot') != boot and self._esp_deck_from_card(row, rt, lay, boot):
+            return
         if force or rt.get('deck_sent') != lay['rev'] or rt.get('deck_boot') != boot:
             why = 'asked' if force else 'its restart' if rt.get('deck_boot') not in (None, boot) else 'rev %s' % rt.get('deck_sent')
             self._esp_call(row, 'POST', '/m/deck/layout', lay)
@@ -17270,11 +17272,39 @@ class EspGateways(object):
         diff = [{'id': k, 'state': v[0], 'value': v[1]} for k, v in now.items() if was.get(k) != v]
         self._esp_deck_img_kick()                       # (PROTOCOL.md 25.4) the pictures follow the states
         if diff:
-            self._esp_call(row, 'POST', '/m/deck/state', {'rev': lay['rev'], 'tiles': diff[:48]})
+            for i in range(0, len(diff), 48):           # (esp32 deck 1.4.0) all of them: after a restart every tile's
+                self._esp_call(row, 'POST', '/m/deck/state', {'rev': lay['rev'], 'tiles': diff[i:i + 48]})
             rt['deck_states'] = now
             log('ESP32 gateway %s: its deck - %d tile state%s sent (%s)' % (
                 row.get('name'), len(diff), '' if len(diff) == 1 else 's',
                 ', '.join('%s %s' % (esp_words(d['id'], 24), d['state']) for d in diff[:4])), 'debug')
+
+    def _esp_deck_from_card(self, row, rt, lay, boot):
+        """(esp32 PROTOCOL.md 25.5, deck 1.4.0) After the gateway's restart: when its hello says its microSD card brought
+        back this very layout (cache.deck == our rev), it is not sent again - its status lists the pictures it holds (with
+        our SHA of each), which seed what it has, so only the changed pictures and every tile's state go. True when
+        that was so."""
+        cache = (rt.get('hello') or {}).get('cache')
+        if not isinstance(cache, dict) or cache.get('deck') != lay['rev'] or not lay['rev']:
+            return False
+        try:
+            _s, st = self._esp_call(row, 'GET', '/m/deck/status')
+        except EspError:
+            return False
+        if not isinstance(st, dict) or st.get('rev') != lay['rev'] or not st.get('have'):
+            return False
+        held = {}
+        for e in ((st.get('img') or {}).get('held') or [])[:self.ESP_DECK_PAGES * 12]:
+            if (isinstance(e, list) and len(e) >= 5 and all(isinstance(x, int) and not isinstance(x, bool) for x in (e[0], e[1], e[3], e[4]))
+                    and isinstance(e[2], str) and re.match(r'^[0-9a-f]{8,64}$', e[2])):
+                held[(e[0], e[1])] = {'fp': None, 'sha': e[2], 'w': e[3], 'h': e[4], 'img': 0}
+        rt['deck_sent'], rt['deck_boot'], rt['deck_error'] = lay['rev'], boot, ''
+        rt['deck_states'] = {}                           # every tile's state goes now: the card keeps none
+        rt['deck_imgs'] = held
+        log('ESP32 gateway %s: its deck came back from its microSD card - rev %d, %d picture%s held; not sent again' % (
+            row.get('name'), lay['rev'], len(held), '' if len(held) == 1 else 's'), 'info')
+        self._esp_deck_push(row, rt)
+        return True
 
     def _esp_deck_press(self, row, one):
         """A tile pressed on the gateway (its event "deck_press"): run as the Stream Deck runs a key, with this
@@ -17514,9 +17544,11 @@ class EspGateways(object):
             raw = px[y * w * 2:(y + n) * w * 2]
             packed = deck_rle(list(struct.unpack('<%dH' % (n * w), raw)))
             fmt, data = ('rgb565le-rle', packed) if len(packed) < len(raw) else ('rgb565le', raw)
-            self._esp_call(row, 'POST', '/m/deck/image', {
-                'rev': rev, 'page': job['page'], 'tile': job['tile'], 'id': job['id'], 'img': img, 'w': w, 'h': h,
-                'y': y, 'rows': n, 'fmt': fmt, 'data': base64.b64encode(data).decode('ascii')})
+            one = {'rev': rev, 'page': job['page'], 'tile': job['tile'], 'id': job['id'], 'img': img, 'w': w, 'h': h,
+                   'y': y, 'rows': n, 'fmt': fmt, 'data': base64.b64encode(data).decode('ascii')}
+            if y == 0 and re.match(r'^[0-9a-f]{8,64}$', str(pic.get('sha') or '')):
+                one['sha'] = pic['sha']                  # (esp32 deck 1.4.0) kept with it: listed after a restart
+            self._esp_call(row, 'POST', '/m/deck/image', one)
             calls += 1
             y += n
         return calls
@@ -17908,6 +17940,14 @@ class EspGateways(object):
         lay = self.esp_ps_layout(row, rt)
         boot = (rt.get('hello') or {}).get('boot')
         now = time.time()
+        cache = (rt.get('hello') or {}).get('cache')
+        if (not force and rt.get('ps_boot') != boot and lay['rev'] and isinstance(cache, dict)
+                and cache.get('screens') == lay['rev']):
+            # (esp32 screen 1.5.0) its microSD card brought these very screens back after its restart: not sent again,
+            # only their values (every screen due now)
+            rt['ps_sent'], rt['ps_boot'], rt['ps_error'], rt['ps_due'] = lay['rev'], boot, '', {}
+            log('ESP32 gateway %s: its display screens came back from its microSD card - rev %s; not sent again' % (
+                row.get('name'), lay['rev']), 'info')
         if force or rt.get('ps_sent') != lay['rev'] or rt.get('ps_boot') != boot:
             self._esp_call(row, 'POST', base + 'screens', lay)
             rt['ps_sent'], rt['ps_boot'], rt['ps_error'] = lay['rev'], boot, ''
@@ -27613,6 +27653,8 @@ AUDIO_SOUND_RE = re.compile(r'^(?:b|u)-[a-z0-9-]{1,40}$')
 AUDIO_REC_RE = re.compile(r'^r-[0-9a-f]{12}$')
 AUDIO_UPLOAD_RE = re.compile(r'^up-[0-9a-f]{12}$')
 AUDIO_REPEAT_RE = re.compile(r'^(once|loop|n(\d{1,3})|s(\d{1,5}))$')
+# (esp32 audio 1.3.0) a sound on a gateway's microSD card: /sounds or /rec, a name as the gateway allows it
+AUDIO_SD_PATH_RE = re.compile(r'^/(sounds|rec)/(?![ .])(?!.*\.\.)[A-Za-z0-9 ._()+-]{1,58}\.(?i:wav|wave|mp3)$')
 AUDIO_PRIORITY_WORDS = ('background', 'normal', 'important', 'siren')
 # id, name, what it is (the pad's colour and icon on the page)
 AUDIO_BUILTINS = (('b-siren-wail', 'Siren wail', 'siren'), ('b-siren-yelp', 'Siren yelp', 'siren'),
@@ -28376,6 +28418,8 @@ class AudioMixin(object):
     def audio_play(self, sid, gws, volume=None, priority=1, repeat='once', origin=''):
         """Play a sound on one or more gateways (best effort at the same moment: one thread each). Each gets a
         URL of its own with a one-use token. Returns {'id', 'results': {gw: 'ok' | why}}."""
+        if isinstance(sid, str) and sid.startswith('sd:'):
+            return self.audio_play_sd(sid, gws, volume, priority, repeat, origin)
         meta, pcm = self.audio_sound(sid)
         if not isinstance(priority, int) or isinstance(priority, bool) or not 0 <= priority <= 3:
             raise ValueError('priority is 0 to 3 (3 is the siren)')
@@ -28444,6 +28488,71 @@ class AudioMixin(object):
         log('audio: %s plays %s' % (origin or '?', words))
         self.store.add_event('audio', '%s plays %s' % (origin or '?', words), 'warn' if bad else 'info')
         return {'id': pid, 'results': dict(play['results']), 'urls': len(urls)}
+
+    def audio_play_sd(self, sid, gws, volume=None, priority=1, repeat='once', origin=''):
+        """(esp32 audio 1.3.0) A sound on the gateways' own microSD cards ("sd:/sounds/x.wav"): each gateway plays its own
+        copy - nothing is streamed. "*" = every audio gateway whose card has that file (as its last list says)."""
+        path = sid[3:]
+        if not AUDIO_SD_PATH_RE.match(path):
+            raise ValueError('a card sound is sd:/sounds/<name> or sd:/rec/<name> (.wav, .mp3)')
+        if not isinstance(priority, int) or isinstance(priority, bool) or not 0 <= priority <= 3:
+            raise ValueError('priority is 0 to 3 (3 is the siren)')
+        if volume is not None and (not isinstance(volume, int) or isinstance(volume, bool) or not 0 <= volume <= 100):
+            raise ValueError('volume is 0 to 100')
+        m = AUDIO_REPEAT_RE.match(str(repeat or 'once'))
+        if not m:
+            raise ValueError('repeat is once, nN (times), sN (seconds) or loop (until stopped)')
+        repeat = m.group(1)
+        st = self._aud()
+        with st['lock']:
+            lists = {g: list(v.get('sd_files') or []) for g, v in st['status'].items()}
+        if gws in ('*', None, ['*']):
+            rows = [r for r in self.audio_rows() if self._aud_may_out(r) and any(f['path'] == path for f in lists.get(r['id'], []))]
+            if not rows:
+                raise ValueError('no audio gateway has %s on its microSD card' % path)
+        else:
+            rows = [self._aud_row(g) for g in gws]
+        one = next((f for r in rows for f in lists.get(r['id'], []) if f['path'] == path), None) or {}
+        title = one.get('name') or path.rsplit('/', 1)[-1]
+        ms = one.get('ms') or 0
+        obj = {'url': 'sd:' + path, 'title': title[:60], 'priority': priority}
+        if volume is not None:
+            obj['volume'] = volume
+        total_ms = ms or None
+        if repeat == 'loop':
+            obj['loop'], total_ms = -1, None
+        elif m.group(2):
+            obj['loop'] = max(1, min(100, int(m.group(2))))
+            total_ms = ms * obj['loop'] if ms else None
+        elif m.group(3):
+            obj['loop'], obj['until_ms'] = -1, 1000 * max(1, min(3600, int(m.group(3))))
+            total_ms = obj['until_ms']
+        pid = 'p-' + secrets.token_hex(4)
+        obj['id'] = pid
+        play = {'id': pid, 'sound': sid, 'title': title, 'priority': priority, 'volume': volume, 'repeat': repeat,
+                'len_ms': total_ms, 'at': time.time(), 'origin': origin, 'gws': [r['id'] for r in rows], 'stopped': False,
+                'results': {}}
+        with st['lock']:
+            st['plays'][pid] = play
+
+        def send(r):
+            try:
+                self._aud_call(r, 'POST', 'play', obj)
+                play['results'][r['id']] = 'ok'
+            except (EspError, OSError, ValueError) as e:
+                play['results'][r['id']] = getattr(e, 'words', None) or str(e)
+        threads = [threading.Thread(target=send, args=(r,), name='audio-play', daemon=True) for r in rows]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(self.ESP_TIMEOUT_S + 2)
+        bad = {g: w for g, w in play['results'].items() if w != 'ok'}
+        words = '"%s" from the microSD card on %s (%s, %s)%s' % (
+            title, ', '.join(r.get('name') or r['id'] for r in rows), AUDIO_PRIORITY_WORDS[priority], audio_repeat_words(repeat),
+            '' if not bad else ' - not on %s: %s' % (', '.join(self._aud_gw_name(g) for g in bad), '; '.join(bad.values())))
+        log('audio: %s plays %s' % (origin or '?', words))
+        self.store.add_event('audio', '%s plays %s' % (origin or '?', words), 'warn' if bad else 'info')
+        return {'id': pid, 'results': dict(play['results']), 'urls': 0}
 
     def _aud_may_out(self, row):
         """Whether "every output" includes this gateway: not when its last status says it only hears (
@@ -28608,12 +28717,22 @@ class AudioMixin(object):
             pin = self._aud_tls_pin(url)
             if pin:
                 body['tls_sha256'] = pin
-            self._aud_call(row, 'POST', 'capture', body)
+            _s, ans = self._aud_call(row, 'POST', 'capture', body)
         except (EspError, OSError, ValueError):
             with st['lock']:
                 st['caps'].pop(rid, None)
             self._aud_rec_close(cap, keep=False)
             raise
+        if isinstance(ans, dict) and ans.get('to') == 'sd':
+            # (esp32 audio 1.3.0) its "Recordings to" is the microSD card: it records there and sends nothing here
+            with st['lock']:
+                st['caps'].pop(rid, None)
+            self._aud_rec_close(cap, keep=False)
+            where = esp_words(ans.get('file'), 80) or 'its microSD card'
+            log('audio: %s records %s for %ds onto its microSD card (%s)' % (origin or '?', cap['gw_name'], seconds, where))
+            self.store.add_event('audio', '%s records %s onto its microSD card (%s, %s)' % (
+                origin or '?', cap['gw_name'], where, human_span(seconds)))
+            return {'id': rid, 'to': 'sd', 'file': where}
         self._aud_watch_start()
         what = 'records' if record else 'listens to'
         log('audio: %s %s %s for %ds' % (origin or '?', what, cap['gw_name'], seconds))
@@ -28958,6 +29077,7 @@ class AudioMixin(object):
             try:
                 _s, data = self._aud_call(row, 'GET', 'status', timeout=5.0)
                 one.update({'status': data, 'error': '', 'at': time.time()})
+                self._aud_sd_files(row, one, data)
             except (EspError, OSError, ValueError) as e:
                 one.update({'error': getattr(e, 'words', None) or str(e), 'at': time.time()})
             finally:
@@ -28968,6 +29088,30 @@ class AudioMixin(object):
         t = threading.Thread(target=ask, name='audio-status', daemon=True)
         t.start()
         return t
+
+    def _aud_sd_files(self, row, one, data):
+        """(esp32 audio 1.3.0) A gateway's microSD card: its sounds and recordings, asked again (sd_files) only when the
+        card's "rev" in the status moved - so the Audio tab can play them ("sd:/sounds/x.wav")."""
+        sd = data.get('sd') if isinstance(data, dict) and isinstance(data.get('sd'), dict) else None
+        if not sd or not sd.get('mounted'):
+            one['sd_files'], one['sd_rev'] = [], None
+            return
+        if one.get('sd_rev') == sd.get('rev') and one.get('sd_files') is not None:
+            return
+        try:
+            _s, got = self._aud_call(row, 'GET', 'sd_files', timeout=8.0)
+        except (EspError, OSError, ValueError):
+            return
+        files = []
+        for f in (got.get('files') or [])[:400]:
+            if not isinstance(f, dict) or not AUDIO_SD_PATH_RE.match(str(f.get('path') or '')):
+                continue
+            files.append({'path': f['path'], 'name': esp_words(f.get('name'), 63), 'dir': 'rec' if f.get('dir') == 'rec' else 'sounds',
+                          'kind': 'mp3' if f.get('kind') == 'mp3' else 'wav',
+                          'ms': f.get('ms') if isinstance(f.get('ms'), int) and not isinstance(f.get('ms'), bool) else 0,
+                          'size': f.get('size') if isinstance(f.get('size'), int) and not isinstance(f.get('size'), bool) else 0,
+                          'mtime': f.get('mtime') if isinstance(f.get('mtime'), int) and not isinstance(f.get('mtime'), bool) else 0})
+        one['sd_files'], one['sd_rev'] = files, sd.get('rev')
 
     def audio_gw_view(self, row, fresh=False):
         st = self._aud()
@@ -29009,7 +29153,19 @@ class AudioMixin(object):
                 'tls_stream': caps.get('tls_stream') is not False, 'psram': caps.get('psram') is True,
                 'last_error': esp_words(s.get('last_error'), 160), 'asked_at': int(one.get('at') or 0) or None,
                 'error': one.get('error') or '', 'capture': capv,
-                'hint': self._aud_refused_hint(row, s.get('last_error'))}
+                'hint': self._aud_refused_hint(row, s.get('last_error')),
+                # (esp32 audio 1.3.0) its microSD card: mounted, free, where recordings go, the files on it
+                'sd': self._aud_sd_view(s, one)}
+
+    @staticmethod
+    def _aud_sd_view(s, one):
+        sd = s.get('sd') if isinstance(s.get('sd'), dict) else None
+        if not sd:
+            return None
+        num = lambda v: v if isinstance(v, int) and not isinstance(v, bool) else None    # noqa: E731
+        return {'mounted': sd.get('mounted') is True, 'free': num(sd.get('free')), 'total': num(sd.get('total')),
+                'record_to': sd.get('record_to') if sd.get('record_to') in ('zigmon', 'sd', 'both') else 'zigmon',
+                'why': esp_words(sd.get('why'), 120), 'files': list(one.get('sd_files') or []) if sd.get('mounted') else []}
 
     def _aud_refused_hint(self, row, last):
         """(5.93.3) A gateway whose fetch nginx refused (HTTP 403 - the daemon itself never answers that there): what

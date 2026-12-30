@@ -67,6 +67,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import base64
 import hashlib
 import os
 import re
@@ -875,7 +876,7 @@ def small_module(p, body):
 SCR_MOD = {'id': 'screen', 'name': 'Screen', 'version': '1.3.0', 'icon': 'monitor'}
 SCR_SET = {'brightness': 60, 'dark_after_s': 60, 'dim_level': 10, 'night_level': 10, 'night_from': 22, 'night_to': 7,
            'off_in_silent': True, 'buzz': True, 'vib_strength': 60, 'rotate_s': 0, 'rotation': '0', 'power_key': True,
-           'screens': 'home,deck,zigmon,audio,gateway,battery', 'pin_lock': True}
+           'screens': 'home,deck,zigmon,audio,gateway,battery', 'pin_lock': True, 'imu_wake': False, 'imu': 'MPU6886'}
 # (screen 1.4.0) the screen lock: a PIN set on the display (never its value), the wrong tries; every pin_remove POST
 SCR_PIN = {'set': True, 'fails': 2, 'removed': 0}
 SCR_PREVIEWS = []   # every POST /m/screen/x/preview: its body (the tests)
@@ -890,6 +891,7 @@ SCR_SCHEMA = {'settings': [
     {'key': 'rotate_s', 'label': 'Next screen by itself', 'type': 'number', 'min': 0, 'max': 60, 'unit': 's', 'help': '0 = never'},
     {'key': 'rotation', 'label': 'Rotation', 'type': 'select', 'options': ['0', '180'], 'help': '180: upside down'},
     {'key': 'power_key', 'label': 'Power button sleeps the display', 'type': 'bool', 'help': 'A short press sleeps / wakes it'},
+    {'key': 'imu_wake', 'label': 'Pick up / shake wakes the display', 'type': 'bool', 'help': 'With an IMU only'},
     {'key': 'buzz', 'label': 'Touch vibration', 'type': 'bool', 'help': 'A short pulse when a button or a tile is pressed'},
     {'key': 'vib_strength', 'label': 'Vibration strength', 'type': 'number', 'min': 1, 'max': 100, 'unit': '%', 'help': '2.5 .. 3.3 V'},
     {'key': 'screens', 'label': 'Screens', 'type': 'text', 'max_len': 60, 'help': 'Which pages, in their order'},
@@ -943,6 +945,148 @@ def screen_api(p, body):
     return 404, {'ok': False, 'error': 'not found'}
 
 
+# (audio 1.3.0) state "core2": the audio module with the Core2's microSD card - its files, an upload, a recording onto
+# it, where ZIGMon's recordings go, Format (the word FORMAT); every card call kept in AUD_SD['calls'] (the tests)
+AUD_MOD = {'id': 'audio', 'name': 'Audio', 'version': '1.3.0', 'icon': 'speaker'}
+AUD_SET = {'role': 'speaker', 'output': 'builtin', 'record_from': 'builtin', 'record_to': 'zigmon', 'volume': 60, 'max_volume': 100,
+           'ducking': True, 'record_max_s': 600, 'live_max_s': 1800, 'bt_target': '', 'bt_name': '', 'bt_pin': ''}
+AUD_SCHEMA = {'settings': [
+    {'key': 'role', 'label': 'Role', 'type': 'select', 'options': [{'value': 'speaker', 'label': 'Speaker'}, {'value': 'headphones', 'label': 'Headphones'}, {'value': 'off', 'label': 'Off'}]},
+    {'key': 'output', 'label': 'Sounds to', 'type': 'select', 'options': [{'value': 'builtin', 'label': 'The built-in speaker'}, {'value': 'bluetooth', 'label': 'The Bluetooth speaker'}]},
+    {'key': 'record_to', 'label': 'Recordings to', 'type': 'select', 'help': 'ZIGMon, the microSD card or both (FAT32 only)',
+     'options': [{'value': 'zigmon', 'label': 'ZIGMon'}, {'value': 'sd', 'label': 'The microSD card'}, {'value': 'both', 'label': 'Both'}]},
+    {'key': 'max_volume', 'label': 'Highest volume', 'type': 'number', 'min': 0, 'max': 100, 'unit': '%'},
+    {'key': 'record_max_s', 'label': 'Longest recording', 'type': 'number', 'min': 1, 'max': 3600, 'unit': 's'}]}
+AUD_SD = {'mounted': True, 'rev': 3, 'busy': '', 'fmt_at': 0, 'calls': [], 'up': None,
+          'files': [{'path': '/sounds/doorbell.wav', 'name': 'doorbell.wav', 'dir': 'sounds', 'size': 88244, 'ms': 2000, 'mtime': 1798600000, 'kind': 'wav'},
+                    {'path': '/sounds/Morning song.mp3', 'name': 'Morning song.mp3', 'dir': 'sounds', 'size': 3145728, 'ms': 196000, 'mtime': 1798500000, 'kind': 'mp3'},
+                    {'path': '/rec/rec-20261230-174502.wav', 'name': 'rec-20261230-174502.wav', 'dir': 'rec', 'size': 960044, 'ms': 30000, 'mtime': 1798651502, 'kind': 'wav'}]}
+AUD_PLAY = {'cur': None}
+AUD_SD0 = json.loads(json.dumps(AUD_SD['files']))   # (the tests) sd_reset puts these back
+SD_NAME = re.compile(r'^(?![ .])(?!.*\.\.)[A-Za-z0-9 ._()+-]{1,63}(?<![ .])$')
+
+
+def aud_sd_status():
+    c = {'slot': True, 'mounted': AUD_SD['mounted'] and not AUD_SD['busy'], 'present': True, 'fs_ok': 'FAT32', 'rev': AUD_SD['rev'], 'holds': 0,
+         'record_to': AUD_SET['record_to']}
+    if AUD_SD['busy'] and time.time() - AUD_SD['fmt_at'] > 2:   # the format takes 2 s here
+        AUD_SD.update(busy='', mounted=True, files=[], rev=AUD_SD['rev'] + 1)
+        c.update(mounted=True, rev=AUD_SD['rev'], format_error='', format_ago_s=0)
+    if c['mounted']:
+        c.update(type='SDHC/SDXC', fs='FAT32', size=31914983424, total=31902400512, free=31902400512 - sum(f['size'] for f in AUD_SD['files']))
+    else:
+        c['why'] = 'formatting' if AUD_SD['busy'] else 'the card is exFAT: this gateway reads FAT32 only - Format it here (FAT32)'
+    if AUD_SD['busy']:
+        c['busy'] = 'formatting'
+    return c
+
+
+def aud_status():
+    cur = AUD_PLAY['cur']
+    return {'ok': True, 'caps': {'bt_classic': True, 'a2dp_source': True, 'a2dp_sink': True, 'i2s_out': True, 'i2s_in': True, 'psram': True,
+                                 'tls_stream': True, 'sd': True},
+            'output': AUD_SET['output'], 'record_from': AUD_SET['record_from'], 'role': AUD_SET['role'], 'state': 'playing' if cur else 'idle',
+            'peer': None, 'volume': AUD_SET['volume'], 'max_volume': AUD_SET['max_volume'], 'abs_volume': False, 'ducking': True,
+            'playing': cur, 'queue': [], 'capturing': AUD_SD.get('rec'), 'level_db': None, 'last_error': '', 'last_error_at': 0,
+            'record_max_s': 600, 'live_max_s': 1800, 'bt_name': '', 'bt_target': '', 'bt_target_name': '', 'scanning': False,
+            'heap_internal': 61234, 'sd': aud_sd_status()}
+
+
+def audio_api(p, body):
+    if MODE != 'core2' or not p.startswith('/m/audio'):
+        return None
+    if p == '/m/audio' and body is None:
+        return 200, module_answer({'ok': True, 'module': dict(AUD_MOD), 'schema': AUD_SCHEMA, 'settings': dict(AUD_SET), 'items': [],
+                                   'entities': [], 'states': {}, 'discover': {}})
+    if p == '/m/audio/settings' and body is not None:
+        AUD_SD['calls'].append(['settings', dict(body)])
+        if 'record_to' in body and body['record_to'] not in ('zigmon', 'sd', 'both'):
+            return 400, {'ok': False, 'error': 'record_to: zigmon, sd or both'}
+        for k, v in body.items():
+            if k in AUD_SET:
+                AUD_SET[k] = v
+        return 200, {'ok': True, 'enabled': True, 'reboot': False}
+    if p == '/m/audio/x/status':
+        return 200, aud_status()
+    if p in ('/m/audio/x/bt_paired', '/m/audio/x/bt_scan'):
+        return 200, {'ok': True, 'paired': [], 'found': [], 'running': False}
+    if p == '/m/audio/x/sd':
+        return 200, {'ok': True, 'card': aud_sd_status(), 'record_to': AUD_SET['record_to'], 'formats': ['wav', 'mp3'],
+                     'files': AUD_SD['files'] if AUD_SD['mounted'] and not AUD_SD['busy'] else [], 'count': len(AUD_SD['files'])}
+    if p == '/m/audio/x/sd_calls':   # (the tests) what the page asked of the card
+        return 200, {'ok': True, 'calls': AUD_SD['calls']}
+    if body is None:
+        return 405, {'ok': False, 'error': 'POST'}
+    call = p[len('/m/audio/x/'):]
+    AUD_SD['calls'].append([call, {k: (v if k != 'data' else len(v)) for k, v in body.items()}])
+    byp = {f['path']: f for f in AUD_SD['files']}
+    path = body.get('path') or ''
+    if call in ('sd_play', 'sd_delete', 'sd_rename', 'sd_pick') and path not in byp:
+        return 404, {'ok': False, 'error': 'not on the card'}
+    if call == 'sd_reset':   # (the tests) the card as it came, recordings to ZIGMon
+        AUD_SD.update(files=json.loads(json.dumps(AUD_SD0)), rev=AUD_SD['rev'] + 1, busy='', up=None, calls=[])
+        AUD_SET['record_to'] = 'zigmon'
+        return 200, {'ok': True}
+    if call == 'sd_play':
+        AUD_PLAY['cur'] = {'id': 'sd-1', 'title': byp[path]['name'], 'priority': 0, 'pos_ms': 0, 'len_ms': byp[path]['ms'], 'loop': 1, 'played': 0}
+        return 200, {'ok': True, 'state': 'playing', 'queued_at': 0, 'id': 'sd-1'}
+    if call == 'stop':
+        AUD_PLAY['cur'] = None
+        return 200, {'ok': True, 'stopped': True}
+    if call == 'sd_delete':
+        AUD_SD['files'] = [f for f in AUD_SD['files'] if f['path'] != path]
+        AUD_SD['rev'] += 1
+        return 200, {'ok': True}
+    if call == 'sd_rename':
+        nn = body.get('name') or ''
+        if not SD_NAME.match(nn) or not re.search(r'\.(wav|wave|mp3)$', nn, re.I):
+            return 400, {'ok': False, 'error': 'name: 1-63 letters, digits, space - _ . ( ) +, ending .wav or .mp3'}
+        f = byp[path]
+        f.update(name=nn, path=path.rsplit('/', 1)[0] + '/' + nn)
+        AUD_SD['rev'] += 1
+        return 200, {'ok': True, 'path': f['path']}
+    if call == 'sd_pick':
+        AUD_SD['pick'] = path
+        return 200, {'ok': True}
+    if call == 'sd_record':
+        AUD_SD['files'].append({'path': '/rec/rec-20261230-180000.wav', 'name': 'rec-20261230-180000.wav', 'dir': 'rec', 'size': 44,
+                                'ms': 0, 'mtime': 1798653600, 'kind': 'wav'})
+        AUD_SD['rev'] += 1
+        return 200, {'ok': True, 'seconds': int(body.get('seconds') or 60), 'rate': 16000, 'to': 'sd', 'file': '/rec/rec-20261230-180000.wav'}
+    if call == 'sd_format':
+        if body.get('confirm') != 'FORMAT':
+            return 400, {'ok': False, 'error': 'confirm: type FORMAT (every file on the card is lost)'}
+        AUD_SD.update(busy='formatting', fmt_at=time.time())
+        return 200, {'ok': True, 'busy': 'formatting'}
+    if call == 'sd_upload_abort':
+        AUD_SD['up'] = None
+        return 200, {'ok': True}
+    if call == 'sd_upload':
+        off, total = body.get('offset'), body.get('total')
+        data = base64.b64decode(body.get('data') or '')
+        if len(data) > 4096:
+            return 413, {'ok': False, 'error': 'data: at most 4 KB a piece'}
+        if off == 0:
+            nm = body.get('name') or ''
+            if not SD_NAME.match(nm) or not re.search(r'\.(wav|wave|mp3)$', nm, re.I):
+                return 400, {'ok': False, 'error': 'name: ending .wav or .mp3'}
+            if '/sounds/' + nm in byp and not body.get('replace'):
+                return 409, {'ok': False, 'error': 'a file of that name is there already'}
+            AUD_SD['up'] = {'name': nm, 'got': 0, 'total': total}
+        up = AUD_SD['up']
+        if not up or off != up['got'] or total != up['total']:
+            return 409, {'ok': False, 'error': 'a piece out of order: start again at offset 0'}
+        up['got'] += len(data)
+        if up['got'] == total:
+            AUD_SD['files'] = [f for f in AUD_SD['files'] if f['path'] != '/sounds/' + up['name']] + [
+                {'path': '/sounds/' + up['name'], 'name': up['name'], 'dir': 'sounds', 'size': total, 'ms': 1000, 'mtime': 1798654000, 'kind': 'wav'}]
+            AUD_SD['rev'] += 1
+            AUD_SD['up'] = None
+            return 200, {'ok': True, 'got': total, 'done': True, 'path': '/sounds/' + up['name'], 'ms': 1000}
+        return 200, {'ok': True, 'got': up['got']}
+    return 404, {'ok': False, 'error': 'not found'}
+
+
 def scr_pin_status():
     on = bool(SCR_SET['pin_lock'])
     return {'ok': True, 'pin_set': SCR_PIN['set'], 'pin_lock': on, 'engaged': on and SCR_PIN['set'], 'locked': on and SCR_PIN['set'],
@@ -988,6 +1132,16 @@ def dl_offer(body):
         tok = os.urandom(16).hex()
         name = 'zigmon-gw-d4e5f6-ble-20261224-101500.pcap'
         DL['tickets'][tok] = {'name': name, 'size': len(data), 'what': what, 'until': time.time() + 60, 'body': data}
+        return 200, {'ok': True, 'url': '/api/dl/' + tok, 'name': name, 'size': len(data), 'zero_nvs': False}
+    if what == 'sdfile':   # (audio 1.3.0) the card file picked by sd_pick: no password (no secrets in it)
+        pick = AUD_SD.get('pick')
+        if not pick:
+            return 409, {'ok': False, 'error': 'no file picked'}
+        data = b'RIFF' + b'\0' * 40
+        tok = os.urandom(16).hex()
+        name = pick.rsplit('/', 1)[1]
+        DL['tickets'][tok] = {'name': name, 'size': len(data), 'what': what, 'until': time.time() + 60, 'body': data}
+        AUD_SD['calls'].append(['dl', {'name': name}])
         return 200, {'ok': True, 'url': '/api/dl/' + tok, 'name': name, 'size': len(data), 'zero_nvs': False}
     if what == 'wifipcap':   # (1.3.0) the Wi-Fi sniffer's capture: the password again, a one-time link
         if body.get('password') != ADMIN_PASSWORD:
@@ -1896,7 +2050,7 @@ def pend():
 
 
 # (1.1.0) the module switch (PROTOCOL.md 11.1): Yeelock and the LED on, as before
-ENABLED = {'screen': MODE == 'core2', 'tuyalock': MODE == 'tuya', 'yeelock': True, 'led': True, 'demo': True, 'blesense': MODE in ('ble', 'ble-empty', 'ble-known') or MAX,
+ENABLED = {'screen': MODE == 'core2', 'audio': MODE == 'core2', 'tuyalock': MODE == 'tuya', 'yeelock': True, 'led': True, 'demo': True, 'blesense': MODE in ('ble', 'ble-empty', 'ble-known') or MAX,
            'blepresence': MODE in ('ble', 'ble-empty', 'ble-known') or MODE.startswith('ble-phones'),
            'button': MAX, 'health': MAX}
 ENABLED_FIELD = {'key': 'enabled', 'label': 'Module on', 'type': 'bool',
@@ -2368,6 +2522,7 @@ def all_modules():
     mods += [dict(TUYA_MOD, overview={'text': '1 lock', 'level': 'ok', 'count': 1})] if MODE == 'tuya' else []
     mods += [dict(BS_MOD, overview=bs_overview()), dict(BP_MOD, overview=bp_overview())]
     mods += [dict(SCR_MOD, overview={'text': 'on, backlight 60%', 'level': 'ok'})] if MODE == 'core2' else []
+    mods += [dict(AUD_MOD, overview={'text': 'Speaker: the built-in speaker, idle', 'level': 'ok'})] if MODE == 'core2' else []
     mods += [dict(BTN_MOD, overview=btn_overview()), dict(HEALTH_MOD, overview={'text': 'Chip 47.3 \u00b0C' + (', diagnostics on' if HEALTH_SET['diagnostics'] else ''), 'level': 'ok'})]
     return [with_switch(m) for m in mods] + irrf_modules() + gen.modules() + ([EFR.module_entry()] + SUBS.entries() if SLZB else []) + [WS.module_entry()] + ([BZ.module_entry()] if BZ.listed else []) + [HID.module_entry()]
 
@@ -2510,6 +2665,9 @@ class H(BaseHTTPRequestHandler):
         if r is not None:
             return self.send(*r)
         r = screen_api(p, body)   # (PROTOCOL.md 26) state "core2"
+        if r is not None:
+            return self.send(*r)
+        r = audio_api(p, body)    # (audio 1.3.0) state "core2": the microSD card
         if r is not None:
             return self.send(*r)
         if p == '/dl' and body is not None:

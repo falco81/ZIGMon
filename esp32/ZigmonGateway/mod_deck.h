@@ -34,6 +34,7 @@ bool tileRo(int page, int tile);           // (1.15.3) shows only: a reading or 
 bool press(int page, int tile);
 bool pageCopy(int page, core2::Page* out);  // (Pi) a page's copy: its grid, tiles, labels, values and states
 uint32_t changes();                        // bumps whenever the layout or a tile's state changed (the screen redraws)
+uint32_t cardRev();                        // (1.4.0) the layout's revision when it came from the microSD card, else 0
 // (1.15.5) a tile's picture from ZIGMon (the Stream Deck key drawn for it): fn(image, ctx) under its lock, true when
 // the tile has one; false: none (draw the tile the own way)
 bool withImage(int page, int tile, void (*fn)(const deckimg::Image&, void*), void* ctx);

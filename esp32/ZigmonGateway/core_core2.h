@@ -7,6 +7,7 @@
 
 #include "core2_logic.h"
 #include "gw_config.h"
+#include "sd_logic.h"
 
 #if GW_WITH_SCREEN
 namespace m5gfx { class M5GFX; }
@@ -46,6 +47,10 @@ core2::Pek powerKey();
 bool rtcWrite(uint32_t utc);
 // (screen 1.4.0) the picture turned 180 degrees (or back): M5GFX's rotation from the one it started with, + 2
 void flip(bool on);
+// (screen 1.5.0) the IMU on the internal I2C (0x68): an MPU6886 or a BMI270, found by begin(); IMU_NONE when none
+// answered. imuAccel(): the acceleration in mg (one 6-byte read); false when it did not answer.
+sdlogic::Imu imu();
+bool imuAccel(int32_t* x, int32_t* y, int32_t* z);
 // From loop(): ends a vibration on time, keeps the battery fresh.
 void loop();
 

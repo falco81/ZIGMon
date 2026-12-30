@@ -19,6 +19,11 @@
 // task do the network; Bluedroid's callbacks run on its own tasks and only touch g_mx-guarded state briefly; the A2DP
 // data callbacks touch only the lock-free rings below. Entities are emitted from loop() (flags set by the others).
 // NVS (namespace m_audio): "cfg" the settings, "pn" the names of the paired devices.
+//
+// (1.3.0) The M5Stack Core2's microSD card (core_sdcard.h, mounted while this module runs): sounds and recordings in
+// /sounds and /rec - listed, played through the player as any sound ("sd:/sounds/x.wav": WAV, PCM 8/16 bit, mono or
+// stereo, 8-48 kHz; MP3 with the core's Helix decoder), deleted, renamed, downloaded, uploaded from the page; the
+// recordings to ZIGMon, to the card (WAV 16 kHz mono 16 bit) or both ("record_to"); the card formatted (FAT32).
 #include "mod_audio.h"
 
 #include "gw_config.h"
@@ -73,6 +78,15 @@
 #  include "core2_logic.h"
 #  include "core_core2.h"
 #  include "driver/i2s_pdm.h"
+#endif
+#include "core_sdcard.h"
+#include "sd_logic.h"
+#if GW_WITH_SDCARD
+#  include <dirent.h>
+#  include <sys/stat.h>
+#  include "backup_logic.h"
+#  include "core_download.h"
+#  include "mp3dec.h"
 #endif
 // (Pi) the Linux build: the I2S calls go to ALSA devices (the headphone DAC, a Bluetooth speaker through bluez-alsa),
 // the speaker is paired and connected through BlueZ (esp32/linux/include/linux_audio.h)
@@ -192,6 +206,8 @@ struct Capture {
   bool upload;          // false: the web page's test - the level only
   uint32_t since;       // Unix s (0 when the clock is not set)
   uint32_t startMs;
+  bool card;            // (1.3.0) written to the microSD card too (or only: upload false)
+  char cardPath[sdlogic::PATH_LEN];
 };
 
 // The module's shared state (g_mx)
@@ -209,6 +225,175 @@ volatile bool g_capFromMic = false; // (1.14.0) the Core2's built-in microphone 
 Up2 g_up;                     // only the A2DP source callback uses it
 Down g_down;                  // only the A2DP sink callback / the mic task uses it
 Meter g_meter;                // the level (g_mx)
+
+#if GW_WITH_SDCARD
+// ---- (1.3.0) the microSD card: the files, an upload, a download --------------------------------------------------
+// What a file plays: its length (ms) - read from its head once, kept by its path, size and time
+struct LenEnt {
+  char path[sdlogic::PATH_LEN];
+  uint32_t size, mtime, ms;
+};
+constexpr size_t LEN_CACHE = 160;
+LenEnt* g_lens = nullptr;     // PSRAM, g_mx
+size_t g_nLens = 0;
+
+// The length of a sound on the card in ms (0: not known), and why it does not play (nullptr: it does)
+const char* soundInfo(const char* path, uint32_t* ms) {
+  *ms = 0;
+  FILE* f = sdcard::open(path, "rb");
+  if (!f) return "not on the card";
+  long len = sdcard::size(path);
+  uint8_t head[512];
+  size_t n = fread(head, 1, sizeof head, f);
+  const char* why = nullptr;
+  if (sdlogic::kindOf(path) == sdlogic::K_WAV) {
+    sdlogic::WavInfo w;
+    why = sdlogic::wavParse(head, n, (uint32_t)len, &w);
+    if (!why) *ms = sdlogic::wavMs(w);
+  } else {
+    uint32_t skip = sdlogic::id3Skip(head, n), kbps = 0, rate = 0;
+    uint8_t fh[4] = {0, 0, 0, 0};
+    if (skip + 4 <= n) memcpy(fh, head + skip, 4);
+    else if (fseek(f, (long)skip, SEEK_SET) == 0) fread(fh, 1, 4, f);
+    if (!sdlogic::mp3Frame(fh, &kbps, &rate)) why = "not an MP3 file (no MPEG Layer III frame where it starts)";
+    else if (kbps) *ms = (uint32_t)((uint64_t)(len - (long)skip) * 8u / kbps);   // a constant bitrate's estimate
+  }
+  fclose(f);
+  return why;
+}
+uint32_t cachedMs(const char* path, uint32_t size, uint32_t mtime) {
+  {
+    Lk l;
+    for (size_t i = 0; i < g_nLens; i++)
+      if (!strcmp(g_lens[i].path, path) && g_lens[i].size == size && g_lens[i].mtime == mtime) return g_lens[i].ms;
+  }
+  uint32_t ms = 0;
+  soundInfo(path, &ms);
+  Lk l;
+  if (!g_lens) g_lens = (LenEnt*)bigAlloc(sizeof(LenEnt) * LEN_CACHE);
+  if (!g_lens) return ms;
+  if (g_nLens == LEN_CACHE) {   // full: the oldest goes
+    memmove(&g_lens[0], &g_lens[1], sizeof(LenEnt) * (LEN_CACHE - 1));
+    g_nLens--;
+  }
+  LenEnt& e = g_lens[g_nLens++];
+  copyStr(e.path, sizeof e.path, path);
+  e.size = size;
+  e.mtime = mtime;
+  e.ms = ms;
+  return ms;
+}
+
+// The files of /sounds and /rec: [{"path","name","dir","size","ms","mtime","kind"}], the newest first within each
+size_t listFiles(JsonArray a, size_t most) {
+  sdcard::Hold h;
+  if (!h.ok()) return 0;
+  size_t n = 0;
+  for (sdlogic::Dir d : {sdlogic::D_SOUNDS, sdlogic::D_REC}) {
+    char dir[24];
+    sdcard::full(sdlogic::dirPath(d), dir, sizeof dir);
+    DIR* dp = opendir(dir);
+    if (!dp) continue;
+    while (struct dirent* e = readdir(dp)) {
+      if (n >= most) break;
+      if (!sdlogic::validName(e->d_name)) continue;
+      char path[sdlogic::PATH_LEN], fullp[sdlogic::PATH_LEN + 8];
+      snprintf(path, sizeof path, "%s/%.63s", sdlogic::dirPath(d), e->d_name);
+      sdcard::full(path, fullp, sizeof fullp);
+      struct stat st;
+      if (stat(fullp, &st) != 0 || !S_ISREG(st.st_mode)) continue;
+      JsonObject o = a.add<JsonObject>();
+      o["path"] = String(path);
+      o["name"] = String(e->d_name);
+      o["dir"] = d == sdlogic::D_REC ? "rec" : "sounds";
+      o["size"] = (uint32_t)st.st_size;
+      o["mtime"] = (uint32_t)st.st_mtime;
+      o["kind"] = sdlogic::kindOf(e->d_name) == sdlogic::K_MP3 ? "mp3" : "wav";
+      o["ms"] = cachedMs(path, (uint32_t)st.st_size, (uint32_t)st.st_mtime);
+      n++;
+    }
+    closedir(dp);
+  }
+  return n;
+}
+
+// One upload at a time from the page: chunks in order, gathered in PSRAM and written 32 KB at a time to
+// /sounds/upload.tmp, renamed to its name at the end. Given up when no chunk came for 60 s.
+struct Upload {
+  sdcard::Hold* hold = nullptr;
+  FILE* f = nullptr;
+  char name[sdlogic::NAME_LEN];
+  uint32_t total = 0, got = 0, at = 0;
+  uint8_t* buf = nullptr;
+  size_t used = 0;
+};
+constexpr size_t UP_BUF = 32768;
+constexpr char UP_TMP[] = "/sounds/upload.tmp";
+Upload g_up2;                 // the web page's task only (the gateway lock round every call)
+bool upFlush() {
+  if (!g_up2.used) return true;
+  bool ok = fwrite(g_up2.buf, 1, g_up2.used, g_up2.f) == g_up2.used;
+  g_up2.used = 0;
+  if (!ok) sdcard::ioFailed();
+  return ok;
+}
+void upEnd(bool keep, String* err) {
+  bool ok = keep;
+  if (g_up2.f) {
+    ok = upFlush() && ok;
+    ok = fclose(g_up2.f) == 0 && ok;
+  }
+  g_up2.f = nullptr;
+  if (keep && ok) {
+    char to[sdlogic::PATH_LEN];
+    snprintf(to, sizeof to, "/sounds/%s", g_up2.name);
+    if (!sdcard::rename(UP_TMP, to)) { ok = false; if (err) *err = "the card refused the new name"; }
+  } else if (keep && err) {
+    *err = "the card stopped writing (full, or taken out?)";
+  }
+  if (!ok || !keep) sdcard::remove(UP_TMP);
+  if (g_up2.buf) bigFree(g_up2.buf);
+  g_up2.buf = nullptr;
+  delete g_up2.hold;
+  g_up2.hold = nullptr;
+  g_up2.used = 0;
+  sdcard::changed();
+}
+
+// The download of one card file (core_download.h's source "sdfile"): the file picked by the call sd_pick
+char g_dlPick[sdlogic::PATH_LEN] = "";
+sdcard::Hold* g_dlHold = nullptr;
+FILE* g_dlF = nullptr;
+bool dlOpen(char* name, size_t cap, uint32_t* len, String& err) {
+  if (!g_dlPick[0]) { err = "no file picked"; return false; }
+  if (g_dlF) { err = "a download from the card runs"; return false; }
+  g_dlHold = new sdcard::Hold();
+  long n = g_dlHold->ok() ? sdcard::size(g_dlPick) : -1;
+  g_dlF = n >= 0 ? sdcard::open(g_dlPick, "rb") : nullptr;
+  if (!g_dlF) {
+    delete g_dlHold;
+    g_dlHold = nullptr;
+    err = "the file is not on the card";
+    return false;
+  }
+  const char* slash = strrchr(g_dlPick, '/');
+  copyStr(name, cap, slash ? slash + 1 : g_dlPick);
+  *len = (uint32_t)n;
+  return true;
+}
+size_t dlRead(uint32_t off, uint8_t* buf, size_t n) {
+  if (!g_dlF || fseek(g_dlF, (long)off, SEEK_SET) != 0) return 0;
+  return fread(buf, 1, n, g_dlF);
+}
+void dlClose() {
+  if (g_dlF) fclose(g_dlF);
+  g_dlF = nullptr;
+  delete g_dlHold;
+  g_dlHold = nullptr;
+  g_dlPick[0] = 0;
+}
+const download::Source kSdSource = {"sdfile", false, "application/octet-stream", dlOpen, dlRead, dlClose};
+#endif
 
 // ---- the gateway's calls back to ZIGMon -------------------------------------------------------------------------
 class Link {
@@ -345,7 +530,7 @@ class Audio : public Module {
  public:
   const char* id() const override { return MOD; }
   const char* name() const override { return "Audio"; }
-  const char* version() const override { return "1.2.1"; }
+  const char* version() const override { return "1.3.0"; }
   const char* icon() const override { return "speaker"; }
   const char* description() const override {
 #if GW_IS_LINUX
@@ -383,6 +568,10 @@ class Audio : public Module {
       if (p.begin("m_audio", true)) {
         builtin_ = p.getBool("c2out", true);
         micBuiltin_ = p.getBool("c2in", true);
+#if GW_WITH_SDCARD
+        recTo_ = p.getUChar("recto", sdlogic::RT_ZIGMON);
+        if (recTo_ > sdlogic::RT_BOTH) recTo_ = sdlogic::RT_ZIGMON;
+#endif
         p.end();
       }
     }
@@ -405,6 +594,9 @@ class Audio : public Module {
     }
 #endif
     pl_.clear();
+#if GW_WITH_SDCARD
+    download::addSource(&kSdSource);   // (1.3.0) a file from the card, downloaded from the page
+#endif
     LOGI(MOD, "%s; role %s, volume %u%%", GW_IS_LINUX ? "ALSA + BlueZ" : caps_.btClassic ? "Bluetooth Classic" : "I2S", roleName(set_.role),
          (unsigned)set_.volume);
   }
@@ -431,6 +623,9 @@ class Audio : public Module {
 #endif
 #if !GW_IS_LINUX
     claimPins();
+#endif
+#if GW_WITH_SDCARD
+    sdcard::want(sdcard::U_AUDIO, true);   // (1.3.0) the card: sounds, recordings
 #endif
     started_ = true;
     emitAll_ = true;
@@ -573,6 +768,18 @@ class Audio : public Module {
       optionOut(ro2, "bluetooth", "The Bluetooth link (headphones role)");
     }
 #endif
+#if GW_WITH_SDCARD
+    {
+      JsonObject r3 = fieldOut(f, "record_to", "Recordings to", "select",
+                               "Where ZIGMon's recordings go: uploaded to ZIGMon (as before), written to the microSD card "
+                               "(WAV, 16 kHz mono, in /rec) or both. Live listening always goes to ZIGMon. Without a card "
+                               "they go to ZIGMon. The card must be FAT32 (exFAT is not read: Format it on this page).");
+      JsonArray ro3 = r3["options"].to<JsonArray>();
+      optionOut(ro3, "zigmon", "ZIGMon");
+      optionOut(ro3, "sd", "The microSD card");
+      optionOut(ro3, "both", "Both");
+    }
+#endif
 #if GW_IS_LINUX
     {
       JsonObject o = fieldOut(f, "output", "Sounds to", "select",
@@ -622,6 +829,9 @@ class Audio : public Module {
     v["output"] = builtin_ ? "builtin" : "bluetooth";
     v["record_from"] = core2::recordFromName(micBuiltin_ ? core2::REC_BUILTIN : core2::REC_BLUETOOTH);
 #endif
+#if GW_WITH_SDCARD
+    v["record_to"] = sdlogic::recToName((sdlogic::RecTo)recTo_);
+#endif
 #if GW_IS_LINUX
     v["output"] = lxOut_ == LX_DAC ? "dac" : lxOut_ == LX_BOTH ? "both" : "bluetooth";
     v["record_from"] = lxIn_ == LX_IN_DEVICE ? "device" : "bluetooth";
@@ -669,6 +879,19 @@ class Audio : public Module {
       }
       Lk l;
       micBuiltin_ = rf == core2::REC_BUILTIN;
+    }
+#endif
+#if GW_WITH_SDCARD
+    if (!in["record_to"].isNull()) {
+      int rt = sdlogic::recToOf(in["record_to"] | "");
+      if (rt < 0) { err = "record_to: zigmon, sd or both"; return false; }
+      Preferences p;
+      if (p.begin("m_audio", false)) {
+        p.putUChar("recto", (uint8_t)rt);
+        p.end();
+      }
+      Lk l;
+      recTo_ = (uint8_t)rt;
     }
 #endif
 #if GW_IS_LINUX
@@ -810,7 +1033,8 @@ class Audio : public Module {
   int call(const char* nm, bool post, JsonObjectConst in, JsonObject out, String& err, bool web);
   void statusOut(JsonObject o);
   int playReq(JsonObjectConst in, JsonObject out, String& err, bool test);
-  int captureReq(JsonObjectConst in, JsonObject out, String& err, bool monitor);
+  // cardOnly (1.3.0): the page's "Record to the card" - no ZIGMon, the card only
+  int captureReq(JsonObjectConst in, JsonObject out, String& err, bool monitor, bool cardOnly = false);
   void captureStop(const char* id);
   void stopAll();
   void setVolume(uint8_t v, bool save);
@@ -915,6 +1139,15 @@ class Audio : public Module {
   bool builtin_ = false;
   // (1.14.0) the M5Stack Core2: recordings from its built-in microphone (true) or from the Bluetooth link
   bool micBuiltin_ = false;
+#if GW_WITH_SDCARD
+  uint8_t recTo_ = sdlogic::RT_ZIGMON;   // (1.3.0) where ZIGMon's recordings go (sdlogic::RecTo)
+  int sdCall(const char* n, bool post, JsonObjectConst in, JsonObject out, String& err, bool web);
+ public:
+  template <class D>
+  bool playCard(const Item& it, uint32_t gen, D& deliver, char* why, size_t cap);
+ private:
+  uint32_t upAt_ = 0;   // the last upload chunk (ms)
+#endif
   int sirenReq(JsonObjectConst in, JsonObject out, String& err);
   const char* playProblem() const;   // nullptr when a sound may play now (g_mx held), else why
 #if GW_IS_CORE2
@@ -1175,6 +1408,7 @@ void Audio::statusOut(JsonObject o) {
     k["sent"] = capSent_;
     k["chunks"] = capChunks_;
     k["dropped"] = (uint32_t)g_cap.dropped;
+    if (cap_.card) k["file"] = cap_.cardPath;   // (1.3.0) onto the microSD card
   } else {
     o["capturing"] = nullptr;
   }
@@ -1200,6 +1434,14 @@ void Audio::statusOut(JsonObject o) {
 #if defined(ESP_PLATFORM)
   o["heap_internal"] = (uint32_t)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
 #endif
+#if GW_WITH_SDCARD
+  {   // (1.3.0) the microSD card: its state (no file list: sd / sd_files has it, asked when "rev" changes)
+    c["sd"] = true;
+    JsonObject d = o["sd"].to<JsonObject>();
+    sdcard::status(d);
+    d["record_to"] = sdlogic::recToName((sdlogic::RecTo)recTo_);
+  }
+#endif
 }
 
 int Audio::call(const char* nm, bool post, JsonObjectConst in, JsonObject out, String& err, bool web) {
@@ -1213,6 +1455,9 @@ int Audio::call(const char* nm, bool post, JsonObjectConst in, JsonObject out, S
     statusOut(out);
     return 200;
   }
+#if GW_WITH_SDCARD
+  if (!strncmp(n, "sd", 2) && (!n[2] || n[2] == '_')) return sdCall(n, post, in, out, err, web);   // (1.3.0)
+#endif
   if (!post && strcmp(n, "bt_scan") && strcmp(n, "bt_paired")) { err = "POST"; return 405; }
   if (!strcmp(n, "play")) return playReq(in, out, err, false);
   if (!strcmp(n, "test")) return playReq(in, out, err, true);    // the web page's test sound (also ZIGMon's)
@@ -1597,15 +1842,33 @@ int Audio::playReq(JsonObjectConst in, JsonObject out, String& err, bool test) {
   if (!id[0] || strlen(id) >= sizeof it.id) { err = "id: 1-31 characters"; return 400; }
   copyStr(it.id, sizeof it.id, id);
   copyStr(it.title, sizeof it.title, in["title"] | (test ? "Test sound" : ""));
+  bool card = false;
   if (!test) {
     const char* url = in["url"] | "";
-    Url u;
-    const char* why = parseUrl(url, &u);
-    if (why) { err = why; return 400; }
-    copyStr(it.url, sizeof it.url, url);
-    if (!in["tls_sha256"].isNull() && !parsePin(in["tls_sha256"] | "", it.pin)) { err = "tls_sha256: 64 hex digits"; return 400; }
-    char rb[224];
-    if ((why = streamProblem(u, rb, sizeof rb))) { err = why; return 409; }
+#if GW_WITH_SDCARD
+    if (!strncmp(url, "sd:", 3)) {   // (1.3.0) a file on the microSD card: "sd:/sounds/x.wav"
+      char path[sdlogic::PATH_LEN];
+      if (!sdlogic::cleanPath(url, path, sizeof path)) { err = "url: sd:/sounds/<name> or sd:/rec/<name> (.wav, .mp3)"; return 400; }
+      sdcard::Hold h;
+      if (!h.ok()) { err = "no microSD card in the gateway (or it is not FAT32)"; return 409; }
+      uint32_t ms = 0;
+      const char* bad = soundInfo(path, &ms);
+      if (bad) { err = String(path) + ": " + bad; return strcmp(bad, "not on the card") ? 400 : 404; }
+      snprintf(it.url, sizeof it.url, "sd:%s", path);
+      if (ms && in["len_ms"].isNull()) it.lenMs = ms;
+      if (!it.title[0]) copyStr(it.title, sizeof it.title, strrchr(path, '/') + 1);
+      card = true;
+    }
+#endif
+    if (!card) {
+      Url u;
+      const char* why = parseUrl(url, &u);
+      if (why) { err = why; return 400; }
+      copyStr(it.url, sizeof it.url, url);
+      if (!in["tls_sha256"].isNull() && !parsePin(in["tls_sha256"] | "", it.pin)) { err = "tls_sha256: 64 hex digits"; return 400; }
+      char rb[224];
+      if ((why = streamProblem(u, rb, sizeof rb))) { err = why; return 409; }
+    }
   }
   long x;
   it.priority = test ? 1 : 0;
@@ -1720,15 +1983,35 @@ int Audio::sirenReq(JsonObjectConst in, JsonObject out, String& err) {
   return 200;
 }
 
-int Audio::captureReq(JsonObjectConst in, JsonObject out, String& err, bool monitor) {
+int Audio::captureReq(JsonObjectConst in, JsonObject out, String& err, bool monitor, bool cardOnly) {
   Capture c;
   memset(&c, 0, sizeof c);
   long x;
   copyStr(c.id, sizeof c.id, in["id"] | (monitor ? "monitor" : ""));
   if (!c.id[0] || strlen(in["id"] | (monitor ? "monitor" : "")) >= sizeof c.id) { err = "id: 1-31 characters"; return 400; }
   c.live = in["live"] | false;
-  c.upload = !monitor;
-  if (!monitor) {
+  c.upload = !monitor && !cardOnly;
+#if GW_WITH_SDCARD
+  if (!monitor) {   // (1.3.0) to ZIGMon, onto the card, or both (record_to); live listening always to ZIGMon
+    sdlogic::RecPlan plan = sdlogic::recPlan((sdlogic::RecTo)recTo_, c.live, cardOnly, sdcard::mounted());
+    if (plan.card && sdlogic::cardFull(sdcard::freeBytes(), CAPTURE_RATE * 2)) {
+      if (!plan.upload) { err = "the microSD card is full"; return 507; }
+      plan.card = false;
+      LOGW(MOD, "the microSD card is full: the recording goes to ZIGMon only");
+    }
+    if (cardOnly && !plan.card) { err = "no microSD card in the gateway (or it is not FAT32)"; return 409; }
+    c.upload = plan.upload;
+    c.card = plan.card;
+    if (c.card) {
+      char nm[40];
+      sdlogic::recName(nm, sizeof nm, clockSet() ? (int64_t)nowUnix() : 0, (uint32_t)(millis() / 1000));
+      snprintf(c.cardPath, sizeof c.cardPath, "/rec/%s", nm);
+    }
+  }
+#else
+  (void)cardOnly;
+#endif
+  if (c.upload) {
     const char* url = in["url"] | "";
     Url u;
     const char* why = parseUrl(url, &u);
@@ -1739,7 +2022,7 @@ int Audio::captureReq(JsonObjectConst in, JsonObject out, String& err, bool moni
     if ((why = streamProblem(u, rb, sizeof rb))) { err = why; return 409; }
   }
   uint32_t mx = monitor ? MONITOR_MAX_S : c.live ? set_.liveMaxS : set_.recordMaxS;
-  c.seconds = monitor ? 10 : 30;
+  c.seconds = monitor ? 10 : cardOnly ? 60 : 30;
   if (!in["seconds"].isNull()) {
     if (!jsonLong(in["seconds"], &x) || x < 1) { err = "seconds: 1 or more"; return 400; }
     c.seconds = (uint32_t)x;
@@ -1811,6 +2094,8 @@ int Audio::captureReq(JsonObjectConst in, JsonObject out, String& err, bool moni
   out["ok"] = true;
   out["seconds"] = c.seconds;
   out["rate"] = CAPTURE_RATE;
+  if (!monitor) out["to"] = c.upload && c.card ? "both" : c.card ? "sd" : "zigmon";   // (1.3.0)
+  if (c.card) out["file"] = c.cardPath;
   return 200;
 }
 
@@ -1818,6 +2103,196 @@ void Audio::captureStop(const char* id) {
   Lk l;
   if (capOn_ && (!id || !*id || !strcmp(id, cap_.id))) capStop_ = true;
 }
+
+#if GW_WITH_SDCARD
+// ---- (1.3.0) the microSD card's calls ---------------------------------------------------------------------------
+//   GET  sd (the page) / sd_files (ZIGMon): the card's state and its files
+//   POST sd_play {path, volume?, priority?}   the file through the player (the module's output)
+//   POST sd_delete {path} / sd_rename {path, name}
+//   POST sd_upload {name, offset, total, data (base64, at most 4 KB a piece), replace?}; sd_upload_abort
+//   POST sd_record {seconds}                  (the page) the microphone onto the card, no ZIGMon
+//   POST sd_pick {path}                       (the page) the file the next download ("what": "sdfile") sends
+//   POST sd_format {confirm: "FORMAT"}        (the page only) the whole card as FAT32
+int Audio::sdCall(const char* n, bool post, JsonObjectConst in, JsonObject out, String& err, bool web) {
+  if (!strcmp(n, "sd") || !strcmp(n, "sd_files")) {
+    JsonObject c = out["card"].to<JsonObject>();
+    sdcard::status(c);
+    out["record_to"] = sdlogic::recToName((sdlogic::RecTo)recTo_);
+    out["formats"].to<JsonArray>().add("wav");
+    out["formats"].as<JsonArray>().add("mp3");
+    if (g_up2.f) {
+      JsonObject u = out["upload"].to<JsonObject>();
+      u["name"] = g_up2.name;
+      u["got"] = g_up2.got;
+      u["total"] = g_up2.total;
+    }
+    JsonArray a = out["files"].to<JsonArray>();
+    size_t k = listFiles(a, 400);
+    out["count"] = (uint32_t)k;
+    return 200;
+  }
+  if (!post) { err = "POST"; return 405; }
+  char path[sdlogic::PATH_LEN];
+  auto needPath = [&]() -> bool {
+    if (sdlogic::cleanPath(in["path"] | "", path, sizeof path)) return true;
+    err = "path: /sounds/<name> or /rec/<name> - letters, digits, space - _ . ( ) +, ending .wav or .mp3";
+    return false;
+  };
+  // a file the player or a recording has open is not changed under it
+  auto inUse = [&](const char* p) -> bool {
+    Lk l;
+    const Item* cur = pl_.current();
+    if (cur && !strncmp(cur->url, "sd:", 3) && !strcmp(cur->url + 3, p)) return true;
+    return capOn_ && cap_.card && !strcmp(cap_.cardPath, p);
+  };
+  if (!strcmp(n, "sd_play")) {
+    if (!needPath()) return 400;
+    JsonDocument d(jsonAlloc());
+    char id[ID_LEN];
+    snprintf(id, sizeof id, "sd-%lu", (unsigned long)(++jobN_));
+    d["id"] = id;
+    d["url"] = String("sd:") + path;
+    d["title"] = String(strrchr(path, '/') + 1);
+    for (const char* k : {"volume", "priority", "loop"})
+      if (!in[k].isNull()) d[k] = in[k];
+    int st = playReq(d.as<JsonObjectConst>(), out, err, false);
+    if (st == 200) out["id"] = id;
+    return st;
+  }
+  if (!strcmp(n, "sd_delete")) {
+    if (!needPath()) return 400;
+    if (inUse(path)) { err = "it plays or records now: stop it first"; return 409; }
+    sdcard::Hold h;
+    if (!h.ok()) { err = "no microSD card"; return 409; }
+    if (!sdcard::remove(path)) { err = "not on the card"; return 404; }
+    LOGI(MOD, "%s deleted from the card (%s)", path, web ? "web UI" : "ZIGMon");
+    out["ok"] = true;
+    return 200;
+  }
+  if (!strcmp(n, "sd_rename")) {
+    if (!needPath()) return 400;
+    const char* nn = in["name"] | "";
+    if (!sdlogic::validName(nn)) { err = "name: 1-63 letters, digits, space - _ . ( ) +, ending .wav or .mp3"; return 400; }
+    if (sdlogic::kindOf(nn) != sdlogic::kindOf(path)) { err = "name: keep its ending (.wav or .mp3)"; return 400; }
+    if (inUse(path)) { err = "it plays or records now: stop it first"; return 409; }
+    char to[sdlogic::PATH_LEN];
+    snprintf(to, sizeof to, "%s/%s", strncmp(path, "/rec/", 5) ? "/sounds" : "/rec", nn);
+    sdcard::Hold h;
+    if (!h.ok()) { err = "no microSD card"; return 409; }
+    if (!strcmp(to, path)) { out["ok"] = true; return 200; }
+    if (sdcard::size(to) >= 0) { err = "a file of that name is there already"; return 409; }
+    if (sdcard::size(path) < 0) { err = "not on the card"; return 404; }
+    if (!sdcard::rename(path, to)) { err = "the card refused the new name"; return 500; }
+    out["ok"] = true;
+    out["path"] = to;
+    return 200;
+  }
+  if (!strcmp(n, "sd_upload_abort")) {
+    if (g_up2.f) upEnd(false, nullptr);
+    out["ok"] = true;
+    return 200;
+  }
+  if (!strcmp(n, "sd_upload")) {
+    long off = -1, total = -1;
+    if (!jsonLong(in["offset"], &off) || off < 0 || !jsonLong(in["total"], &total) || total < 1) {
+      err = "offset, total: numbers";
+      return 400;
+    }
+    const char* b64 = in["data"] | "";
+    size_t bl = strlen(b64);
+    if (bl > 5600) { err = "data: at most 4 KB a piece"; return 413; }
+    if (off == 0) {   // a new upload (one at a time: a new one replaces one left half way)
+      const char* nm = in["name"] | "";
+      if (!sdlogic::validName(nm)) { err = "name: 1-63 letters, digits, space - _ . ( ) +, ending .wav or .mp3"; return 400; }
+      if (g_up2.f) upEnd(false, nullptr);
+      char to[sdlogic::PATH_LEN];
+      snprintf(to, sizeof to, "/sounds/%s", nm);
+      sdcard::Hold* h = new sdcard::Hold();
+      if (!h->ok()) { delete h; err = "no microSD card in the gateway (or it is not FAT32)"; return 409; }
+      if (sdcard::size(to) >= 0 && !(in["replace"] | false)) { delete h; err = "a file of that name is there already"; return 409; }
+      if (inUse(to)) { delete h; err = "that file plays now: stop it first"; return 409; }
+      if (sdlogic::cardFull(sdcard::freeBytes(), (uint32_t)total)) { delete h; err = "the microSD card has no room for it"; return 507; }
+      g_up2.buf = (uint8_t*)bigAlloc(UP_BUF);
+      g_up2.f = g_up2.buf ? sdcard::open(UP_TMP, "wb") : nullptr;
+      if (!g_up2.f) {
+        if (g_up2.buf) bigFree(g_up2.buf);
+        g_up2.buf = nullptr;
+        delete h;
+        err = "the card did not take a new file";
+        return 500;
+      }
+      g_up2.hold = h;
+      copyStr(g_up2.name, sizeof g_up2.name, nm);
+      g_up2.total = (uint32_t)total;
+      g_up2.got = 0;
+      g_up2.used = 0;
+    }
+    if (!g_up2.f) { err = "no upload runs: start again at offset 0"; return 409; }
+    if ((uint32_t)off != g_up2.got || (uint32_t)total != g_up2.total) { err = "a piece out of order: start again at offset 0"; return 409; }
+    uint8_t* piece = bigScratch<uint8_t, 4200>();   // the gateway lock serialises the calls
+    size_t len = 0;
+    if (!piece) { err = "no memory"; return 503; }
+    if (!backup::b64Decode(b64, bl, piece, 4200, &len) || g_up2.got + len > g_up2.total) {
+      upEnd(false, nullptr);
+      err = "data: base64 of at most the bytes left";
+      return 400;
+    }
+    if (g_up2.used + len > UP_BUF && !upFlush()) {
+      upEnd(false, nullptr);
+      err = "the card stopped writing (full, or taken out?)";
+      return 500;
+    }
+    memcpy(g_up2.buf + g_up2.used, piece, len);
+    g_up2.used += len;
+    g_up2.got += (uint32_t)len;
+    upAt_ = millis();
+    out["ok"] = true;
+    out["got"] = g_up2.got;
+    if (g_up2.got == g_up2.total) {
+      String e;
+      char to[sdlogic::PATH_LEN];
+      snprintf(to, sizeof to, "/sounds/%s", g_up2.name);
+      upEnd(true, &e);
+      if (e.length()) { err = e; return 500; }
+      LOGI(MOD, "%s uploaded to the card (%lu bytes)", to, (unsigned long)total);
+      uint32_t ms = 0;
+      const char* bad = soundInfo(to, &ms);
+      out["done"] = true;
+      out["path"] = to;
+      out["ms"] = ms;
+      if (bad) out["warning"] = bad;   // kept, but it will not play: said
+    }
+    return 200;
+  }
+  if (!web) { err = "not found"; return 404; }   // the rest: the gateway's own page only
+  if (!strcmp(n, "sd_record")) {
+    JsonDocument d(jsonAlloc());
+    d["id"] = "card";
+    if (!in["seconds"].isNull()) d["seconds"] = in["seconds"];
+    return captureReq(d.as<JsonObjectConst>(), out, err, false, true);
+  }
+  if (!strcmp(n, "sd_pick")) {
+    if (!needPath()) return 400;
+    sdcard::Hold h;
+    if (!h.ok() || sdcard::size(path) < 0) { err = "not on the card"; return 404; }
+    copyStr(g_dlPick, sizeof g_dlPick, path);
+    out["ok"] = true;
+    return 200;
+  }
+  if (!strcmp(n, "sd_format")) {
+    if (!sdlogic::formatConfirmed(in["confirm"] | "")) { err = "confirm: type FORMAT (every file on the card is lost)"; return 400; }
+    if (g_up2.f) upEnd(false, nullptr);
+    int st = sdcard::format(err);
+    if (st) return st;
+    LOGW(MOD, "the microSD card is being formatted (FAT32) from the web UI");
+    out["ok"] = true;
+    out["busy"] = "formatting";
+    return 200;
+  }
+  err = "not found";
+  return 404;
+}
+#endif
 
 void Audio::stopAll() {
   Lk l;
@@ -1843,6 +2318,161 @@ bool Audio::ensurePlayTask() {
   }
   return true;
 }
+
+#if GW_WITH_SDCARD
+// (1.3.0) A sound from the microSD card through deliver(samples, n) at PLAY_RATE mono; false (why) when it cannot
+// play or a read fails part way (the card taken out), true when it ended or was stopped.
+template <class D>
+bool Audio::playCard(const Item& it, uint32_t gen, D& deliver, char* why, size_t cap) {
+  char path[sdlogic::PATH_LEN];
+  if (!sdlogic::cleanPath(it.url, path, sizeof path)) { snprintf(why, cap, "a bad card path"); return false; }
+  sdcard::Hold hold;
+  if (!hold.ok()) { snprintf(why, cap, "no microSD card in the gateway"); return false; }
+  long flen = sdcard::size(path);
+  FILE* f = flen >= 0 ? sdcard::open(path, "rb") : nullptr;
+  if (!f) { snprintf(why, cap, "%.60s is not on the card", path); return false; }
+  constexpr size_t RAW = 4608, MONO = 2304;
+  constexpr size_t OUTCAP = MONO * PLAY_RATE / 8000 + 16;   // the most an 8 kHz block becomes at PLAY_RATE
+  uint8_t* raw = (uint8_t*)bigAlloc(RAW);
+  int16_t* mono = (int16_t*)bigAlloc(MONO * 2);
+  int16_t* outb = (int16_t*)bigAlloc(OUTCAP * 2);
+  bool ok = raw && mono && outb, stop = false;
+  if (!ok) snprintf(why, cap, "no memory for the card's sound");
+  Down rs;
+  bool same = false;
+  uint64_t skipOut = it.offset / 2;   // output samples already played (a ducked play goes on there)
+  // n mono samples at the file's rate: resampled, the part played before skipped, out; false = stop
+  auto emit = [&](const int16_t* m, size_t n) -> bool {
+    const int16_t* p = m;
+    size_t k = n;
+    if (!same) {
+      k = rs.runMono(m, n, outb, OUTCAP);
+      p = outb;
+    }
+    if (skipOut) {
+      size_t d = k < skipOut ? k : (size_t)skipOut;
+      p += d;
+      k -= d;
+      skipOut -= d;
+    }
+    if (!k) return true;
+    if (!deliver(p, k)) return false;
+    Lk l;
+    if (pl_.generation() == gen) pl_.progress((uint32_t)k * 2);
+    if (pl_.expired(millis())) {
+      pl_.stop(it.id, millis());
+      return false;
+    }
+    return true;
+  };
+  if (ok && sdlogic::kindOf(path) == sdlogic::K_WAV) {
+    size_t n = fread(raw, 1, 512, f);
+    sdlogic::WavInfo w;
+    const char* bad = sdlogic::wavParse(raw, n, (uint32_t)flen, &w);
+    if (bad) {
+      ok = false;
+      snprintf(why, cap, "%.40s: %.50s", path, bad);
+    } else {
+      same = w.rate == PLAY_RATE;
+      rs.reset(w.rate, PLAY_RATE);
+      uint64_t fromFrame = skipOut * w.rate / PLAY_RATE;   // straight to where it stopped
+      if (fromFrame * w.align >= w.dataLen) fromFrame = 0;
+      skipOut = 0;
+      uint32_t left = w.dataLen - (uint32_t)(fromFrame * w.align);
+      if (fseek(f, (long)(w.dataAt + fromFrame * w.align), SEEK_SET) != 0) { ok = false; snprintf(why, cap, "the card did not seek"); }
+      size_t per = (RAW / w.align < MONO ? RAW / w.align : MONO);
+      while (ok && !stop && left) {
+        size_t want = per * w.align;
+        if (want > left) want = left;
+        size_t got = fread(raw, 1, want, f);
+        if (got < w.align) {
+          ok = false;
+          snprintf(why, cap, "the card stopped answering (taken out?)");
+          sdcard::ioFailed();
+          break;
+        }
+        size_t frames = got / w.align;
+        left -= (uint32_t)(frames * w.align);
+        sdlogic::toMono(raw, frames, w, mono);
+        stop = !emit(mono, frames);
+      }
+    }
+  } else if (ok) {   // MP3: the core's Helix decoder
+    HMP3Decoder dec = MP3InitDecoder();
+    int16_t* pcm = (int16_t*)bigAlloc(MAX_NCHAN * MAX_NGRAN * MAX_NSAMP * 2);
+    if (!dec || !pcm) {
+      ok = false;
+      snprintf(why, cap, "no memory for the MP3 decoder");
+    } else {
+      size_t n = fread(raw, 1, 512, f);
+      uint32_t skip = sdlogic::id3Skip(raw, n);
+      fseek(f, (long)skip, SEEK_SET);
+      size_t have = 0;
+      uint8_t* rp = raw;
+      bool eof = false, rateSet = false;
+      int bad = 0;
+      while (ok && !stop) {
+        if (have < MAINBUF_SIZE && !eof) {   // the buffer topped up
+          memmove(raw, rp, have);
+          rp = raw;
+          size_t r = fread(raw + have, 1, RAW - have, f);
+          if (!r) {
+            if (ferror(f)) { ok = false; snprintf(why, cap, "the card stopped answering (taken out?)"); sdcard::ioFailed(); break; }
+            eof = true;
+          }
+          have += r;
+        }
+        if (!have) break;
+        int off = MP3FindSyncWord(rp, (int)have);
+        if (off < 0) {
+          have = 0;
+          if (eof) break;
+          continue;
+        }
+        rp += off;
+        have -= (size_t)off;
+        unsigned char* ip = rp;
+        int left = (int)have;
+        int e = MP3Decode(dec, &ip, &left, pcm, 0);
+        if (e == ERR_MP3_INDATA_UNDERFLOW || e == ERR_MP3_MAINDATA_UNDERFLOW) {
+          if (eof) break;
+          if (e == ERR_MP3_MAINDATA_UNDERFLOW) { rp = ip; have = (size_t)left; }
+          else if (have >= MAINBUF_SIZE) { rp++; have--; }   // never stuck on a broken frame
+          continue;
+        }
+        if (e < 0) {   // a broken frame: on to the next sync word
+          rp++;
+          have--;
+          if (++bad > 200) { ok = false; snprintf(why, cap, "%.60s: not a playable MP3", path); }
+          continue;
+        }
+        rp = ip;
+        have = (size_t)left;
+        MP3FrameInfo fi;
+        MP3GetLastFrameInfo(dec, &fi);
+        if (fi.nChans < 1 || fi.samprate < 8000) continue;
+        if (!rateSet) {
+          rateSet = true;
+          same = (uint32_t)fi.samprate == PLAY_RATE;
+          rs.reset((uint32_t)fi.samprate, PLAY_RATE);
+        }
+        size_t frames = (size_t)(fi.outputSamps / fi.nChans);
+        if (frames > MONO) frames = MONO;
+        for (size_t i = 0; i < frames; i++)
+          mono[i] = fi.nChans == 2 ? (int16_t)(((int32_t)pcm[2 * i] + pcm[2 * i + 1]) / 2) : pcm[i];
+        stop = !emit(mono, frames);
+      }
+    }
+    if (dec) MP3FreeDecoder(dec);
+    if (pcm) bigFree(pcm);
+  }
+  fclose(f);
+  if (raw) bigFree(raw);
+  if (mono) bigFree(mono);
+  if (outb) bigFree(outb);
+  return ok;
+}
+#endif
 
 // One sound: its samples to the output, until it ends, fails or what plays changes.
 namespace {
@@ -1989,6 +2619,12 @@ void Audio::playTask() {
           Lk l;
           if (pl_.generation() == gen) pl_.progress((uint32_t)k * 2);
         }
+#if GW_WITH_SDCARD
+      } else if (!strncmp(it.url, "sd:", 3)) {
+        // (1.3.0) a file on the microSD card: WAV or MP3, mono'd and resampled to PLAY_RATE (audio::Down), from where
+        // a ducked play stopped (its offset: the bytes at PLAY_RATE already played)
+        ok = playCard(it, gen, deliver, why, sizeof why);
+#endif
       } else {
         Url u;
         parseUrl(it.url, &u);
@@ -2156,6 +2792,41 @@ void Audio::capTask() {
   Meter meter;
   uint32_t lastLevel = millis();
   bool stopByZigmon = false;
+#if GW_WITH_SDCARD
+  // (1.3.0) onto the card: WAV 16 kHz mono 16 bit, gathered 16 KB at a time, its header patched at the end
+  sdcard::Hold* cardHold = nullptr;
+  FILE* cf = nullptr;
+  uint8_t* cbuf = nullptr;
+  size_t cused = 0;
+  uint32_t cbytes = 0;
+  uint64_t cfree = 0;
+  char cwhy[80] = "";
+  constexpr size_t CBUF = 16384;
+  if (c.card) {
+    cardHold = new sdcard::Hold();
+    cbuf = cardHold->ok() ? (uint8_t*)bigAlloc(CBUF) : nullptr;
+    cf = cbuf ? sdcard::open(c.cardPath, "wb") : nullptr;
+    uint8_t hd[sdlogic::WAV_HEAD];
+    sdlogic::wavHeader(hd, CAPTURE_RATE, 1, 16, 0);
+    if (cf && fwrite(hd, 1, sizeof hd, cf) != sizeof hd) { fclose(cf); cf = nullptr; }
+    cfree = sdcard::freeBytes();
+    if (!cf) {
+      snprintf(cwhy, sizeof cwhy, "could not write %.40s on the microSD card", c.cardPath);
+      if (!c.upload) { ok = false; snprintf(why, sizeof why, "%s", cwhy); }
+    }
+  }
+  // the card's part ends (full, or a write failed): said; a recording to the card only stops
+  auto cardStop = [&](const char* w) {
+    snprintf(cwhy, sizeof cwhy, "%s", w);
+    LOGW(MOD, "recording %s: %s", c.id, w);
+    if (!c.upload) { ok = false; snprintf(why, sizeof why, "%s", w); }
+    if (cf) {
+      if (cused) fwrite(cbuf, 1, cused, cf);
+      cused = 0;
+    }
+  };
+  bool cardOn = cf != nullptr;
+#endif
   // one chunk out: POST, keep-alive, the answer read (it may say stop)
   auto post = [&](bool end) -> bool {
     for (int attempt = 0; attempt < 2; attempt++) {
@@ -2232,6 +2903,28 @@ void Audio::capTask() {
       levelDirty_ = true;
       lastLevel = millis();
     }
+#if GW_WITH_SDCARD
+    if (cardOn) {
+      size_t nb = n * 2;
+      if (cused + nb > CBUF) {
+        if (fwrite(cbuf, 1, cused, cf) != cused) {
+          sdcard::ioFailed();
+          cardOn = false;
+          cardStop("the microSD card stopped writing (taken out?)");
+        }
+        cused = 0;
+      }
+      if (cardOn) {
+        memcpy(cbuf + cused, tmp, nb);
+        cused += nb;
+        cbytes += (uint32_t)nb;
+        if (sdlogic::cardFull(cfree > cbytes ? cfree - cbytes : 0, (uint32_t)CBUF)) {
+          cardOn = false;
+          cardStop("the microSD card is full: the recording on it stopped");
+        }
+      }
+    }
+#endif
     if (!c.upload) continue;
     size_t off = 0;
     while (off < n && ok) {
@@ -2244,6 +2937,25 @@ void Audio::capTask() {
   }
   link.close();
   if (c.upload) secureZero(key, sizeof key);
+#if GW_WITH_SDCARD
+  if (cf) {   // the rest, the header's lengths, closed: a whole WAV
+    if (cused && fwrite(cbuf, 1, cused, cf) != cused) cbytes -= (uint32_t)cused;
+    uint8_t hd[sdlogic::WAV_HEAD];
+    sdlogic::wavHeader(hd, CAPTURE_RATE, 1, 16, cbytes);
+    bool w = fseek(cf, 0, SEEK_SET) == 0 && fwrite(hd, 1, sizeof hd, cf) == sizeof hd;
+    w = fclose(cf) == 0 && w;
+    if (!w) sdcard::ioFailed();
+    sdcard::changed();
+    LOGI(MOD, "recording %s: %s on the card, %lu s", c.id, c.cardPath, (unsigned long)(cbytes / (CAPTURE_RATE * 2)));
+  }
+  if (cbuf) bigFree(cbuf);
+  delete cardHold;
+  if (cwhy[0] && c.upload) {
+    Lk l;
+    copyStr(err_, sizeof err_, cwhy);
+    errAt_ = nowUnix();
+  }
+#endif
   if (fr) {
     fr->~Framer();
     bigFree(fr);
@@ -2294,6 +3006,12 @@ void Audio::loop() {
   if (!started_) return;
   btMaybeStart();
   const uint32_t now = millis();
+#if GW_WITH_SDCARD
+  if (g_up2.f && now - upAt_ > 60000) {   // (1.3.0) an upload the page left: its piece of the card freed
+    LOGW(MOD, "the upload of %s stopped coming: dropped", g_up2.name);
+    upEnd(false, nullptr);
+  }
+#endif
   bool emit[N_ENT] = {false};
   bool saveN = false;
   Named namesOut[NAMES_MAX];
