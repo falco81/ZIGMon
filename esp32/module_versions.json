@@ -239,6 +239,9 @@
  },
  "tuyalock": {
   "files": [
+   "lock_item.cpp",
+   "lock_item.h",
+   "lock_item_json.h",
    "mod_tuyalock.cpp",
    "tuyalock_cloud.cpp",
    "tuyalock_cloud.h",
@@ -247,8 +250,8 @@
    "tuyalock_proto.cpp",
    "tuyalock_proto.h"
   ],
-  "sha": "cc08c607a2a57c52",
-  "version": "1.2.3"
+  "sha": "a658b2c5c3ebbf69",
+  "version": "1.3.0"
  },
  "wifisniff": {
   "files": [
@@ -259,6 +262,9 @@
  },
  "yeelock": {
   "files": [
+   "lock_item.cpp",
+   "lock_item.h",
+   "lock_item_json.h",
    "mod_yeelock.cpp",
    "yeelock_cloud.cpp",
    "yeelock_cloud.h",
@@ -269,8 +275,8 @@
    "yeelock_proto.cpp",
    "yeelock_proto.h"
   ],
-  "sha": "1023178fba0614cb",
-  "version": "1.1.3"
+  "sha": "0b9933fac06c8f11",
+  "version": "1.2.0"
  },
  "zbmon": {
   "files": [

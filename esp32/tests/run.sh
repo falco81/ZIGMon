@@ -45,7 +45,7 @@ echo "== unit tests"
   "$here/test_main.cpp" "$here/shim_crypto.cpp" "$out/led_hw_new.o" "$out/led_hw_old.o" "$sketch/led_logic.cpp" "$sketch/core_board.cpp" \
   "$sketch/core_util.cpp" "$sketch/core_netcfg.cpp" "$sketch/core_crypto_portable.cpp" "$sketch/core_proto.cpp" \
   "$sketch/core_eventring.cpp" "$sketch/core_mem.cpp" "$sketch/core_cliline.cpp" \
-  "$sketch/core_authlogic.cpp" "$sketch/yeelock_proto.cpp" "$sketch/yeelock_codes.cpp" \
+  "$sketch/core_authlogic.cpp" "$sketch/yeelock_proto.cpp" "$sketch/yeelock_codes.cpp" "$sketch/lock_item.cpp" \
   "$sketch/core_otalogic.cpp" "$sketch/core_cfgschema.cpp" "$sketch/yeelock_fast.cpp" \
   "$sketch/button_logic.cpp" "$sketch/core_localevents.cpp" -o "$out/unit"
 # (1.1.0) the ir and rf433 modules' portable parts: code storage, climate, the 433 MHz logic, pins

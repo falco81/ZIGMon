@@ -178,7 +178,7 @@ v jednom sloupci. Na stránce modulu má každá entita ovládání podle svého
 Každý zámek potřebuje **sériové číslo** (S/N – na štítku a v BLE jménu `EL_<SN>`) a svůj
 **`ble_sign_key`** – tajný klíč, který aplikace Yeelock dostane z cloudu Yeelocku, když zámek
 přidáte do účtu. Kdo zná klíč a je v dosahu BLE, zámek otevře – zacházejte s ním jako s
-fyzickým klíčem. Na stránce **Yeelock** nabízí *Přidat zámek* tři cesty:
+fyzickým klíčem. Na stránce **Yeelock** nabízí *Přidat zámek* čtyři cesty:
 
 - **Účet – import z mého účtu Yeelock.** Zadejte předvolbu země (např. `420`, bez `+`), telefonní
   číslo (bez předvolby) a heslo k Yeelocku. Brána se **jednou, přímo z ESP** přihlásí na
@@ -191,6 +191,13 @@ fyzickým klíčem. Na stránce **Yeelock** nabízí *Přidat zámek* tři cesty
   které jsou ve vašem účtu. Vyberte zámek, doplní se S/N, klíč vložte.
 - **Ručně:** jméno, S/N a klíč v hexu (8–32 bajtů; mezery nebo `:` nevadí). V konzoli:
   `yeelock add "Šuplík" <SN> <klíč>`.
+- **Soubor s klíči** (*Key file*, Yeelock 1.2.0): `zigmon-yeelock-keys.json`, který na počítači vytvoří
+  `python tools/yeelock_key_dump.py` (zeptá se na předvolbu, telefon a heslo, přihlásí se na `api.yeeloc.com`
+  stejně jako import brány a zapíše jméno, S/N a klíč každého zámku; co potřebuje, si sám doinstaluje). Záložka je
+  stejná jako u zámků Tuya: soubor přetáhněte na plochu, klikněte na ni, nebo text vložte. Stránka ho přečte v
+  prohlížeči a bráně pošle jen jméno, S/N a klíč. Záznam, který není zámek (špatné S/N či klíč), soubor odmítne a
+  řekne který. Už přidaný zámek není zaškrtnutý (zaškrtnutím se mu klíč nahradí). Soubor obsahuje klíče – po
+  přidání zámků ho smažte.
 
 Ruční cesta se nespojuje s žádným cloudem. Kdo chce klíč získat na PC, může použít nástroj, ze
 kterého firmware čerpá znalost protokolu: [aso824/yeehack](https://github.com/aso824/yeehack) –
@@ -208,6 +215,13 @@ poslední akci a výsledek a tlačítka **Open** (odemkne a zámek se sám znovu
 
 Pro příkazy Yeelocku musí brána znát čas: nastaví ho NTP (s internetem), jinak ZIGMon prvním
 podepsaným požadavkem, nebo tlačítko *Use this browser's time* na Přehledu.
+
+**Vypínač zámku** (Yeelock 1.2.0, Tuya 1.3.0): každá karta zámku má vypínač (a *Edit* pole *On*). Vypnutý zámek
+brána nechá být – žádný příkaz, kontrola, čtení baterie ani hledání – a ZIGMon ho nevidí (není popsán, nemá stav,
+příkaz na něj dostane 404). Karta zůstane šedá s *Off*, *Edit* a *Delete*; nastavení a klíče zůstanou uložené i
+přes restart. ZIGMon zařízení ponechá jako vypnuté – bez upozornění, v Detect pod „No longer on“ – a po zapnutí je
+to totéž zařízení s historií, klávesami decku, pravidly a scénami. V konzoli: `yeelock item <id> on|off`,
+`tuyalock item <id> on|off`.
 
 ### Zámky Tuya (`tuyalock`, firmware 1.4.0, importy 1.4.1)
 

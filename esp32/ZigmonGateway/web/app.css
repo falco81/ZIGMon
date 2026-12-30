@@ -2291,3 +2291,10 @@ input.bad { border-color: var(--crit); }
 .au-sd-rec { display: inline-flex; align-items: center; gap: 6px; }
 .au-sd-rec input { min-height: 36px; }
 .au-sd-prog { margin-top: 10px; }
+/* (lock switch) a lock switched off on its card: greyed, its switch, Edit and Delete still there */
+.ent.item-off { opacity: .62; }
+.ent.item-off .ent-icon { color: var(--dim); }
+.ent.item-off .item-off-note { margin: 0; }
+.item-sw { display: inline-flex; align-items: center; cursor: pointer; }
+.ent-meta .item-sw { margin-left: auto; }
+.item-sw input.toggle { flex: none; }

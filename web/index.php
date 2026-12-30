@@ -52016,7 +52016,7 @@ function espModPanel(g, m, gwOn) {
       }
       if (kopen) {
         var kl = el('div', 'esp-ents');
-        gone.forEach(function (x) { kl.appendChild(espEntRow(g, {id: x.id, name: x.name, shown: x.name, type: x.type, gone: true, at: x.at, module_off: x.module_off}, gwOn)); });
+        gone.forEach(function (x) { kl.appendChild(espEntRow(g, {id: x.id, name: x.name, shown: x.name, type: x.type, gone: true, at: x.at, module_off: x.module_off, switched_off: x.switched_off}, gwOn)); });
         p.appendChild(kl);
       }
     }
@@ -52028,7 +52028,7 @@ function espModPanel(g, m, gwOn) {
   var MAXE = 8, all = !!ESP.sheet.all[m.id];
   var cut = !all && ents.length > MAXE + 2 ? MAXE : ents.length;
   ents.slice(0, cut).forEach(function (e) { list.appendChild(espEntRow(g, e, gwOn)); });
-  gone.forEach(function (x) { list.appendChild(espEntRow(g, {id: x.id, name: x.name, shown: x.name, type: x.type, gone: true, at: x.at, module_off: x.module_off}, gwOn)); });
+  gone.forEach(function (x) { list.appendChild(espEntRow(g, {id: x.id, name: x.name, shown: x.name, type: x.type, gone: true, at: x.at, module_off: x.module_off, switched_off: x.switched_off}, gwOn)); });
   if (!ents.length && !gone.length) list.appendChild(el('div', 'esp-ents-none', 'It carries nothing yet.'));
   p.appendChild(list);
   if (ents.length > MAXE + 2) {
@@ -53792,7 +53792,7 @@ function espModuleSet(g, m, on) {
    battery, whether it is used (a device of the house), Test (a harmless action: refresh), and
    Remove for one the gateway does not have any more */
 function espEntRow(g, e, gwOn) {
-  var row = el('div', 'esp-ent' + (e.gone ? ' gone' + (e.module_off ? ' kept' : '') : e.used ? '' : ' unused'));
+  var row = el('div', 'esp-ent' + (e.gone ? ' gone' + (e.module_off || e.switched_off ? ' kept' : '') : e.used ? '' : ' unused'));
   row.dataset.entity = e.id;
   var tp = ESP_TYPE[e.type] || ESP_TYPE.unknown;
   if (e.module === 'blepresence' && e.type === 'binary_sensor') tp = ['BLE tag', 'tag'];     // (5.60)
@@ -53802,11 +53802,13 @@ function espEntRow(g, e, gwOn) {
   var en = el('span', 'esp-ent-n');
   en.appendChild(el('b', '', e.shown || e.name));
   en.appendChild(el('span', '', tp[0] + (e.gone && e.module_off ? ' · kept while its module is off' + (e.at ? ', since ' + ago(e.at) : '')
+    // (esp32 PROTOCOL.md 5.4) switched off on the gateway's own page: kept, back as the same device when it is on
+    : e.gone && e.switched_off ? ' · switched off on the gateway, kept' + (e.at ? ' since ' + ago(e.at) : '')
     : e.gone ? ' · gone from the gateway' + (e.at ? ' ' + ago(e.at) : '')
     : e.used ? '' : ' · not used - no device, no card')));
   row.appendChild(en);
   if (e.gone) {
-    row.appendChild(el('span', 'esp-ent-v off', e.module_off ? 'Module off' : 'Gone'));
+    row.appendChild(el('span', 'esp-ent-v off', e.module_off ? 'Module off' : e.switched_off ? 'Switched off' : 'Gone'));
   } else {
     var sa = (e.state && e.state.attrs) || {};
     var sv = e.state ? espState({type: e.type, value: isNum(sa.temperature) ? sa.temperature : e.state.value, busy: e.state.busy,
@@ -58943,12 +58945,19 @@ function espDetect(g, inWizard) {
         kn.appendChild(el('b', '', k.name));
         kn.appendChild(el('span', '', tp[0] + ' · ' + k.id));
         line.appendChild(kn);
+        if (k.switched_off) {
+          // (esp32 PROTOCOL.md 5.4) switched off on the gateway itself: not lost, no alert; switched on, it is back as itself
+          var so = el('span', 'esp-tag', 'switched off on ' + g.name);
+          so.title = 'Switched off on the gateway\'s own page: it is not reached and not reported. Switched on there again, it comes back '
+            + 'as the same device, with its history, deck keys, rules and scenes.';
+          line.appendChild(so);
+        }
         var same = [];
         mods.forEach(function (m) {
           if (m.id !== k.module) return;
           (m.entities || []).forEach(function (e) { if (e.type === k.type) same.push([e.id, e.name + ' (' + e.id + ')']); });
         });
-        if (same.length) {
+        if (same.length && !k.switched_off) {
           var sel = zSelect([['', 'It is now…']].concat(same), '');
           sel.setAttribute('aria-label', 'What ' + k.name + ' is now');
           var go = el('button', 'btn cmd', 'Re-attach');

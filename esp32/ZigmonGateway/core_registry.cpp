@@ -325,6 +325,12 @@ void describe(JsonObject out) {
     if (m->description()) o["description"] = m->description();
     JsonArray ents = o["entities"].to<JsonArray>();
     if (m->enabled()) m->describe(ents);
+    // (PROTOCOL.md 5.4) its items switched off on the gateway: only their ids (additive; none: no key)
+    if (m->enabled()) {
+      JsonArray off = o["off"].to<JsonArray>();
+      m->describeOff(off);
+      if (!off.size()) o.remove("off");
+    }
   }
 }
 

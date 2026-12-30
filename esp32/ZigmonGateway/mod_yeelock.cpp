@@ -34,6 +34,7 @@
 #include "core_cli.h"
 #include "core_util.h"
 #include "core_worker.h"
+#include "lock_item_json.h"
 #include "yeelock_cloud.h"
 #include "yeelock_codes.h"
 #include "yeelock_fast.h"
@@ -95,6 +96,8 @@ struct Lock {
   char timing[100];
   char savedAddr[18];
   uint8_t savedType;
+  // (1.2.0) switched off on its card: the gateway never connects to it, ZIGMon is not told of it (NVS "o<n>")
+  bool off;
 };
 
 // NVS record of a lock (version 1). Only what the user configured; no runtime state.
@@ -152,7 +155,7 @@ class Yeelock : public Module {
  public:
   const char* id() const override { return MOD_ID; }
   const char* name() const override { return "Yeelock locks"; }
-  const char* version() const override { return "1.1.3"; }
+  const char* version() const override { return "1.2.0"; }
   const char* icon() const override { return "lock"; }
   const char* description() const override {
     return "Xiaomi Yeelock drawer and cabinet locks over BLE: open, unlock, lock, battery.";
@@ -180,7 +183,7 @@ class Yeelock : public Module {
   // ---- entities ------------------------------------------------------------------------------
   void describe(JsonArray out) override {
     for (auto& l : locks_) {
-      if (!l.used) continue;
+      if (!l.used || l.off) continue;   // (1.2.0) a lock switched off is not described at all
       JsonObject e = out.add<JsonObject>();
       String eid = entityId(l);
       e["id"] = eid;
@@ -214,14 +217,20 @@ class Yeelock : public Module {
     }
   }
 
+  // (1.2.0, PROTOCOL.md 5.4) the locks switched off here: their entity ids only
+  void describeOff(JsonArray out) override {
+    for (auto& l : locks_)
+      if (l.used && l.off) out.add(entityId(l));
+  }
+
   void state(JsonObject out) override {
     for (auto& l : locks_)
-      if (l.used) fillState(l, out[entityId(l)].to<JsonObject>());
+      if (l.used && !l.off) fillState(l, out[entityId(l)].to<JsonObject>());
   }
 
   bool stateOf(const char* eid, JsonObject out) override {
     Lock* l = byEntity(eid);
-    if (!l) return false;
+    if (!l || l->off) return false;
     fillState(*l, out);
     return true;
   }
@@ -229,6 +238,7 @@ class Yeelock : public Module {
   CommandResult command(const char* eid, const char* action, JsonObjectConst) override {
     Lock* l = byEntity(eid);
     if (!l) return CommandResult::fail(404, "unknown entity");
+    if (l->off) return CommandResult::fail(404, "unknown entity (this lock is switched off on the gateway)");
     int act = parseAction(action);
     if (act < 0) return CommandResult::fail(400, "unknown action (open, unlock, lock, refresh)");
     if (!l->keyLen) return CommandResult::fail(409, "this lock has no sign key");
@@ -245,18 +255,21 @@ class Yeelock : public Module {
   }
 
   void overview(JsonObject out) override {
-    size_t n = 0, low = 0, off = 0, bad = 0;
+    size_t n = 0, low = 0, off = 0, bad = 0, sw = 0;
     for (auto& l : locks_) {
       if (!l.used) continue;
+      if (l.off) { sw++; continue; }   // (1.2.0) switched off: counted apart, never a warning
       n++;
       if (l.battery >= 0 && l.battery < 20) low++;
       if (!l.available) off++;
       if (l.problem == P_WRONG_KEY) bad++;
     }
-    char t[64];
-    if (!n) snprintf(t, sizeof t, "No locks yet");
-    else snprintf(t, sizeof t, "%u lock%s%s", (unsigned)n, n == 1 ? "" : "s",
-                  bad ? ", wrong sign key" : off ? ", some unreachable" : low ? ", battery low" : "");
+    char t[80];
+    if (!n && !sw) snprintf(t, sizeof t, "No locks yet");
+    else if (!n) snprintf(t, sizeof t, "%u lock%s, all switched off", (unsigned)sw, sw == 1 ? "" : "s");
+    else snprintf(t, sizeof t, "%u lock%s%s%s", (unsigned)n, n == 1 ? "" : "s",
+                  bad ? ", wrong sign key" : off ? ", some unreachable" : low ? ", battery low" : "",
+                  sw ? (sw == 1 ? ", 1 off" : ", some off") : "");
     out["text"] = t;
     out["level"] = !n ? "info" : (off || bad) ? "crit" : low ? "warn" : "ok";
     out["count"] = n;
@@ -294,6 +307,7 @@ class Yeelock : public Module {
     k["key"] = "key"; k["label"] = "BLE sign key"; k["type"] = "secret"; k["required"] = true; k["max"] = 100;
     k["pattern"] = "^[0-9A-Fa-f :-]{16,100}$";
     k["help"] = "ble_sign_key in hex (8-32 bytes), from yeehack fetch. Leave empty to keep the stored key.";
+    lockitem::enabledField(it);   // (1.2.0) the lock's own on/off switch
     JsonObject d = c["discover"].to<JsonObject>();
     d["label"] = "Scan for locks";
     d["hint"] = "Nearby Yeelocks (EL_...) appear here; pick one to fill the serial number.";
@@ -303,11 +317,17 @@ class Yeelock : public Module {
     ck["call"] = "check";
     ck["label"] = "Check";
     ck["hint"] = "Connects, reads the battery and sends only a time sync: never unlocks.";
+    lockitem::switchSchema(c);   // (1.2.0) the switch on each lock's card
 
+    // (1.2.0) The ways to get the locks' sign keys besides typing them, as the Tuya locks': the Yeelock account, or a
+    // key file made on a computer (tools/yeelock_key_dump.py). Tabs of the Add sheet (`imports`).
+    JsonArray ims = c["imports"].to<JsonArray>();
 #if GW_YEELOCK_CLOUD
     // "Import from my Yeelock account": a form, then a pick list of the account's locks.
-    JsonObject im = c["import"].to<JsonObject>();
+    JsonObject im = ims.add<JsonObject>();
     im["call"] = "cloud";
+    im["tab"] = "Yeelock account";
+    im["button"] = "Fetch my locks";
     im["label"] = "Import from my Yeelock account";
     im["help"] = "The gateway asks the Yeelock cloud (api.yeeloc.com, verified HTTPS) once for your "
                  "locks and their sign keys. Your password is used for this one request and never "
@@ -324,6 +344,16 @@ class Yeelock : public Module {
     pw["key"] = "password"; pw["label"] = "Yeelock password"; pw["type"] = "password"; pw["required"] = true;
     pw["max"] = 128;
 #endif
+    JsonObject fi = ims.add<JsonObject>();
+    fi["call"] = "keys";
+    fi["tab"] = "Key file";
+    fi["kind"] = "file";
+    fi["format"] = "yeelock";
+    fi["label"] = "Import a key file";
+    fi["button"] = "Read the file";
+    fi["help"] = "zigmon-yeelock-keys.json, as tools/yeelock_key_dump.py writes it on a computer from your Yeelock "
+                 "account (or the cloud's own lock list: lock_name, lock_sn, ble_sign_key). It is read in this browser; "
+                 "only each lock's name, serial number and sign key go to the gateway.";
   }
 
   void settingsGet(JsonObject v) override {
@@ -373,6 +403,7 @@ class Yeelock : public Module {
       o["entity"] = entityId(l);
       o["problem"] = kProblemNames[l.problem];
       o["in_range"] = foundSn(l.sn) != nullptr;
+      o["enabled"] = !l.off;   // (1.2.0)
     }
   }
 
@@ -382,6 +413,8 @@ class Yeelock : public Module {
     const char* sn = jstr(in, "sn", 23, &okS);
     const char* key = jstr(in, "key", 100, &okK);
     const char* wantId = jstr(in, "id", 20, &okI);
+    JsonVariantConst en = in["enabled"];   // (1.2.0) optional: its on/off switch
+    if (!en.isNull() && !en.is<bool>()) { err = "enabled: true or false"; return false; }
     if (!okN || !*nm || !isCleanText(nm, 40)) { err = "name: 1 to 40 characters"; return false; }
     if (strncmp(sn, "EL_", 3) == 0) sn += 3;
     if (!okS || !yeelock::isValidSn(sn)) { err = "serial number: 4 to 20 letters and digits"; return false; }
@@ -426,18 +459,36 @@ class Yeelock : public Module {
     }
     if (snChanged) l->addr[0] = 0;  // look it up again
     secureZero(k, sizeof k);
+    const bool wasOff = itemId && l->off;
+    if (!en.isNull()) l->off = !en.as<bool>();
     save();
     savedId = l->id;
-    LOGI(MOD_ID, "lock %s %s (SN %s)", l->id, itemId ? "updated" : "added", l->sn);
-    events::emitEntity(entityId(*l).c_str(), itemId ? "state" : "added");
+    LOGI(MOD_ID, "lock %s %s (SN %s)%s", l->id, itemId ? "updated" : "added", l->sn, l->off ? ", switched off" : "");
+    // (1.2.0) switched off: ZIGMon is told it went, and nothing more; switched on again: it is back
+    const char* what = lockitem::savedEvent(itemId != nullptr, wasOff, l->off);
+    if (what) events::emitEntity(entityId(*l).c_str(), what);
+    if (l->off) { dropKept(*l); return true; }
     // A new lock or a new key: check it right away (connect, battery, time sync; never unlocks).
     if (!itemId || kl || snChanged) startCheck(*l, nullptr);
     return true;
   }
 
+  // (1.2.0) A lock's own switch: off - the gateway never connects to it (no command, no battery check, no scan for
+  // it) and ZIGMon is told it went ("removed"; describe lists its id under "off"); on - it is back ("added").
+  bool setOn(Lock& l, bool on) {
+    if (l.off == !on) return false;
+    l.off = !on;
+    save();
+    LOGI(MOD_ID, "lock %s switched %s", l.id, on ? "on" : "off");
+    events::emitEntity(entityId(l).c_str(), on ? "added" : "removed");
+    if (!on) dropKept(l);
+    return true;
+  }
+  void dropKept(Lock& l);
+
   // Queues a key check; the result lands in STATE.last (action "check"). jobOut may be null.
   bool startCheck(Lock& l, String* jobOut) {
-    if (!ble::available() || !l.keyLen) return false;
+    if (l.off || !ble::available() || !l.keyLen) return false;
     char job[12];
     String eid = entityId(l);
     jobs::create(eid.c_str(), "check", job);
@@ -492,6 +543,7 @@ class Yeelock : public Module {
     p.println("yeelock scan                               look for nearby locks (EL_...)");
     p.println("yeelock do <id> open|unlock|lock|battery   run an action now");
     p.println("yeelock check <id>                         test reach + key (battery, time sync; never unlocks)");
+    p.println("yeelock item <id> on|off                   switch a lock on or off (off: never reached, not in ZIGMon)");
 #if GW_YEELOCK_CLOUD
     p.println("yeelock fetch <zone> <username>            list your Yeelock account's locks (asks the password)");
     p.println("yeelock import <SN>... | all               add fetched locks (with their sign keys)");
@@ -532,6 +584,7 @@ class Yeelock : public Module {
  public:
   bool cloudStart(const char* zone, const char* user, const char* pass, String& err);
   void cloudFinished(yeelock::CloudLock* got, int n, const String& err);
+  int cloudTake(JsonArrayConst devs, String& err);
   void cloudWipe() {
     secureZero(cloud_, sizeof cloud_);
     nCloud_ = 0;
@@ -693,6 +746,9 @@ class Yeelock : public Module {
       char vk[4] = {'v', (char)('0' + i), 0};
       uint8_t v = p.getUChar(vk, (uint8_t)V_LOCKED);
       l.value = v == V_UNLOCKED ? V_UNLOCKED : V_LOCKED;
+      // (1.2.0) its switch: "o<n>" is there only while it is off (a lock from before is on)
+      char ok[4] = {'o', (char)('0' + i), 0};
+      l.off = p.isKey(ok) && p.getUChar(ok, 0) == 1;
       // (1.1.0) its BLE address, so the first command after a boot connects without a scan
       char ak[4] = {'a', (char)('0' + i), 0};
       uint8_t rec[yeelock::ADDR_RECORD];
@@ -727,6 +783,9 @@ class Yeelock : public Module {
       p.putBytes(k, &r, sizeof r);
       char vk[4] = {'v', (char)('0' + n), 0};
       p.putUChar(vk, l.value == V_UNLOCKED ? (uint8_t)V_UNLOCKED : (uint8_t)V_LOCKED);
+      char ok[4] = {'o', (char)('0' + n), 0};
+      if (l.off) p.putUChar(ok, 1);
+      else if (p.isKey(ok)) p.remove(ok);
       putAddr(p, n, l);
       secureZero(&r, sizeof r);
       n++;
@@ -738,6 +797,8 @@ class Yeelock : public Module {
       if (p.isKey(vk)) p.remove(vk);
       char ak[4] = {'a', (char)('0' + i), 0};
       if (p.isKey(ak)) p.remove(ak);
+      char ok[4] = {'o', (char)('0' + i), 0};
+      if (p.isKey(ok)) p.remove(ok);
     }
     p.end();
   }
@@ -849,7 +910,7 @@ void Yeelock::loop() {
   if (!set_.batteryH || ble::busy() || ble::queued()) return;
   uint32_t every = (uint32_t)set_.batteryH * 3600UL * 1000UL;
   for (auto& l : locks_) {
-    if (!l.used || !l.keyLen || l.pending) continue;
+    if (!l.used || l.off || !l.keyLen || l.pending) continue;   // (1.2.0) one switched off: never
     bool due = l.lastBatteryMs == 0 ? millis() > 120000 : millis() - l.lastBatteryMs > every;
     if (!due) continue;
     l.lastBatteryMs = millis();  // don't retry every minute if it fails
@@ -904,6 +965,17 @@ static void releaseKept() {      // a ble::ReleaseFn
   g_keepWin.close();
 }
 
+// (1.2.0) Nothing to do but run: a job that keeps no hold makes the BLE task close the connection kept for a lock
+// before it runs - the lock just switched off is let go at once, not when its window ends.
+class DropKeptJob : public ble::Job {
+ public:
+  void run() override {}
+};
+
+void Yeelock::dropKept(Lock& l) {
+  if (g_keepWin.active() && strcmp(g_keepWin.lockId(), l.id) == 0) ble::submit(new DropKeptJob());
+}
+
 // The command and notify characteristics: straight from their service when it is known (two small
 // GATT lookups), else a full discovery once, which also learns the service for next time.
 static bool findCommandChars(Yeelock* self, NimBLEClient* cl, NimBLERemoteCharacteristic** cmd, NimBLERemoteCharacteristic** ntf) {
@@ -952,6 +1024,11 @@ void Yeelock::runAction(const char* lockId, Act act, const char* job) {
     Lock* l = byId(lockId);
     if (!l) {
       if (*job) jobs::finish(job, false, "the lock was deleted");
+      return;
+    }
+    if (l->off) {   // (1.2.0) switched off while the job waited: no connect
+      if (l->pending) l->pending--;
+      if (*job) jobs::finish(job, false, "the lock is switched off");
       return;
     }
     copyStr(lc.sn, sizeof lc.sn, l->sn);
@@ -1241,7 +1318,7 @@ void Yeelock::scanDone(const Found* f, size_t n) {
   for (size_t i = 0; i < n; i++) {
     // Cache the address of configured locks: the next command skips the scan.
     Lock* l = bySn(f[i].sn);
-    if (l) {
+    if (l && !l->off) {
       copyStr(l->addr, sizeof l->addr, f[i].addr);
       l->addrType = f[i].addrType;
       l->rssi = f[i].rssi;
@@ -1365,6 +1442,47 @@ void Yeelock::cloudFinished(yeelock::CloudLock* got, int n, const String& err) {
   if (nCloud_) LOGI(MOD_ID, "import with: yeelock import <SN>... | all (or in the web UI)");
 }
 
+// (1.2.0) A key file's locks (zigmon-yeelock-keys.json, read by the page): [{name, sn, sign_key}], at most
+// MAX_LOCKS * 2. Strict: one record that is not a lock (a bad serial number or key) refuses the whole file - and names
+// which, never its key. They wait in RAM as a fetch's do (CLOUD_KEEP_S), for the same pick list and cloud_import.
+int Yeelock::cloudTake(JsonArrayConst devs, String& err) {
+  const size_t MAXC = MAX_LOCKS * 2;
+  if (devs.isNull() || !devs.size()) { err = "no lock in the file"; return -1; }
+  if (devs.size() > MAXC) { err = String("too many locks in the file (at most ") + (unsigned)MAXC + ")"; return -1; }
+  yeelock::CloudLock* got = (yeelock::CloudLock*)bigAlloc(sizeof(yeelock::CloudLock) * MAXC);
+  if (!got) { err = "out of memory"; return -1; }
+  memset(got, 0, sizeof(yeelock::CloudLock) * MAXC);
+  int n = 0;
+  for (JsonVariantConst v : devs) {
+    char why[64];
+    yeelock::CloudLock& c = got[n];
+    bool ok = lockitem::yeelockRecord(v, c.name, sizeof c.name, c.sn, sizeof c.sn, c.key, &c.keyLen, why, sizeof why);
+    if (ok) {
+      for (int k = 0; k < n && ok; k++)
+        if (strcasecmp(got[k].sn, c.sn) == 0) { ok = false; snprintf(why, sizeof why, "serial number %s twice", c.sn); }
+    }
+    if (!ok) {
+      err = String("lock ") + (n + 1) + " in the file: " + why;
+      secureZero(got, sizeof(yeelock::CloudLock) * MAXC);
+      bigFree(got);
+      return -1;
+    }
+    if (!c.name[0]) snprintf(c.name, sizeof c.name, "Yeelock %s", c.sn);
+    n++;
+  }
+  {
+    Guard g;
+    cloudWipe();
+    memcpy(cloud_, got, sizeof(yeelock::CloudLock) * n);
+    nCloud_ = n;
+    cloudAt_ = monoS();
+  }
+  secureZero(got, sizeof(yeelock::CloudLock) * MAXC);
+  bigFree(got);
+  LOGI(MOD_ID, "key file: %d lock(s); sign keys kept in RAM %lu s", n, (unsigned long)CLOUD_KEEP_S);   // never a key
+  return n;
+}
+
 void Yeelock::cloudJson(JsonObject out) {
   out["running"] = cloudRunning_;
   if (nCloud_ < 0) out["error"] = cloudErr_;
@@ -1436,11 +1554,27 @@ int Yeelock::webCall(const char* name, bool post, JsonObjectConst in, JsonObject
   if (strcmp(name, "check") == 0 && post) {
     Lock* l = byId(jstr(in, "id", 23));
     if (!l) { err = "no such lock"; return 404; }
+    if (l->off) { err = "this lock is switched off: switch it on first"; return 409; }
     if (!l->keyLen) { err = "this lock has no sign key"; return 409; }
     String job;
     if (!startCheck(*l, &job)) { err = "busy: too many BLE jobs waiting"; return 409; }
     out["job"] = job;
     return 202;
+  }
+  if (strcmp(name, "enable") == 0 && post) {   // (1.2.0) {id, enabled}
+    Lock* l = byId(jstr(in, "id", 23));
+    if (!l) { err = "no such lock"; return 404; }
+    if (!in["enabled"].is<bool>()) { err = "enabled: true or false"; return 400; }
+    setOn(*l, in["enabled"].as<bool>());
+    out["id"] = l->id;
+    out["enabled"] = !l->off;
+    return 200;
+  }
+  if (strcmp(name, "keys") == 0 && post) {   // (1.2.0) a key file's locks, read by the page
+    if (cloudRunning_) { err = "an import from the account is running"; return 409; }
+    if (cloudTake(in["devices"].as<JsonArrayConst>(), err) < 0) return 400;
+    cloudJson(out);
+    return 200;
   }
   if (strcmp(name, "cloud") == 0) {
     if (post) {
@@ -1499,7 +1633,7 @@ bool Yeelock::cliCommand(Print& p, int argc, char** argv) {
       if (l.battery >= 0) snprintf(bat, sizeof bat, "%d%%", l.battery);
       else copyStr(bat, sizeof bat, "?");
       p.printf("  %-16s %-22s SN %-10s key %-12s battery %-4s %s\n", l.id, l.name, l.sn, keyMask(l), bat,
-               l.value == V_LOCKED ? "locked" : l.value == V_UNLOCKED ? "unlocked" : "");
+               l.off ? "OFF" : l.value == V_LOCKED ? "locked" : l.value == V_UNLOCKED ? "unlocked" : "");
       if (l.haveLast)
         p.printf("  %-16s last: %s %s - %s\n", "", kActNames[l.lastAct], l.lastOk ? "ok" : "FAILED", l.lastMsg);
     }
@@ -1540,6 +1674,15 @@ bool Yeelock::cliCommand(Print& p, int argc, char** argv) {
     String err;
     if (itemDelete(argv[2], err)) p.println("deleted");
     else p.println(err);
+    return true;
+  }
+  if (strcmp(sub, "item") == 0) {   // (1.2.0) yeelock item <id> on|off
+    bool on = argc == 4 && strcmp(argv[3], "on") == 0, off = argc == 4 && strcmp(argv[3], "off") == 0;
+    if (!on && !off) { p.println("usage: yeelock item <id> on|off"); return true; }
+    Lock* l = byId(argv[2]);
+    if (!l) { p.println("no such lock (yeelock list)"); return true; }
+    bool changed = setOn(*l, on);
+    p.printf("%s is %s%s\n", l->id, on ? "on" : "off (not reached, not described to ZIGMon)", changed ? "" : " (it was already)");
     return true;
   }
   if (strcmp(sub, "scan") == 0) {

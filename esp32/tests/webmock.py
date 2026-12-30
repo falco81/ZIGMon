@@ -209,6 +209,16 @@ LOCKS = [
 ]
 if MODE == 'empty':
     LOCKS = []
+for _l in LOCKS:
+    _l['enabled'] = True
+if MODE == 'lockswitch':   # (lock switch) a fourth lock, switched off on the gateway: not described, no state
+    LOCKS.append({'id': 'shed', 'name': 'Shed padlock', 'sn': 'TEST0009', 'key': 'set (..5d)', 'entity': 'yeelock.shed', 'problem': '',
+                  'in_range': False, 'enabled': False})
+LOCK_POSTS = []    # (lock switch) what the page sent to the lock modules' calls (read back at /test/lock_posts)
+ENABLED_ITEM_FIELD = {'key': 'enabled', 'label': 'On', 'type': 'bool', 'default': True,
+                      'help': 'Off: the gateway never connects to this lock (no command, no battery check) and ZIGMon does not see it '
+                              'until it is on again. Its settings and keys are kept.'}
+LOCK_SWITCH = {'call': 'enable', 'key': 'enabled', 'hint': 'Off: never reached and not reported to ZIGMon'}
 
 
 def entity(l):
@@ -244,15 +254,22 @@ SCHEMA = {
             {'key': 'name', 'label': 'Name', 'type': 'text', 'required': True, 'max': 40, 'placeholder': 'Front drawer'},
             {'key': 'id', 'label': 'ID', 'type': 'slug', 'max': 20, 'create_only': True, 'help': 'Part of the entity id yeelock.<id>. Leave empty to derive it from the name.'},
             {'key': 'sn', 'label': 'Serial number', 'type': 'text', 'required': True, 'max': 20, 'pattern': '^(EL_)?[A-Za-z0-9]{4,20}$', 'help': "As on the lock's label, or the BLE name EL_<SN> without EL_."},
-            {'key': 'key', 'label': 'BLE sign key', 'type': 'secret', 'required': True, 'max': 100, 'pattern': '^[0-9A-Fa-f :-]{16,100}$', 'help': 'ble_sign_key in hex (8-32 bytes), from yeehack fetch. Leave empty to keep the stored key.'}],
+            {'key': 'key', 'label': 'BLE sign key', 'type': 'secret', 'required': True, 'max': 100, 'pattern': '^[0-9A-Fa-f :-]{16,100}$', 'help': 'ble_sign_key in hex (8-32 bytes), from yeehack fetch. Leave empty to keep the stored key.'},
+            ENABLED_ITEM_FIELD],
         'discover': {'label': 'Scan for locks', 'hint': 'Nearby Yeelocks (EL_...) appear here; pick one to fill the serial number.'},
         'check': {'call': 'check', 'label': 'Check', 'hint': 'Connects, reads the battery and sends only a time sync: never unlocks.'},
-        'import': {'call': 'cloud', 'label': 'Import from my Yeelock account',
+        'switch': LOCK_SWITCH,
+        # (lock switch) as mod_yeelock.cpp 1.2.0: the account and a key file, tabs as the Tuya locks'
+        'imports': [{'call': 'cloud', 'tab': 'Yeelock account', 'button': 'Fetch my locks', 'label': 'Import from my Yeelock account',
                    'help': 'The gateway asks the Yeelock cloud (api.yeeloc.com, verified HTTPS) once for your locks and their sign keys. Your password is used for this one request and never stored. Adding a lock by hand (S/N + key) works without it.',
                    'fields': [
                        {'key': 'zone', 'label': 'Country code', 'type': 'text', 'required': True, 'max': 4, 'pattern': '^[0-9]{1,4}$', 'placeholder': '420', 'help': "Your phone's country calling code without +."},
                        {'key': 'username', 'label': 'Phone number', 'type': 'text', 'required': True, 'max': 64, 'placeholder': '123456789', 'help': 'Without the country code.'},
-                       {'key': 'password', 'label': 'Yeelock password', 'type': 'password', 'required': True, 'max': 128}]}},
+                       {'key': 'password', 'label': 'Yeelock password', 'type': 'password', 'required': True, 'max': 128}]},
+                    {'call': 'keys', 'tab': 'Key file', 'kind': 'file', 'format': 'yeelock', 'label': 'Import a key file', 'button': 'Read the file',
+                     'help': 'zigmon-yeelock-keys.json, as tools/yeelock_key_dump.py writes it on a computer from your Yeelock account (or the '
+                             "cloud's own lock list: lock_name, lock_sn, ble_sign_key). It is read in this browser; only each lock's name, "
+                             'serial number and sign key go to the gateway.'}]},
 }
 FOUND = [
     {'sn': 'TEST0001', 'label': 'EL_TEST0001', 'detail': '-61 dBm', 'rssi': -61, 'known': True, 'known_as': 'Front drawer'},
@@ -293,9 +310,11 @@ TUYA_SCHEMA = {
             {'key': 'sec_key', 'label': 'Security V2 key', 'type': 'secret', 'max': 16, 'help': "sec_key: 16 characters. Leave empty to keep it, \"-\" to forget it."},
             {'key': 'unlock_check', 'label': 'Unlock check', 'type': 'secret', 'max': 28, 'help': "The lock's ble_unlock_check from the Tuya cloud. Leave empty to keep it, \"-\" to forget it."},
             {'key': 'unlock_dp', 'label': 'Custom: unlock DP', 'type': 'number', 'min': 0, 'max': 255, 'help': 'Only with Custom: the datapoint that opens the lock.'},
-            {'key': 'battery_dp', 'label': 'Battery DP', 'type': 'number', 'min': 0, 'max': 255, 'help': 'residual_electricity, usually 8; 0 = none.'}],
+            {'key': 'battery_dp', 'label': 'Battery DP', 'type': 'number', 'min': 0, 'max': 255, 'help': 'residual_electricity, usually 8; 0 = none.'},
+            ENABLED_ITEM_FIELD],
         'discover': {'label': 'Scan for locks', 'hint': 'Nearby Tuya Bluetooth devices appear here with their uuid; pick one to fill it in. Touch the lock first to wake it.'},
         'check': {'call': 'check', 'label': 'Check', 'hint': 'Connects, logs in with the keys and reads the battery and the datapoints: never unlocks.'},
+        'switch': LOCK_SWITCH,
         # (firmware 1.4.1) the imports: the Tuya cloud project, a key file
         'imports': [
             {'call': 'cloud', 'tab': 'Tuya cloud', 'label': 'Import from my Tuya cloud project', 'button': 'Fetch my locks',
@@ -350,7 +369,11 @@ TUYA_CLOUD = [{'name': 'Kitchen drawer', 'id': 'bf00fakecloud0001', 'local_key':
 TUYA_LOCKS = [{'id': 'box', 'name': 'Bedroom box', 'uuid': 'tuyafake0001box', 'local_key': 'set (..9f)', 'device_id': 'set (..x1)',
                'preset': 'auto', 'decided': 'unlock_check', 'heard': '8=95 21=0', 'version': 'device 1.2, protocol 3.1',
                'unlock_dp': 0, 'battery_dp': 8, 'entity': 'tuyalock.box', 'problem': '', 'in_range': True,
-               'mac': 'dc:23:4f:0a:1b:2c'}]
+               'mac': 'dc:23:4f:0a:1b:2c', 'enabled': True}]
+if MODE == 'lockswitch':
+    TUYA_LOCKS.append({'id': 'attic', 'name': 'Attic chest', 'uuid': 'tuyafake0003off', 'local_key': 'set (..4e)', 'device_id': 'set (..x3)',
+                       'preset': 'auto', 'unlock_dp': 0, 'battery_dp': 8, 'entity': 'tuyalock.attic', 'problem': '', 'in_range': False,
+                       'enabled': False})
 TUYA_FOUND = [
     {'sn': 'tuyafake0001box', 'label': 'tuyafake0001box', 'detail': '-60 dBm, protocol 3, paired', 'rssi': -60, 'known': True,
      'known_as': 'Bedroom box', 'fill': {'uuid': 'tuyafake0001box'}},
@@ -2051,7 +2074,7 @@ def pend():
 
 
 # (1.1.0) the module switch (PROTOCOL.md 11.1): Yeelock and the LED on, as before
-ENABLED = {'screen': MODE == 'core2', 'audio': MODE == 'core2', 'tuyalock': MODE == 'tuya', 'yeelock': True, 'led': True, 'demo': True, 'blesense': MODE in ('ble', 'ble-empty', 'ble-known') or MAX,
+ENABLED = {'screen': MODE == 'core2', 'audio': MODE == 'core2', 'tuyalock': MODE in ('tuya', 'lockswitch'), 'yeelock': True, 'led': True, 'demo': True, 'blesense': MODE in ('ble', 'ble-empty', 'ble-known') or MAX,
            'blepresence': MODE in ('ble', 'ble-empty', 'ble-known') or MODE.startswith('ble-phones'),
            'button': MAX, 'health': MAX}
 ENABLED_FIELD = {'key': 'enabled', 'label': 'Module on', 'type': 'bool',
@@ -2520,7 +2543,7 @@ def ble_api(p, body):
 def all_modules():
     mods = [{'id': 'yeelock', 'name': 'Yeelock locks', 'version': '1.0.0', 'icon': 'lock', 'overview': overview()}, LED_MOD]
     mods += [DEMO_MOD] if MODE == 'generic' else []
-    mods += [dict(TUYA_MOD, overview={'text': '1 lock', 'level': 'ok', 'count': 1})] if MODE == 'tuya' else []
+    mods += [dict(TUYA_MOD, overview={'text': '1 lock', 'level': 'ok', 'count': 1})] if MODE in ('tuya', 'lockswitch') else []
     mods += [dict(BS_MOD, overview=bs_overview()), dict(BP_MOD, overview=bp_overview())]
     mods += [dict(SCR_MOD, overview={'text': 'on, backlight 60%', 'level': 'ok'})] if MODE == 'core2' else []
     mods += [dict(AUD_MOD, overview={'text': 'Speaker: the built-in speaker, idle', 'level': 'ok'})] if MODE == 'core2' else []
@@ -2699,7 +2722,7 @@ class H(BaseHTTPRequestHandler):
                                    'modules': all_modules(), 'safe_mode': MODE == 'safemode',
                                    'jobs': JOBS if LOCKS else []})
         if p == '/state':
-            ents = {k: v for k, v in STATES.items() if any(l['entity'] == k for l in LOCKS)}
+            ents = {k: v for k, v in STATES.items() if any(l['entity'] == k and l.get('enabled', True) for l in LOCKS)}
             ents.update(led_states())
             ents.update(DEMO_STATES)
             if ENABLED['blesense']:
@@ -2793,7 +2816,8 @@ class H(BaseHTTPRequestHandler):
         if p == '/m/tuyalock':
             return self.send(200, module_answer({'ok': True, 'module': dict(TUYA_MOD), 'schema': TUYA_SCHEMA,
                                                  'settings': {'scan_s': 8, 'conn_s': 10, 'battery_h': 12}, 'items': TUYA_LOCKS,
-                                                 'entities': [tuya_entity(l) for l in TUYA_LOCKS], 'states': TUYA_STATES,
+                                                 'entities': [tuya_entity(l) for l in TUYA_LOCKS if l.get('enabled', True)],
+                                                 'states': {k: v for k, v in TUYA_STATES.items() if any(l['entity'] == k and l.get('enabled', True) for l in TUYA_LOCKS)},
                                                  'discover': {'running': False, 'at': 0, 'results': []}}))
         if p == '/m/tuyalock/discover':
             return self.send(200, {'ok': True, 'running': False, 'at': NOW(), 'results': TUYA_FOUND})
@@ -2827,7 +2851,8 @@ class H(BaseHTTPRequestHandler):
         if p == '/m/yeelock':
             return self.send(200, module_answer({'ok': True, 'module': {'id': 'yeelock', 'name': 'Yeelock locks', 'version': '1.0.0', 'icon': 'lock'},
                                                  'schema': SCHEMA, 'settings': {'scan_s': 5, 'conn_s': 10, 'battery_h': 12}, 'items': LOCKS,
-                                                 'entities': [entity(l) for l in LOCKS], 'states': {l['entity']: STATES[l['entity']] for l in LOCKS},
+                                                 'entities': [entity(l) for l in LOCKS if l.get('enabled', True)],
+                                                 'states': {l['entity']: STATES[l['entity']] for l in LOCKS if l.get('enabled', True) and l['entity'] in STATES},
                                                  'discover': {'running': False, 'at': 0, 'results': []}}))
         if p == '/m/led':
             return self.send(200, module_answer({'ok': True, 'module': {k: LED_MOD[k] for k in ('id', 'name', 'version', 'icon')},
@@ -2839,6 +2864,45 @@ class H(BaseHTTPRequestHandler):
             return self.send(200, {'ok': True, 'running': False, 'at': NOW(), 'results': FOUND})
         if p == '/m/yeelock/x/cloud':
             return self.send(200 if body is None else 202, {'ok': True, 'running': False, 'age': 3, 'keep': 600, 'results': CLOUD})
+        # (lock switch) a lock's own switch, the Yeelock key file, the pick of it, an edit
+        lm = re.match(r'^/m/(yeelock|tuyalock)/(x/(enable|keys|cloud_import|cloud_clear)|items/([\w-]+))$', p)
+        if lm and body is not None and (lm.group(1) == 'yeelock' or lm.group(3) == 'enable' or lm.group(4)):
+            LOCK_POSTS.append({'module': lm.group(1), 'call': lm.group(3) or 'item', 'item': lm.group(4), 'body': body})
+            rows = LOCKS if lm.group(1) == 'yeelock' else TUYA_LOCKS
+            if lm.group(3) == 'enable' or lm.group(4):
+                row = next((r for r in rows if r['id'] == (lm.group(4) or body.get('id'))), None)
+                if row is None:
+                    return self.send(404, {'ok': False, 'error': 'no such lock'})
+                if lm.group(3) == 'enable' and not isinstance(body.get('enabled'), bool):
+                    return self.send(400, {'ok': False, 'error': 'enabled: true or false'})
+                if isinstance(body.get('enabled'), bool):
+                    row['enabled'] = body['enabled']
+                if lm.group(4) and body.get('name'):
+                    row['name'] = body['name']
+                return self.send(200, {'ok': True, 'id': row['id'], 'enabled': row['enabled']})
+            if lm.group(3) == 'keys':
+                devs = body.get('devices')
+                if not isinstance(devs, list) or not devs:
+                    return self.send(400, {'ok': False, 'error': 'no lock in the file'})
+                res = []
+                for i, d in enumerate(devs):
+                    if not isinstance(d, dict) or not re.match(r'^[A-Za-z0-9]{4,20}$', str(d.get('sn', ''))) \
+                            or not re.match(r'^[0-9a-f]{16,64}$', str(d.get('sign_key', ''))):
+                        return self.send(400, {'ok': False, 'error': 'lock %d in the file: not right' % (i + 1)})
+                    known = next((l for l in LOCKS if l['sn'].lower() == d['sn'].lower()), None)
+                    r = {'sn': d['sn'], 'name': d.get('name') or 'Yeelock ' + d['sn'], 'key': 'set (..%s)' % d['sign_key'][-2:],
+                         'has_key': True, 'known': bool(known), 'in_range': d['sn'] == 'TEST0005'}
+                    if known:
+                        r['known_as'] = known['name']
+                    res.append(r)
+                return self.send(200, {'ok': True, 'running': False, 'age': 0, 'keep': 600, 'results': res})
+            if lm.group(3) == 'cloud_import':
+                if not body.get('sns'):
+                    return self.send(400, {'ok': False, 'error': 'choose at least one lock'})
+                return self.send(200, {'ok': True, 'added': len(body['sns'])})
+            return self.send(200, {'ok': True})
+        if p == '/test/lock_posts':
+            return self.send(200, {'ok': True, 'posts': LOCK_POSTS})
         if p == '/wifi':
             eu = eth_status()['connected']
             if body is not None and list(body) == ['mode']:   # (1.3.0) the Wi-Fi mode
