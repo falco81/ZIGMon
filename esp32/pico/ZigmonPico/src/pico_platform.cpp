@@ -21,6 +21,8 @@
 #include <hardware/adc.h>
 #include <hardware/flash.h>
 #include <hardware/watchdog.h>
+#include <hardware/irq.h>
+#include <hardware/timer.h>
 #include <malloc.h>
 #include <pico/rand.h>
 #include <pico/time.h>
@@ -524,6 +526,19 @@ __attribute__((section(".uninitialized_data.zgwcrash"))) CrashRec g_crash;
 volatile uint32_t g_rtosAllocFails = 0;
 uint32_t crashCheck(const CrashRec& c) { return c.magic ^ c.kind ^ c.pc ^ c.lr ^ 0xa5a5a5a5u; }
 [[noreturn]] void crashReset() {
+  // (1.16.3) also in two watchdog scratch registers (2 and 3; 0-1 are the boot crumbs, 4-7 the boot ROM's): they survive
+  // the reset for certain, where the RAM record may not - the kind and 3 characters of its words, then the pc (a fault),
+  // the caller (a panic), the length (a freeze: and 4 characters of core 1's task)
+  uint32_t w2 = (g_crash.kind & 0xFF) << 24;
+  for (int i = 0; i < 3 && g_crash.task[i]; i++) w2 |= (uint32_t)(uint8_t)g_crash.task[i] << (16 - 8 * i);
+  uint32_t w3 = g_crash.kind == GW_PICO_CRASH_FAULT ? g_crash.pc : g_crash.kind == GW_PICO_CRASH_PANIC ? g_crash.lr : 0;
+  if (g_crash.kind == GW_PICO_CRASH_HANG) {   // "c0name / c1name": core 1's first 4 characters
+    const char* sl = strchr(g_crash.task, '/');
+    const char* c1 = sl ? sl + 2 : "";
+    for (int i = 0; i < 4 && c1[i]; i++) w3 |= (uint32_t)(uint8_t)c1[i] << (24 - 8 * i);
+  }
+  watchdog_hw->scratch[2] = w2;
+  watchdog_hw->scratch[3] = w3;
   // the watchdog with the shortest delay: the reset reason reads "watchdog", so the next start counts this one as a crash
   watchdog_enable(1, false);
   for (;;) {}
@@ -590,10 +605,12 @@ static void taskOf(int core, char* out, size_t n) {
   for (; nm && nm[i] && i + 1 < n; i++) out[i] = nm[i];
   out[i] = 0;
 }
+static volatile bool g_hangFired = false;
 static bool hangCheck(repeating_timer_t*) {
   uint32_t now = to_ms_since_boot(get_absolute_time());
   uint32_t fed = g_fedMs;
-  if (fed && now - fed > 5000) {
+  if (fed && now - fed > 5000 && !g_hangFired) {
+    g_hangFired = true;
     char a[12], b[12];
     taskOf(0, a, sizeof a);
     taskOf(1, b, sizeof b);
@@ -608,9 +625,23 @@ static bool hangCheck(repeating_timer_t*) {
   return true;
 }
 void gwPicoFed() { g_fedMs = to_ms_since_boot(get_absolute_time()); }
+static repeating_timer_t g_hangTimer1;
+static void hangWatchCore1(void*) {
+  // (1.16.3) a second watch on core 1, its own alarm: one core stuck with its interrupts masked still has the other
+  alarm_pool_t* pool = alarm_pool_create_with_unused_hardware_alarm(2);
+  if (pool) {
+    alarm_pool_add_repeating_timer_ms(pool, -500, hangCheck, nullptr, &g_hangTimer1);
+    irq_set_priority(hardware_alarm_get_irq_num(alarm_pool_hardware_alarm_num(pool)), PICO_HIGHEST_IRQ_PRIORITY);
+  }
+  vTaskDelete(nullptr);
+}
 void gwPicoHangWatch() {
   gwPicoFed();
   add_repeating_timer_ms(-500, hangCheck, nullptr, &g_hangTimer);
+  // the highest priority: FreeRTOS masks only those at or below its syscall level (BASEPRI), so it runs inside them
+  irq_set_priority(hardware_alarm_get_irq_num(alarm_pool_hardware_alarm_num(alarm_pool_get_default())), PICO_HIGHEST_IRQ_PRIORITY);
+  TaskHandle_t h = nullptr;
+  xTaskCreateAffinitySet(hangWatchCore1, "hangw1", 1024, nullptr, configMAX_PRIORITIES - 2, 1 << 1, &h);
 }
 
 // (1.16.3) abort() too (a failed `new`, std::terminate): kept as a panic "abort" with its caller (-Wl,--wrap=abort)
@@ -631,6 +662,24 @@ uint32_t gwPicoRtosAllocFails() { return g_rtosAllocFails; }
 bool gwPicoLastCrash(uint32_t* kind, uint32_t* pc, uint32_t* lr, char* task, size_t taskLen) {
   CrashRec c = g_crash;
   g_crash.magic = 0;
+  // (1.16.3) the scratch copy when the RAM record did not survive
+  uint32_t w2 = watchdog_hw->scratch[2], w3 = watchdog_hw->scratch[3];
+  watchdog_hw->scratch[2] = watchdog_hw->scratch[3] = 0;
+  if ((c.magic != CRASH_MAGIC || c.check != crashCheck(c)) && (w2 >> 24) >= GW_PICO_CRASH_FAULT && (w2 >> 24) <= GW_PICO_CRASH_HANG) {
+    memset(&c, 0, sizeof c);
+    c.kind = w2 >> 24;
+    for (int i = 0; i < 3; i++) c.task[i] = (char)((w2 >> (16 - 8 * i)) & 0xFF);
+    if (c.kind == GW_PICO_CRASH_FAULT) c.pc = w3;
+    else if (c.kind == GW_PICO_CRASH_PANIC) c.lr = w3;
+    else if (c.kind == GW_PICO_CRASH_HANG) {
+      size_t n = strlen(c.task);
+      c.task[n++] = ' '; c.task[n++] = '/'; c.task[n++] = ' ';
+      for (int i = 0; i < 4; i++) { char ch = (char)((w3 >> (24 - 8 * i)) & 0xFF); if (ch) c.task[n++] = ch; }
+      c.task[n] = 0;
+    }
+    c.magic = CRASH_MAGIC;
+    c.check = crashCheck(c);
+  }
   if (c.magic != CRASH_MAGIC || c.check != crashCheck(c) || (c.kind != GW_PICO_CRASH_FAULT && c.kind != GW_PICO_CRASH_STACK && c.kind != GW_PICO_CRASH_PANIC && c.kind != GW_PICO_CRASH_HANG))
     return false;
   if (kind) *kind = c.kind;
