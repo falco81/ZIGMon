@@ -939,8 +939,8 @@ def pico_problems(ota, uf2=None):
     """(Pico) [] when an update image (and its UF2) are a Pico 2 W build of one program, else what is wrong."""
     try:
         mk, prog = pico_ota_parts(ota)
-    except ValueError as x:
-        return [str(x)]
+    except (ValueError, zlib.error) as x:   # (5.96.2) a damaged image: said, not a traceback
+        return ['not a readable Pico update image (%s)' % x]
     bad = []
     if len(prog) > PICO_APP_MAX:
         bad.append('the program is %d bytes: the Pico 2 W build may take at most %d (2 MB of flash)' % (len(prog), PICO_APP_MAX))
@@ -1294,6 +1294,9 @@ def check(dist=DIST, sketch=SKETCH):
                 ud, od = (dist / str(u.get('file'))).read_bytes(), (dist / str(e.get('file'))).read_bytes()
             except OSError:
                 bad.append('the build for %s/%s has no UF2 in esp32/dist' % key)
+                continue
+            if len(od) != e.get('size') or hashlib.sha256(od).hexdigest() != e.get('sha256'):
+                bad.append('esp32/dist/%s is not the file firmware.json describes (size or SHA-256)' % e.get('file'))
                 continue
             if len(ud) != u.get('size') or hashlib.sha256(ud).hexdigest() != u.get('sha256'):
                 bad.append('esp32/dist/%s is not the UF2 firmware.json describes (size or SHA-256)' % u.get('file'))

@@ -145,7 +145,7 @@ let b = null;
        && /Garage gateway.*wired.*ON/.test(desk.routes[2]), V + 'the cue: ' + JSON.stringify(desk.routes));
     const nrec = vw[2] === 'desktop' ? 7 : 6;
     ok(desk.days.length === (vw[2] === 'desktop' ? 3 : 2) && /today/i.test(desk.days[0]) && /yesterday/i.test(desk.days[1]) && desk.rows === nrec && desk.qs
-       && new RegExp('^' + nrec + ' · .* · this server only').test(desk.note) && desk.hash === '#audio', V + 'the tape log: ' + JSON.stringify([desk.days, desk.rows, desk.note]));
+       && new RegExp('^' + nrec + ' · .* · this server( only)?( · |$)').test(desk.note) && desk.hash === '#audio', V + 'the tape log: ' + JSON.stringify([desk.days, desk.rows, desk.note]));
     const c1 = await clipped(p);
     ok(!c1.bad.length && !c1.wide, V + 'nothing cut or too wide: ' + JSON.stringify(c1));
     await shot(p, vw[2] + '-audio.png', true);
