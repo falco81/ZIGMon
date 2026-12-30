@@ -340,6 +340,17 @@ static void testSettings() {
   CHECK(check(b, bt, buf, sizeof buf) != nullptr);
   b = s; b.recordMaxS = 0;
   CHECK(check(b, bt, buf, sizeof buf) != nullptr);
+  // (1.15.10) the M5Stack Core2: Bluetooth AND its built-in speaker on fixed I2S pins - its settings save
+  {
+    Caps c2 = capsFor(true);
+    c2.i2sOut = true;
+    Settings k = s;
+    k.i2sBclk = 12; k.i2sLrclk = 0; k.i2sDout = 2;
+    CHECK(check(k, c2, buf, sizeof buf) == nullptr);
+    CHECK(check(k, bt, buf, sizeof buf) != nullptr);      // a Bluetooth board without I2S: still refused
+    k.micSck = 5; k.micWs = 6; k.micSd = 7;
+    CHECK(check(k, c2, buf, sizeof buf) != nullptr);      // no I2S microphone on it
+  }
   // I2S: all three or none; no pin twice; none on the Bluetooth board
   b = s; b.i2sBclk = 26; b.i2sLrclk = 25;
   CHECK(check(b, i2s, buf, sizeof buf) != nullptr);
