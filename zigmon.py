@@ -13724,10 +13724,33 @@ class EspGateways(object):
                     if ESP_ACTION_RE.match(a) and a not in BINDING_ACTIONS:
                         ESP_ACTION_WORDS.add(a)
 
+    ESP_KEEP_WAIT_S = 0.3        # (5.95.4) a call waits this long for the gateway's kept connection, else opens its own
+    ESP_KEEP_IDLE_S = 60.0       # ... and one idle longer than this is made new (a gateway purges idle sessions)
+
     def _esp_call(self, row, method, path, obj=None, timeout=None, raw=None, keep=None):
+        """One signed call. (5.95.4) Every call without a connection of its own goes on the gateway's one kept connection
+        (a TLS handshake took hundreds of ms on the ESP32, for each call - a deck tile's picture, a state, a push);
+        when another call holds it, after ESP_KEEP_WAIT_S on a connection of its own, as before."""
         host, port, _ = esp_address(row['address'])
-        return esp_signed(host, port, row['fingerprint'], row['key'], method, ESP_BASE + path, obj,
-                          timeout or self.ESP_TIMEOUT_S, raw=raw, keep=keep)
+        held = None
+        if keep is None and row.get('id'):
+            rt = self._esp_rt_of(row['id'])
+            pair = rt.get('keep_ctl')
+            if pair is None:
+                with self._esp_lock:
+                    pair = rt.setdefault('keep_ctl', (EspKeep(), threading.Lock(), [0.0]))
+            if pair[1].acquire(timeout=self.ESP_KEEP_WAIT_S):
+                held = pair
+                keep = pair[0]
+                if time.monotonic() - pair[2][0] > self.ESP_KEEP_IDLE_S:
+                    keep.close()
+        try:
+            return esp_signed(host, port, row['fingerprint'], row['key'], method, ESP_BASE + path, obj,
+                              timeout or self.ESP_TIMEOUT_S, raw=raw, keep=keep)
+        finally:
+            if held is not None:
+                held[2][0] = time.monotonic()
+                held[1].release()
 
     def _esp_name_of(self, row, ent):
         dev = self.store.device(self.esp_device_id(row['id'], ent['id'])) or {}
@@ -18464,6 +18487,8 @@ class EspGateways(object):
             rt['gen'] = -1
             if rt.get('wake'):
                 rt['wake'].set()
+            if rt.get('keep_ctl'):
+                rt['keep_ctl'][0].close()                # (5.95.4) its kept connection
             self._esp_rt.pop(gwid, None)
         for eid in [e['id'] for e in self.esp_entities(row)] + list(row.get('gone') or {}) + \
                 [m + self.ESP_RECEIVER_SUFFIX for m in row.get('receivers') or {}]:

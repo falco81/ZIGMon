@@ -162,5 +162,46 @@ check(hold(Holds({'have': True, 'rev': 1}), {'name': 'g'}, {}, 'screens', '/m/sc
 check(hold(Holds(zigmon.EspError('http', 'not found', 404)), {'name': 'g'}, {}, 'deck', '/m/deck/status', 2) is True, 'no answer: left as it is')
 check(hold(Holds({'ok': True}), {'name': 'g'}, {}, 'screens', '/m/x/status', 2) is True, 'an answer without "have": left')
 
+# one kept connection per gateway for every call; a call while it is busy: its own, after a short wait
+class Calls(object):
+    ESP_TIMEOUT_S = 5.0
+    ESP_KEEP_WAIT_S = 0.05
+    ESP_KEEP_IDLE_S = 60.0
+
+    def __init__(self):
+        self._esp_lock = threading.Lock()
+        self.rt = {}
+
+    def _esp_rt_of(self, gid):
+        return self.rt.setdefault(gid, {})
+
+
+seen = []
+real = zigmon.esp_signed
+try:
+    def fake(host, port, pin, key, method, path, obj, timeout, raw=None, keep=None):
+        seen.append(keep)
+        if path.endswith('/slow'):
+            time.sleep(0.3)
+        return 200, {}
+    zigmon.esp_signed = fake
+    c = Calls()
+    row = {'id': 'g1', 'address': '192.0.2.9:443', 'fingerprint': 'aa', 'key': '00'}
+    call = zigmon.EspGateways._esp_call
+    call(c, row, 'GET', '/a'); call(c, row, 'POST', '/b', {})
+    check(seen[0] is not None and seen[0] is seen[1], 'calls one after another: the same kept connection')
+    own = zigmon.EspKeep()
+    call(c, row, 'GET', '/events', keep=own)
+    check(seen[2] is own, 'a call with its own connection keeps it')
+    th2 = threading.Thread(target=call, args=(c, row, 'GET', '/slow'))
+    th2.start(); time.sleep(0.05)
+    call(c, row, 'GET', '/c')
+    th2.join()
+    check(seen[3] is seen[0] and seen[4] is None, 'a call while it is busy: a connection of its own')
+    call(c, {'id': 'g2', 'address': '192.0.2.10:443', 'fingerprint': 'bb', 'key': '00'}, 'GET', '/d')
+    check(seen[5] is not None and seen[5] is not seen[0], 'another gateway: its own kept connection')
+finally:
+    zigmon.esp_signed = real
+
 print('review5954 deck tiles at once: ' + ('all good' if not bad else '%d failed' % len(bad)))
 sys.exit(1 if bad else 0)
