@@ -423,11 +423,12 @@ class Audio : public Module {
 
   bool start() override {
 #if GW_WITH_BT_CLASSIC
-    // Bluedroid's memory was handed back at boot (btClassicInUse() below read the switch as off): a restart brings it
-    if (btMemReleased(BT_MODE_CLASSIC_BT)) return false;
     // (1.15.9) not here at the start: in loop(), once the network and HTTPS run and only when the settings need it
     btWant_ = btNeeded(set_.role, GW_IS_CORE2 != 0, builtin_, micBuiltin_);
     btTried_ = false;
+    // Bluedroid's memory was handed back at boot (btClassicInUse() below read the switch as off, or the settings
+    // wanted no Bluetooth): a restart brings it
+    if (btWant_ && btMemReleased(BT_MODE_CLASSIC_BT)) return false;
 #endif
 #if !GW_IS_LINUX
     claimPins();
@@ -2275,6 +2276,13 @@ void Audio::btMaybeStart() {
   btWant_ = want;
   if (!btWant_ || btOk_ || btTried_ || !signal::httpsUp() || millis() < 8000) return;
   btTried_ = true;
+  if (btMemReleased(BT_MODE_CLASSIC_BT)) {   // (1.15.10) its memory given back at the start (no Bluetooth wanted then)
+    const char* t = "Bluetooth's memory was given to the gateway at its start (no Bluetooth was wanted then): restart "
+                    "the gateway to use Bluetooth";
+    LOGW(MOD, "%s", t);
+    lastError(t);
+    return;
+  }
   size_t fr = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
   size_t lb = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
   if (!btRoom(fr, lb)) {
@@ -3225,14 +3233,21 @@ Module* audioModule() { return bigStatic<Audio>(); }
 // (1.12.0) The Arduino core hands Bluetooth Classic's controller memory back to the heap at boot unless this says it is
 // used: so only while the audio module is switched on (its switch read from NVS; switched on later, the module asks
 // for a restart). BLE's memory is always handed back (bleInUse() stays false: no BLE in this image).
+// (1.15.10) ... and only when its settings want Bluetooth (gw::audio::btNeeded): an M5Stack Core2 playing to its built-in
+// speaker and recording from its built-in microphone gets the controller's memory back - tens of KB of internal RAM
 extern "C" bool btClassicInUse(void) {
   nvs_handle_t h;
-  uint8_t on = 0;
+  uint8_t on = 0, role = gw::audio::R_SPEAKER, out = 1, in = 1;
   if (nvs_open("m_audio", NVS_READONLY, &h) == ESP_OK) {
     if (nvs_get_u8(h, "enabled", &on) != ESP_OK) on = 0;
+    gw::audio::Settings st;
+    size_t n = sizeof st;
+    if (nvs_get_blob(h, "cfg", &st, &n) == ESP_OK && n == sizeof st && st.ver == 1) role = st.role;
+    if (nvs_get_u8(h, "c2out", &out) != ESP_OK) out = 1;
+    if (nvs_get_u8(h, "c2in", &in) != ESP_OK) in = 1;
     nvs_close(h);
   }
-  return on != 0;
+  return on != 0 && gw::audio::btNeeded(role, GW_IS_CORE2 != 0, out != 0, in != 0);
 }
 #endif
 

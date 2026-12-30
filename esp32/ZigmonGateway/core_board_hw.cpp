@@ -223,6 +223,16 @@ static void idTick() {
   idShow(ph == 0);
 }
 
+// (1.15.10) the PSRAM the chip can use: the board's, but at most 4 MB on the classic ESP32, which maps no more (the
+// M5Stack Core2's 8 MB chip shows 4 MB - not a fault to warn about)
+uint32_t psramUsable() {
+  uint32_t b = current().psramBytes;
+#if CONFIG_IDF_TARGET_ESP32
+  if (b > 4096u * 1024u) b = 4096u * 1024u;
+#endif
+  return b;
+}
+
 void begin() {
   load();
   claim();
@@ -234,11 +244,7 @@ void begin() {
   else
     LOGI("board", "%s", p.name);
   uint32_t ps = mem::stats().psramTotal;
-  uint32_t want = p.psramBytes;
-#if CONFIG_IDF_TARGET_ESP32
-  // (1.15.10) the classic ESP32 maps at most 4 MB of PSRAM (the M5Stack Core2's 8 MB chip shows 4 MB): not a fault
-  if (want > 4096u * 1024u) want = 4096u * 1024u;
-#endif
+  uint32_t want = psramUsable();
   if (want && ps + 512u * 1024u < want)
     LOGW("board", "PSRAM: %lu KB found, the board has %lu KB (Tools > PSRAM: %s)", (unsigned long)(ps / 1024),
          (unsigned long)(p.psramBytes / 1024), p.psramOctal ? "OPI PSRAM" : "QSPI PSRAM");

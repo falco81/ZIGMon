@@ -183,6 +183,7 @@ struct Profile {
 };
 
 const Profile& current();                      // the profile this image is built for
+uint32_t psramUsable();                         // (1.15.10) its PSRAM the chip can use (the classic ESP32: at most 4 MB)
 const Profile* byKey(const char* key);         // nullptr when unknown
 const Profile& of(uint8_t id);                 // GW_BOARD_* (unknown: the generic one)
 inline const char* key() { return current().key; }
