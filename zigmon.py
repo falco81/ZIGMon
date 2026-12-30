@@ -18356,7 +18356,7 @@ class EspGateways(object):
 
     def _esp_sd_err(self, e):
         if isinstance(e, EspError) and e.status == 404 and 'not found' in str(e.words):
-            return ValueError('its firmware has no microSD file manager yet: update it (gateway firmware 1.17 or newer)')
+            return ValueError('its firmware has no microSD file manager yet: update the gateway\'s firmware')
         return e
 
     def esp_sd_post(self, row, act, body, by):
