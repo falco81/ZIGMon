@@ -350,7 +350,125 @@ static void testMotion() {
   CHECK(!strcmp(imuName(IMU_MPU6886), "MPU6886") && !strcmp(imuName(IMU_NONE), "none"));
 }
 
+// (sdcard 1.1.0) the System page's file manager: any path, made canonical; what is refused
+static void testFmPaths() {
+  printf("the file manager's paths\n");
+  char o[FM_PATH];
+  CHECK(fmClean("/", o, sizeof o) && !strcmp(o, "/") && fmIsRoot(o));
+  CHECK(fmClean("", o, sizeof o) && !strcmp(o, "/"));
+  CHECK(!fmClean("/", o, sizeof o, false) && !o[0]);
+  CHECK(fmClean("a//b/", o, sizeof o) && !strcmp(o, "/a/b"));
+  CHECK(fmClean("sd:/Music/Holiday 2026 (best).mp3", o, sizeof o) && !strcmp(o, "/Music/Holiday 2026 (best).mp3"));
+  CHECK(fmClean("/photos/\xc5\xbelut\xc3\xbd k\xc5\xaf\xc5\x88.jpg", o, sizeof o));   // UTF-8 names kept
+  CHECK(fmClean("/.hidden/x", o, sizeof o) && !strcmp(o, "/.hidden/x"));             // a dot first is a name
+  for (const char* bad : {"/..", "/a/../b", "../x", "/a/./b", "/a/b.", "/a/b ", "/a\\b", "/a:b", "/a*b", "/a?b",
+                          "/a\"b", "/a<b", "/a>b", "/a|b", "/a\x01" "b", "/a\x7f"}) {
+    CHECK(!fmClean(bad, o, sizeof o) && !o[0]);
+  }
+  CHECK(!fmClean(nullptr, o, sizeof o));
+  std::string longName(FM_NAME, 'x');
+  CHECK(!fmClean(("/" + longName).c_str(), o, sizeof o));                              // a name of FM_NAME bytes: too long
+  CHECK(fmClean(("/" + longName.substr(1)).c_str(), o, sizeof o));                     // FM_NAME - 1: fine
+  std::string deep;
+  while (deep.size() < FM_PATH) deep += "/abcdefghij";
+  CHECK(!fmClean(deep.c_str(), o, sizeof o));                                          // the whole path too long
+  char small[8];
+  CHECK(!fmClean("/abcdefgh", small, sizeof small) && !small[0]);                      // not in the buffer
+  CHECK(!strcmp(fmBase("/a/b/c.txt"), "c.txt") && !strcmp(fmBase("/"), ""));
+  fmParent("/a/b/c.txt", o, sizeof o);
+  CHECK(!strcmp(o, "/a/b"));
+  fmParent("/a", o, sizeof o);
+  CHECK(!strcmp(o, "/"));
+  CHECK(fmJoin("/", "x.bin", o, sizeof o) && !strcmp(o, "/x.bin"));
+  CHECK(fmJoin("/rec", "a.wav", o, sizeof o) && !strcmp(o, "/rec/a.wav"));
+  CHECK(!fmJoin("/rec", "../a.wav", o, sizeof o) && !fmJoin("/rec", "a/b", o, sizeof o) && !fmJoin("/rec", "", o, sizeof o));
+  char u[64];
+  const char* q = "%2Fmusic%2FHoliday%20(best)+1.mp3";
+  CHECK(fmUrlDecode(q, strlen(q), u, sizeof u) && !strcmp(u, "/music/Holiday (best) 1.mp3"));
+  q = "%C5%BElut%C3%BD";
+  CHECK(fmUrlDecode(q, strlen(q), u, sizeof u) && !strcmp(u, "\xc5\xbelut\xc3\xbd"));
+  CHECK(!fmUrlDecode("%2", 2, u, sizeof u) && !fmUrlDecode("%zz", 3, u, sizeof u) && !fmUrlDecode("a%00b", 5, u, sizeof u));
+  CHECK(!fmUrlDecode("abcdefgh", 8, u, 8) && fmUrlDecode("abcdefg", 7, u, 8));
+  CHECK(fmInside("/a", "/a") && fmInside("/a", "/a/x") && !fmInside("/a", "/ab") && !fmInside("/a/x", "/a") && fmInside("/", "/q"));
+}
+
+// (sdcard 1.1.0) the card's first sector: an MBR with partitions, a FAT volume without one, a GPT, nothing
+static void testMbr() {
+  printf("the partitions\n");
+  uint8_t s[512];
+  Part p[4];
+  int n = -1;
+  memset(s, 0, sizeof s);
+  CHECK(parseMbr(s, 1000, p, &n) == MBR_NONE && n == 0);                               // no signature
+  s[510] = 0x55; s[511] = 0xAA;
+  // one FAT32 partition from 8192, 31 116 288 sectors (as a 16 GB card comes)
+  uint8_t* e = s + 446;
+  e[0] = 0x00; e[4] = 0x0C; le32(e + 8, 8192); le32(e + 12, 31116288);
+  CHECK(parseMbr(s, 31124480, p, &n) == MBR_TABLE && n == 1 && p[0].type == 0x0C && p[0].lba == 8192 && p[0].sectors == 31116288 && !p[0].boot);
+  CHECK(!strcmp(partTypeName(p[0].type), "FAT32") && !strcmp(mbrKindName(MBR_TABLE), "mbr"));
+  // a second, Linux, bootable
+  e = s + 446 + 16;
+  e[0] = 0x80; e[4] = 0x83; le32(e + 8, 31124480 - 100000); le32(e + 12, 100000);
+  CHECK(parseMbr(s, 31124480, p, &n) == MBR_TABLE && n == 2 && p[1].boot && !strcmp(partTypeName(p[1].type), "Linux"));
+  // a broken status byte: not a partition table
+  s[446 + 32] = 0x12;
+  CHECK(parseMbr(s, 31124480, p, &n) == MBR_TABLE && n == 2);                          // the two before it
+  s[446] = 0x33;
+  CHECK(parseMbr(s, 31124480, p, &n) == MBR_NONE);
+  // GPT: the protective entry
+  memset(s, 0, 510);
+  e = s + 446; e[4] = 0xEE; le32(e + 8, 1); le32(e + 12, 0xFFFFFFFF);
+  CHECK(parseMbr(s, 1000, p, &n) == MBR_GPT && n == 1 && !strcmp(partTypeName(0xEE), "GPT"));
+  // a FAT32 volume at sector 0 (no partition table: "superfloppy")
+  memset(s, 0, 510);
+  s[0] = 0xEB; memcpy(s + 82, "FAT32   ", 8); le32(s + 32, 7744512);
+  CHECK(parseMbr(s, 7744512, p, &n) == MBR_SUPERFLOPPY && n == 1 && p[0].lba == 0 && p[0].sectors == 7744512 && p[0].type == 0x0C);
+  // exFAT at sector 0: none (it is not FAT)
+  memset(s, 0, 510);
+  s[0] = 0xEB; memcpy(s + 3, "EXFAT   ", 8);
+  CHECK(parseMbr(s, 1000, p, &n) == MBR_NONE && n == 0);
+  CHECK(!strcmp(partTypeName(0x07), "exFAT / NTFS") && !strcmp(partTypeName(0x42), "other"));
+}
+
+// (sdcard 1.1.0) the format's progress: the FAT's size as f_mkfs reckons it, the phases, the percentage
+static void testFmtProgress() {
+  printf("the format's progress\n");
+  CHECK(mkfsCluster(31116288) == 64 && mkfsCluster(4000000) == 32 && mkfsCluster(0x20000) == 2 && mkfsCluster(100000) == 1);
+  // 16 GB: 31 116 288 / 64 = 486 192 clusters, 4 bytes each -> 3799 sectors
+  CHECK(mkfsFatSectors(31116288) == (486192u * 4 + 8 + 511) / 512 && mkfsFatSectors(31116288) == 3799);
+  FmtProgress f;
+  CHECK(!f.running() && f.pct() == 0 && !strcmp(fmtPhaseName(f.phase), "idle"));
+  f.begin(1000);
+  CHECK(f.running() && f.phase == FP_UNMOUNT && f.pct() == 2 && f.elapsed(1500) == 500);
+  f.to(FP_START);
+  CHECK(f.pct() == 5);
+  f.card(31116288);
+  CHECK(f.phase == FP_FAT && f.fat == 3799 && f.root == 64 && f.pct() == 6);
+  f.wrote(2);
+  f.wrote(1900);
+  CHECK(f.phase == FP_FAT && f.pct() > 45 && f.pct() < 50);
+  int last = f.pct();
+  for (int i = 0; i < 30; i++) {
+    f.wrote(64);
+    CHECK(f.pct() >= last);   // never backwards
+    last = f.pct();
+  }
+  CHECK(f.phase == FP_ROOT && f.pct() == 93);
+  f.wrote(64);
+  CHECK(f.phase == FP_ROOT);
+  f.to(FP_REMOUNT);
+  CHECK(f.pct() == 97 && !strcmp(fmtPhaseWords(f.phase), "Mounting the new file system"));
+  f.end(true, 4000);
+  CHECK(!f.running() && f.pct() == 100 && f.elapsed(9000) == 3000 && !strcmp(fmtPhaseName(f.phase), "done"));
+  f.begin(10);
+  f.end(false, 20);
+  CHECK(f.phase == FP_FAILED && !f.running() && !strcmp(fmtPhaseName(f.phase), "failed"));
+}
+
 int main() {
+  testFmPaths();
+  testMbr();
+  testFmtProgress();
   testWav();
   testMp3();
   testNames();

@@ -31,6 +31,7 @@
 #include "core_ti.h"
 #include "mod_tiradio.h"
 #include "core_proto.h"
+#include "core_sdfm.h"
 #include "core_registry.h"
 #include "core_signal.h"
 #include "core_sys.h"
@@ -494,8 +495,10 @@ esp_err_t zigmon(httpd_req_t* req) {
 #else
   const bool isPscr = false;
 #endif
-  const bool isChunk = isFwChunk || isKnown || isWifiOwn || isFallback || isZbNames || isPscr;
-  const size_t cap = (isKnown || isZbNames || isPscr) ? GW_KNOWN_BODY : isFwChunk ? GW_OTA_CHUNK
+  // (sdcard 1.1.0, PROTOCOL.md 29) a piece of a file for the microSD card: raw bytes, up to 16 KB, signed as any body
+  const bool isSdChunk = post && strcmp(route, "/zigmon/v1/sdcard/upload") == 0;
+  const bool isChunk = isFwChunk || isKnown || isWifiOwn || isFallback || isZbNames || isPscr || isSdChunk;
+  const size_t cap = (isKnown || isZbNames || isPscr) ? GW_KNOWN_BODY : (isFwChunk || isSdChunk) ? GW_OTA_CHUNK
                      : (isWifiOwn || isFallback || (post && (strcmp(route, "/zigmon/v1/firmware/offer") == 0 || strcmp(route, "/zigmon/v1/radio-firmware/offer") == 0)))
                          ? GW_MAX_BODY_BIG
                          : GW_MAX_BODY;
@@ -530,6 +533,7 @@ esp_err_t zigmon(httpd_req_t* req) {
   bool zbPush = false;      // (21) likewise
   bool fbPush = false;      // (20) likewise
   bool pscrPush = false;    // (26) likewise
+  bool sdLater = false;     // (29) the microSD card's file manager, outside the lock
   JsonDocument in(jsonAlloc());
   uint32_t after = 0, wait = 0;
   {
@@ -615,6 +619,9 @@ esp_err_t zigmon(httpd_req_t* req) {
       }
     } else if (isPscr) {                                            // (26) the Core2's screens
       pscrPush = true;
+    } else if (strncmp(route, "/zigmon/v1/sdcard", 17) == 0 && (route[17] == 0 || route[17] == '/')) {   // (29)
+      if (post && !jsonOk) https::error(r, 400, perr.c_str());
+      else sdLater = true;
     } else if (post && !jsonOk) {
       https::error(r, 400, perr.c_str());
     } else if (strncmp(route, "/zigmon/v1/m/", 13) == 0) {          // (1.12.0) PROTOCOL.md 24
@@ -691,6 +698,10 @@ esp_err_t zigmon(httpd_req_t* req) {
       https::error(r, 404, "this board has no second radio");
 #endif
     }
+  }
+  if (sdLater) {   // (29) the microSD card: slow, outside the lock
+    if (isSdChunk) sdfm::upload(req, raw.p, raw.n, "ZIGMon", r);
+    else if (!sdfm::route(route + 17, post, in.as<JsonObjectConst>(), "ZIGMon", r)) https::error(r, 404, "not found");
   }
   if (knownPush) known::push(raw.p, raw.n, r);
   if (ownPush) wifisniffOwnPush(raw.p, raw.n, r);

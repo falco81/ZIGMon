@@ -34,6 +34,8 @@
 #include "core_pairing.h"
 #include "core_registry.h"
 #include "core_settings.h"
+#include "core_sdcard.h"
+#include "core_sdfm.h"
 #include "core_signal.h"
 #include "core_storage.h"
 #include "core_sys.h"
@@ -414,6 +416,7 @@ void silentOut(JsonObject o);   // (1.6.4) below
 void systemGet(Ctx& c) {
   JsonDocument d(jsonAlloc());
   d["fw"] = GW_FW_VERSION;
+  d["sd_slot"] = GW_WITH_SDCARD != 0;   // (sdcard 1.1.0) the System page's microSD card section
   d["model"] = chipModel();
   esp_chip_info_t ci;
   esp_chip_info(&ci);
@@ -883,7 +886,7 @@ void stateGet(Ctx& c) {
 
 // (1.0.3) POST /api/fw/chunk?offset=N: the raw bytes of a firmware upload. The session and the
 // CSRF token are checked before the body is read.
-esp_err_t fwChunkWeb(httpd_req_t* req, https::Response& r, bool backupFile = false) {
+esp_err_t fwChunkWeb(httpd_req_t* req, https::Response& r, bool backupFile = false, bool sdFile = false) {
   char cookie[512], tok[33], csrfHdr[40];
   https::header(req, "Cookie", cookie, sizeof cookie);
   auth::tokenFromCookie(cookie, tok);
@@ -902,6 +905,7 @@ esp_err_t fwChunkWeb(httpd_req_t* req, https::Response& r, bool backupFile = fal
   size_t n = 0;
   int st = https::readBodyRaw(req, GW_OTA_CHUNK, &raw, &n);
   if (st) https::error(r, st, st == 413 ? "a chunk is at most 16 KB" : st == 503 ? "no memory for the chunk" : "could not read the body");
+  else if (sdFile) sdfm::upload(req, raw, n, "the web UI", r);   // (sdcard 1.1.0) a piece of a file for the microSD card
   else if (backupFile) backupChunk(req, raw, n, r);   // (1.3) a backup file being restored
   else fwChunk(req, ota::By::Web, raw, n, r);
   if (backupFile && raw) secureZero(raw, n);
@@ -918,10 +922,12 @@ esp_err_t web(httpd_req_t* req) {
   const bool post = req->method == HTTP_POST;
   if (post && strcmp(route, "/fw/chunk") == 0) return fwChunkWeb(req, r);
   if (post && strcmp(route, "/backup/chunk") == 0) return fwChunkWeb(req, r, true);   // (1.3)
+  if (post && strcmp(route, "/sdcard/upload") == 0) return fwChunkWeb(req, r, false, true);   // (sdcard 1.1.0)
   if (!post && strncmp(route, "/dl/", 4) == 0) return download::serve(req);   // (1.3.0) its own session check
   bool firmware = false;   // (1.0.3) /api/fw*: answered outside the lock
   bool backupLater = false;   // (1.3) /api/backup/*: likewise
   bool consoleLater = false;  // (PROTOCOL.md 11.12) /api/console: the line runs after the lock is released
+  bool sdLater = false;       // (sdcard 1.1.0) /api/sdcard*: the card's file manager, after the lock is released
   ConsoleRun con;
 
   String body;
@@ -1007,6 +1013,7 @@ esp_err_t web(httpd_req_t* req) {
     else if (strcmp(route, "/system/datafs") == 0 && post) systemDatafs(c);           // (1.3.0)
     else if (strcmp(route, "/system/coredump/clear") == 0 && post) systemCoredumpClear(c);
     else if (strcmp(route, "/dl") == 0 && post) dlOffer(c);
+    else if (strncmp(route, "/sdcard", 7) == 0 && (route[7] == 0 || route[7] == '/')) sdLater = true;   // (sdcard 1.1.0)
     else if (strcmp(route, "/modules") == 0 && !post) modulesList(c);
     else if (strncmp(route, "/m/", 3) == 0) moduleRoute(c);
     else if (strncmp(route, "/fw", 3) == 0 && (route[3] == 0 || route[3] == '/')) firmware = true;
@@ -1018,6 +1025,7 @@ esp_err_t web(httpd_req_t* req) {
     else https::error(r, 404, "not found");
   }
   if (consoleLater) consoleRun(con, r);
+  if (sdLater && !sdfm::route(route + 7, post, in.as<JsonObjectConst>(), "the web UI", r)) https::error(r, 404, "not found");
   if (backupLater) backupRoute(route + 7, post, in.as<JsonObjectConst>(), "the web UI", r);
   if (firmware && !fwRoute(route + 3, post, in.as<JsonObjectConst>(), ota::By::Web, "the web UI", r))
     https::error(r, 404, "not found");

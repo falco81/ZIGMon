@@ -243,6 +243,251 @@ inline bool cardFull(uint64_t freeBytes, uint32_t wantBytes) { return freeBytes 
 // Formatting erases the card: only after the word FORMAT was typed (exactly, upper case).
 inline bool formatConfirmed(const char* typed) { return typed && !strcmp(typed, "FORMAT"); }
 
+// ---- (sdcard 1.1.0) the System page's file manager: any path on the card ----------------------------------------------
+// A path "/a/b/c.txt": '/' first, components joined by one '/', each 1..FM_NAME-1 bytes (UTF-8 kept as it is), not "."
+// or "..", no control character and none of \ : * ? " < > | (FAT refuses them), not ending with a space or a dot (FAT
+// drops those, so two names would be one); FM_PATH bytes at most with its NUL. "/" is the card's root.
+constexpr size_t FM_PATH = 200;
+constexpr size_t FM_NAME = 100;
+
+inline bool fmName(const char* n, size_t len) {
+  if (!n || len == 0 || len >= FM_NAME) return false;
+  if (len == 1 && n[0] == '.') return false;
+  if (len == 2 && n[0] == '.' && n[1] == '.') return false;
+  if (n[len - 1] == ' ' || n[len - 1] == '.') return false;
+  for (size_t i = 0; i < len; i++) {
+    unsigned char c = (unsigned char)n[i];
+    if (c < 0x20 || c == 0x7F || c == '\\' || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' ||
+        c == '|' || c == '/')
+      return false;
+  }
+  return true;
+}
+inline bool fmName(const char* n) { return n && fmName(n, strlen(n)); }
+
+// The path made canonical into out ("a//b/" -> "/a/b", "sd:" in front taken off); false (out empty) when a component is
+// refused, it is too long, or it is the root and allowRoot is false.
+inline bool fmClean(const char* in, char* out, size_t cap, bool allowRoot = true) {
+  if (cap) out[0] = 0;
+  if (!in || cap < 2) return false;
+  if (!strncmp(in, "sd:", 3)) in += 3;
+  size_t o = 0;
+  const char* p = in;
+  while (*p) {
+    while (*p == '/') p++;
+    if (!*p) break;
+    const char* e = p;
+    while (*e && *e != '/') e++;
+    size_t len = (size_t)(e - p);
+    if (!fmName(p, len) || o + 1 + len + 1 > cap || o + 1 + len + 1 > FM_PATH) { out[0] = 0; return false; }
+    out[o++] = '/';
+    memcpy(out + o, p, len);
+    o += len;
+    p = e;
+  }
+  if (!o) {
+    if (!allowRoot) return false;
+    out[o++] = '/';
+  }
+  out[o] = 0;
+  return true;
+}
+inline bool fmIsRoot(const char* p) { return p && p[0] == '/' && !p[1]; }
+// The last component ("" for the root)
+inline const char* fmBase(const char* p) {
+  const char* s = strrchr(p, '/');
+  return s ? s + 1 : p;
+}
+// The folder a (clean) path is in: "/a/b" -> "/a", "/a" -> "/"
+inline void fmParent(const char* p, char* out, size_t cap) {
+  const char* s = strrchr(p, '/');
+  size_t n = s ? (size_t)(s - p) : 0;
+  if (!n) { snprintf(out, cap, "/"); return; }
+  if (n >= cap) n = cap - 1;
+  memcpy(out, p, n);
+  out[n] = 0;
+}
+// dir (clean) + name (one component) -> out; false when the name is refused or it does not fit
+inline bool fmJoin(const char* dir, const char* name, char* out, size_t cap) {
+  if (!fmName(name)) return false;
+  int n = snprintf(out, cap, "%s/%s", fmIsRoot(dir) ? "" : dir, name);
+  if (n < 0 || (size_t)n >= cap || (size_t)n >= FM_PATH) { out[0] = 0; return false; }
+  return true;
+}
+// b is a or inside it ("/a" and "/a/x": a folder cannot be moved into itself); "/ab" is not inside "/a"
+inline bool fmInside(const char* a, const char* b) {
+  size_t n = strlen(a);
+  if (fmIsRoot(a)) return true;
+  return !strncmp(a, b, n) && (b[n] == 0 || b[n] == '/');
+}
+// A query value as the browser sends it (encodeURIComponent: %XX, and '+' as a space from a form) into out; false for
+// a broken escape, a NUL in it, or one that does not fit
+inline bool fmUrlDecode(const char* in, size_t n, char* out, size_t cap) {
+  size_t o = 0;
+  auto hex = [](char c) -> int {
+    return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+  };
+  for (size_t i = 0; i < n; i++) {
+    char c = in[i];
+    if (c == '%') {
+      if (i + 2 >= n) return false;
+      int a = hex(in[i + 1]), b = hex(in[i + 2]);
+      if (a < 0 || b < 0) return false;
+      c = (char)(a * 16 + b);
+      i += 2;
+      if (!c) return false;
+    } else if (c == '+') {
+      c = ' ';
+    }
+    if (o + 1 >= cap) return false;
+    out[o++] = c;
+  }
+  if (!cap) return false;
+  out[o] = 0;
+  return true;
+}
+// An upload's file while it comes: "<path>.part" (renamed to its name when the last piece came)
+constexpr char FM_PART[] = ".part";
+
+// ---- (sdcard 1.1.0) the card's first sector: its partitions ---------------------------------------------------------
+struct Part {
+  uint8_t type;      // the MBR's type byte (0x0C FAT32 LBA ...)
+  bool boot;         // 0x80
+  uint32_t lba;      // its first sector
+  uint32_t sectors;  // its length in sectors
+};
+enum MbrKind : uint8_t { MBR_NONE = 0, MBR_TABLE = 1, MBR_SUPERFLOPPY = 2, MBR_GPT = 3 };
+inline const char* mbrKindName(MbrKind k) {
+  return k == MBR_TABLE ? "mbr" : k == MBR_SUPERFLOPPY ? "superfloppy" : k == MBR_GPT ? "gpt" : "none";
+}
+// The FAT volume boot sector FatFs recognises (check_fs): a jump, then "FAT32   " at 82 or "FAT" at 54
+inline bool fatVbr(const uint8_t* s) {
+  if (s[510] != 0x55 || s[511] != 0xAA) return false;
+  if (s[0] != 0xEB && s[0] != 0xE9 && s[0] != 0xE8) return false;
+  return !memcmp(s + 82, "FAT32   ", 8) || !memcmp(s + 54, "FAT", 3);
+}
+// What sector 0 holds: a partition table (its used entries into out, n of them), a FAT volume without one (a
+// "superfloppy": the whole card is the volume, out[0] covers it when total is known), a GPT's protective entry, or
+// nothing usable. An exFAT / NTFS boot sector at 0 is MBR_NONE (it is not FAT: why says so elsewhere).
+inline MbrKind parseMbr(const uint8_t* s, uint64_t totalSectors, Part out[4], int* n) {
+  *n = 0;
+  if (s[510] != 0x55 || s[511] != 0xAA) return MBR_NONE;
+  if (fatVbr(s)) {
+    uint32_t tot = rd16(s + 19) ? rd16(s + 19) : rd32(s + 32);
+    out[0] = Part{(uint8_t)(!memcmp(s + 82, "FAT32   ", 8) ? 0x0C : 0x06), false, 0, tot ? tot : (uint32_t)totalSectors};
+    *n = 1;
+    return MBR_SUPERFLOPPY;
+  }
+  if (!memcmp(s + 3, "EXFAT   ", 8) || !memcmp(s + 3, "NTFS    ", 8)) return MBR_NONE;
+  bool gpt = false;
+  for (int i = 0; i < 4; i++) {
+    const uint8_t* e = s + 446 + 16 * i;
+    if (e[0] != 0x00 && e[0] != 0x80) return *n ? MBR_TABLE : MBR_NONE;   // not a partition table
+    uint8_t t = e[4];
+    uint32_t lba = rd32(e + 8), len = rd32(e + 12);
+    if (!t || !len) continue;
+    if (t == 0xEE) gpt = true;
+    out[(*n)++] = Part{t, e[0] == 0x80, lba, len};
+  }
+  if (gpt) return MBR_GPT;
+  return *n ? MBR_TABLE : MBR_NONE;
+}
+inline const char* partTypeName(uint8_t t) {
+  switch (t) {
+    case 0x01: return "FAT12";
+    case 0x04: case 0x06: case 0x0E: return "FAT16";
+    case 0x0B: case 0x0C: return "FAT32";
+    case 0x07: return "exFAT / NTFS";
+    case 0x05: case 0x0F: return "extended";
+    case 0x82: return "Linux swap";
+    case 0x83: return "Linux";
+    case 0xEE: return "GPT";
+    case 0xEF: return "EFI";
+    default: return "other";
+  }
+}
+
+// ---- (sdcard 1.1.0) the format's progress ------------------------------------------------------------------------------
+// f_mkfs blocks for its whole run: the card's task runs it and counts the sectors it writes (a disk-write hook), so the
+// page polls a percentage. FatFs (R0.15) writes, for FAT32: the boot sectors, then the FAT zeroed (its sectors, one
+// FAT), then the root folder's cluster, then the partition table. The FAT's size follows from the card's size as
+// f_mkfs reckons it (the cluster size by FatFs' table for FAT32: 1 sector per 64 MB step up to 64 sectors).
+inline uint32_t mkfsCluster(uint64_t sectors) {
+  uint32_t n = (uint32_t)(sectors / 0x20000), pau = 1;
+  static const uint16_t cst32[] = {1, 2, 4, 8, 16, 32, 0};
+  for (int i = 0; cst32[i] && cst32[i] <= n; i++) pau <<= 1;
+  return pau;
+}
+inline uint32_t mkfsFatSectors(uint64_t sectors) {
+  if (sectors < 8) return 1;
+  uint32_t pau = mkfsCluster(sectors);
+  uint64_t clst = sectors / pau;
+  return (uint32_t)((clst * 4 + 8 + 511) / 512);
+}
+enum FmtPhase : uint8_t { FP_IDLE = 0, FP_UNMOUNT, FP_START, FP_FAT, FP_ROOT, FP_REMOUNT, FP_DONE, FP_FAILED };
+inline const char* fmtPhaseName(FmtPhase p) {
+  switch (p) {
+    case FP_UNMOUNT: return "unmount";
+    case FP_START: return "start";
+    case FP_FAT: return "fat";
+    case FP_ROOT: return "root";
+    case FP_REMOUNT: return "remount";
+    case FP_DONE: return "done";
+    case FP_FAILED: return "failed";
+    default: return "idle";
+  }
+}
+inline const char* fmtPhaseWords(FmtPhase p) {
+  switch (p) {
+    case FP_UNMOUNT: return "Unmounting the card";
+    case FP_START: return "Starting the card";
+    case FP_FAT: return "Writing the file allocation table";
+    case FP_ROOT: return "Writing the root folder";
+    case FP_REMOUNT: return "Mounting the new file system";
+    case FP_DONE: return "Done";
+    case FP_FAILED: return "Failed";
+    default: return "";
+  }
+}
+struct FmtProgress {
+  FmtPhase phase = FP_IDLE;
+  uint32_t written = 0;     // sectors f_mkfs wrote so far
+  uint32_t fat = 0;         // the FAT's sectors it will write (mkfsFatSectors)
+  uint32_t root = 0;        // the root folder's cluster (sectors)
+  uint32_t t0 = 0, t1 = 0;  // ms: begun, ended
+  void begin(uint32_t now) { *this = FmtProgress{}; phase = FP_UNMOUNT; t0 = now; }
+  void to(FmtPhase p) { phase = p; }
+  void card(uint64_t sectors) {
+    fat = mkfsFatSectors(sectors);
+    root = mkfsCluster(sectors);
+    phase = FP_FAT;
+  }
+  // count sectors written by f_mkfs: past the FAT, the root folder
+  void wrote(uint32_t count) {
+    written += count;
+    if (phase == FP_FAT && fat && written >= fat + 2) phase = FP_ROOT;   // + the boot sector and FSInfo before it
+  }
+  void end(bool ok, uint32_t now) { phase = ok ? FP_DONE : FP_FAILED; t1 = now; }
+  bool running() const { return phase != FP_IDLE && phase != FP_DONE && phase != FP_FAILED; }
+  // 0..100: unmount 2, start 5, the FAT 6..90 by the sectors written, the root 93, remount 97, done 100
+  int pct() const {
+    switch (phase) {
+      case FP_UNMOUNT: return 2;
+      case FP_START: return 5;
+      case FP_FAT: {
+        if (!fat) return 6;
+        uint64_t w = written > fat ? fat : written;
+        return 6 + (int)(w * 84 / fat);
+      }
+      case FP_ROOT: return 93;
+      case FP_REMOUNT: return 97;
+      case FP_DONE: return 100;
+      default: return 0;
+    }
+  }
+  uint32_t elapsed(uint32_t now) const { return t0 ? (t1 ? t1 : now) - t0 : 0; }
+};
+
 // ---- CRC-32 (IEEE, as zlib) ------------------------------------------------------------------------------------------
 inline uint32_t crc32(const void* data, size_t n, uint32_t crc = 0) {
   const uint8_t* p = (const uint8_t*)data;

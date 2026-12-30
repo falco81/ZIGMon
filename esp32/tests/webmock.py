@@ -71,6 +71,7 @@ import base64
 import hashlib
 import os
 import re
+import urllib.parse
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent / 'test'))
 import mockesp  # noqa: E402  the marker and image checks, as ZIGMon's fake gateway has them
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -977,7 +978,7 @@ def screen_api(p, body):
 
 # (audio 1.3.0) state "core2": the audio module with the Core2's microSD card - its files, an upload, a recording onto
 # it, where ZIGMon's recordings go, Format (the word FORMAT); every card call kept in AUD_SD['calls'] (the tests)
-AUD_MOD = {'id': 'audio', 'name': 'Audio', 'version': '1.3.0', 'icon': 'speaker'}
+AUD_MOD = {'id': 'audio', 'name': 'Audio', 'version': '1.4.0', 'icon': 'speaker'}
 AUD_SET = {'role': 'speaker', 'output': 'builtin', 'record_from': 'builtin', 'record_to': 'zigmon', 'volume': 60, 'max_volume': 100,
            'ducking': True, 'record_max_s': 600, 'live_max_s': 1800, 'bt_target': '', 'bt_name': '', 'bt_pin': ''}
 AUD_SCHEMA = {'settings': [
@@ -992,6 +993,40 @@ AUD_SD = {'mounted': True, 'rev': 3, 'busy': '', 'fmt_at': 0, 'calls': [], 'up':
                     {'path': '/sounds/Morning song.mp3', 'name': 'Morning song.mp3', 'dir': 'sounds', 'size': 3145728, 'ms': 196000, 'mtime': 1798500000, 'kind': 'mp3'},
                     {'path': '/rec/rec-20261230-174502.wav', 'name': 'rec-20261230-174502.wav', 'dir': 'rec', 'size': 960044, 'ms': 30000, 'mtime': 1798651502, 'kind': 'wav'}]}
 AUD_PLAY = {'cur': None}
+# (audio 1.4.0) Bluetooth on the Core2: released at the start (bt_restart once wanted), running; the microphone test; the scan
+AUD_BT = {'released': True, 'running': False, 'mic': None, 'mic_at': 0, 'scan_at': 0, 'reboots': 0}
+AUD_MODES = {'builtin': ('speaker', 'builtin', 'builtin'), 'bluetooth': ('speaker', 'bluetooth', 'builtin'),
+             'tv': ('headphones', 'builtin', 'bluetooth'), 'off': ('off', 'builtin', 'builtin')}
+
+
+def aud_mode():
+    if AUD_SET['role'] == 'off':
+        return 'off'
+    if AUD_SET['role'] == 'headphones':
+        return 'tv'
+    return 'builtin' if AUD_SET['output'] == 'builtin' else 'bluetooth'
+
+
+def aud_bt_wanted():
+    return aud_mode() in ('bluetooth', 'tv') or AUD_SET['record_from'] == 'bluetooth'
+
+
+def aud_scan():
+    """The scan as the gateway runs it: the inquiry (10.24 s, 3 s here), then the names (2 s here), then done."""
+    el = (time.time() - AUD_BT['scan_at']) * 1000 if AUD_BT['scan_at'] else 0
+    phase = 'done' if not AUD_BT['scan_at'] or el > 5000 else 'inquiry' if el < 3000 else 'names'
+    found = []
+    if AUD_BT['scan_at'] and el > 800:
+        found.append({'mac': 'AA:BB:CC:00:11:22', 'name': 'Kitchen speaker' if el > 3500 or phase == 'done' else '', 'rssi': -58,
+                      'cod': 0x240414, 'audio': True, 'major': 'audio', 'paired': False})
+    if AUD_BT['scan_at'] and el > 1500:
+        found.append({'mac': 'AA:BB:CC:00:33:44', 'name': 'A phone', 'rssi': -70, 'cod': 0x5A020C, 'audio': False, 'major': 'phone', 'paired': False})
+        found.append({'mac': 'AA:BB:CC:00:55:66', 'name': 'PR BT 9E80', 'rssi': -75, 'cod': 0x000000, 'audio': False, 'major': 'other', 'paired': False})
+    if AUD_BT['scan_at'] and el > 4200:   # an answer that came late, after the page's old fixed bar had ended
+        found.append({'mac': 'AA:BB:CC:00:77:88', 'name': 'Late soundbar', 'rssi': -66, 'cod': 0x240414, 'audio': True, 'major': 'audio', 'paired': False})
+    left = sum(1 for f in found if not f['name'])
+    return {'ok': True, 'running': phase != 'done', 'phase': phase, 'inquiry_ms': 3000, 'elapsed_ms': int(el) if phase != 'done' else 0,
+            'names_left': left if phase == 'names' else 0, 'found': found, 'at': 0}
 AUD_SD0 = json.loads(json.dumps(AUD_SD['files']))   # (the tests) sd_reset puts these back
 SD_NAME = re.compile(r'^(?![ .])(?!.*\.\.)[A-Za-z0-9 ._()+-]{1,63}(?<![ .])$')
 
@@ -1013,13 +1048,223 @@ def aud_sd_status():
 
 def aud_status():
     cur = AUD_PLAY['cur']
-    return {'ok': True, 'caps': {'bt_classic': True, 'a2dp_source': True, 'a2dp_sink': True, 'i2s_out': True, 'i2s_in': True, 'psram': True,
-                                 'tls_stream': True, 'sd': True},
+    if AUD_BT['mic'] == 'recording' and time.time() - AUD_BT['mic_at'] > 1.5:   # 5 s on the gateway, 1.5 s here
+        AUD_BT['mic'] = None
+        AUD_PLAY['cur'] = cur = {'id': 'mictest', 'title': 'Microphone test', 'priority': 1, 'pos_ms': 0, 'len_ms': 5000, 'loop': 1, 'played': 0}
+    want = aud_bt_wanted()
+    if want and not AUD_BT['released']:
+        AUD_BT['running'] = True
+    sc = aud_scan()
+    st = {'mode': aud_mode(), 'bt_wanted': want, 'bt_running': AUD_BT['running'], 'bt_restart': want and not AUD_BT['running'] and AUD_BT['released'],
+          'bt_blocked': False}
+    if AUD_BT['mic']:
+        st['mic_test'] = AUD_BT['mic']
+    err = ''
+    if st['bt_restart']:
+        err = ('Bluetooth needs a restart: its memory was given to the gateway at the start (nothing wanted Bluetooth then) - restart '
+               'the gateway to use it')
+    return {**st, 'ok': True, 'caps': {'bt_classic': True, 'a2dp_source': True, 'a2dp_sink': True, 'i2s_out': True, 'i2s_in': True, 'psram': True,
+                                 'tls_stream': True, 'sd': True, 'mic_test': True},
             'output': AUD_SET['output'], 'record_from': AUD_SET['record_from'], 'role': AUD_SET['role'], 'state': 'playing' if cur else 'idle',
             'peer': None, 'volume': AUD_SET['volume'], 'max_volume': AUD_SET['max_volume'], 'abs_volume': False, 'ducking': True,
-            'playing': cur, 'queue': [], 'capturing': AUD_SD.get('rec'), 'level_db': None, 'last_error': '', 'last_error_at': 0,
-            'record_max_s': 600, 'live_max_s': 1800, 'bt_name': '', 'bt_target': '', 'bt_target_name': '', 'scanning': False,
+            'playing': cur, 'queue': [],
+            'capturing': AUD_SD.get('rec') or ({'id': 'mictest', 'since': 0, 'live': False, 'upload': False, 'seconds': 5, 'elapsed_ms': 500, 'sent': 0,
+                                                'chunks': 0, 'dropped': 0} if AUD_BT['mic'] == 'recording' else None),
+            'level_db': -23.5 if AUD_BT['mic'] == 'recording' else None, 'last_error': err, 'last_error_at': int(time.time()) if err else 0,
+            'record_max_s': 600, 'live_max_s': 1800, 'bt_name': '', 'bt_target': '', 'bt_target_name': '', 'scanning': sc['running'],
             'heap_internal': 61234, 'sd': aud_sd_status()}
+
+
+# (sdcard 1.1.0) state "core2": the System page's microSD card - the whole card as the gateway's file manager sees it
+# (any folder), its partitions, Format with its phases; every call kept in SDFM['calls'] (the tests)
+SDFM_NAME = re.compile(r'^(?!\.{1,2}$)[^\\/:*?"<>|\x00-\x1f\x7f]{1,99}(?<![ .])$')
+
+
+def sdfm_seed():
+    t = 1798600000
+    fs = {'/': {'dir': True, 'mtime': t}, '/sounds': {'dir': True, 'mtime': t}, '/rec': {'dir': True, 'mtime': t},
+          '/zigmon': {'dir': True, 'mtime': t}, '/zigmon/deck': {'dir': True, 'mtime': t}, '/photos': {'dir': True, 'mtime': t},
+          '/photos/2026': {'dir': True, 'mtime': t}}
+    for f in AUD_SD0:
+        fs[f['path']] = {'dir': False, 'size': f['size'], 'mtime': f['mtime'], 'data': b'RIFF' + bytes(40)}
+    fs['/zigmon/deck.bin'] = {'dir': False, 'size': 9120, 'mtime': t + 50, 'data': bytes(64)}
+    fs['/zigmon/deck/p0-0.pic'] = {'dir': False, 'size': 18572, 'mtime': t + 60, 'data': bytes(64)}
+    fs['/photos/2026/garden.jpg'] = {'dir': False, 'size': 2457600, 'mtime': t + 70, 'data': b'\xff\xd8' + bytes(30)}
+    fs['/notes.txt'] = {'dir': False, 'size': 12, 'mtime': t + 80, 'data': b'hello there\n'}
+    return fs
+
+
+SDFM = {'fs': sdfm_seed(), 'calls': [], 'fmt_at': 0, 'fmt_done': False, 'pick': ''}
+SDFM_TOTAL = 31116288 * 512
+
+
+def sdfm_clean(p, root=True):
+    if not isinstance(p, str):
+        return None
+    parts = [x for x in p.split('/') if x]
+    if any(not SDFM_NAME.match(x) or len(x.encode()) > 99 for x in parts):
+        return None
+    out = '/' + '/'.join(parts)
+    if len(out.encode()) >= 200 or (out == '/' and not root):
+        return None
+    return out
+
+
+def sdfm_parent(p):
+    return p.rsplit('/', 1)[0] or '/'
+
+
+def sdfm_format_state():
+    """The format's phases as the gateway reports them: 3 s here, then done (the card empty)."""
+    if not SDFM['fmt_at']:
+        return None
+    el = (time.time() - SDFM['fmt_at']) * 1000
+    steps = [(300, 'unmount', 'Unmounting the card', 2), (600, 'start', 'Starting the card', 5), (2400, 'fat', 'Writing the file allocation table', None),
+             (2700, 'root', 'Writing the root folder', 93), (3000, 'remount', 'Mounting the new file system', 97)]
+    for end, ph, words, pct in steps:
+        if el < end:
+            if pct is None:
+                pct = 6 + int((el - 600) / 1800 * 84)
+            return {'phase': ph, 'words': words, 'pct': pct, 'elapsed_ms': int(el), 'written': 0, 'fat': 3799}
+    if not SDFM['fmt_done']:
+        SDFM['fmt_done'] = True
+        SDFM['fs'] = {'/': {'dir': True, 'mtime': 1798660000}, '/sounds': {'dir': True, 'mtime': 1798660000}, '/rec': {'dir': True, 'mtime': 1798660000}}
+    return {'phase': 'done', 'words': 'Done', 'pct': 100, 'elapsed_ms': 3000, 'written': 3871, 'fat': 3799, 'error': ''}
+
+
+def sdfm_api(p, body, query=''):
+    if MODE != 'core2' or not p.startswith('/sdcard'):
+        return None
+    sub = p[len('/sdcard'):]
+    fs = SDFM['fs']
+    if sub == '/__calls':
+        return 200, {'ok': True, 'calls': SDFM['calls']}
+    if sub == '/__reset' and body is not None:
+        SDFM.update(fs=sdfm_seed(), calls=[], fmt_at=0, fmt_done=False, pick='')
+        return 200, {'ok': True}
+    if sub == '' and body is None:
+        f = sdfm_format_state()
+        busy = f is not None and f['phase'] != 'done'
+        used = sum(v.get('size', 0) for v in fs.values() if not v['dir'])
+        card = {'slot': True, 'present': True, 'mounted': not busy, 'fs_ok': 'FAT32', 'rev': len(SDFM['calls']), 'holds': 0}
+        if busy:
+            card.update(busy='formatting', why='formatting')
+        else:
+            card.update(type='SDHC/SDXC', fs='FAT32', size=31914983424, total=SDFM_TOTAL - 8 * 1048576, free=SDFM_TOTAL - 8 * 1048576 - used)
+        lay = {'table': 'mbr', 'sectors': 31116288 + 8192, 'parts': [{'type': 12, 'name': 'FAT32', 'boot': False, 'start': 8192, 'sectors': 31116288}]}
+        if not busy:
+            lay.update(label='ZIGMON', serial='5A1E-0C2D', cluster=32768)
+        if f:
+            lay['format'] = f
+        return 200, {'ok': True, 'card': card, 'layout': lay, 'upload_max': 16384, 'read_max': 12288}
+    if body is None:
+        return 405, {'ok': False, 'error': 'POST'}
+    SDFM['calls'].append([sub, {k: v for k, v in body.items()} if isinstance(body, dict) else {}])
+    if sub == '/format':
+        if body.get('confirm') != 'FORMAT':
+            return 400, {'ok': False, 'error': 'confirm: type FORMAT (every file on the card is lost)'}
+        SDFM.update(fmt_at=time.time(), fmt_done=False)
+        return 200, {'ok': True, 'busy': 'formatting'}
+    path = sdfm_clean(body.get('path'), sub == '/list')
+    if path is None:
+        return 400, {'ok': False, 'error': 'path: a path on the card'}
+    if sub == '/list':
+        if path not in fs:
+            return 404, {'ok': False, 'error': 'no such folder on the card'}
+        if not fs[path]['dir']:
+            return 400, {'ok': False, 'error': 'not a folder'}
+        ents = []
+        for k, v in fs.items():
+            if k != '/' and sdfm_parent(k) == path:
+                e = {'name': k.rsplit('/', 1)[1], 'dir': v['dir'], 'mtime': v['mtime']}
+                if not v['dir']:
+                    e['size'] = v['size']
+                ents.append(e)
+        files = [e for e in ents if not e['dir']]
+        return 200, {'ok': True, 'path': path, 'entries': ents, 'files': len(files), 'dirs': len(ents) - len(files), 'bytes': sum(e['size'] for e in files), 'more': False}
+    if sub == '/mkdir':
+        if path in fs:
+            return 409, {'ok': False, 'error': 'that folder is there already'}
+        if sdfm_parent(path) not in fs:
+            return 404, {'ok': False, 'error': 'the folder it goes in is not on the card'}
+        fs[path] = {'dir': True, 'mtime': 1798660000}
+        return 200, {'ok': True, 'path': path}
+    if sub == '/rename':
+        to = sdfm_clean(body.get('to'), False)
+        if to is None:
+            return 400, {'ok': False, 'error': 'to: a path on the card'}
+        if path not in fs:
+            return 404, {'ok': False, 'error': 'not on the card'}
+        if to == path or to.startswith(path + '/'):
+            return 400, {'ok': False, 'error': 'a folder cannot go into itself'}
+        if to in fs:
+            return 409, {'ok': False, 'error': 'something of that name is there already'}
+        if sdfm_parent(to) not in fs:
+            return 404, {'ok': False, 'error': 'the folder it goes to is not on the card'}
+        for k in sorted([k for k in fs if k == path or k.startswith(path + '/')]):
+            fs[to + k[len(path):]] = fs.pop(k)
+        return 200, {'ok': True, 'path': to}
+    if sub == '/delete':
+        if path not in fs:
+            return 404, {'ok': False, 'error': 'not on the card'}
+        under = [k for k in fs if k.startswith(path + '/')]
+        if fs[path]['dir'] and under and not body.get('recursive'):
+            return 409, {'ok': False, 'error': 'the folder is not empty: delete it with everything in it'}
+        nf = sum(1 for k in under if not fs[k]['dir']) + (0 if fs[path]['dir'] else 1)
+        for k in under + [path]:
+            fs.pop(k, None)
+        return 200, {'ok': True, 'files': nf, 'dirs': 1 if body.get('recursive') else 0, 'partial': False}
+    if sub == '/pick':
+        if path not in fs or fs[path]['dir']:
+            return 404, {'ok': False, 'error': 'no such file on the card'}
+        SDFM['pick'] = path
+        return 200, {'ok': True, 'what': 'sdcard', 'size': fs[path]['size']}
+    if sub == '/read':
+        if path not in fs or fs[path]['dir']:
+            return 404, {'ok': False, 'error': 'no such file on the card'}
+        f = fs[path]
+        data = f.get('data') or b''
+        off, ln = int(body.get('offset') or 0), min(int(body.get('length') or 12288), 12288)
+        piece = data[off:off + ln]
+        return 200, {'ok': True, 'size': len(data), 'offset': off, 'length': len(piece), 'data': base64.b64encode(piece).decode(), 'eof': off + len(piece) >= len(data)}
+    return 404, {'ok': False, 'error': 'not found'}
+
+
+def sdfm_upload(query, raw):
+    """POST /api/sdcard/upload?path=..&offset=N&total=T[&replace=1] with the raw piece (16 KB at most)."""
+    q = urllib.parse.parse_qs(query, keep_blank_values=True)
+    path = sdfm_clean((q.get('path') or [''])[0], False)
+    try:
+        off, total = int((q.get('offset') or [''])[0]), int((q.get('total') or [''])[0])
+    except ValueError:
+        return 400, {'ok': False, 'error': 'offset, total: numbers'}
+    rep = (q.get('replace') or ['0'])[0] == '1'
+    if path is None:
+        return 400, {'ok': False, 'error': 'path: the file\'s path on the card'}
+    if len(raw) > 16384:
+        return 413, {'ok': False, 'error': 'a piece is at most 16 KB'}
+    fs = SDFM['fs']
+    SDFM['calls'].append(['/upload', {'path': path, 'offset': off, 'total': total, 'n': len(raw), 'replace': rep}])
+    part = path + '.part'
+    if off == 0:
+        if path in fs and fs[path]['dir']:
+            return 409, {'ok': False, 'error': 'a folder of that name is there'}
+        if path in fs and not rep:
+            return 409, {'ok': False, 'error': 'a file of that name is there already'}
+        if sdfm_parent(path) not in fs:
+            return 404, {'ok': False, 'error': 'the folder it goes in is not on the card'}
+        SDFM.setdefault('parts', {})[part] = b''
+    have = SDFM.setdefault('parts', {}).get(part)
+    if have is None or len(have) != off:
+        return 409, {'ok': False, 'error': 'a piece out of order', 'have': 0 if have is None else len(have)}
+    have += raw
+    SDFM['parts'][part] = have
+    out = {'ok': True, 'got': len(have)}
+    if len(have) == total:
+        fs[path] = {'dir': False, 'size': total, 'mtime': 1798660000, 'data': have}
+        del SDFM['parts'][part]
+        out.update(done=True, path=path)
+    return 200, out
 
 
 def audio_api(p, body):
@@ -1032,14 +1277,28 @@ def audio_api(p, body):
         AUD_SD['calls'].append(['settings', dict(body)])
         if 'record_to' in body and body['record_to'] not in ('zigmon', 'sd', 'both'):
             return 400, {'ok': False, 'error': 'record_to: zigmon, sd or both'}
+        if 'mode' in body:   # (audio 1.4.0) the page's one choice on a Core2
+            if body['mode'] not in AUD_MODES:
+                return 400, {'ok': False, 'error': 'mode: builtin, bluetooth, tv or off'}
+            AUD_SET['role'], AUD_SET['output'], AUD_SET['record_from'] = AUD_MODES[body['mode']]
         for k, v in body.items():
             if k in AUD_SET:
                 AUD_SET[k] = v
         return 200, {'ok': True, 'enabled': True, 'reboot': False}
     if p == '/m/audio/x/status':
         return 200, aud_status()
-    if p in ('/m/audio/x/bt_paired', '/m/audio/x/bt_scan'):
+    if p == '/m/audio/x/bt_paired':
         return 200, {'ok': True, 'paired': [], 'found': [], 'running': False}
+    if p == '/m/audio/x/bt_scan' and body is None:
+        return 200, aud_scan()
+    if p == '/m/audio/x/bt_state' and body is None:   # (the tests) Bluetooth's state here
+        return 200, {'ok': True, **AUD_BT, 'mode': aud_mode()}
+    if p == '/m/audio/x/bt_scan':
+        if not AUD_BT['running']:
+            return 409, {'ok': False, 'error': 'Bluetooth is not running'}
+        AUD_BT['scan_at'] = time.time()
+        AUD_SD['calls'].append(['bt_scan', {}])
+        return 200, aud_scan()
     if p == '/m/audio/x/sd':
         return 200, {'ok': True, 'card': aud_sd_status(), 'record_to': AUD_SET['record_to'], 'formats': ['wav', 'mp3'],
                      'files': AUD_SD['files'] if AUD_SD['mounted'] and not AUD_SD['busy'] else [], 'count': len(AUD_SD['files'])}
@@ -1053,6 +1312,21 @@ def audio_api(p, body):
     path = body.get('path') or ''
     if call in ('sd_play', 'sd_delete', 'sd_rename', 'sd_pick') and path not in byp:
         return 404, {'ok': False, 'error': 'not on the card'}
+    if call == 'bt_reset':   # (the tests) Bluetooth's memory given back at the start, the built-in speaker
+        AUD_BT.update(released=bool(body.get('released', True)), running=bool(body.get('running', False)), mic=None, scan_at=0)
+        AUD_SET.update(role='speaker', output='builtin', record_from='builtin')
+        AUD_PLAY['cur'] = None
+        return 200, {'ok': True}
+    if call == 'test':
+        AUD_PLAY['cur'] = {'id': 'test', 'title': 'Test sound', 'priority': 1, 'pos_ms': 0, 'len_ms': 1500, 'loop': 1, 'played': 0}
+        return 200, {'ok': True, 'state': 'playing', 'queued_at': 0}
+    if call == 'monitor':
+        return 200, {'ok': True, 'seconds': int(body.get('seconds') or 10), 'rate': 16000, 'source': 'builtin'}
+    if call == 'mic_test':
+        if AUD_SET['record_from'] != 'builtin':
+            return 409, {'ok': False, 'error': 'recordings come from the Bluetooth link: choose the built-in microphone'}
+        AUD_BT.update(mic='recording', mic_at=time.time())
+        return 200, {'ok': True, 'seconds': int(body.get('seconds') or 5), 'rate': 16000, 'source': 'builtin', 'playback': True}
     if call == 'sd_reset':   # (the tests) the card as it came, recordings to ZIGMon
         AUD_SD.update(files=json.loads(json.dumps(AUD_SD0)), rev=AUD_SD['rev'] + 1, busy='', up=None, calls=[])
         AUD_SET['record_to'] = 'zigmon'
@@ -1062,6 +1336,7 @@ def audio_api(p, body):
         return 200, {'ok': True, 'state': 'playing', 'queued_at': 0, 'id': 'sd-1'}
     if call == 'stop':
         AUD_PLAY['cur'] = None
+        AUD_BT['mic'] = None
         return 200, {'ok': True, 'stopped': True}
     if call == 'sd_delete':
         AUD_SD['files'] = [f for f in AUD_SD['files'] if f['path'] != path]
@@ -1162,6 +1437,17 @@ def dl_offer(body):
         tok = os.urandom(16).hex()
         name = 'zigmon-gw-d4e5f6-ble-20261224-101500.pcap'
         DL['tickets'][tok] = {'name': name, 'size': len(data), 'what': what, 'until': time.time() + 60, 'body': data}
+        return 200, {'ok': True, 'url': '/api/dl/' + tok, 'name': name, 'size': len(data), 'zero_nvs': False}
+    if what == 'sdcard' and SDFM['pick']:   # (sdcard 1.1.0) the System page's file manager: the file picked
+        f = SDFM['fs'].get(SDFM['pick'])
+        if not f:
+            return 409, {'ok': False, 'error': 'the file is not on the card'}
+        data = f.get('data') or b''
+        tok = os.urandom(16).hex()
+        name = SDFM['pick'].rsplit('/', 1)[1]
+        DL['tickets'][tok] = {'name': name, 'size': len(data), 'what': what, 'until': time.time() + 60, 'body': data}
+        SDFM['calls'].append(['/dl', {'name': name}])
+        SDFM['pick'] = ''
         return 200, {'ok': True, 'url': '/api/dl/' + tok, 'name': name, 'size': len(data), 'zero_nvs': False}
     if what == 'sdfile':   # (audio 1.3.0) the card file picked by sd_pick: no password (no secrets in it)
         pick = AUD_SD.get('pick')
@@ -2628,6 +2914,8 @@ class H(BaseHTTPRequestHandler):
             return self.send(*fw_api('/fw/chunk', None, raw, self.path.partition('?')[2]))
         if self.path.startswith('/api/backup/chunk'):
             return self.send(*gen.api('/backup/chunk', {}, raw))
+        if self.path.startswith('/api/sdcard/upload') and MODE == 'core2':   # (sdcard 1.1.0)
+            return self.send(*sdfm_upload(self.path.partition('?')[2], raw))
         body = json.loads(raw or b'{}')
         return self.api(self.path[4:].split('?')[0], body)
 
@@ -2697,7 +2985,13 @@ class H(BaseHTTPRequestHandler):
         r = screen_api(p, body)   # (PROTOCOL.md 26) state "core2"
         if r is not None:
             return self.send(*r)
+        r = sdfm_api(p, body)     # (sdcard 1.1.0) state "core2": the System page's microSD card
+        if r is not None:
+            return self.send(*r)
         r = audio_api(p, body)    # (audio 1.3.0) state "core2": the microSD card
+        if MODE == 'core2' and p == '/system/reboot' and body is not None:   # (audio 1.4.0) the restart: Bluetooth's memory kept now
+            AUD_BT.update(released=not aud_bt_wanted(), reboots=AUD_BT['reboots'] + 1)
+            return self.send(200, {'ok': True})
         if r is not None:
             return self.send(*r)
         if p == '/dl' and body is not None:
@@ -2978,7 +3272,7 @@ class H(BaseHTTPRequestHandler):
             return self.send(200, {'ok': True, 'lines': LOG[a - oldest:], 'first': a, 'next': nxt})
         if p == '/system':
             return self.send(200, {'ok': True, 'fw': FW['running']['version'], 'model': 'esp32s3', 'cores': 2, 'revision': 2 if not SLZB else 0, 'flash': 16777216,
-                                   'psram': MEM['psram_total'], 'board': BOARD,
+                                   'psram': MEM['psram_total'], 'board': BOARD, 'sd_slot': MODE == 'core2',
                                    'heap': 187392, 'heap_min': 151000, 'uptime': 93784, 'hostname': 'zigmon-gw-d4e5f6', 'name': 'Hall gateway', 'id': 'a1b2c3d4e5f6',
                                    'fingerprint': fp.replace(':', '').lower(), 'fingerprint_pretty': fp, 'time_set': True, 'now': NOW(), 'log_level': 'info',
                                    'sdk': 'v5.3.2', 'log': LOG, 'identify': True, 'identify_left': max(0, int(IDENT['until'] - NOW())), 'silent': SILENT['active'], 'silent_set': SILENT, 'mem': MEM, 'storage': storage(),

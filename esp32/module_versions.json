@@ -5,8 +5,8 @@
    "audio_logic.h",
    "mod_audio.cpp"
   ],
-  "sha": "957073f0d8017e20",
-  "version": "1.3.0"
+  "sha": "cb4659a3e34e7221",
+  "version": "1.4.0"
  },
  "blehid": {
   "files": [
@@ -222,8 +222,8 @@
    "screen_draw.h",
    "screen_surface.h"
   ],
-  "sha": "af2e4a3cf8f30eec",
-  "version": "1.5.0"
+  "sha": "9eafecb85c9c3f9e",
+  "version": "1.6.0"
  },
  "tiradio": {
   "files": [

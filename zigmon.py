@@ -18375,6 +18375,207 @@ class EspGateways(object):
         self.record(self.esp_device_id(row['id']), row.get('name') or row['id'], vals)
 
     # -- Settings: the administrator's --
+    # -- (esp32 sdcard 1.1.0, PROTOCOL.md 29) a gateway's microSD card: the overview, the file manager, Format; its files
+    # downloaded through here to the browser (streamed: read in pieces, never whole), uploaded from the browser in pieces
+    ESP_SD_PIECE = 16384
+    ESP_SD_READ = 12288
+    ESP_SD_COPY_MAX = 256 * 1024 * 1024   # a recording copied into ZIGMon: at most this
+
+    @staticmethod
+    def esp_sd_path(p, root=True):
+        """A path on the card as the gateway takes it (sdlogic::fmClean): '/a/b', names of 1-99 bytes without \\ : * ? " < > |
+        or control characters, not . or .., not ending with a space or a dot; 199 bytes at most. None when refused."""
+        if not isinstance(p, str):
+            return None
+        parts = [x for x in p.split('/') if x]
+        for x in parts:
+            if x in ('.', '..') or len(x.encode('utf-8')) > 99 or x[-1] in ' .' or re.search(r'[\\:*?"<>|\x00-\x1f\x7f]', x):
+                return None
+        out = '/' + '/'.join(parts)
+        if len(out.encode('utf-8')) >= 200 or (out == '/' and not root):
+            return None
+        return out
+
+    def _esp_sd_err(self, e):
+        if isinstance(e, EspError) and e.status == 404 and 'not found' in str(e.words):
+            return ValueError('its firmware has no microSD file manager yet: update the gateway\'s firmware')
+        return e
+
+    def esp_sd_post(self, row, act, body, by):
+        """The device sheet's microSD card section: sd_info, sd_list, sd_mkdir, sd_rename, sd_delete, sd_format, sd_upload."""
+        name = row.get('name') or row['id']
+        call = lambda m, sub, obj=None, raw=None, timeout=15.0: self._esp_call(row, m, '/sdcard' + sub, obj, timeout=timeout, raw=raw)  # noqa: E731
+        try:
+            if act == 'sd_info':
+                _s, d = call('GET', '')
+                return {'ok': True, 'card': d.get('card') or {}, 'layout': d.get('layout') or {},
+                        'upload_max': d.get('upload_max') or self.ESP_SD_PIECE}
+            if act == 'sd_list':
+                p = self.esp_sd_path(body.get('path') or '/')
+                if p is None:
+                    raise ValueError('path: a folder on the card')
+                _s, d = call('POST', '/list', {'path': p})
+                ents = []
+                for e in (d.get('entries') or [])[:1000]:
+                    if not isinstance(e, dict) or not isinstance(e.get('name'), str):
+                        continue
+                    one = {'name': e['name'][:255], 'dir': e.get('dir') is True,
+                           'mtime': e.get('mtime') if isinstance(e.get('mtime'), int) and not isinstance(e.get('mtime'), bool) else 0}
+                    if not one['dir']:
+                        one['size'] = e.get('size') if isinstance(e.get('size'), int) and not isinstance(e.get('size'), bool) else 0
+                    if e.get('odd') is True:
+                        one['odd'] = True
+                    ents.append(one)
+                return {'ok': True, 'path': p, 'entries': ents, 'more': d.get('more') is True}
+            if act in ('sd_mkdir', 'sd_delete'):
+                p = self.esp_sd_path(body.get('path'), root=False)
+                if p is None:
+                    raise ValueError('path: a file or folder on the card (not its root)')
+                if act == 'sd_mkdir':
+                    call('POST', '/mkdir', {'path': p})
+                    self.store.add_event('device', '%s made the folder %s on %s\'s microSD card' % (by or '?', p, name), 'info',
+                                         self.esp_device_id(row['id']))
+                    return {'ok': True, 'path': p}
+                files = 0
+                for _i in range(50):   # a large folder goes in turns (the gateway's 20 s each)
+                    _s, d = call('POST', '/delete', {'path': p, 'recursive': body.get('recursive') is True}, timeout=40.0)
+                    files += int(d.get('files') or 0)
+                    if d.get('partial') is not True:
+                        break
+                self.store.add_event('device', '%s deleted %s from %s\'s microSD card' % (by or '?', p, name), 'info',
+                                     self.esp_device_id(row['id']))
+                return {'ok': True, 'files': files}
+            if act == 'sd_rename':
+                p, to = self.esp_sd_path(body.get('path'), root=False), self.esp_sd_path(body.get('to'), root=False)
+                if p is None or to is None:
+                    raise ValueError('path, to: files or folders on the card')
+                _s, d = call('POST', '/rename', {'path': p, 'to': to})
+                return {'ok': True, 'path': d.get('path') or to}
+            if act == 'sd_format':
+                if body.get('confirm') != 'FORMAT':
+                    raise EspRefusal('type FORMAT: every file on the card is erased', 400, confirm_required=True)
+                call('POST', '/format', {'confirm': 'FORMAT'})
+                log('esp: %s formats %s\'s microSD card' % (by or '?', name), 'warn')
+                self.store.add_event('device', '%s formats %s\'s microSD card (FAT32)' % (by or '?', name), 'warn',
+                                     self.esp_device_id(row['id']))
+                return {'ok': True, 'busy': 'formatting'}
+            if act == 'sd_upload':
+                p = self.esp_sd_path(body.get('path'), root=False)
+                if p is None:
+                    raise ValueError('path: the file\'s path on the card')
+                try:
+                    off, total = int(body.get('offset')), int(body.get('total'))
+                    data = base64.b64decode(str(body.get('data') or ''), validate=True)
+                except (TypeError, ValueError):   # (binascii.Error is a ValueError)
+                    raise ValueError('offset, total: numbers; data: base64')
+                if off < 0 or total < 0 or len(data) > self.ESP_SD_PIECE or off + len(data) > total:
+                    raise ValueError('a piece is at most 16 KB, within total')
+                q = '/upload?path=%s&offset=%d&total=%d%s' % (quote(p, safe=''), off, total,
+                                                              '&replace=1' if body.get('replace') is True else '')
+                try:
+                    _s, d = call('POST', q, raw=data, timeout=30.0)
+                except EspError as e:
+                    if e.status == 409 and isinstance(e.data.get('have'), int):
+                        return {'ok': False, 'have': e.data['have'], 'error': e.words}
+                    raise
+                if d.get('done'):
+                    self.store.add_event('device', '%s uploaded %s (%d bytes) to %s\'s microSD card' % (
+                        by or '?', p, total, name), 'info',
+                        self.esp_device_id(row['id']))
+                return {'ok': True, 'got': d.get('got'), 'done': d.get('done') is True}
+        except EspError as e:
+            raise self._esp_sd_err(e)
+        raise ValueError('action: sd_info, sd_list, sd_mkdir, sd_rename, sd_delete, sd_format or sd_upload')
+
+    def esp_sd_read(self, row, path, sink, most=None):
+        """A file on the gateway's card, piece by piece into sink(bytes) (the browser's download, a copy into ZIGMon):
+        its size; sink sees each piece as it comes."""
+        p = self.esp_sd_path(path, root=False)
+        if p is None:
+            raise ValueError('path: a file on the card')
+        off, size = 0, None
+        while True:
+            try:
+                _s, d = self._esp_call(row, 'POST', '/sdcard/read', {'path': p, 'offset': off, 'length': self.ESP_SD_READ}, timeout=20.0)
+            except EspError as e:
+                raise self._esp_sd_err(e)
+            if size is None:
+                size = d.get('size') if isinstance(d.get('size'), int) else 0
+                if most is not None and size > most:
+                    raise ValueError('it is %d bytes: more than the %d MB taken' % (size, most >> 20))
+            piece = base64.b64decode(str(d.get('data') or ''))
+            if piece:
+                sink(piece, size)
+            off += len(piece)
+            if d.get('eof') is True or not piece or off >= size:
+                break
+        return size
+
+    def esp_sd_meta(self, row, path):
+        """The size of a file on the card (its folder's list), None when there is none."""
+        p = self.esp_sd_path(path, root=False)
+        if p is None:
+            return None
+        par, nm = p.rsplit('/', 1)
+        _s, d = self._esp_call(row, 'POST', '/sdcard/list', {'path': par or '/'}, timeout=15.0)
+        for e in d.get('entries') or []:
+            if isinstance(e, dict) and e.get('name') == nm and e.get('dir') is not True:
+                return e
+        return None
+
+    def audio_sd_copy(self, gwid, path, by=''):
+        """(esp32 sdcard 1.1.0) "Copy to ZIGMon": a recording the gateway keeps on its card (/rec, WAV 16 kHz mono) read in
+        pieces into ZIGMon's recordings - then an ordinary ZIGMon recording (played, downloaded, kept as the others)."""
+        row = self._aud_row(gwid)
+        p = self.esp_sd_path(path, root=False)
+        if p is None or not re.match(r'^/rec/[^/]+\.(?i:wav|wave)$', p):
+            raise ValueError('path: a WAV recording in /rec on its card')
+        self._aud_mkdirs()
+        rid = 'r-' + secrets.token_hex(6)
+        part = self._aud_dir('rec', rid + '.wav.part')
+        try:
+            with open(str(part), 'wb') as fh:
+                self.esp_sd_read(row, p, lambda b, _n: fh.write(b), most=self.ESP_SD_COPY_MAX)
+            raw = part.read_bytes()
+            if len(raw) < 44 or raw[:4] != b'RIFF' or raw[8:12] != b'WAVE':
+                raise ValueError('not a WAV file')
+            # its samples: the "data" chunk (16 kHz mono 16-bit, as the gateway records); written again as ZIGMon's own
+            at, pcm, fmt = 12, None, None
+            while at + 8 <= len(raw):
+                cid, ln = raw[at:at + 4], struct.unpack('<I', raw[at + 4:at + 8])[0]
+                if cid == b'fmt ':
+                    fmt = struct.unpack('<HHIIHH', raw[at + 8:at + 24])
+                elif cid == b'data':
+                    pcm = raw[at + 8:at + 8 + (ln if ln and ln != 0xFFFFFFFF else len(raw))]
+                    break
+                at += 8 + ln + (ln & 1)
+            if pcm is None or not fmt or fmt[0] != 1 or fmt[1] != 1 or fmt[2] != AUDIO_CAP_RATE or fmt[5] != 16:
+                raise ValueError('not a 16 kHz mono 16-bit WAV (the gateway\'s own recordings are)')
+            pcm = pcm[:len(pcm) - (len(pcm) & 1)]
+            final = self._aud_dir('rec', rid + '.wav')
+            with open(str(final), 'wb') as fh:
+                fh.write(audio_wav_bytes(pcm, AUDIO_CAP_RATE))
+        finally:
+            try:
+                part.unlink()
+            except OSError:
+                pass
+        m = re.match(r'^rec-(\d{8})-(\d{6})\.wav$', p.rsplit('/', 1)[1])
+        at = None
+        if m:
+            try:
+                at = int(calendar.timegm(time.strptime(m.group(1) + m.group(2), '%Y%m%d%H%M%S')))
+            except ValueError:
+                at = None
+        meta = {'id': rid, 'gw': row['id'], 'gw_name': row.get('name') or row['id'], 'trigger': 'card', 'rule': '',
+                'by': by or '', 'at': at or int(time.time()), 'len_ms': int(len(pcm) * 500 / AUDIO_CAP_RATE),
+                'bytes': len(pcm) + 44, 'peaks': audio_peaks(pcm), 'card_path': p}
+        self._aud_dir('rec', rid + '.json').write_text(json.dumps(meta), encoding='utf-8')
+        log('audio: %s copied %s from %s\'s microSD card (%s)' % (by or '?', p, meta['gw_name'], audio_ms_words(meta['len_ms'])))
+        self.store.add_event('audio', '%s copied the recording %s from %s\'s microSD card (%s)' % (
+            by or '?', p.rsplit('/', 1)[1], meta['gw_name'], audio_ms_words(meta['len_ms'])))
+        return {'recording': meta}
+
     def esp_admin_post(self, body, by):
         act = str(body.get('action') or '').strip().lower()
         gwid = str(body.get('id') or '').strip().lower()
@@ -18540,6 +18741,8 @@ class EspGateways(object):
             return self.esp_set_refind(gwid, body.get('on'), by)
         if act == 'fallback':
             return self.esp_fallback_set(gwid, body.get('on'), by)                                  # (PROTOCOL.md 20)
+        if act.startswith('sd_'):
+            return self.esp_sd_post(row, act, body, by)                                             # (PROTOCOL.md 29)
         if act == 'deck_get':
             return self.esp_deck_view(gwid)                                                         # (PROTOCOL.md 25)
         if act == 'deck_set':
@@ -29393,10 +29596,28 @@ class AudioMixin(object):
             return self.audio_capture_stop(body.get('gw'), origin)
         if act == 'rec_delete':
             return self.audio_rec_delete(body.get('id'), by)
+        if act == 'sd_copy':
+            return self.audio_sd_copy(body.get('gw'), body.get('path'), by)       # (esp32 sdcard 1.1.0) Copy to ZIGMon
+        if act == 'sd_delete':
+            # (esp32 sdcard 1.1.0) a recording on a gateway's card deleted from the tape log
+            row = self._aud_row(body.get('gw'))
+            p = self.esp_sd_path(body.get('path'), root=False)
+            if p is None or not p.startswith('/rec/'):
+                raise ValueError('path: a recording in /rec on its card')
+            try:
+                self._aud_call(row, 'POST', 'sd_delete', {'path': p})
+            except EspError as e:
+                raise ValueError(e.words)
+            with self._aud()['lock']:
+                one = self._aud()['status'].get(row['id'])
+                if isinstance(one, dict):
+                    one['sd_rev'] = None   # its list asked again
+            self.store.add_event('audio', '%s deleted %s from %s\'s microSD card' % (by or '?', p, row.get('name') or row['id']))
+            return {'deleted': p}
         if act == 'status':
             return self.audio_status_view(fresh=True)
         raise ValueError('action is upload_begin, upload_piece, upload_end, rename, delete, play, siren, stop, skip, volume, '
-                         'capture, capture_stop, rec_delete or status')
+                         'capture, capture_stop, rec_delete, sd_copy, sd_delete or status')
 
     # -- the editors' targets and what they do --
     def audio_targets(self):
@@ -76482,6 +76703,39 @@ class ApiHandler(BaseHTTPRequestHandler):
             return self._error(404, 'no such recording')
         return self._send_wav(None, 'zigmon-%s.wav' % str(q.get('id')), q.get('dl') == '1', path=p)
 
+    def _esp_sdfile(self, d, q):
+        gwid = str(q.get('id') or '').strip().lower()
+        row = d.esp_row(gwid) if ESP_ID_RE.match(gwid) else None
+        if row is None:
+            return self._error(404, 'no such gateway')
+        p = d.esp_sd_path(str(q.get('path') or ''), root=False)
+        if p is None:
+            return self._error(400, 'path: a file on the card')
+        try:
+            meta = d.esp_sd_meta(row, p)
+        except (EspError, OSError, ValueError) as e:
+            e = d._esp_sd_err(e) if isinstance(e, EspError) else e
+            return self._error(502 if isinstance(e, EspError) else 409, (getattr(e, 'words', None) or str(e))[:300])
+        if meta is None:
+            return self._error(404, 'no such file on the card')
+        base = p.rsplit('/', 1)[1]
+        safe = re.sub(r'[^A-Za-z0-9._-]+', '-', base).strip('-')[:80] or 'file'
+        wav = re.search(r'\.(?i:wav|wave)$', base) is not None
+        mime = 'audio/wav' if wav else 'audio/mpeg' if re.search(r'\.(?i:mp3)$', base) else 'application/octet-stream'
+        attach = q.get('dl') == '1' or mime == 'application/octet-stream'
+        try:
+            self.send_response(200)
+            self.send_header('Content-Type', mime)
+            self.send_header('Content-Length', str(int(meta.get('size') or 0)))
+            self.send_header('Content-Disposition', '%s; filename="%s"' % ('attachment' if attach else 'inline', safe))
+            self.send_header('Cache-Control', 'no-store')
+            self.send_header('X-Content-Type-Options', 'nosniff')
+            self.end_headers()
+            d.esp_sd_read(row, p, lambda b, _n: self.wfile.write(b))
+        except (BrokenPipeError, ConnectionResetError, OSError, EspError, ValueError) as e:
+            log('esp: the download of %s from %s stopped: %s' % (p, row.get('name') or gwid, getattr(e, 'words', None) or e), 'debug')
+            self.close_connection = True
+
     def _send_wav(self, data, name, attach, path=None):
         try:
             size = len(data) if data is not None else path.stat().st_size
@@ -77873,6 +78127,12 @@ class ApiHandler(BaseHTTPRequestHandler):
                     return self._send(200, d.mqx_poll(q))
                 except ValueError as e:
                     return self._error(400, str(e))
+            if path == '/api/esp/sdfile':
+                # (esp32 sdcard 1.1.0, PROTOCOL.md 29) a file on a gateway's microSD card, streamed to the browser as the
+                # gateway gives it (12 KB pieces, never whole here): an administrator's, asked again here
+                if not (REQUEST_CALLER.cli or d.may(self.headers.get('X-Zigmon-Session') or '', 'admin')):
+                    return self._error(403, 'view locked \u2014 this one is for an administrator')
+                return self._esp_sdfile(d, q)
             if path in ('/api/audio', '/api/audio/status', '/api/audio/sound', '/api/audio/recording', '/api/audio/live'):
                 # (5.90) the Audio tab: an administrator's (ALWAYS_LOCKED), asked again here; off until switched on
                 # (audio), and off it asks nothing of a gateway and says only that it is off
@@ -79815,6 +80075,8 @@ class ApiHandler(BaseHTTPRequestHandler):
                     return self._error(400, str(e)[:300])
                 if str(body.get('action') or '').strip().lower() == 'sso':
                     return self._send(200, out)      # (PROTOCOL.md 27) the web page's URL only: never the whole view
+                if str(body.get('action') or '').strip().lower().startswith('sd_'):
+                    return self._send(200, out)      # (PROTOCOL.md 29) the microSD card's answer only: no view
                 view = d.esp_admin_view()
                 out = dict(out, ok=out.get('ok', True), gateways=view['gateways'], firmware=view['firmware'],
                            templates=view['templates'])

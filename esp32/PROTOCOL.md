@@ -2852,7 +2852,7 @@ is off by default (11.1) and has the same id and API on every board; `caps` says
   microphone (role `headphones` or `both`).
 - `POST capture/stop {id?}` → `{ok}`.
 - Bluetooth: `POST bt/scan` → starts a 10 s inquiry; `GET bt/scan` → `{running, at, found:[{mac,name,rssi,cod,audio,paired}]}`
-  (12 at most; `audio`: an audio/video Class of Device or the rendering/audio service bits); `POST bt/pair {mac}` → 202:
+  (12 at most, 24 from 1.4.0; `audio`: an audio/video Class of Device or the rendering/audio service bits - 24.4.2); `POST bt/pair {mac}` → 202:
   the speaker becomes `bt_target` (the role `speaker`) and the gateway connects (pairing happens then);
   `POST bt/forget {mac}` → its bond deleted (and `bt_target` cleared when it was it); `GET bt/paired` →
   `{paired:[{mac,name,target,connected}]}`. On an I2S board they answer 404.
@@ -2879,6 +2879,25 @@ an exFAT card reports `why` and can be formatted (FAT32) from the gateway's own 
 - Setting `record_to`: `zigmon` (default) | `sd` | `both`. `POST capture` answers `to` (`zigmon`|`sd`|`both`) and
   `file`; with `to: "sd"` no chunk comes to ZIGMon (live listening always goes to ZIGMon). A card with less than 1 MB
   free stops the recording on it and says so (`last_error`).
+
+### 24.4.2 The M5Stack Core2's one choice, Bluetooth's state, the microphone test, the scan (audio 1.4.0, additive)
+
+- Setting `mode` (the Core2 only; read back by settings and `status`): `builtin` (role `speaker`, `output` and
+  `record_from` `builtin`) | `bluetooth` (`speaker`, `output: bluetooth`, `record_from: builtin`) | `tv` (`headphones`,
+  `record_from: bluetooth`) | `off`. Writing it writes the three; the three can still be written as before.
+- `GET status` gains `bt_wanted` (the settings need Bluetooth), `bt_running`, `bt_restart` (wanted, but Bluedroid's
+  memory went to the heap at this start because nothing wanted Bluetooth then: only a restart brings it),
+  `bt_blocked` (the safety net of 1.3.0 keeps it off); on the Core2 `mode`, `caps.mic_test` and, while it runs,
+  `mic_test: "recording"|"playback"`. A `last_error` about Bluetooth not starting is cleared once Bluetooth is no
+  longer wanted; `last_error` holds up to 239 characters (it was cut at 95).
+- The web UI only (Core2): `POST mic_test {seconds?: 1-10, default 5}` records the built-in microphone (its level in
+  `level_db` as for `monitor`) into PSRAM, then plays it back through the player (`playing.id: "mictest"`) to the
+  output. 409 when recordings come from the Bluetooth link or nothing plays.
+- `GET bt/scan` gains `phase` (`inquiry` 10.24 s, then `names`: the names not heard in the inquiry read one by one,
+  6 s at most each, then `done`), `inquiry_ms`, `elapsed_ms`, `names_left`, each device's `major` (`audio`, `phone`,
+  `computer`, ... `other`); `running` stays true until the names are read. `audio` is now the Audio/Video major class
+  (or a wearable / uncategorised device with the Audio service bit) - no longer the Rendering bit; 24 devices at most.
+  `status.scanning` covers both phases. No reconnect to the paired speaker is tried while a scan runs.
 
 ### 24.5 The gateway's calls to ZIGMon: their signature
 
@@ -3177,3 +3196,48 @@ of omitting them silently: GET `/api/v1/system` and GET `/api/v1/modules` carry 
 the hello (`/zigmon/v1/hello`) carries the same list when it is not empty. Ids are module ids (`wifisniff`, `ir`, `rf433`,
 `blehid`, `lightremote`, `efr32radio`, `screen`, `deck` on the Pico 2 W); `why` is a sentence for people. Readers that do not
 know the key skip it; the list never names a module the gateway does register.
+
+## 29. The microSD card's file manager (an M5Stack Core2, sdcard 1.1.0, additive)
+
+The card in a Core2's slot (24.4.1) as a whole: every folder, not only `/sounds` and `/rec`. The same calls on the
+gateway's own page (`/api/sdcard...`, session + CSRF; its System page) and for ZIGMon (`/zigmon/v1/sdcard...`, signed as
+every call, its answers signed). They run outside the gateway lock; the card is mounted for 2 minutes after the last call,
+also with the audio module off (then let go: no current drawn by a card nobody uses). A board without a slot answers 404
+`this board has no microSD slot`; a firmware before it answers 404 `not found` (ZIGMon says: update it).
+
+**Paths.** `"/folder/name"`, canonical: one `/` between names, each 1-99 bytes (UTF-8 kept), none of `\ : * ? " < > |` or
+a control character, not `.` or `..`, not ending with a space or a dot (FAT would merge two names); 199 bytes at most.
+Anything else is 400 before the card is touched. `"/"` is the root (listed, never renamed, deleted or written).
+
+- `GET  /sdcard` -> `{card: (24.4.1's status), layout: {table: "mbr"|"superfloppy"|"gpt"|"none", sectors, parts: [{type,
+  name, boot, start, sectors}], label, serial ("XXXX-XXXX"), cluster (bytes), format?: {phase, words, pct, elapsed_ms,
+  written, fat, error?}}, upload_max: 16384, read_max: 12288}`. `parts` is read from the card's first sector (also when
+  it does not mount: an exFAT card shows its partition). `format.phase`: `unmount`, `start`, `fat` (the file allocation
+  table: `pct` 6-90 by the sectors f_mkfs wrote, counted by a write hook, against the table's size from the card's
+  size), `root`, `remount`, then `done` or `failed` (`error`).
+- `POST /sdcard/list {path}` -> `{path, entries: [{name, dir, size (files), mtime, odd? (a name made elsewhere that
+  this manager would refuse: shown, not renamed)}], files, dirs, bytes, more}` - 1000 entries at most (`more`).
+- `POST /sdcard/mkdir {path}` (its folder must exist; 409 when the name is taken).
+- `POST /sdcard/rename {path, to}`: a new name or another folder (409 when `to` exists, 400 into itself, 404 when `to`'s
+  folder is missing); a file the audio module plays or records is not renamed (409).
+- `POST /sdcard/delete {path, recursive?}`: a file, an empty folder, or with `recursive: true` a folder with everything in
+  it - in turns of 20 s at most (`partial: true`: call again); `{files, dirs, partial}`.
+- `POST /sdcard/format {confirm: "FORMAT"}` -> `{busy: "formatting"}`: the whole card as FAT32 (409 while a file is open);
+  poll `GET /sdcard` for its progress.
+- `POST /sdcard/upload?path=<url-encoded>&offset=N&total=T[&replace=1]` with the raw bytes of one piece (16 KB at most;
+  ZIGMon's signature covers the path with its query and the bytes). The pieces go to `<path>.part`, renamed to `path` when
+  `offset + bytes == total` (`{got, done: true, path}`), so a broken upload never leaves half a file under its name. A
+  piece whose offset is not where the `.part` file ends is 409 `{have}`: go on from there. 409 when the file exists and
+  `replace` is not set, 507 when the card has no room for `total`.
+- `POST /sdcard/read {path, offset, length (<= 12288)}` -> `{size, offset, length, mtime, data (base64), eof}` (ZIGMon's
+  download, piece by piece).
+- The page only: `POST /api/sdcard/pick {path}` then `POST /api/dl {"what":"sdcard"}` streams the file (core_download, the
+  one-time link of 60 s).
+
+**ZIGMon.** `POST /api/esp` (an administrator's): `sd_info`, `sd_list {path}`, `sd_mkdir {path}`, `sd_rename {path, to}`,
+`sd_delete {path, recursive}`, `sd_format {confirm}`, `sd_upload {path, offset, total, replace, data (base64, 16 KB)}` -
+the gateway's answers (no whole view). `GET /api/esp/sdfile?id=<gateway>&path=<path>[&dl=1]` streams a file to the browser
+as the gateway gives it (12 KB reads; the web page's `?api=esp-sdfile`). The Audio tab lists the recordings in `/rec` with
+its own (`On the card`): played and downloaded through `esp-sdfile`, deleted (`POST /api/audio {"action":"sd_delete",
+gw, path}`), or copied into ZIGMon (`{"action":"sd_copy", gw, path}`: a 16 kHz mono WAV read into ZIGMon's recordings,
+trigger `card`, its time from its name `rec-YYYYMMDD-HHMMSS.wav`, UTC).

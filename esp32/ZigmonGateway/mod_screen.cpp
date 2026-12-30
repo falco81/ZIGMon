@@ -123,7 +123,7 @@ class Screen : public Module {
  public:
   const char* id() const override { return MOD; }
   const char* name() const override { return "Screen"; }
-  const char* version() const override { return "1.5.0"; }
+  const char* version() const override { return "1.6.0"; }
   const char* icon() const override { return "monitor"; }
   const char* description() const override {
     return "The M5Stack Core2's display and touch panel: the clock, the gateway's state, the deck's tiles, the screens "
@@ -1099,18 +1099,17 @@ class Screen : public Module {
     core2hw::power(&p);
     core2::PowerSample x{p.battMv, p.haveBattMa ? p.battMa : (int16_t)INT16_MIN, (int8_t)p.pct,
                          (uint8_t)((p.charging ? 1 : 0) | (p.vbus ? 2 : 0))};
-    bool changed;
+    core2::BattEmit em;
     {
       std::lock_guard<std::mutex> g(pwx_);
-      changed = p.pct != pow_.pct || p.charging != pow_.charging || core2::battPresent(p.battMv) != core2::battPresent(pow_.battMv) ||
-                (p.battMv > battSent_ ? p.battMv - battSent_ : battSent_ - p.battMv) >= 50;
+      // (1.6.0) told only when it means something (core2::battEmit), not at every reading
+      em = core2::battEmit(battSent_, p.charging, p.vbus, p.battMv, p.pct, now);
       pow_ = p;
       ring_.push(x);
-      if (changed) battSent_ = p.battMv;
     }
-    if (changed && p.pmic != core2::PMIC_NONE) {
-      events::emitEntity(E_BATT, "state");
-      events::emitEntity(E_CHARGING, "state");
+    if (p.pmic != core2::PMIC_NONE) {
+      if (em.battery) events::emitEntity(E_BATT, "state");
+      if (em.charging) events::emitEntity(E_CHARGING, "state");
     }
     if (snapPage() == P_BATTERY) dirty_ = true;
   }
@@ -1909,7 +1908,7 @@ class Screen : public Module {
   mutable std::mutex pwx_;           // the ring and the last reading: loop() writes, the web page reads
   core2::PowerRing ring_;
   core2::Power pow_ = {};
-  uint16_t battSent_ = 0;
+  core2::BattSent battSent_;   // (1.6.0) what the battery's entities last told
   // (1.5.0) the IMU's pick-up wake; ZIGMon's screens from the card
   sdlogic::Motion motion_;
   bool imuDead_ = false;
