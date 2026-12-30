@@ -246,8 +246,19 @@ const look = () => {
           await p.screenshot({path: cfg.shots + '/zigmon-desktop-deck-tile-editor-' + part + '.png'});
         }
       }
+      // (5.96.3) what a press does, as a Stream Deck key's options: hold to confirm, ignore repeated presses (with its
+      // time), and on a switch By hand and a long press for ZIGMon's timer
+      const opts0 = await p.evaluate(() => ({opts: Array.from(document.querySelectorAll('#zmodal .esp-deck-sw[data-opt]')).map((x) => x.dataset.opt),
+        cap: (espDeckItem(ESP_DECK.pages[0].tiles[0] ? '' : '') || {}).cap}));
+      ok(opts0.opts.indexOf('hold') >= 0 && opts0.opts.indexOf('debounce') >= 0, W + 'When pressed: hold to confirm, ignore repeated presses: ' + JSON.stringify(opts0));
+      await p.evaluate(() => document.querySelector('#zmodal .esp-deck-sw[data-opt="debounce"]').click());
+      await wait(150);
+      const dms = await p.evaluate(() => !!document.querySelector('#zmodal input[data-key="debounceMs"]'));
+      ok(dms, W + 'its time shown once on');
       await p.evaluate(() => Array.from(document.querySelectorAll('#zmodal-foot button')).filter((x) => /Done/.test(x.textContent))[0].click());
       await wait(300);
+      const deb = await p.evaluate(() => JSON.stringify(ESP_DECK.pages[0].tiles[0]));
+      ok(/"debounce":true/.test(deb), W + 'Ignore repeated presses kept on the tile: ' + deb);
       let t0 = await p.evaluate(() => ({nm: Array.from(document.querySelectorAll('#esp-sheet .esp-deck .esp-deck-nm')).map((x) => x.textContent),
         slot: JSON.stringify(ESP_DECK.pages[0].tiles[0]), save: !document.querySelector('#esp-sheet .esp-deck-save').disabled}));
       ok(t0.nm.indexOf('Made-up name') >= 0 && /"theme":"neon"/.test(t0.slot) && /"accent":"/.test(t0.slot) && /"textName":105/.test(t0.slot)

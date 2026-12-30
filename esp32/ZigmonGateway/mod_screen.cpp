@@ -876,13 +876,15 @@ class Screen : public Module {
           }
         }
       }
-      if (pressTile_ >= 0 && deck::tileHold(pressDeckPage_, pressTile_)) {
+      bool tLong = pressTile_ >= 0 && deck::tileLong(pressDeckPage_, pressTile_);
+      if (pressTile_ >= 0 && (tLong || deck::tileHold(pressDeckPage_, pressTile_))) {
+        // (1.16.3) a tile with a long press: the ring fills too; let go before it is full, the short press runs
         int pct = (int)((now - downAt_) * 100 / core2::HOLD_MS);
-        holdPct_ = pct > 100 ? 100 : pct;
+        if (!tLong || now - downAt_ > 150) holdPct_ = pct > 100 ? 100 : pct;
         dirty_ = true;
         if (pct >= 100 && !fired_) {
           fired_ = true;
-          deck::press(pressDeckPage_, pressTile_);
+          deck::press(pressDeckPage_, pressTile_, tLong);
           haptic(core2::HAP_HOLD);
         }
       }

@@ -3338,6 +3338,15 @@ void Audio::loop() {
     uint8_t avrc = 0xFF;
     {
       Lk l;
+      // (1.16.3) an inquiry whose end never came (the Pico's radio busy with BLE scans): ended here, its names read -
+      // the page waited at "1 s" for good
+      if (scanning_ && scanStartMs_ && now - scanStartMs_ > 10240 + 6000) {
+        LOGW(MOD, "the Bluetooth scan did not end by itself: ended after %lu s", (unsigned long)((now - scanStartMs_) / 1000));
+        esp_bt_gap_cancel_discovery();
+        scanning_ = false;
+        nameNext(0);
+        dirty_ = true;
+      }
       if (naming_ && now - nameAskMs_ > NAME_WAIT_MS) {   // (1.4.0) a device that never answered: the next one
         if (nameIdx_ < nFound_ && !found_[nameIdx_].name[0]) copyStr(found_[nameIdx_].name, sizeof found_[nameIdx_].name, "(no name)");
         nameNext(nameIdx_ + 1);

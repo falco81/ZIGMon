@@ -11518,7 +11518,9 @@ var ZigmonDeckRender = (function (exports) {
         "showIcon", "showName", "showRoom", "showState", "showDetail", "showMode", "showGraph", "showBattery", "showScale", "showTarget",
         "countdownFrame", "countdownText", "span", "decimals", "warnBelow", "warnAbove", "critBelow", "critAbove",
         "glyph", "sceneShow", "sceneState", "thermoShow", "heatLook", "powerDecimals", "powerUnit", "powerKw", "smsMode", "minutes",
-        ...SIZE_KEYS];
+        ...SIZE_KEYS,
+        // (5.96.3) what a press does, as a key's options: the gateway holds, ZIGMon runs the rest
+        "hold", "byHand", "debounce", "debounceMs", "longMinutes"];
     class CaptureSurface {
         controller = "Keypad";
         deckId = "zigmon-gateway";

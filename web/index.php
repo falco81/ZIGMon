@@ -52772,7 +52772,7 @@ function espDeckSwap(pages, p1, s1, p2, s2) {
 // (esp32 PROTOCOL.md 25.4) The Stream Deck plugin's own key drawing (web/deck-render.js, built from streamdeck/src/render):
 // the editor draws every tile, every look and every preview with it - the very code the plugin draws its keys with and
 // ZIGMon's helper draws the gateway's pixels with. Loaded when a deck is first shown.
-var DECK_RENDER_JS = 'deck-render.js?v=450f763baa9a';
+var DECK_RENDER_JS = 'deck-render.js?v=2d02cecf9228';
 var DECK_R = {p: null, R: null};
 function espDeckRender() {
   if (DECK_R.R) return Promise.resolve(DECK_R.R);
@@ -53167,6 +53167,54 @@ function espDeckPick(host, g, pg, slot) {
     if (L.kind === 'timer') {
       sep();
       right.appendChild(chips('On for', [[5, '5 min'], [10, '10 min'], [15, '15 min'], [30, '30 min'], [60, '1 h'], [120, '2 h']], String(s.minutes || 30), 'minutes'));
+    }
+    // ---- (5.96.3) What a press does, as a Stream Deck key's options (pi.ts optionsCard): hold to confirm, by hand,
+    // a long press that starts ZIGMon's timer, ignore repeated presses - the gateway holds, ZIGMon does the rest
+    var di = it.deck || {}, dacts = di.actions || [];
+    var shows = ['reading', 'computed', 'status', 'power', 'openings', 'batteries', 'zigbee', 'alerts', 'energy', 'gateways', 'security'];
+    if (!it.ro && shows.indexOf(L.kind) < 0) {
+      sep();
+      right.appendChild(h2('hand', 'When pressed'));
+      var forced = !!di.hold;
+      var hs = sw('Hold to confirm', forced ? 'ZIGMon requires it for this item' : 'A short touch does nothing; keep it pressed while the ring fills (0.7 s)', 'hold', forced || s.hold === true);
+      hs.dataset.opt = 'hold';
+      if (forced) { hs.disabled = true; hs.classList.add('locked'); }
+      right.appendChild(hs);
+      var isSwitch = it.cap === 'switch';
+      if (isSwitch && ['control', 'dimmer', 'timer'].indexOf(L.kind) >= 0) {
+        var bh = sw('By hand', 'Switched on from this tile, rules and schedules leave it alone; switched off from it, they take over again', 'byHand', s.byHand === true);
+        bh.dataset.opt = 'byHand';
+        right.appendChild(bh);
+      }
+      if (isSwitch && L.kind === 'control' && (dacts.indexOf('timer') >= 0 || dacts.indexOf('toggle') >= 0)) {
+        var lmOn = typeof s.longMinutes === 'number', lm = lmOn ? s.longMinutes : 30;
+        var lp = sw('Long press: on for ' + (lm >= 60 && lm % 60 === 0 ? (lm / 60) + ' h' : lm + ' min'),
+          forced || s.hold === true ? 'Not with Hold to confirm: every press is held there'
+            : 'Hold the tile 0.7 s: on now, and ZIGMon switches it off after the minutes. Hold again while it runs: the timer stops, the switch stays on. A short touch does what it always did',
+          'longMinutes', lmOn);
+        lp.dataset.opt = 'longMinutes';
+        lp.onclick = function () { set({longMinutes: lmOn ? undefined : lm}); };
+        if (forced || s.hold === true) lp.disabled = true;
+        right.appendChild(lp);
+        if (lmOn) {
+          right.appendChild(chips('Long press: on for', [[5, '5 min'], [10, '10 min'], [15, '15 min'], [30, '30 min'], [60, '1 h'], [120, '2 h']], String(lm), 'longMinutes'));
+          Array.prototype.forEach.call(right.querySelectorAll('.esp-deck-chip[data-key="longMinutes"]'), function (c) { c.onclick = function () { set({longMinutes: +c.dataset.v}); }; });
+        }
+      }
+      var db = sw('Ignore repeated presses', 'A press soon after the last one does nothing - an accidental double touch is sent once', 'debounce', s.debounce === true);
+      db.dataset.opt = 'debounce';
+      right.appendChild(db);
+      if (s.debounce === true) {
+        var df = el('div', 'esp-deck-f');
+        df.appendChild(el('label', 'esp-deck-fl', 'Wait before reacting again, ms (100-10000)'));
+        var dn = el('input', ''); dn.type = 'number'; dn.min = '100'; dn.max = '10000'; dn.step = '50'; dn.dataset.key = 'debounceMs';
+        dn.value = String(s.debounceMs || 800);
+        dn.onchange = function () { var v = Math.round(Number(dn.value)); set({debounceMs: v >= 100 && v <= 10000 && v !== 800 ? v : undefined}); };
+        df.appendChild(dn);
+        right.appendChild(df);
+      }
+      if (typeof s.longMinutes === 'number' && ESP_DECK.d.long_press === false)
+        right.appendChild(el('p', 'esp-ps-hint', 'The long press needs gateway firmware 1.16.3 or newer: until then a press does what it always did.'));
     }
     right.appendChild(el('p', 'esp-ps-hint esp-deck-note', 'Drawn by the Stream Deck plugin\u2019s own code, exactly as its keys. A press runs the item\u2019s own action with the grants below. '
       + ((ESP_DECK.d.render || {}).node === false ? 'Install Node.js to draw tiles exactly like the Stream Deck: until then the gateway draws them its own way.'

@@ -77,6 +77,10 @@ static void testActions() {
   CHECK(actionFor(pa, P_HOME, false, false) == A_PAGE_PREV && actionFor(pb, P_GATEWAY, false, false) == A_PAGE_NEXT);
   CHECK(actionFor(px, P_DECK, false, false) == A_TILE_NEXT && actionFor(py, P_DECK, false, false) == A_TILE_RUN);
   CHECK(actionFor(py, P_DECK, false, true) == A_NONE && actionFor(hy, P_DECK, false, true) == A_TILE_HOLD);
+  // (1.16.3) a tile with a long press: a short press runs it as always, a hold is its second action
+  CHECK(actionFor(py, P_DECK, false, false, false, true) == A_TILE_RUN);
+  CHECK(actionFor(hy, P_DECK, false, false, false, true) == A_TILE_HOLD);
+  CHECK(actionFor(hy, P_DECK, false, false, false, false) == A_NONE);
   CHECK(actionFor(hy, P_DECK, false, false) == A_NONE);
   CHECK(actionFor(px, P_NOW, false, false) == A_VOL_UP && actionFor(py, P_NOW, false, false) == A_VOL_DOWN);
   CHECK(actionFor(px, P_HOME, false, false) == A_NONE && actionFor(py, P_GATEWAY, false, false) == A_NONE);

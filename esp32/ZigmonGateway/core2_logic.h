@@ -621,6 +621,9 @@ struct Tile {
   char value[DECK_VALUE];   // a reading ("21.5 °C"), "" = none
   uint8_t state;            // TileState
   bool hold;                // a press must be held 0.7 s (alarms, sirens)
+  // (1.16.3) a long press (held 0.7 s) is a second action - ZIGMon's timer ("long press: on for N min"); a short
+  // press still does what it always did. Not with hold (that one asks every press to be held).
+  bool longPress;
   bool ro;                  // (1.15.3) shows only (a reading, a status): nothing to run, the cursor passes it by
   // (1.15.4) the id "-": an empty slot that keeps the grid's positions - nothing drawn, never selected or pressed
   bool gap;

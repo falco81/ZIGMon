@@ -214,13 +214,14 @@ inline const char* actionName(Action a) {
 // What an event does on a page. dark: the screen is off (the first press only wakes it); tileHold: the tile under
 // the cursor wants a 0.7 s hold. (1.15.0) xHold: on a ZIGMon screen, its X wants a hold too (a lock's unlock under
 // "hold to confirm": a short press must not run it)
-inline Action actionFor(const Ev& e, PageKind page, bool dark, bool tileHold, bool xHold = false) {
+inline Action actionFor(const Ev& e, PageKind page, bool dark, bool tileHold, bool xHold = false, bool tileLong = false) {
   if (e.kind == EV_NONE) return A_NONE;
   if (e.kind == EV_COMBO) return A_IDENTIFY;
   if (dark) return e.kind == EV_PRESS || e.kind == EV_HOLD ? A_WAKE : A_NONE;
   if (e.kind == EV_LONG) return e.btn == BY ? A_STOP_ALL : A_NONE;
   if (e.kind == EV_HOLD) {
-    if (page == P_DECK && e.btn == BY && tileHold) return A_TILE_HOLD;
+    // (1.16.3) tileLong: the tile's long press (ZIGMon's timer) - a short press still runs it as always
+    if (page == P_DECK && e.btn == BY && (tileHold || tileLong)) return A_TILE_HOLD;
     if (page == P_DECK && e.btn == BX) return A_TILE_PREV;   // (1.15.3) X held: the tile before
     if (page == P_ZIGMON && e.btn == BY && tileHold) return A_SCREEN_Y;   // tileHold: the screen's Y wants a hold
     if (page == P_ZIGMON && e.btn == BX && xHold) return A_SCREEN_X;

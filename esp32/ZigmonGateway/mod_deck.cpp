@@ -278,10 +278,11 @@ bool parseLayout(JsonObjectConst in, Deck& d, String& err) {
       core2::copyText(t.value, sizeof t.value, to["value"] | "");
       t.state = core2::tileStateOf(to["state"] | "");
       t.hold = to["hold"] | false;
+      t.longPress = !t.hold && (to["long"] | false);   // (1.16.3)
       t.ro = to["ro"] | false;   // (1.15.3) shows only: the HAT's cursor passes it by, a press runs nothing
       // (1.15.4) "-": an empty slot keeping the grid's positions (never selected, pressed or drawn); the tile's look
       t.gap = core2::isGapId(t.id);
-      if (t.gap) { t.ro = true; t.hold = false; t.label[0] = t.icon[0] = t.value[0] = 0; }
+      if (t.gap) { t.ro = true; t.hold = t.longPress = false; t.label[0] = t.icon[0] = t.value[0] = 0; }
       t.style = core2::tileStyleOf(to["style"] | "classic");
       t.haveAccent = core2::tileAccentOf(to["accent"] | "", &t.accent);
       p.n++;
@@ -406,6 +407,7 @@ class DeckMod : public Module {
           to["value"] = String(t.value);
           to["state"] = core2::tileStateName((core2::TileState)t.state);
           to["hold"] = t.hold;
+          if (t.longPress) to["long"] = true;   // (1.16.3)
           to["ro"] = t.ro;
           if (t.gap) to["gap"] = true;                                      // (1.15.4)
           if (t.style) to["style"] = core2::tileStyleName(t.style);
@@ -696,12 +698,17 @@ bool tileRo(int page, int tile) {
   return g_deck->pages[page].tiles[tile].ro;
 }
 
+bool tileLong(int page, int tile) {
+  if (page < 0 || page >= pages() || tile < 0 || tile >= g_deck->pages[page].n) return false;
+  return g_deck->pages[page].tiles[tile].longPress;
+}
+
 bool tileHold(int page, int tile) {
   if (page < 0 || page >= pages() || tile < 0 || tile >= g_deck->pages[page].n) return false;
   return g_deck->pages[page].tiles[tile].hold;
 }
 
-bool press(int page, int tile) {
+bool press(int page, int tile, bool held) {
   if (page < 0 || page >= pages() || tile < 0 || tile >= g_deck->pages[page].n) return false;
   char json[96];
   portENTER_CRITICAL(&g_mux);
@@ -710,7 +717,9 @@ bool press(int page, int tile) {
     portEXIT_CRITICAL(&g_mux);
     return false;
   }
-  snprintf(json, sizeof json, "{\"tile\":\"%s\",\"rev\":%lu}", t.id, (unsigned long)g_deck->rev);
+  // (1.16.3) "held": a long press of a tile that has one (ZIGMon runs its timer)
+  snprintf(json, sizeof json, "{\"tile\":\"%s\",\"rev\":%lu%s}", t.id, (unsigned long)g_deck->rev,
+           held && t.longPress ? ",\"held\":1" : "");
   t.state = core2::T_BUSY;   // until ZIGMon sends what it is now
   g_changes++;
   portEXIT_CRITICAL(&g_mux);

@@ -191,8 +191,9 @@ try:
         check(code == 200, 'laid out on %s: %s %r' % (gid, code, out))
     kept = (d.esp_row(GW1).get('deck_pages') or [{}])[0].get('tiles')
     check(kept and kept[0] == {'id': lid, 'kind': 'control', 'theme': 'namebar', 'accent': 'teal', 'accentOff': '#334455',
-                               'label': 'Hall light', 'nameFit': 'wrap', 'showRoom': False, 'textName': 150, 'sizeIcon': 120},
-          'a slot keeps the key\'s action and settings (by the plugin\'s rules; nothing of a press): %r' % (kept or [None])[0])
+                               'label': 'Hall light', 'nameFit': 'wrap', 'showRoom': False, 'textName': 150, 'sizeIcon': 120,
+                               'hold': True},
+          'a slot keeps the key\'s action and settings (by the plugin\'s rules; (5.96.3) its press options, not "press"): %r' % (kept or [None])[0])
     check(kept and kept[2] == {'id': lid, 'theme': 'neon', 'accent': '#FF8800'}, 'a 5.93.6 slot (style, accent) is a key of that look: %r' % (kept or [0, 0, 0])[2])
     lay = until(lambda: core2.deck_layouts and core2.deck_layouts[-1], 10)
     t0 = ((lay or {}).get('pages') or [{}])[0].get('tiles') or []

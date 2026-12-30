@@ -11045,7 +11045,7 @@ DECK_SHOW_KEYS = ('showIcon', 'showName', 'showRoom', 'showState', 'showDetail',
 DECK_TILE_KEYS = ('theme', 'accent', 'accentOff', 'accentBusy', 'label', 'nameFit') + DECK_SHOW_KEYS[:10] + (
     'countdownFrame', 'countdownText', 'span', 'decimals', 'warnBelow', 'warnAbove', 'critBelow', 'critAbove',
     'glyph', 'sceneShow', 'sceneState', 'thermoShow', 'heatLook', 'powerDecimals', 'powerUnit', 'powerKw', 'smsMode',
-    'minutes') + DECK_SIZE_KEYS
+    'minutes') + DECK_SIZE_KEYS + ('hold', 'byHand', 'debounce', 'debounceMs', 'longMinutes')
 DECK_ONE_OF = {'nameFit': ('cut', 'fit', 'wrap'), 'sceneShow': ('power',), 'sceneState': ('run', 'control', 'hidden'),
                'thermoShow': ('mode',), 'powerDecimals': ('auto', 'none', 'one'), 'powerUnit': ('small', 'same', 'hidden'),
                'powerKw': ('auto', 'never'), 'smsMode': ('last', 'compose', 'status')}
@@ -11140,6 +11140,17 @@ def deck_clean_tile(raw):
     mi = _deck_num(o.get('minutes'))
     if mi is not None and mi.is_integer() and 1 <= mi <= 720:
         s['minutes'] = int(mi)
+    # (5.96.3) what a press does, as a Stream Deck key's options: hold to confirm, by hand, ignore repeated presses,
+    # a long press that starts ZIGMon's timer (on unless absent, as the plugin keeps them)
+    for k in ('hold', 'byHand', 'debounce'):
+        if o.get(k) is True:
+            s[k] = True
+    dm = _deck_num(o.get('debounceMs'))
+    if dm is not None and dm.is_integer() and 100 <= dm <= 10000:
+        s['debounceMs'] = int(dm)
+    lm = _deck_num(o.get('longMinutes'))
+    if lm is not None and lm.is_integer() and 1 <= lm <= 720:
+        s['longMinutes'] = int(lm)
     if isinstance(o.get('glyph'), str) and o['glyph'] in DECK_GLYPHS:
         s['glyph'] = o['glyph']
     hl = o.get('heatLook')
@@ -12247,6 +12258,17 @@ _ESP_KEEP_GONE = (http.client.RemoteDisconnected, http.client.CannotSendRequest,
 def _esp_https_kept(keep, host, port, method, path, body, headers, pin, timeout):
     k = (host, port, pin)
     reused = keep.conn is not None and keep.key == k
+    if reused and getattr(keep.conn, 'sock', None) is not None:
+        # (5.96.3) one the gateway closed while it was idle (its session given to a browser, its own idle limit) has its
+        # end waiting to be read: a new one at once, rather than a request sent into it that a long call (a backup's
+        # 120 s) waited out
+        try:
+            r, _w, _x = select.select([keep.conn.sock], [], [], 0)
+        except (OSError, ValueError):
+            r = [True]
+        if r:
+            keep.close()
+            reused = False
     if not reused:
         keep.close()
         keep.conn, keep.key = _EspHTTPS(host, port, pin, timeout), k
@@ -13753,7 +13775,8 @@ class EspGateways(object):
             if pair[1].acquire(timeout=self.ESP_KEEP_WAIT_S):
                 held = pair
                 keep = pair[0]
-                if time.monotonic() - pair[2][0] > idle_s:
+                # (5.96.3) a long call (a backup, an upload) never on a connection idle for a while: a fresh one
+                if time.monotonic() - pair[2][0] > (idle_s if (timeout or 0) <= self.ESP_TIMEOUT_S else self.ESP_KEEP_IDLE_S):
                     keep.close()
                 if len(pair[2]) < 2:
                     pair[2].append(idle_s)
@@ -17137,6 +17160,23 @@ class EspGateways(object):
                 'caps': row.get('deck_caps') if isinstance(row.get('deck_caps'), dict) else self.deck_default_caps(),
                 'decks': [{'id': 'core2-%s' % row['id'], 'approved': True, 'type': None, 'name': row.get('name') or ''}]}
 
+    @staticmethod
+    def _esp_deck_long_ok(item, look):
+        """(5.96.3) Whether a tile's long press starts ZIGMon's timer: chosen, a switch that takes one - as the plugin's
+        longPressOn (a Control key)."""
+        acts = (item or {}).get('actions') or []
+        return isinstance((look or {}).get('longMinutes'), int) and (item or {}).get('cap') == 'switch' \
+            and ('timer' in acts or 'toggle' in acts)
+
+    def _esp_deck_slot_look(self, row, tile):
+        """(5.96.3) The look (the key's settings) of a tile on this gateway's deck: the first slot that holds it."""
+        for pg in row.get('deck_pages') or []:
+            for slot in (pg.get('tiles') if isinstance(pg, dict) else None) or []:
+                one = self.esp_deck_slot(slot)
+                if one and one.get('id') == tile:
+                    return self.esp_deck_look(one)[1]
+        return {}
+
     def _esp_deck_tile(self, caps, item):
         """One tile as the gateway draws it (PROTOCOL.md 25.1)."""
         st = item.get('state') or {}
@@ -17208,6 +17248,11 @@ class EspGateways(object):
                         t['style'] = look['theme']
                     if deck_colour_hex(look.get('accent')):
                         t['accent'] = deck_colour_hex(look['accent'])
+                    # (5.96.3) hold to confirm chosen on the tile; a long press (firmware 1.16.3) for ZIGMon's timer
+                    if look.get('hold') is True and not t['ro']:
+                        t['hold'] = True
+                    if not t['hold'] and not t['ro'] and self._esp_deck_long_ok(it, look):
+                        t['long'] = True
                     tiles.append(t)
                 else:
                     # (5.93.6) an empty slot keeps its place: the next tile stays where it was put (gateway 1.15.4
@@ -17253,6 +17298,8 @@ class EspGateways(object):
         usable = dr.usable()
         return {'ok': True, 'board': self.esp_deck_board(row, rt), 'pages': row.get('deck_pages') or [],
                 'caps': caps, 'catalog': cat, 'rev': int(row.get('deck_rev') or 0),
+                # (5.96.3) whether its firmware reports a tile's long press (1.16.3)
+                'long_press': (esp_version_key(((rt.get('hello') or {}).get('fw')) or row.get('fw')) or (0,)) >= (1, 16, 3),
                 'sent': rt.get('deck_sent'), 'error': rt.get('deck_error') or '', 'series': series,
                 # (PROTOCOL.md 25.4) whether the tiles are drawn exactly as the Stream Deck's keys: Node.js here and a
                 # gateway that takes the pictures (firmware 1.15.5); the tile sizes are the screen's
@@ -17464,8 +17511,32 @@ class EspGateways(object):
         acts = list((item or {}).get('actions') or [])
         action = next((a for a in ('toggle', 'press', 'run', 'on') if a in acts), acts[0] if acts else 'toggle')
         body = {'deck': inst['decks'][0]['id'], 'id': tile, 'action': action, 'held_ms': self.DECK_HOLD_MS}
-        st, ans = self.deck_do(inst, body)
         rt = self._esp_rt_of(row['id'])
+        look = self._esp_deck_slot_look(row, tile)
+        # (5.96.3) Ignore repeated presses, as a Stream Deck key's: one within its time of the last one taken does nothing
+        if look.get('debounce') is True:
+            last = rt.setdefault('deck_last_press', {})
+            now = time.monotonic()
+            if now - last.get(tile, -1e9) < (look.get('debounceMs') or self.DECK_DEBOUNCE_MS) / 1000.0:
+                log('ESP32 gateway %s: a press of %s ignored (pressed again too soon)' % (row.get('name'), esp_words(tile, 40)), 'info')
+                (rt.get('deck_states') or {}).pop(tile, None)
+                threading.Thread(target=self._esp_deck_push_safe, args=(row, rt), daemon=True).start()
+                return 200, {'ok': True, 'ignored': True}
+            last[tile] = now
+        # (5.96.3) a long press (firmware 1.16.3 says "held"): ZIGMon's timer for the tile's minutes - one running is
+        # called off, the switch left on (the plugin's longCommand)
+        if one.get('held') == 1 and item is not None and self._esp_deck_long_ok(item, look):
+            st0 = item.get('state') or {}
+            off_at = (st0.get('attrs') or {}).get('off_at')
+            if isinstance(off_at, (int, float)) and off_at > time.time() and st0.get('on') is not False:
+                body.update(action='timer', cancel=True)
+            else:
+                body.update(action='timer', minutes=int(look['longMinutes']))
+        # (5.96.3) By hand: a press that leaves it on takes it over, one that leaves it off gives it back
+        if look.get('byHand') is True and body['action'] in ('toggle', 'on', 'off', 'timer') and not body.get('cancel'):
+            body['by_hand'] = True
+        action = body['action']
+        st, ans = self.deck_do(inst, body)
         if st != 200:
             log('ESP32 gateway %s: deck press of %s (%s) refused: %s' % (row.get('name'), esp_words(tile, 40), action,
                                                                          esp_words(ans.get('error') or st, 80)), 'info')
@@ -35314,6 +35385,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
     DECK_WAITERS_MOST = 40
     DECK_BATCH = 200
     DECK_HOLD_MS = 1500
+    DECK_DEBOUNCE_MS = 800      # (5.96.3) a gateway tile's Ignore repeated presses without its own time (the plugin's DEBOUNCE_DEFAULT)
     DECK_RATE_S, DECK_RATE_MIN = 10, 300
     DECK_REVOKED_KEPT = 50
     DECK_CAPS = ('view', 'switch', 'dim', 'climate', 'cover', 'scenes', 'automations', 'messages', 'system',

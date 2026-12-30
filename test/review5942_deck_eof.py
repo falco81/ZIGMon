@@ -84,6 +84,26 @@ if keep is not None:
     finally:
         zigmon._EspHTTPS = real
 
+# (5.96.3) one the gateway closed while idle (its end waiting to be read): a new connection at once, the request
+# never sent into the dead one (a backup's 120 s call waited it out)
+if keep is not None:
+    import socket
+    a_end, b_end = socket.socketpair()
+    b_end.close()
+    dead = FakeConn(True)
+    dead.sock = a_end
+    keep.conn, keep.key = dead, ('192.0.2.1', 443, 'ab')
+    real = zigmon._EspHTTPS
+    zigmon._EspHTTPS = lambda host, port, pin, timeout: FakeConn(False)
+    try:
+        st = zigmon.esp_https('192.0.2.1', 443, 'POST', '/backup/export', b'{}', {}, pin='ab', keep=keep)
+        check(st[0] == 200 and keep.conn is not dead, 'a closed idle connection replaced before the request: %r' % (st,))
+    except Exception as e:  # noqa: BLE001
+        check(False, 'a closed idle connection was used: %r' % e)
+    finally:
+        zigmon._EspHTTPS = real
+        a_end.close()
+
 # the deck's error cleared by a push that went through
 zigmon.load_config()
 zigmon.CONFIG.update({'db_file': str(W / 'z.db'), 'state_dir': str(W), 'token_file': str(W / 'token'), 'mqtt_host': '',

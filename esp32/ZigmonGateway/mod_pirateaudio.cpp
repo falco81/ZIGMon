@@ -674,6 +674,17 @@ class Pirate : public Module {
     cursor_ = cursorKeep(cursor_, ok, p.n);
     return cursor_ >= 0 && p.tiles[cursor_].hold;
   }
+  // (1.16.3) the tile under the cursor has a long press (ZIGMon's timer)
+  bool tileLongNow() {
+    PageRef r = pageAt(set_.screens, page_, snap_.audio, deck::pages(), zPages());
+    if (r.kind != P_DECK) return false;
+    core2::Page p;
+    if (!deck::pageCopy(r.deck, &p)) return false;
+    bool ok[core2::DECK_MAX_TILES];
+    runnable(p, ok);
+    int c = cursorKeep(cursor_, ok, p.n);
+    return c >= 0 && p.tiles[c].longPress;
+  }
   // (1.15.3) the tiles X stops on: those that do something, not a reading or a status (ZIGMon's "ro"); "one big value"
   // shows every tile in turn, so there it stops on all of them. Returns how many.
   int runnable(const core2::Page& p, bool* ok) const {
@@ -711,7 +722,7 @@ class Pirate : public Module {
     if (e.kind == EV_NONE) return;
     if (e.kind != EV_COMBO && e.btn < NBTN && swallow_[e.btn]) return;   // held after waking the screen
     bool dark = !lit_;
-    Action a = actionFor(e, curKind(), dark, tileHoldNow(), xHoldNow());
+    Action a = actionFor(e, curKind(), dark, tileHoldNow(), xHoldNow(), tileLongNow());
     if (a == A_NONE) return;
     touchedAt_ = now;
     dirty_ = true;
@@ -740,7 +751,7 @@ class Pirate : public Module {
           lastRun_ = "nothing";
           break;
         }
-        if (deck::press(r.deck, cursor_)) {
+        if (deck::press(r.deck, cursor_, a == A_TILE_HOLD && p.tiles[cursor_].longPress)) {
           // (1.15.3) what it did, said on the screen: "Sent", then the tile's new state when ZIGMon answers
           copyStr(pendId_, sizeof pendId_, p.tiles[cursor_].id);
           copyStr(pendLabel_, sizeof pendLabel_, p.tiles[cursor_].label);

@@ -41,7 +41,9 @@ export const TILE_KEYS: readonly string[] = ["theme", "accent", "accentOff", "ac
   "showIcon", "showName", "showRoom", "showState", "showDetail", "showMode", "showGraph", "showBattery", "showScale", "showTarget",
   "countdownFrame", "countdownText", "span", "decimals", "warnBelow", "warnAbove", "critBelow", "critAbove",
   "glyph", "sceneShow", "sceneState", "thermoShow", "heatLook", "powerDecimals", "powerUnit", "powerKw", "smsMode", "minutes",
-  ...SIZE_KEYS];
+  ...SIZE_KEYS,
+  // (5.96.3) what a press does, as a key's options: the gateway holds, ZIGMon runs the rest
+  "hold", "byHand", "debounce", "debounceMs", "longMinutes"];
 export { POWER_DECIMALS, POWER_KWS, POWER_UNITS, SCENE_STATES, SMS_MODES, TIMER_MOST };
 
 /** This module's version: the editor and the helper say which drawing they have (it follows the plugin's). */
