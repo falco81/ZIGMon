@@ -6802,6 +6802,11 @@ function qsTake(i) {
     const peer = st.peer;
     let title, sub;
     if (st.state === 'error') { title = 'Something is wrong'; sub = st.last_error || 'See the log on the System page.'; }
+    // (1.16.0) a Core2 playing to its built-in speaker: not "No speaker paired"
+    else if (st.output === 'builtin' && st.role !== 'off' && st.role !== 'headphones') {
+      title = 'The built-in speaker';
+      sub = st.playing ? 'Playing' : 'Ready: Test sound plays here' + (st.record_from === 'builtin' ? '; recordings from the built-in microphone' : '');
+    }
     else if (bt && st.role === 'speaker') {
       title = peer && peer.connected ? (peer.name || peer.mac) : st.bt_target ? (st.bt_target_name || st.bt_target) : 'No speaker paired';
       sub = peer && peer.connected ? (st.playing ? 'Playing' : 'Connected, ready') + (st.abs_volume ? ' · the speaker\'s own volume' : ' · volume by the gateway') :

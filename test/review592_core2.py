@@ -39,6 +39,13 @@ au = (GW / 'mod_audio.cpp').read_text()
 check('#define GW_AUDIO_I2S_OUT (!GW_WITH_BT_CLASSIC || GW_IS_CORE2)' in au and 'core2hw::speaker(true);' in au
       and 'optionOut(oo, "builtin", "The built-in speaker");' in au and 'set_.i2sBclk = 12;' in au,
       'audio: the built-in speaker (NS4168 on 12/0/2, its amplifier through the power chip) beside Bluetooth')
+# (1.16.0) its audio settings save: no strapping-pin refusal for its own speaker's pins, and the saved settings load
+check('if (!GW_IS_LINUX && !GW_IS_CORE2 && !pinsFree(s, err)) return false;' in au,
+      'audio: the Core2\'s fixed speaker pins (12, 0, 2) are not refused as strapping pins on save')
+i_caps, i_load = au.find('caps_.i2sOut = true;   // (1.16.0) before load()'), au.find('    load();\n#if GW_IS_CORE2')
+check(0 <= i_caps < i_load, 'audio: the Core2\'s speaker counted before its saved settings are checked')
+aj = (GW / 'web' / 'app.js').read_text()
+check("title = 'The built-in speaker';" in aj, 'audio page: the built-in speaker, not "No speaker paired"')
 pm = (GW / 'core2_logic.h').read_text()
 check('out[0] = {0x93, (uint8_t)(on ? 0x06 : 0x05), 0x00};' in pm and 'out[0] = {0x94, 28, 0x00};' in pm,
       'the speaker\'s amplifier: AXP192 GPIO2, AXP2101 ALDO3 3.3 V (as M5Unified)')

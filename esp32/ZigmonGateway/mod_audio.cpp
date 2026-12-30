@@ -370,6 +370,9 @@ class Audio : public Module {
 #if GW_IS_PICO
     caps_.a2dpSink = false;   // (Pico) BTstack's A2DP source only: a speaker, not a TV's headphones
 #endif
+#if GW_IS_CORE2
+    caps_.i2sOut = true;   // (1.16.0) before load(): its saved settings (with the speaker's pins) passed no check before
+#endif
     load();
 #if GW_IS_CORE2
     // (1.14.0) the M5Stack Core2's built-in speaker (an NS4168 on BCLK 12, LRCK 0, DATA 2) beside Bluetooth
@@ -747,7 +750,9 @@ class Audio : public Module {
     char buf[96];
     const char* why = check(s, caps_, buf, sizeof buf);
     if (why) { err = why; return false; }
-    if (!GW_IS_LINUX && !pinsFree(s, err)) return false;
+    // (1.16.0) not on a Core2: its speaker's pins are the board's (12, 0, 2 - strapping pins, wired so), not chosen here;
+    // its settings failed to save with "GPIO 12: a strapping pin"
+    if (!GW_IS_LINUX && !GW_IS_CORE2 && !pinsFree(s, err)) return false;
     bool roleChanged = s.role != set_.role;
     bool pinsChanged = s.i2sBclk != set_.i2sBclk || s.i2sLrclk != set_.i2sLrclk || s.i2sDout != set_.i2sDout ||
                        s.ampSd != set_.ampSd || s.micSck != set_.micSck || s.micWs != set_.micWs || s.micSd != set_.micSd;
