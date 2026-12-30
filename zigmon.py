@@ -17208,11 +17208,15 @@ class EspGateways(object):
         return {'ok': True, 'rev': fields['deck_rev']}
 
     ESP_DECK_TICK_S = 3.0
+    ESP_DECK_TICK_MIN_S = 0.1    # (5.95.4) after a change in the house: at once, at most ten rounds a second
 
     def _esp_deck_ticker(self):
-        """The tiles' states between the long polls: every ESP_DECK_TICK_S, to each Core2 with pages that is online
-        (only what changed is sent)."""
+        """The tiles' states between the long polls: at once when anything in the house changed (a press's light
+        switching), else every ESP_DECK_TICK_S, to each Core2 with pages that is online (only what changed is sent).
+        (5.95.4) It waited the whole ESP_DECK_TICK_S after every change - a pressed tile looked the same for seconds."""
+        seen = self.seq
         while not self._stop.is_set():
+            t0 = time.monotonic()
             try:
                 for r in self.esp_rows():
                     if r.get('enabled', True) is False or not r.get('deck_pages'):
@@ -17222,7 +17226,10 @@ class EspGateways(object):
                         self._esp_deck_push_safe(r, rt)
             except Exception as e:                       # noqa: BLE001
                 log('the gateways\' decks: %s%s' % (type(e).__name__, fault_where(e)), 'debug')
-            self._stop.wait(self.ESP_DECK_TICK_S)
+            seen = self.wait_for_change(seen, self.ESP_DECK_TICK_S)
+            rest = self.ESP_DECK_TICK_MIN_S - (time.monotonic() - t0)
+            if rest > 0:
+                self._stop.wait(rest)
 
     def _esp_deck_push_safe(self, row, rt, force=False):
         if self.esp_deck_board(row, rt) and not self.__dict__.get('_esp_deck_tick'):
@@ -17242,6 +17249,28 @@ class EspGateways(object):
             rt['deck_error'] = type(e).__name__
             log('ESP32 gateway %s: its deck could not be sent: %s%s' % (row.get('name'), type(e).__name__, fault_where(e)), 'info')
 
+    ESP_HOLDS_CHECK_S = 30.0     # (5.95.4) how often ZIGMon asks a gateway whether it still holds its deck / screens
+
+    def _esp_still_holds(self, row, rt, what, path, rev):
+        """(5.95.4) Whether the gateway still has the deck / screens ZIGMon sent (asked every ESP_HOLDS_CHECK_S): after a
+        restart that ZIGMon's hello missed (or a module switched on later), "in sync" stood while its screen said
+        "no screens yet". True when it cannot tell (an older firmware, no answer)."""
+        now = time.time()
+        if now - (rt.get(what + '_checked') or 0) < self.ESP_HOLDS_CHECK_S:
+            return True
+        rt[what + '_checked'] = now
+        try:
+            _s, st = self._esp_call(row, 'GET', path)
+        except EspError:
+            return True
+        if not isinstance(st, dict) or 'have' not in st:
+            return True
+        ok = st.get('have') is True and str(st.get('rev') or 0) == str(rev or 0)
+        if not ok:
+            log('ESP32 gateway %s: it does not hold its %s (has rev %s, sent %s): sent again' % (
+                row.get('name'), what, st.get('rev'), rev), 'info')
+        return ok
+
     def _esp_deck_push(self, row, rt, force=False):
         """The layout when it changed (or the gateway restarted), else only the tiles whose state changed."""
         row = self.esp_row(row['id']) or row
@@ -17250,6 +17279,9 @@ class EspGateways(object):
         lay = self.esp_deck_layout(row)
         if not lay['rev']:
             return                                       # never laid out: its screen says it waits for ZIGMon
+        if not force and rt.get('deck_sent') == lay['rev'] and \
+                not self._esp_still_holds(row, rt, 'deck', '/m/deck/status', lay['rev']):
+            force = True
         boot = (rt.get('hello') or {}).get('boot')
         if force or rt.get('deck_sent') != lay['rev'] or rt.get('deck_boot') != boot:
             why = 'asked' if force else 'its restart' if rt.get('deck_boot') not in (None, boot) else 'rev %s' % rt.get('deck_sent')
@@ -17315,6 +17347,7 @@ class EspGateways(object):
     ESP_DECK_IMG_MOST = 12                     # pictures sent to one gateway in one go (the rest next time)
     ESP_DECK_IMG_PIECE = {'m5stack-core2': 5200, 'rpi-zero2w': 30000}   # bytes of rows in one call (8 KB / 64 KB bodies)
     ESP_DECK_IMG_IDLE_S = 600                  # the helper stops after this long with nothing to draw
+    ESP_DECK_IMG_GAP_S = 0.04                  # (5.95.4) between two calls: the gateway's touch and screen get the CPU
     ESP_DECK_SERIES_S = 300                    # a graph's values asked again after this long (as the plugin does)
     ESP_DECK_GRAPH_KINDS = ('reading', 'computed', 'thermostat', 'power', 'energy')
 
@@ -17505,20 +17538,28 @@ class EspGateways(object):
         return False
 
     def _esp_deck_img_send(self, row, rev, job, pic, img, piece):
-        """One picture in pieces of whole rows, each packed when that is smaller; the number of calls."""
+        """One picture in pieces of whole rows, each packed when that is smaller; the number of calls. (5.95.4) A packed
+        piece takes as many rows as fit into `piece` packed - a tile of flat colours goes in one call, not six."""
         w, h, px = pic['w'], pic['h'], pic['px']
         per = max(1, min(h, piece // (w * 2)))
+        rle = [deck_rle(list(struct.unpack('<%dH' % w, px[r * w * 2:(r + 1) * w * 2]))) for r in range(h)]
         calls, y = 0, 0
         while y < h:
-            n = min(per, h - y)
-            raw = px[y * w * 2:(y + n) * w * 2]
-            packed = deck_rle(list(struct.unpack('<%dH' % (n * w), raw)))
-            fmt, data = ('rgb565le-rle', packed) if len(packed) < len(raw) else ('rgb565le', raw)
+            n, size = 0, 0
+            while y + n < h and (n == 0 or size + len(rle[y + n]) <= piece):
+                size += len(rle[y + n])
+                n += 1
+            if size < min(n, per) * w * 2 or n > per:    # packed rows: smaller than the raw piece, or more rows in it
+                fmt, data = 'rgb565le-rle', b''.join(rle[y:y + n])
+            else:
+                n = min(per, h - y)
+                fmt, data = 'rgb565le', px[y * w * 2:(y + n) * w * 2]
             self._esp_call(row, 'POST', '/m/deck/image', {
                 'rev': rev, 'page': job['page'], 'tile': job['tile'], 'id': job['id'], 'img': img, 'w': w, 'h': h,
                 'y': y, 'rows': n, 'fmt': fmt, 'data': base64.b64encode(data).decode('ascii')})
             calls += 1
             y += n
+            self._stop.wait(self.ESP_DECK_IMG_GAP_S)
         return calls
 
     def _esp_deck_img_clear(self, row, rt, rev, page, tile):
@@ -17906,6 +17947,9 @@ class EspGateways(object):
             return
         base = '/m/%s/' % geo['module']
         lay = self.esp_ps_layout(row, rt)
+        if not force and rt.get('ps_sent') == lay['rev'] and \
+                not self._esp_still_holds(row, rt, 'screens', base + 'status', lay['rev']):
+            force = True
         boot = (rt.get('hello') or {}).get('boot')
         now = time.time()
         if force or rt.get('ps_sent') != lay['rev'] or rt.get('ps_boot') != boot:
