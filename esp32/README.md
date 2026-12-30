@@ -2679,6 +2679,66 @@ siren** button: held 0.7 s (as a deck hold tile) the audio module's generated si
 priority 3, at the highest volume allowed, 10 min at most), let go it stops; quiet in silent mode, as the touch buzz.
 The siren is also the module's call `POST m/audio/x/siren` `{"on": true|false}`.
 
+**The display's settings as the Pi's** (screen module 1.4.0, the same page and the same rules as the Pirate Audio HAT,
+backlight_logic.h shared by both): Brightness (a picture, **In use** 1-100 %, **Dimmed** 0-50 % - 0 = dark, the first
+touch only wakes it -, **At night** 0-50 %), each slider tried on the display while dragging (`POST m/screen/x/preview`
+`{"brightness"|"level": n}` / `{"rotation": 0|180}`, held 10 s) and saved on release; **Dimming and night**: Dim after
+(`dark_after_s`; the 1.3 key `dim_after_s` is still taken, its stored value kept), the night's two handles over 24 h
+(`night_from` / `night_to`, default 22 -> 7, at the night level after 15 s untouched), **Off in silent mode** (a touch
+shows it for 15 s), **Power button sleeps the display**, Buzz on a touch; **Screens**: the thumbnails, the ZIGMon
+screens switch, **Next screen by itself** (`rotate_s` 0 or 5-60 s); **Orientation**: 0 or 180 degrees (M5GFX's rotation
++2; the touch and the three buttons follow, the one on the viewer's left stays "previous"). "Deck pages as" is not
+offered: the Core2's deck pages are ZIGMon's touch grid with tile pictures ZIGMon draws at its exact size - a list or one
+big value would need the Pi's cursor buttons. As on the Pi, while dimmed but lit a touch acts at once; only a dark
+display swallows the first touch. Backlight: M5GFX's 0-255 (the power chip's backlight supply), the per cent straight on.
+
+**Checked against M5Stack's documents** (screen 1.4.0, i2c 1.0.3): the I2C module's default pins on the Core2 are Port A
+(SDA 32, SCL 33 - its own bus; before, 8 / 9, which the classic ESP32 has in its SPI flash range 6-11, and the module now
+refuses 6-11 there); the touch is read every 25 ms apart from the 100 ms draw tick (M5GFX reads the FT6336 only while
+its INT line 39 says a finger is down) and a press is drawn at once; a dark display also puts the ILI9342 into Display
+OFF + Sleep In (M5GFX sleep(), at least 120 ms between Sleep In and Out), the touch panel staying awake; the vibration
+motor runs at 2.5-3.3 V (strength 1-100 %, the setting `vib_strength`, default 60; "Touch vibration" on/off) - a tap
+40 ms, a hold that fires two pulses, a wrong PIN three long ones (before: 18 ms at 2.4 V on the AXP2101, under the
+motor's 2.5 V); the battery: charging from the AXP192's charge status 0x01 bit 6 (not 0x00 bit 2, the current's
+direction), "connected" from 0x01 bit 5 (AXP192) / 0x00 bit 3 (AXP2101), the level from the AXP2101's fuel gauge (0xA4)
+or on the AXP192 a Li-ion curve, its ADC read in one burst (0x56-0x7F) every 2-5 s, the coulomb counter on (0xB8) and
+shown on the web page; at start the charger is set to 4.2 V at 190 mA (AXP192 0x33 = 0xC1, half the 390 mAh cell's C) /
+200 mA (AXP2101 0x62, 0x64), the RTC's backup cell charged (AXP192 0x35 = 0xA2), the power-off press 6 s (AXP192 0x36 =
+0x5D, AXP2101 0x27). The 5 V bus for Port A (EXTEN) is left as the chip starts (M5GFX does not switch it; M5Unified
+does only on request). **RTC**: the BM8563 (0x51) sets the clock at start when nothing has (its VL flag clear), and is
+written in UTC after each NTP answer - the clock and the log's times are right offline.
+
+**Power button** (screen 1.4.0, setting `power_key`, on by default): a short press puts the display to sleep (dark, the
+same as the sleep timeout: a PIN lock engages), another press - or a touch - wakes it. Read from the power chip's IRQ
+status every 100 ms (AXP192 0x46 bit 1, enabled in 0x42; AXP2101 0x49 bit 3, enabled in 0x41; cleared by writing 1);
+the chip's IRQ line is not wired to a GPIO on the Core2, so it is polled. The chip's own long press (6 s: power off) is
+untouched.
+
+**Battery page** (screen 1.4.0, the page `battery` in the list, also the web page's **Battery** card on the Screen page,
+`GET /api/m/screen/x/power`): a large gauge with the level and its state (Charging / Full, on USB / On battery), what the
+power chip reads - the battery's voltage, its charge or draw current and power (AXP192 only: the AXP2101 measures no
+current), USB's voltage and current (AXP192; the AXP2101 only the voltage), the system rail (AXP2101), the chip's
+temperature - and an estimate of the time to full / left (from the current, or on the AXP2101 from the level's trend;
+390 mAh; marked as an estimate), with a chart of the last 10 minutes (a point every 10 s: the voltage and the current).
+What a chip cannot read is left out, never shown as 0. The level comes from the AXP2101's fuel gauge where it has one,
+else from the voltage. Entities: `screen.battery` (%, attrs voltage, current_ma, power_mw, usb_v) and `screen.charging`.
+The battery's thermistor is not read (the Core2 has none on the chip's TS pin, as far as M5Stack documents it).
+
+**Screen lock with a PIN** (screen module 1.4.0, PROTOCOL.md 26.5; off by default). On the display: the Gateway page's
+**Screen lock** button (or a 1.5 s press on the Home page's clock) opens the lock's page: the switch **Lock with a PIN**,
+**Set a PIN** / **Change PIN**, **Remove PIN**, **Lock now**, **Back**. A PIN is 4-8 digits, typed twice on a keypad of
+round keys; switching off, changing, removing (and on again with a PIN kept) ask the current one first. Once the display
+dims or goes dark (Dim after, or off in silent mode) it locks: only the clock with "Tap to unlock"; a touch while dark only
+wakes it, the next tap opens the keypad, and nothing else runs - no tile, widget, X / Y, swipe, page change, or the three
+buttons under the display. The right PIN unlocks until the display sleeps again. Five wrong tries, then the keypad waits
+30 s, doubling each further wrong try up to 10 minutes (the count is kept across a restart). Only an HMAC-SHA256 of the PIN
+under a random per-device salt is stored (NVS `m_screen`: `pin_s`, `pin_h` - sealed in a backup as secrets; `pin_f` the
+wrong tries; `pin_on` the switch), compared in constant time; the PIN is never logged nor sent to ZIGMon. On the gateway's
+web page (Screen module) the **Screen lock** card shows on / locked / off, whether a PIN is set and the wrong tries; it
+switches the lock off or on (the setting `pin_lock`; on only with a PIN set) and removes a forgotten PIN
+(`POST /api/m/screen/x/pin_remove`, logged "screen PIN lock removed by web UI"), never seeing the PIN. With Dim after at 0
+and silent mode off the display never sleeps: then it locks only at a restart or by Lock now.
+
 **IRAM.** The core's precompiled ESP-IDF links most of libc into IRAM on a classic ESP32 (the PSRAM cache workaround's
 `CONFIG_SPIRAM_CACHE_LIB*_IN_IRAM`); with Wi-Fi, Bluetooth Classic and the display that overflows the 128 KB.
 `tools/esp32_iram_ld.py` writes a copy of the core's `sections.ld` with libc's optional groups in flash (as ESP-IDF does

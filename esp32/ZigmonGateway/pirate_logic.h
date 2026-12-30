@@ -14,6 +14,8 @@
 #include <stdint.h>
 #include <string.h>
 
+#include "backlight_logic.h"
+
 namespace gw {
 namespace pirate {
 
@@ -185,10 +187,7 @@ inline PageRef pageAt(int i, bool audio, int deckPages) {
 }
 
 // ---- the night: dimmed between from and to (hours, local; equal = never), across midnight too ---------------------
-inline bool nightNow(int hour, int from, int to) {
-  if (from == to || hour < 0) return false;
-  return from < to ? (hour >= from && hour < to) : (hour >= from || hour < to);
-}
+inline bool nightNow(int hour, int from, int to) { return backlight::nightNow(hour, from, to); }   // backlight_logic.h
 
 enum Action : uint8_t {
   A_NONE = 0, A_PAGE_PREV, A_PAGE_NEXT, A_TILE_NEXT, A_TILE_RUN, A_TILE_HOLD, A_VOL_UP, A_VOL_DOWN, A_STOP_ALL, A_IDENTIFY,

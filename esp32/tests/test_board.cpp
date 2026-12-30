@@ -163,6 +163,18 @@ static void testProfiles() {
     CHECK_STR(C.name, "M5Stack Core2");
     CHECK(board::byKey("m5stack-core2") == &C && board::isCore2(C) && !board::isCore2(G));
     CHECK(!C.ethernet && C.rgbLed == -1 && C.button == -1 && C.psramBytes == 8u * 1024u * 1024u && !C.consoleUsb);
+    // (i2c 1.0.3) the I2C module's default: the Core2's Port A 32 / 33 (was 8 / 9: GPIO 6-11 are its SPI flash's)
+    {
+      int sda = 0, scl = 0;
+      board::i2cDefaultPins(C, &sda, &scl);
+      CHECK(sda == 32 && scl == 33 && !board::flashPin(0, sda) && !board::flashPin(0, scl));
+      board::i2cDefaultPins(G, &sda, &scl);
+      CHECK(sda == 8 && scl == 9);   // the S3 DevKit's header
+      board::i2cDefaultPins(board::of(GW_BOARD_SLZB06MG26U), &sda, &scl);
+      CHECK(sda == -1 && scl == -1);
+      for (int pin = 6; pin <= 11; pin++) CHECK(board::flashPin(0, pin) && !board::flashPin(1, pin));
+      CHECK(!board::flashPin(0, 5) && !board::flashPin(0, 12));
+    }
     bool lcd = false, spk = false, touch = false;
     for (size_t i = 0; i < C.nReserved; i++) {
       if (C.reserved[i].pin == 5) lcd = true;

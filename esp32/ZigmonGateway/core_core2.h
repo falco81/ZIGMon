@@ -27,11 +27,25 @@ m5gfx::M5GFX& display();
 // Touch: true while a finger is down, its point (y 240..279 = the three buttons under the display).
 bool touch(int* x, int* y);
 void backlight(uint8_t level);       // 0 = off
+// (screen 1.4.0) the panel's Display OFF + Sleep In (true) or Sleep Out (false); the touch panel stays awake. false =
+// too soon after the last change (the ILI9342's 120 ms): asked again later
+bool panelSleep(bool on);
+bool panelAsleep();
 void speaker(bool on);               // the NS4168's amplifier
 void vibrate(uint16_t ms, uint8_t strength = 70);
+// (screen 1.4.0) a haptic pattern (a tap, a hold that fired, an alert) at strength 1..100 (2.5 .. 3.3 V)
+void haptic(core2::Haptic h, uint8_t strength);
 void led(uint8_t brightness);        // the green LED; 0 = dark
 // The battery, read at most every 10 s: mV (0 = none), per cent (-1 = none), charging.
 void battery(uint16_t* mv, int* percent, bool* charging);
+// (screen 1.4.0) the power chip in full (the Battery page): what it can read, at most every 2 s
+void power(core2::Power* out);
+// (screen 1.4.0) the power button's last press since asked (PEK_SHORT a click), cleared in the chip; one I2C read
+core2::Pek powerKey();
+// (screen 1.4.0) the BM8563 RTC: written with the time in UTC (after an NTP sync); begin() set the clock from it
+bool rtcWrite(uint32_t utc);
+// (screen 1.4.0) the picture turned 180 degrees (or back): M5GFX's rotation from the one it started with, + 2
+void flip(bool on);
 // From loop(): ends a vibration on time, keeps the battery fresh.
 void loop();
 

@@ -656,6 +656,10 @@ static void testBackup() {
   CHECK(backup::classify("zgw", "tls_cert") == backup::C_NEVER);
   CHECK(backup::classify("zgw", "z_key") == backup::C_SECRET);   // the pairing moves to new hardware
   CHECK(backup::classify("m_yeelock", "v0") == backup::C_STATE && backup::classify("m_gpio", "cnt") == backup::C_STATE);
+  // (screen 1.4.0) the Core2's screen PIN: its hash and salt sealed, the wrong tries a running state, the switch a setting
+  CHECK(backup::classify("m_screen", "pin_h") == backup::C_SECRET && backup::classify("m_screen", "pin_s") == backup::C_SECRET);
+  CHECK(backup::classify("m_screen", "pin_f") == backup::C_STATE && backup::classify("m_screen", "pin_on") == backup::C_NORMAL &&
+        backup::classify("m_screen", "bri") == backup::C_NORMAL);
   CHECK(backup::classify("m_gpio", "i3") == backup::C_NORMAL && backup::classify("m_localrules", "st") == backup::C_STATE);
   CHECK(backup::classify("zgw", "w_pass") == backup::C_SECRET);
   CHECK(backup::classify("zgw", "pw_dk") == backup::C_SECRET);

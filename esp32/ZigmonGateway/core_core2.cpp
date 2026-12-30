@@ -5,6 +5,9 @@
 #include <Arduino.h>
 #include <M5GFX.h>
 
+#include <sys/time.h>
+#include <time.h>
+
 #include "core_log.h"
 
 namespace gw {
@@ -19,24 +22,104 @@ constexpr uint32_t I2C_FREQ = 400000;
 M5GFX g_gfx;
 bool g_ready = false;
 core2::Pmic g_pmic = core2::PMIC_NONE;
-uint32_t g_vibUntil = 0;
 uint32_t g_battAt = 0;
 uint16_t g_battMv = 0;
+int g_battPct = -1;
 bool g_charging = false;
+int g_baseRot = -1;
+uint32_t g_powAt = 0;
+core2::Power g_pow = {};
+// (screen 1.4.0) a haptic pattern: on, off, on ... ms; the strength
+uint16_t g_seg[core2::HAP_MAX];
+size_t g_segN = 0, g_segI = 0;
+uint32_t g_segAt = 0;
+uint8_t g_vibStrength = 70;
+// (screen 1.4.0) the panel's Sleep In / Out (ILI9342: 120 ms between them, 5 ms after each - M5GFX waits the 5)
+bool g_asleep = false;
+uint32_t g_sleepAt = 0;
 
 void apply(const core2::RegOp* ops, size_t n) {
   for (size_t i = 0; i < n; i++)
     lgfx::i2c::writeRegister8(I2C_PORT, core2::PMIC_ADDR, ops[i].reg, ops[i].set, ops[i].keep, I2C_FREQ);
 }
+bool readRegs(uint8_t addr, uint8_t reg, uint8_t* buf, size_t n) {
+  return lgfx::i2c::readRegister(I2C_PORT, addr, reg, buf, n, I2C_FREQ).has_value();
+}
 
-void readBattery() {
-  if (g_pmic == core2::PMIC_NONE) return;
-  uint8_t v[2] = {0, 0}, st = 0;
-  if (lgfx::i2c::readRegister(I2C_PORT, core2::PMIC_ADDR, core2::battVoltReg(g_pmic), v, 2, I2C_FREQ).has_value())
-    g_battMv = core2::battMv(g_pmic, v[0], v[1]);
-  if (lgfx::i2c::readRegister(I2C_PORT, core2::PMIC_ADDR, core2::statusReg(g_pmic), &st, 1, I2C_FREQ).has_value())
-    g_charging = core2::charging(g_pmic, st);
-  g_battAt = millis() | 1;
+// (screen 1.4.0) everything the power chip tells, in as few I2C reads as it takes: the AXP192's 0x56..0x7F in one,
+// its status bytes, the coulomb counter; the AXP2101's ADC block 0x34..0x3D, its status and fuel gauge
+void readPower() {
+  core2::Power p{};
+  p.pmic = g_pmic;
+  p.pct = -1;
+  uint8_t st[2] = {0, 0};
+  bool haveSt = readRegs(core2::PMIC_ADDR, 0x00, st, 2);
+  bool present = haveSt && core2::battConnected(g_pmic, st[0], st[1]);
+  p.charging = haveSt && present && core2::charging(g_pmic, st[1]);
+  if (g_pmic == core2::PMIC_AXP192) {
+    p.vbus = haveSt && (st[0] & 0xA0) != 0;   // 0x00 bit 7 ACIN, bit 5 VBUS present
+    uint8_t b[core2::AXP192_BURST_LEN];
+    if (readRegs(core2::PMIC_ADDR, core2::AXP192_BURST_AT, b, sizeof b)) {
+      core2::Axp192Adc a = core2::axp192Burst(b);
+      if (present) p.battMv = a.battMv;
+      bool acin = a.acinMv > a.vbusMv;   // the Core2 v1.0 feeds USB's 5 V to ACIN or VBUS: whichever reads
+      p.vbusMv = acin ? a.acinMv : a.vbusMv;
+      p.vbusMa = acin ? a.acinMa : a.vbusMa;
+      p.haveVbusMv = p.haveVbusMa = p.vbus && p.vbusMv > 0;
+      if (present) {
+        p.battMa = (int16_t)((int)a.chargeMa - (int)a.dischargeMa);
+        p.haveBattMa = true;
+      }
+      p.tempC10 = a.tempC10;
+      p.haveTemp = true;
+      p.sysMv = a.apsMv;
+      p.haveSysMv = a.apsMv > 0;
+    }
+    uint8_t cc[8];
+    if (present && readRegs(core2::PMIC_ADDR, 0xB0, cc, sizeof cc)) {
+      p.coulombMah = core2::axp192CoulombMah(cc);
+      p.haveCoulomb = true;
+    }
+    p.pct = core2::battPercent(p.battMv);
+  } else if (g_pmic == core2::PMIC_AXP2101) {
+    p.vbus = haveSt && (st[0] & 0x20) != 0;   // status 1 bit 5: VBUS good
+    uint8_t b[10];   // 0x34 VBAT, 0x36 TS, 0x38 VBUS, 0x3A VSYS, 0x3C the die
+    if (readRegs(core2::PMIC_ADDR, 0x34, b, sizeof b)) {
+      if (present) p.battMv = core2::adc14(b[0], b[1]);
+      if (p.vbus) { p.vbusMv = core2::adc14(b[4], b[5]); p.haveVbusMv = p.vbusMv > 0; }
+      p.sysMv = core2::adc14(b[6], b[7]);
+      p.haveSysMv = p.sysMv > 0;
+      p.tempC10 = core2::axp2101TempC10(b[8], b[9]);
+      p.haveTemp = true;
+    }
+    uint8_t g = 0xFF;
+    if (present && readRegs(core2::PMIC_ADDR, 0xA4, &g, 1) && g <= 100) {
+      p.pct = g;
+      p.gauge = true;
+    } else {
+      p.pct = core2::battPercent(p.battMv);
+    }
+  }
+  g_pow = p;
+  g_battMv = p.battMv;
+  g_battPct = p.pct;
+  g_charging = p.charging;
+  g_powAt = g_battAt = millis() | 1;
+}
+
+// (screen 1.4.0) the BM8563: the system clock from it when nothing set it yet (no NTP so early)
+void clockFromRtc() {
+  if (time(nullptr) >= (time_t)GW_CLOCK_VALID_FROM) return;
+  uint8_t r[7];
+  int64_t utc = 0;
+  if (!readRegs(core2::RTC_ADDR, core2::RTC_REG, r, sizeof r)) { LOGI("core2", "no RTC answered at 0x51"); return; }
+  if (!core2::rtcDecode(r, &utc) || utc < (int64_t)GW_CLOCK_VALID_FROM) {
+    LOGI("core2", "the RTC's time is not valid (it lost its supply): waiting for NTP");
+    return;
+  }
+  struct timeval tv = {(time_t)utc, 0};
+  settimeofday(&tv, nullptr);
+  LOGI("core2", "the clock set from the RTC (until NTP answers)");
 }
 
 }  // namespace
@@ -56,8 +139,14 @@ bool begin() {
   apply(ops, core2::adcOps(g_pmic, ops));
   apply(ops, core2::speakerOps(g_pmic, false, ops));
   apply(ops, core2::vibrationOps(g_pmic, 0, ops));
+  apply(ops, core2::chargerOps(g_pmic, ops));     // (screen 1.4.0) 4.2 V at a safe current, the RTC's cell, a 6 s off
+  apply(ops, core2::pekEnableOps(g_pmic, ops));   // (screen 1.4.0) the power button's click in the IRQ status
+  uint8_t st = core2::pekStatusReg(g_pmic);
+  if (st) lgfx::i2c::writeRegister8(I2C_PORT, core2::PMIC_ADDR, st, core2::pekMask(g_pmic), 0, I2C_FREQ);   // a press before
+  g_baseRot = g_gfx.getRotation();
   g_ready = true;
-  readBattery();
+  readPower();
+  clockFromRtc();
   LOGI("core2", "display %dx%d, power chip %s, battery %u mV%s", (int)g_gfx.width(), (int)g_gfx.height(), core2::pmicName(g_pmic),
        (unsigned)g_battMv, g_charging ? " (charging)" : "");
   return true;
@@ -70,7 +159,7 @@ m5gfx::M5GFX& display() { return g_gfx; }
 bool touch(int* x, int* y) {
   if (!g_ready) return false;
   lgfx::touch_point_t tp;
-  if (g_gfx.getTouchRaw(&tp, 1) < 1) return false;
+  if (g_gfx.getTouchRaw(&tp, 1) < 1) return false;   // M5GFX checks the touch INT line (39) first: cheap untouched
   *x = tp.x;
   *y = tp.y;
   return true;
@@ -80,16 +169,47 @@ void backlight(uint8_t level) {
   if (g_ready) g_gfx.setBrightness(level);
 }
 
+bool panelSleep(bool on) {
+  if (!g_ready) return true;
+  if (on == g_asleep) return true;
+  if (g_sleepAt && millis() - g_sleepAt < 125) return false;   // 120 ms between Sleep Out and Sleep In
+  if (on) g_gfx.sleep();       // backlight 0, Display OFF + Sleep In; the touch panel stays awake
+  else g_gfx.wakeup();
+  g_asleep = on;
+  g_sleepAt = millis() | 1;
+  return true;
+}
+bool panelAsleep() { return g_asleep; }
+
 void speaker(bool on) {
   core2::RegOp ops[core2::MAX_OPS];
   if (g_ready) apply(ops, core2::speakerOps(g_pmic, on, ops));
 }
 
+namespace {
+void motor(bool on) {
+  core2::RegOp ops[core2::MAX_OPS];
+  apply(ops, core2::vibrationOps(g_pmic, on ? g_vibStrength : 0, ops));
+}
+}  // namespace
+
 void vibrate(uint16_t ms, uint8_t strength) {
   if (!g_ready) return;
-  core2::RegOp ops[core2::MAX_OPS];
-  apply(ops, core2::vibrationOps(g_pmic, ms ? strength : 0, ops));
-  g_vibUntil = ms ? ((millis() + ms) | 1) : 0;
+  g_vibStrength = strength;
+  g_seg[0] = ms;
+  g_segN = ms ? 1 : 0;
+  g_segI = 0;
+  g_segAt = millis();
+  motor(ms != 0);
+}
+
+void haptic(core2::Haptic h, uint8_t strength) {
+  if (!g_ready || !strength) return;
+  g_vibStrength = strength;
+  g_segN = core2::hapticPattern(h, g_seg);
+  g_segI = 0;
+  g_segAt = millis();
+  motor(true);
 }
 
 void led(uint8_t brightness) {
@@ -98,15 +218,55 @@ void led(uint8_t brightness) {
 }
 
 void battery(uint16_t* mv, int* percent, bool* chg) {
-  if (g_ready && (!g_battAt || millis() - g_battAt > 10000)) readBattery();
+  if (g_ready && (!g_battAt || millis() - g_battAt > 5000)) readPower();
   if (mv) *mv = g_battMv;
-  if (percent) *percent = core2::battPercent(g_battMv);
+  if (percent) *percent = g_battPct;
   if (chg) *chg = g_charging;
+}
+
+void power(core2::Power* out) {
+  if (!g_ready) { *out = core2::Power{}; out->pct = -1; return; }
+  if (!g_powAt || millis() - g_powAt >= 2000) readPower();   // one reading every 2 s at most
+  *out = g_pow;
+}
+
+core2::Pek powerKey() {
+  uint8_t reg = core2::pekStatusReg(g_pmic), st = 0;
+  if (!g_ready || !reg) return core2::PEK_NONE;
+  if (!readRegs(core2::PMIC_ADDR, reg, &st, 1)) return core2::PEK_NONE;
+  uint8_t bits = (uint8_t)(st & core2::pekMask(g_pmic));
+  if (!bits) return core2::PEK_NONE;
+  lgfx::i2c::writeRegister8(I2C_PORT, core2::PMIC_ADDR, reg, bits, 0, I2C_FREQ);   // cleared by writing them 1
+  return core2::pekOf(g_pmic, st);
+}
+
+void flip(bool on) {
+  if (!g_ready || g_baseRot < 0) return;
+  g_gfx.setRotation((uint8_t)((g_baseRot + (on ? 2 : 0)) & 3));
+}
+
+bool rtcWrite(uint32_t utc) {
+  if (!g_ready || utc < GW_CLOCK_VALID_FROM) return false;
+  uint8_t r[7];
+  core2::rtcEncode((int64_t)utc, r);
+  bool ok = true;
+  for (size_t i = 0; i < sizeof r; i++)
+    ok = lgfx::i2c::writeRegister8(I2C_PORT, core2::RTC_ADDR, (uint8_t)(core2::RTC_REG + i), r[i], 0, I2C_FREQ).has_value() && ok;
+  return ok;
 }
 
 void loop() {
   if (!g_ready) return;
-  if (g_vibUntil && (int32_t)(millis() - g_vibUntil) >= 0) vibrate(0);
+  // the haptic pattern's next segment
+  if (g_segN && millis() - g_segAt >= g_seg[g_segI]) {
+    g_segAt = millis();
+    if (++g_segI >= g_segN) {
+      g_segN = 0;
+      motor(false);
+    } else {
+      motor((g_segI & 1) == 0);   // even segments on, odd off
+    }
+  }
 }
 
 }  // namespace core2hw
@@ -129,6 +289,16 @@ void battery(uint16_t* mv, int* percent, bool* chg) {
   if (percent) *percent = -1;
   if (chg) *chg = false;
 }
+void power(core2::Power* out) {
+  *out = core2::Power{};
+  out->pct = -1;
+}
+core2::Pek powerKey() { return core2::PEK_NONE; }
+void flip(bool) {}
+bool panelSleep(bool) { return true; }
+bool panelAsleep() { return false; }
+void haptic(core2::Haptic, uint8_t) {}
+bool rtcWrite(uint32_t) { return false; }
 void loop() {}
 }  // namespace core2hw
 }  // namespace gw

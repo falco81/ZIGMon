@@ -101,6 +101,10 @@ done
 "$CXX" -std=gnu++17 -O1 $WARN -Werror -g $SAN "$here/test_pirate.cpp" -o "$out/unit_pirate"
 "$out/unit_pirate"
 "$out/unit_core2"
+# (screen 1.4.0) the Core2's screen lock with a PIN: its states, the tries and the wait, the salted hash, the keypad's layout
+"$CXX" -std=gnu++17 -O1 $WARN -Werror -g $SAN -I"$here" "$here/test_core2lock.cpp" "$here/shim_crypto.cpp" \
+  "$sketch/core_crypto_portable.cpp" "$sketch/core_util.cpp" -o "$out/unit_core2lock"
+"$out/unit_core2lock"
 # (1.15.5) a deck tile's picture from ZIGMon: the rows in pieces, raw and packed, per tile; the blit (deck_image.h)
 "$CXX" -std=gnu++17 -O1 $WARN -Werror -g $SAN "$here/test_deckimg.cpp" -o "$out/unit_deckimg"
 "$out/unit_deckimg"

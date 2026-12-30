@@ -873,15 +873,32 @@ def small_module(p, body):
 
 # (PROTOCOL.md 26) state "core2": the M5Stack Core2's screen module - its pages ("screens") and ZIGMon's screens on it
 SCR_MOD = {'id': 'screen', 'name': 'Screen', 'version': '1.3.0', 'icon': 'monitor'}
-SCR_SET = {'brightness': 60, 'dim_after_s': 60, 'dim_level': 10, 'off_in_silent': True, 'buzz': True,
-           'screens': 'home,deck,zigmon,audio,gateway'}
+SCR_SET = {'brightness': 60, 'dark_after_s': 60, 'dim_level': 10, 'night_level': 10, 'night_from': 22, 'night_to': 7,
+           'off_in_silent': True, 'buzz': True, 'vib_strength': 60, 'rotate_s': 0, 'rotation': '0', 'power_key': True,
+           'screens': 'home,deck,zigmon,audio,gateway,battery', 'pin_lock': True}
+# (screen 1.4.0) the screen lock: a PIN set on the display (never its value), the wrong tries; every pin_remove POST
+SCR_PIN = {'set': True, 'fails': 2, 'removed': 0}
+SCR_PREVIEWS = []   # every POST /m/screen/x/preview: its body (the tests)
 SCR_SCHEMA = {'settings': [
-    {'key': 'brightness', 'label': 'Brightness', 'type': 'number', 'min': 5, 'max': 100, 'unit': '%', 'help': 'The backlight while the screen is in use'},
-    {'key': 'dim_after_s', 'label': 'Dim after', 'type': 'number', 'min': 0, 'max': 3600, 'unit': 's', 'help': 'Untouched this long, the backlight dims'},
-    {'key': 'dim_level', 'label': 'Dimmed brightness', 'type': 'number', 'min': 0, 'max': 50, 'unit': '%', 'help': 'The backlight while dimmed'},
+    {'key': 'brightness', 'label': 'Brightness', 'type': 'number', 'min': 1, 'max': 100, 'unit': '%', 'help': 'The backlight while the screen is in use'},
+    {'key': 'dark_after_s', 'label': 'Dim after', 'type': 'number', 'min': 0, 'max': 3600, 'unit': 's', 'help': 'Untouched this long, the backlight dims'},
+    {'key': 'dim_level', 'label': 'Dimmed brightness', 'type': 'number', 'min': 0, 'max': 50, 'unit': '%', 'help': '0 = dark'},
+    {'key': 'night_from', 'label': 'Night from', 'type': 'number', 'min': 0, 'max': 23, 'unit': 'h', 'help': 'From this hour'},
+    {'key': 'night_to', 'label': 'Night until', 'type': 'number', 'min': 0, 'max': 23, 'unit': 'h', 'help': 'Until this hour'},
+    {'key': 'night_level', 'label': 'Night brightness', 'type': 'number', 'min': 0, 'max': 50, 'unit': '%', 'help': '0 = dark at night'},
     {'key': 'off_in_silent', 'label': 'Off in silent mode', 'type': 'bool', 'help': 'The backlight off while silent mode is on'},
-    {'key': 'buzz', 'label': 'Buzz on a touch', 'type': 'bool', 'help': 'A short buzz when a button or a tile is pressed'},
-    {'key': 'screens', 'label': 'Screens', 'type': 'text', 'max_len': 60, 'help': 'Which pages, in their order'}]}
+    {'key': 'rotate_s', 'label': 'Next screen by itself', 'type': 'number', 'min': 0, 'max': 60, 'unit': 's', 'help': '0 = never'},
+    {'key': 'rotation', 'label': 'Rotation', 'type': 'select', 'options': ['0', '180'], 'help': '180: upside down'},
+    {'key': 'power_key', 'label': 'Power button sleeps the display', 'type': 'bool', 'help': 'A short press sleeps / wakes it'},
+    {'key': 'buzz', 'label': 'Touch vibration', 'type': 'bool', 'help': 'A short pulse when a button or a tile is pressed'},
+    {'key': 'vib_strength', 'label': 'Vibration strength', 'type': 'number', 'min': 1, 'max': 100, 'unit': '%', 'help': '2.5 .. 3.3 V'},
+    {'key': 'screens', 'label': 'Screens', 'type': 'text', 'max_len': 60, 'help': 'Which pages, in their order'},
+    {'key': 'pin_lock', 'label': 'Lock with a PIN', 'type': 'bool', 'help': 'Once the display sleeps, a PIN unlocks it'}]}
+# (screen 1.4.0) an AXP192 Core2 charging: what the Battery card shows, the last minutes
+SCR_POWER = {'ok': True, 'pmic': 'AXP192', 'battery': True, 'mv': 4097, 'pct': 72, 'pct_from': 'voltage', 'charging': True, 'usb': True,
+             'source': 'USB, charging', 'usb_mv': 5020, 'usb_ma': 310, 'batt_ma': 182, 'batt_mw': 745, 'usb_mw': 1556, 'chip_c': 41.3,
+             'eta_min': 80, 'eta_is': 'to_full', 'eta_from': 'current', 'capacity_mah': 390, 'every_s': 10, 'counted_mah': 12, 'sys_mv': 4900,
+             'h_mv': [4060 + i for i in range(37)], 'h_ma': [190 - (i % 5) for i in range(37)], 'h_pct': [70 + i // 20 for i in range(37)]}
 SCR_POSTS = []   # every POST /m/screen/settings: its body (the tests)
 
 
@@ -893,22 +910,43 @@ def screen_api(p, body):
                                    'entities': [], 'states': {}, 'discover': {}})
     if p == '/m/screen/settings' and body is not None:
         SCR_POSTS.append(dict(body))
-        names = ('home', 'deck', 'zigmon', 'audio', 'gateway')
+        names = ('home', 'deck', 'zigmon', 'audio', 'gateway', 'battery')
         if 'screens' in body:
             l = [x for x in str(body['screens']).split(',') if x]
             if not l or any(x not in names for x in l) or len(set(l)) != len(l):
                 return 400, {'ok': False, 'error': 'screens: names from home, deck, zigmon, audio, gateway, each once (comma between)'}
+        if body.get('pin_lock') is True and not SCR_PIN['set']:
+            return 400, {'ok': False, 'error': 'pin_lock: set a PIN on the display first (its Gateway page, Screen lock)'}
         for k, v in body.items():
             if k == 'enabled':
                 ENABLED['screen'] = bool(v)
             elif k in SCR_SET:
                 SCR_SET[k] = v
         return 200, {'ok': True, 'enabled': ENABLED.get('screen', False), 'reboot': False}
+    if p == '/m/screen/x/preview' and body is not None:
+        SCR_PREVIEWS.append(dict(body))
+        return 200, {'ok': True, 'until_ms': 10000}
+    if p == '/m/screen/x/previews' and body is None:   # (the tests) what the sliders tried
+        return 200, {'ok': True, 'list': SCR_PREVIEWS}
+    if p == '/m/screen/x/power' and body is None:
+        return 200, dict(SCR_POWER)
+    if p == '/m/screen/x/pin_status' and body is None:
+        return 200, scr_pin_status()
+    if p == '/m/screen/x/pin_remove' and body is not None:
+        SCR_PIN.update(set=False, fails=0, removed=SCR_PIN['removed'] + 1)
+        SCR_SET['pin_lock'] = False
+        return 200, dict(scr_pin_status(), removed=True)
     if p == '/m/screen/x/screens_status' and body is None:
         return 200, {'ok': True, 'have': True, 'rev': 7, 'screens': 2, 'showing': 2, 'presses': 3, 'w': 320, 'h': 240,
                      'shown': 'zigmon' in SCR_SET['screens'].split(','),
                      'list': [{'id': 'home', 'name': 'Living room', 'widgets': 4}, {'id': 'power', 'name': 'Power', 'widgets': 3}]}
     return 404, {'ok': False, 'error': 'not found'}
+
+
+def scr_pin_status():
+    on = bool(SCR_SET['pin_lock'])
+    return {'ok': True, 'pin_set': SCR_PIN['set'], 'pin_lock': on, 'engaged': on and SCR_PIN['set'], 'locked': on and SCR_PIN['set'],
+            'wrong_tries': SCR_PIN['fails'], 'wait_s': 0}
 
 
 def btn_overview():
