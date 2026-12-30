@@ -123,7 +123,16 @@ async function settle(p) {
     ok(s.app && !s.login && !/sso/.test(s.href), 'the tile\'s Web page: not signed in: ' + JSON.stringify(s));
     ok(await pop.evaluate(() => window.opener === null), 'the gateway\'s tab can reach ZIGMon\'s (opener)');
     await shot(pop, 'zigmon-tile-opened');
+    // (5.96.1) the gateway's page keeps where ZIGMon signs it in again after a restart
+    const back = await pop.evaluate(() => sessionStorage.getItem('zgw_sso_back'));
+    ok(back === cfg.zigmon + '/#esp-sso=' + cfg.gwid, 'the way back to ZIGMon kept for a restart: ' + back);
     await pop.close();
+    // ... and ZIGMon, opened there with the page asked for, signs it in again and sends it back to that page
+    const [rp] = await Promise.all([p.waitForEvent('framenavigated').then(() => p), p.goto(cfg.zigmon + '/#esp-sso=' + cfg.gwid + '&to=%2Fsystem')]);
+    await rp.waitForURL(/^https:\/\/127\.0\.0\.1:\d+\/#\/system/, {timeout: 20000}).catch(() => {});
+    s = await settle(rp);
+    ok(s.app && !s.login && s.hash === '#/system' && !/sso/.test(s.href), 'after a restart: signed in again, on System: ' + JSON.stringify(s));
+    [ctx, p] = await zigmonPage();
     // the sheet's button
     await p.evaluate((id) => { espGwOpen(id); }, cfg.gwid);
     await p.waitForSelector('#esp-sheet a.esp-sh-web', {timeout: 20000});

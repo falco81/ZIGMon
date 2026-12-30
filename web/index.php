@@ -51183,6 +51183,8 @@ function espGwWebOpen(g, plain, ev) {
   };
   post('esp-admin', {action: 'sso', id: g.id}).then(function (r) {
     var url = r && typeof r.url === 'string' && r.url.indexOf(plain) === 0 ? r.url : plain;
+    // (5.96.1) after the gateway restarts, its page comes back here to be signed in again
+    if (/#sso=/.test(url)) url += '&back=' + encodeURIComponent(location.origin + location.pathname + '#esp-sso=' + g.id);
     go(url, r && r.signed_in ? '' : (r && r.why) || 'the sign-in could not be asked for');
   }, function (e) {
     go(plain, (e && e.message) || 'the sign-in could not be asked for');
@@ -62997,6 +62999,23 @@ try {
 /* (5.63) #alerts/<id>: the overview, with that standing alert first in the band and marked */
 var alertAsked = alertFocusFromHash();
 if (alertAsked) { try { history.replaceState(null, '', '#overview'); } catch (e) {} setTimeout(alertFocusShow, 300); }
+// (5.96.1) #esp-sso=<gateway>[&to=<route>]: a gateway's page that was signed in from here comes back after its restart
+// (its session lived in its RAM): signed in again, straight back to the page it showed
+(function () {
+  var m = (location.hash || '').match(/^#esp-sso=([0-9a-f]{12})(?:&to=([^&]*))?$/);
+  if (!m) return;
+  try { history.replaceState(null, '', '#overview'); } catch (e) {}
+  var to = '';
+  try { to = decodeURIComponent(m[2] || ''); } catch (e) { to = ''; }
+  if (!/^\/[A-Za-z0-9_\/-]{0,80}$/.test(to) || to.indexOf('//') >= 0) to = '';
+  post('esp-admin', {action: 'sso', id: m[1]}).then(function (r) {
+    var url = r && typeof r.url === 'string' ? r.url : '';
+    if (!/^https:\/\/[^\s#]+\/#sso=/.test(url)) { toast('The gateway\'s page could not be signed in again: ' + ((r && r.why) || 'open it from its card'), false); return; }
+    url += '&back=' + encodeURIComponent(location.origin + location.pathname + '#esp-sso=' + m[1]);
+    if (to) url += '&to=' + encodeURIComponent(to);
+    location.replace(url);
+  }, function (e) { toast('The gateway\'s page could not be signed in again: ' + ((e && e.message) || 'no answer'), false); });
+})();
 var wanted = (location.hash || '#overview').substring(1);
 // (5.62.1) #control/dev-devices/gw-<id>[/<section>]: a gateway's sheet, opened once the gateways are here
 (function () {

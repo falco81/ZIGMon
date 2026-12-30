@@ -1362,15 +1362,23 @@ function qsTake(i) {
   function ssoTake() {
     const hs = location.hash || '';
     if (!/^#sso=/.test(hs)) return null;
-    let tok = '', to = '/';
+    let tok = '', to = '/', back = '';
     try {
       const q = new URLSearchParams(hs.slice(1));
       tok = q.get('sso') || '';
       to = q.get('to') || '/';
+      back = q.get('back') || '';
     } catch (e) { tok = ''; }
+    // (1.16.1) where ZIGMon signs in again (its own page, "#esp-sso=<gateway>"): kept for after a restart, only that shape
+    if (!/^https?:\/\/[^\s#]{1,200}#esp-sso=[0-9a-f]{12}$/.test(back)) back = '';
     if (!/^\/[A-Za-z0-9_\/-]{0,80}$/.test(to) || to.indexOf('//') >= 0) to = '/';
     try { history.replaceState(null, '', location.pathname + location.search + '#' + to); } catch (e) { location.hash = '#' + to; }
-    return { tok, to };
+    return { tok, to, back };
+  }
+  // (1.16.1) signed in from ZIGMon before a restart: after it, ZIGMon is asked to sign in again (the session lived in the
+  // gateway's RAM) instead of the password page
+  function ssoBack() {
+    try { return sessionStorage.getItem('zgw_sso_back') || ''; } catch (e) { return ''; }
   }
   async function ssoBoot() {
     const x = ssoTake();
@@ -1378,7 +1386,10 @@ function qsTake(i) {
       const expired = 'The sign-in from ZIGMon expired; log in with the password';
       if (!/^[A-Za-z0-9_-]{43}$/.test(x.tok)) S.ssoNote = expired;
       else {
-        try { S.csrf = (await api('/sso', { token: x.tok })).csrf; } catch (e) {
+        try {
+          S.csrf = (await api('/sso', { token: x.tok })).csrf;
+          try { if (x.back) sessionStorage.setItem('zgw_sso_back', x.back); else sessionStorage.removeItem('zgw_sso_back'); } catch (e2) {}
+        } catch (e) {
           S.ssoNote = e.status === 429 ? 'Too many sign-in attempts: wait, then log in with the password' : expired;
         }
       }
@@ -3200,7 +3211,11 @@ function qsTake(i) {
       try { const r = await fetch('/api/session?t=' + Date.now(), { cache: 'no-store', credentials: 'same-origin', signal: ac ? ac.signal : undefined }); up = r.status > 0; } catch (e) { up = false; }
       clearTimeout(to);
       if (!up) wentAway = true;
-      if (up && (wentAway || Date.now() - started > 20000)) { location.hash = back || '#/firmware'; location.reload(); return; }
+      if (up && (wentAway || Date.now() - started > 20000)) {
+        const sso = ssoBack();
+        if (sso) { location.replace(sso + '&to=' + encodeURIComponent(String(back || '#/firmware').replace(/^#/, ''))); return; }
+        location.hash = back || '#/firmware'; location.reload(); return;
+      }
       if (Date.now() - started > 180000) { add(card, banner('warn', 'alert', 'The gateway has not come back in 3 minutes. Check its power and the serial console (fw).')); return; }
       setTimeout(tick, 2000);
     };
