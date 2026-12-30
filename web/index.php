@@ -58984,13 +58984,22 @@ function espDetect(g, inWizard) {
         del.type = 'button';
         del.setAttribute('data-act', 'gone-delete');
         del.title = 'It no longer exists: its device and its history go';
+        // (5.96.1) asked in the row itself (a second click within 5 s): a popup took the Detect window's place and
+        // closed it; done, the list is read again and the window stays
+        var armed = null;
         del.onclick = function () {
-          zconfirm('Delete ' + k.name, k.name + ' (' + k.id + ') no longer exists on ' + g.name + ': its device and all its history are deleted. Rules, scenes and buttons that used it lose it.', 'Delete', function () {
-            espAsk({action: 'forget_entity', id: g.id, entity: k.id, history: true}, del).then(function (x) {
-              toast((x && x.message) || 'Deleted', true);
-              run(null);
-            }, function (e) { toast(String(e.message || e), false); });
-          }, true);
+          if (!armed) {
+            del.textContent = 'Delete for good?';
+            del.classList.add('armed');
+            armed = setTimeout(function () { armed = null; del.textContent = 'Delete'; del.classList.remove('armed'); }, 5000);
+            return;
+          }
+          clearTimeout(armed);
+          armed = null;
+          espAsk({action: 'forget_entity', id: g.id, entity: k.id, history: true}, del).then(function (x) {
+            toast((x && x.message) || 'Deleted', true);
+            run(null);
+          }, function (e) { toast(String(e.message || e), false); del.textContent = 'Delete'; del.classList.remove('armed'); });
         };
         line.appendChild(del);
         gm.appendChild(line);

@@ -146,6 +146,15 @@ const ok = (cond, what) => { out.checked++; if (!cond) out.bad.push(what); retur
         && document.querySelector('.esp-found .esp-mod'), null, {timeout: 15000}).catch(() => {});
       const after = await p.evaluate(() => Array.from(document.querySelectorAll('.esp-gone-row')).map(x => x.textContent));
       ok(!after.some(t => /Medicine cabinet/.test(t)), W + 're-attached: no longer listed as gone: ' + JSON.stringify(after));
+      // (5.96.1) Delete: asked in the row (a second click), the Detect window stays open and is read again
+      const delBtn = () => Array.from(document.querySelectorAll('.esp-gone-row')).find(x => /Old shed/.test(x.textContent));
+      ok(await p.evaluate(() => !!Array.from(document.querySelectorAll('.esp-gone-row')).find(x => /Old shed/.test(x.textContent))), W + 'the old shed listed as gone');
+      await p.evaluate(() => Array.from(document.querySelectorAll('.esp-gone-row')).find(x => /Old shed/.test(x.textContent)).querySelector('button[data-act="gone-delete"]').click());
+      ok(await p.evaluate(() => /Delete for good\?/.test(Array.from(document.querySelectorAll('.esp-gone-row')).find(x => /Old shed/.test(x.textContent)).textContent)), W + 'the first click asks in the row');
+      await p.evaluate(() => Array.from(document.querySelectorAll('.esp-gone-row')).find(x => /Old shed/.test(x.textContent)).querySelector('button[data-act="gone-delete"]').click());
+      await p.waitForFunction(() => !Array.from(document.querySelectorAll('.esp-gone-row')).some(x => /Old shed/.test(x.textContent)) && document.querySelector('.esp-found .esp-mod'), null, {timeout: 15000}).catch(() => {});
+      ok(await p.evaluate(() => !Array.from(document.querySelectorAll('.esp-gone-row')).some(x => /Old shed/.test(x.textContent)) && !!document.querySelector('.esp-found .esp-mod')),
+         W + 'deleted: gone from the list, the Detect window still open');
     } else if (cfg.shots) {
       await p.screenshot({path: cfg.shots + '/esp-rename-detect-' + vw[2] + '.png', fullPage: false});
     }
@@ -178,6 +187,13 @@ try:
     FRONT, CAB = 'esp:%s:yeelock.front' % GWID, 'esp:%s:yeelock.cabinet' % GWID
     check(d.store.device(FRONT) and d.store.device(CAB), 'the two locks are devices')
     d.store.add_event('device', 'cabinet history', 'info', CAB)
+    # (5.96.1) one more that no longer exists: deleted for good from the Detect window, which stays open
+    rows = d.esp_rows()
+    for x in rows:
+        if x['id'] == GWID:
+            x.setdefault('gone', {})['yeelock.oldshed'] = {'name': 'Old shed', 'type': 'lock', 'module': 'yeelock', 'at': 1}
+    d._esp_put(rows)
+    d.store.upsert_device({'id': 'esp:%s:yeelock.oldshed' % GWID, 'name': 'Old shed', 'source': 'esp', 'kind': 'Lock', 'exposes': {}})
 
     print('renamed on the gateway: the Front drawer is the Porch now (its uid), the cabinet went and a Shed came')
     fr = gw.entities[0]
