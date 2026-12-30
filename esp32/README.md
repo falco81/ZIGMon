@@ -2679,6 +2679,21 @@ siren** button: held 0.7 s (as a deck hold tile) the audio module's generated si
 priority 3, at the highest volume allowed, 10 min at most), let go it stops; quiet in silent mode, as the touch buzz.
 The siren is also the module's call `POST m/audio/x/siren` `{"on": true|false}`.
 
+**Screen lock with a PIN** (screen module 1.4.0, PROTOCOL.md 26.5; off by default). On the display: the Gateway page's
+**Screen lock** button (or a 1.5 s press on the Home page's clock) opens the lock's page: the switch **Lock with a PIN**,
+**Set a PIN** / **Change PIN**, **Remove PIN**, **Lock now**, **Back**. A PIN is 4-8 digits, typed twice on a keypad of
+round keys; switching off, changing, removing (and on again with a PIN kept) ask the current one first. Once the display
+dims or goes dark (Dim after, or off in silent mode) it locks: only the clock with "Tap to unlock"; a touch while dark only
+wakes it, the next tap opens the keypad, and nothing else runs - no tile, widget, X / Y, swipe, page change, or the three
+buttons under the display. The right PIN unlocks until the display sleeps again. Five wrong tries, then the keypad waits
+30 s, doubling each further wrong try up to 10 minutes (the count is kept across a restart). Only an HMAC-SHA256 of the PIN
+under a random per-device salt is stored (NVS `m_screen`: `pin_s`, `pin_h` - sealed in a backup as secrets; `pin_f` the
+wrong tries; `pin_on` the switch), compared in constant time; the PIN is never logged nor sent to ZIGMon. On the gateway's
+web page (Screen module) the **Screen lock** card shows on / locked / off, whether a PIN is set and the wrong tries; it
+switches the lock off or on (the setting `pin_lock`; on only with a PIN set) and removes a forgotten PIN
+(`POST /api/m/screen/x/pin_remove`, logged "screen PIN lock removed by web UI"), never seeing the PIN. With Dim after at 0
+and silent mode off the display never sleeps: then it locks only at a restart or by Lock now.
+
 **IRAM.** The core's precompiled ESP-IDF links most of libc into IRAM on a classic ESP32 (the PSRAM cache workaround's
 `CONFIG_SPIRAM_CACHE_LIB*_IN_IRAM`); with Wi-Fi, Bluetooth Classic and the display that overflows the 128 KB.
 `tools/esp32_iram_ld.py` writes a copy of the core's `sections.ld` with libc's optional groups in flash (as ESP-IDF does

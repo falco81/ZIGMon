@@ -7501,13 +7501,51 @@ function qsTake(i) {
       h('div.pa-row.pa-sil', h('label.switch', zSw), h('div', h('b', 'ZIGMon screens'),
         h('div.help', 'The screens laid out in ZIGMon (the gateway \u2192 Display) among these pages; a tap on a widget runs its item.'))),
       keys.has('screens') ? grid : null);
-    add(P.el, [section('Display', state), h('div.pa-grid', screens)]);
-    const rest = fields.filter((f) => f.key !== 'screens');
+    add(P.el, [section('Display', state), h('div.pa-grid', screens, keys.has('pin_lock') ? c2LockCard(P) : null)]);
+    const rest = fields.filter((f) => f.key !== 'screens' && f.key !== 'pin_lock');
     if (rest.length) {
       const form = h('form.card', h('div.form-grid', rest.map((f) => fieldEl(f, P.v[f.key], 'edit'))), h('div.card-foot', h('button.primary', { type: 'submit' }, 'Save')));
       form.addEventListener('submit', (e) => { e.preventDefault(); save(readForm(form, rest, 'edit')); });
       add(P.el, form);
     }
+  }
+  // (screen 1.4.0) the Core2's screen lock with a PIN: on or off, whether a PIN is set, the wrong tries; the switch (off
+  // needs no PIN here: the administrator's) and the removal of a forgotten PIN. The PIN itself is set on the display,
+  // never seen here.
+  function c2LockCard(P) {
+    const box = h('div.card.pa-card.pa-wide.c2-lock');
+    const draw = async () => {
+      const st = await api('/m/screen/x/pin_status').catch(() => null);
+      clear(box);
+      add(box, h('h2', icon('lock'), 'Screen lock', h('span.right', st ? badge(st.engaged ? (st.locked ? 'locked now' : 'on') : 'off', st.engaged ? (st.locked ? 'warn' : 'ok') : 'plain') : null)));
+      if (!st) { add(box, h('div.dim', 'Its state is not known')); return; }
+      const sw = h('input', { type: 'checkbox', checked: !!st.pin_lock, disabled: !st.pin_set && !st.pin_lock, 'data-key': 'pin_lock' });
+      sw.addEventListener('change', async () => {
+        const want = sw.checked;
+        try {
+          await api('/m/screen/settings', { pin_lock: want });
+          P.v.pin_lock = want;
+          toast(want ? 'The screen lock is on: it locks when the display sleeps' : 'The screen lock is off (its PIN is kept)', 'ok');
+        } catch (e) { toast(String(e.message || e), 'crit'); }
+        draw();
+      });
+      const rm = h('button.danger', { disabled: !st.pin_set, 'data-act': 'pin_remove', onclick: async () => {
+        if (!await confirmSheet('Remove the screen PIN?', 'The display unlocks and its lock switches off. A new PIN is set on the display itself.', 'Remove PIN', 'danger')) return;
+        withBusy(rm, async () => { await api('/m/screen/x/pin_remove', {}); P.v.pin_lock = false; toast('The screen PIN is removed', 'ok'); draw(); });
+      } }, icon('trash'), 'Remove PIN');
+      const rows = [['PIN', st.pin_set ? h('span', badge('set', 'ok'), ' only its salted hash is kept') : badge('not set', 'plain')],
+        ['Wrong tries in a row', String(st.wrong_tries || 0)]];
+      if (st.wait_s) rows.push(['Keypad waits', st.wait_s + ' s more']);
+      add(box, [
+        h('div.pa-row.pa-sil', h('label.switch', sw), h('div', h('b', 'Lock with a PIN'),
+          h('div.help', st.pin_set ? 'Once the display dims or goes dark, it locks: a tap wakes it, the next asks the PIN. Off keeps the PIN for later.'
+            : 'Set a PIN on the display first: its Gateway page \u2192 Screen lock (or a long press on the Home clock).'))),
+        kv(rows),
+        h('div.help', 'The PIN is set and changed on the display only; this page never sees it. A forgotten PIN: remove it here.'),
+        h('div.card-foot', rm)]);
+    };
+    draw();
+    return box;
   }
   // the badge on the Brightness card: how the brightness is made
   function paModeBadge(ctx, st) {

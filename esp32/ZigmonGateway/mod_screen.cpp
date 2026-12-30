@@ -9,6 +9,12 @@
 // the battery); which of them and in which order is the setting "screens". Identify flashes it. The backlight dims
 // after a while untouched and wakes on a touch; silent mode can turn it off. Drawn into a sprite in PSRAM and pushed
 // whole, only when something on it changed (at most 10 times a second), from loop().
+//
+// (1.4.0, PROTOCOL.md 26.5) The screen lock with a PIN (core2_pinlock.h): off by default; the switch "Lock with a PIN"
+// and a PIN set on the display (the Gateway page's "Screen lock" button, or a long press on the Home page's clock).
+// Once the display dims or goes dark it locks: the clock only, a tap opens the keypad, nothing else runs - no tile,
+// widget, X / Y, swipe, page change or button under the display. Only a salted hash of the PIN is kept (NVS); the
+// gateway's web page shows the lock and may switch it off or remove the PIN, never sees it.
 #include "gw_config.h"
 #if GW_WITH_SCREEN
 
@@ -16,12 +22,14 @@
 #include <ArduinoJson.h>
 #include <M5GFX.h>
 #include <Preferences.h>
+#include <stdlib.h>
 #include <time.h>
 
 #include <atomic>
 #include <mutex>
 
 #include "core2_logic.h"
+#include "core2_pinlock.h"
 #include "core_config.h"
 #include "core_core2.h"
 #include "core_events.h"
@@ -100,12 +108,12 @@ class Screen : public Module {
  public:
   const char* id() const override { return MOD; }
   const char* name() const override { return "Screen"; }
-  const char* version() const override { return "1.3.0"; }
+  const char* version() const override { return "1.4.0"; }
   const char* icon() const override { return "monitor"; }
   const char* description() const override {
     return "The M5Stack Core2's display and touch panel: the clock, the gateway's state, the deck's tiles, the screens "
            "laid out in ZIGMon (tap a widget to run its item), the audio and an update's progress. The three buttons "
-           "under the display: previous, home, next (or swipe).";
+           "under the display: previous, home, next (or swipe). A PIN can lock it once the display sleeps.";
   }
   bool enabledByDefault() const override { return true; }
 
@@ -119,8 +127,19 @@ class Screen : public Module {
       set_.buzz = p.getBool("buzz", true);
       char sc[96];
       if (p.getString("scr", sc, sizeof sc) > 0) core2::scrParse(sc, &set_.screens);
+      // (1.4.0) the screen lock: the switch, the PIN's salt and hash, the wrong tries in a row
+      std::lock_guard<std::mutex> g(pmx_);
+      lock_.on = p.getBool("pin_on", false);
+      lock_.have = p.getBytesLength("pin_s") == core2lock::SALT_LEN && p.getBytesLength("pin_h") == core2lock::HASH_LEN &&
+                   p.getBytes("pin_s", lock_.salt, core2lock::SALT_LEN) == core2lock::SALT_LEN &&
+                   p.getBytes("pin_h", lock_.hash, core2lock::HASH_LEN) == core2lock::HASH_LEN;
+      if (!lock_.have) lock_.on = false;   // (a restore without its secrets: no PIN, so no lock)
+      lock_.fails = p.getUChar("pin_f", 0);
       p.end();
     }
+    std::lock_guard<std::mutex> g(pmx_);
+    lock_.boot(millis());
+    if (lock_.engaged()) LOGI(MOD, "screen PIN lock on: locked until the PIN is entered");
   }
   bool start() override {
     if (!core2hw::ready()) return false;
@@ -166,6 +185,10 @@ class Screen : public Module {
       dirty_ = true;
     }
     if (zLive_ && now - lastDraw_ >= 1000) dirty_ = true;   // a clock or a countdown on the screen shown
+    {   // (1.4.0) the lock's pages: a shake, a countdown, a message that ends
+      std::lock_guard<std::mutex> g(pmx_);
+      if (lock_.overlay() && (lock_.shakeOn(now) || now - lastDraw_ >= 1000)) dirty_ = true;
+    }
     if (dirty_ && lit_) {
       dirty_ = false;
       zLive_ = false;
@@ -183,8 +206,13 @@ class Screen : public Module {
   }
   void overview(JsonObject out) override {
     char t[64];
-    snprintf(t, sizeof t, "%s, backlight %u%%%s", core2hw::ready() ? "on" : "no display found",
-             (unsigned)set_.brightness, set_.dimS ? "" : ", never dims");
+    bool pin;
+    {
+      std::lock_guard<std::mutex> g(pmx_);
+      pin = lock_.engaged();
+    }
+    snprintf(t, sizeof t, "%s, backlight %u%%%s%s", core2hw::ready() ? "on" : "no display found",
+             (unsigned)set_.brightness, set_.dimS ? "" : ", never dims", pin ? ", PIN lock on" : "");
     out["text"] = t;
     out["level"] = core2hw::ready() ? "ok" : "warn";
   }
@@ -203,6 +231,10 @@ class Screen : public Module {
       out["shown"] = core2::scrHas(set_.screens, core2::SK_ZIGMON);   // "zigmon" in the list of pages
       out["w"] = core2::SCREEN_W;
       out["h"] = core2::SCREEN_H;
+      {
+        std::lock_guard<std::mutex> pg(pmx_);
+        out["pin_lock"] = lock_.engaged();   // (1.4.0) on or off only: never the PIN
+      }
       if (layHave_) pscr::summary(*lay_, out["list"].to<JsonArray>());
       return 200;
     }
@@ -241,6 +273,25 @@ class Screen : public Module {
   int webCall(const char* nm, bool post, JsonObjectConst in, JsonObject out, String& err) override {
     if (!strcmp(nm, "screens") || !strcmp(nm, "values")) return zigmonCall(nm, post, in, out, err);
     if (!strcmp(nm, "screens_status")) return zigmonCall("status", false, in, out, err);
+    // (1.4.0) the screen lock: whether a PIN is set and the lock on (never the PIN), and its removal by an administrator
+    if (!strcmp(nm, "pin_status")) {
+      std::lock_guard<std::mutex> g(pmx_);
+      pinStatus(out);
+      return 200;
+    }
+    if (!strcmp(nm, "pin_remove")) {
+      if (!post) { err = "POST"; return 405; }
+      std::lock_guard<std::mutex> g(pmx_);
+      bool had = lock_.have;
+      lock_.webRemove();
+      persist();
+      dirty_ = true;
+      if (had) LOGW(MOD, "screen PIN lock removed by web UI");
+      out["ok"] = true;
+      out["removed"] = had;
+      pinStatus(out);
+      return 200;
+    }
     err = "not found";
     return 404;
   }
@@ -256,6 +307,9 @@ class Screen : public Module {
     sc["key"] = "screens"; sc["label"] = "Screens"; sc["type"] = "text"; sc["max_len"] = 60;
     sc["help"] = "Which pages, in their order, by name: home, deck (all its pages), zigmon (the screens laid out in "
                  "ZIGMon), audio (while the audio module runs), gateway. Example: home,deck,zigmon,audio,gateway";
+    flagF(f, "pin_lock", "Lock with a PIN",
+          "Once the display dims or goes dark, a PIN typed on it unlocks the touch screen. The PIN is set on the display "
+          "(Gateway page, Screen lock); switching on here needs one set there. Off keeps the PIN for later.");
   }
   void settingsGet(JsonObject v) override {
     v["brightness"] = set_.brightness;
@@ -266,6 +320,8 @@ class Screen : public Module {
     char sc[64];
     core2::scrText(set_.screens, sc, sizeof sc);
     v["screens"] = sc;
+    std::lock_guard<std::mutex> g(pmx_);
+    v["pin_lock"] = lock_.on;
   }
   bool settingsSet(JsonObjectConst in, String& err) override {
     Set s = set_;
@@ -298,6 +354,17 @@ class Screen : public Module {
       }
       s.screens = l;
     }
+    // (1.4.0) the lock's switch: off at any time (no PIN asked: the administrator's), on only with a PIN set
+    int pinOn = -1;
+    if (!in["pin_lock"].isNull()) {
+      if (!in["pin_lock"].is<bool>()) { err = "pin_lock: true or false"; return false; }
+      pinOn = in["pin_lock"].as<bool>() ? 1 : 0;
+      std::lock_guard<std::mutex> g(pmx_);
+      if (pinOn == 1 && !lock_.have) {
+        err = "pin_lock: set a PIN on the display first (its Gateway page, Screen lock)";
+        return false;
+      }
+    }
     char sc[64];
     core2::scrText(s.screens, sc, sizeof sc);
     Preferences p;
@@ -309,6 +376,13 @@ class Screen : public Module {
     p.putBool("buzz", s.buzz);
     p.putString("scr", sc);
     p.end();
+    if (pinOn >= 0) {
+      std::lock_guard<std::mutex> g(pmx_);
+      bool was = lock_.on;
+      lock_.webSetOn(pinOn == 1);
+      persist();
+      if (was != lock_.on) LOGI(MOD, "screen PIN lock switched %s by web UI", lock_.on ? "on" : "off");
+    }
     // a new list of pages starts at its first one
     if (s.screens.n != set_.screens.n || memcmp(s.screens.kind, set_.screens.kind, s.screens.n) != 0) page_ = 0;
     set_ = s;
@@ -435,6 +509,12 @@ class Screen : public Module {
         dirty_ = true;
         return;
       }
+    }
+    if (lockUi() != core2lock::UI_OPEN) {   // (1.4.0) the lock's pages take every touch: nothing else runs
+      lockTouch(now, down, x, y);
+      return;
+    }
+    if (down) {
       if (!wasDown_) {
         wasDown_ = true;
         x0_ = x; y0_ = y; downAt_ = now;
@@ -455,8 +535,19 @@ class Screen : public Module {
           feedback();
           dirty_ = true;
         }
+        // (1.4.0) a long press on the Home page's clock: the screen lock's page
+        clockPress_ = !swallow_ && pk == P_HOME && core2::inside(core2lock::HOME_CLOCK, x, y);
       }
       x1_ = x; y1_ = y;
+      if (clockPress_) {
+        if (!core2::inside(core2lock::HOME_CLOCK, x, y) || core2::swipe(x0_, y0_, x, y)) clockPress_ = false;
+        else if (now - downAt_ >= core2lock::LONG_PRESS_MS) {
+          clockPress_ = false;
+          swallow_ = true;   // the lift does nothing more
+          openLockMenu();
+          return;
+        }
+      }
       if (siren_.down) {
         sirenEvent(siren_.update(now, core2::inside(kSirenRect, x, y), core2::screenSoundAllowed(snap_.silent)));
         dirty_ = true;
@@ -488,6 +579,7 @@ class Screen : public Module {
     }
     if (!wasDown_) { swallow_ = false; return; }
     wasDown_ = false;
+    clockPress_ = false;
     bool sw = swallow_;
     swallow_ = false;
     int tile = pressTile_;
@@ -519,7 +611,111 @@ class Screen : public Module {
       else if (!fired && !hitHold) screenPress(dp, hit, false);
     } else if (k == P_AUDIO) {
       audioTap(x0_, y0_);
+    } else if (k == P_GATEWAY && core2::inside(core2lock::GATEWAY_LOCK_BTN, x0_, y0_) &&
+               core2::inside(core2lock::GATEWAY_LOCK_BTN, x1_, y1_)) {
+      openLockMenu();   // (1.4.0) the screen lock's page
     }
+  }
+
+  // ---- (1.4.0) the screen lock ----------------------------------------------------------------------------------
+  core2lock::Ui lockUi() const {
+    std::lock_guard<std::mutex> g(pmx_);
+    return lock_.ui;
+  }
+  void openLockMenu() {
+    {
+      std::lock_guard<std::mutex> g(pmx_);
+      lock_.openMenu();
+    }
+    feedback();
+    dirty_ = true;
+  }
+  // what a finger at (x, y) is on in the lock's page shown (-1: nothing; the locked clock: all of it); pmx_ held
+  int lockTarget(int x, int y) const {
+    if (lock_.ui == core2lock::UI_PAD) return core2lock::keyAt(x, y);
+    if (lock_.ui == core2lock::UI_MENU) return core2lock::menuAt(x, y);
+    return lock_.ui == core2lock::UI_LOCKED ? 0 : -1;
+  }
+  // the lock's pages: the press shown under the finger, run on the lift on the same target
+  void lockTouch(uint32_t now, bool down, int x, int y) {
+    std::lock_guard<std::mutex> g(pmx_);
+    if (down) {
+      if (!wasDown_) {
+        wasDown_ = true;
+        x0_ = x; y0_ = y; downAt_ = now;
+        pressKey_ = swallow_ ? -1 : lockTarget(x, y);
+        if (pressKey_ >= 0) { feedback(); dirty_ = true; }
+      }
+      x1_ = x; y1_ = y;
+      if (pressKey_ >= 0 && lockTarget(x, y) != pressKey_) { pressKey_ = -1; dirty_ = true; }   // slid off
+      return;
+    }
+    if (!wasDown_) { swallow_ = false; return; }
+    wasDown_ = false;
+    bool sw = swallow_;
+    swallow_ = false;
+    int pk = pressKey_;
+    pressKey_ = -1;
+    dirty_ = true;
+    if (sw || pk < 0) return;
+    core2lock::Result r = core2lock::R_NONE;
+    if (lock_.ui == core2lock::UI_LOCKED) lock_.tapLocked();
+    else if (lock_.ui == core2lock::UI_PAD) r = lock_.key(pk, now);
+    else if (lock_.ui == core2lock::UI_MENU) r = lock_.menu(pk, now);
+    lockResult(r);
+    persist();
+  }
+  void lockResult(core2lock::Result r) {
+    bool buzz = core2::screenSoundAllowed(snap_.silent);
+    switch (r) {
+      case core2lock::R_WRONG:
+        if (buzz) core2hw::vibrate(220, 90);
+        LOGW(MOD, "a wrong screen PIN (%u in a row)", (unsigned)lock_.fails);   // never the digits
+        break;
+      case core2lock::R_MISMATCH:
+      case core2lock::R_SHORT:
+        if (buzz) core2hw::vibrate(150, 80);
+        break;
+      case core2lock::R_UNLOCKED: LOGI(MOD, "screen unlocked with its PIN"); break;
+      case core2lock::R_SAVED: LOGI(MOD, "screen PIN set on the display (lock %s)", lock_.on ? "on" : "off"); break;
+      case core2lock::R_ON: LOGI(MOD, "screen PIN lock switched on on the display"); break;
+      case core2lock::R_OFF: LOGI(MOD, "screen PIN lock switched off on the display"); break;
+      case core2lock::R_REMOVED: LOGI(MOD, "screen PIN removed on the display"); break;
+      default: break;
+    }
+    if (r == core2lock::R_SAVED || r == core2lock::R_ON || r == core2lock::R_UNLOCKED) {
+      if (buzz) core2hw::vibrate(40, 70);
+    }
+  }
+  // the record's changes into NVS; pmx_ held
+  void persist() {
+    uint8_t ch = lock_.changed;
+    if (!ch) return;
+    lock_.changed = 0;
+    Preferences p;
+    if (!p.begin(NVS, false)) { LOGW(MOD, "NVS refused the screen lock's record"); return; }
+    if (ch & core2lock::CH_ON) p.putBool("pin_on", lock_.on);
+    if (ch & core2lock::CH_PIN) {
+      if (lock_.have) {
+        p.putBytes("pin_s", lock_.salt, core2lock::SALT_LEN);
+        p.putBytes("pin_h", lock_.hash, core2lock::HASH_LEN);
+      } else {
+        p.remove("pin_s");
+        p.remove("pin_h");
+      }
+    }
+    if (ch & core2lock::CH_FAILS) p.putUChar("pin_f", lock_.fails);
+    p.end();
+  }
+  // pmx_ held
+  void pinStatus(JsonObject out) {
+    uint32_t now = millis();
+    out["pin_set"] = lock_.have;
+    out["pin_lock"] = lock_.on;
+    out["engaged"] = lock_.engaged();
+    out["locked"] = lock_.blocks();
+    out["wrong_tries"] = lock_.fails;
+    out["wait_s"] = (lock_.waitLeftMs(now) + 999) / 1000;
   }
   void feedback() {
     if (set_.buzz && core2::screenSoundAllowed(snap_.silent)) core2hw::vibrate(18, 60);
@@ -571,6 +767,14 @@ class Screen : public Module {
     if (snap_.idLeft) dimmed_ = false, silentOff = false;
     uint8_t pct = silentOff ? 0 : dimmed_ ? set_.dimLevel : set_.brightness;
     lit_ = pct > 0;
+    bool asleep = dimmed_ || !lit_;
+    if (asleep && !asleep_) {   // (1.4.0) the display sleeps: a keypad or the lock's page closes, the lock engages
+      std::lock_guard<std::mutex> g(pmx_);
+      lock_.sleep();
+      pressKey_ = -1;
+      dirty_ = true;
+    }
+    asleep_ = asleep;
     if (pct != lastLevel_) {
       lastLevel_ = pct;
       core2hw::backlight((uint8_t)(pct * 255 / 100));
@@ -660,6 +864,19 @@ class Screen : public Module {
       c.pushSprite(0, 0);
       return;
     }
+    {   // (1.4.0) the lock's pages instead of the normal ones
+      std::unique_lock<std::mutex> g(pmx_);
+      if (lock_.overlay()) {
+        c.fillScreen(C_BG);
+        uint32_t now = millis();
+        if (lock_.ui == core2lock::UI_LOCKED) lockedPage(c, now);
+        else if (lock_.ui == core2lock::UI_PAD) padPage(c, now);
+        else menuPage(c, now);
+        g.unlock();
+        c.pushSprite(0, 0);
+        return;
+      }
+    }
     c.fillScreen(C_BG);
     int dp = -1;
     PageKind pk = kindOf(page_, &dp);
@@ -675,7 +892,7 @@ class Screen : public Module {
     c.pushSprite(0, 0);
   }
 
-  void statusBar(M5Canvas& c) {
+  void statusBar(M5Canvas& c, const char* over = nullptr) {
     c.fillRect(0, 0, core2::SCREEN_W, 24, C_PANEL);
     c.drawFastHLine(0, 24, core2::SCREEN_W, C_LINE);
     c.setFont(fontSmall());
@@ -687,6 +904,7 @@ class Screen : public Module {
     if (k == P_DECK) deck::pageName(dp, title, sizeof title);
     else copyStr(title, sizeof title, k == P_HOME ? snap_.name : k == P_AUDIO ? "Audio" : k == P_ZIGMON ? "ZIGMon" : "Gateway");
     if (!title[0]) snprintf(title, sizeof title, "Deck %d", dp + 1);
+    if (over) copyStr(title, sizeof title, over);
     c.drawString(title, 8, 13);
     int x = core2::SCREEN_W - 8;
     // battery
@@ -828,6 +1046,204 @@ class Screen : public Module {
     } else {
       c.drawString("No battery: on USB power", 14, y);
     }
+    // (1.4.0) the screen lock's page
+    bool on, have;
+    {
+      std::lock_guard<std::mutex> g(pmx_);
+      on = lock_.engaged();
+      have = lock_.have;
+    }
+    const core2::Rect& r = core2lock::GATEWAY_LOCK_BTN;
+    c.fillRoundRect(r.x, r.y, r.w, r.h, r.h / 2, C_PANEL2);
+    c.drawRoundRect(r.x, r.y, r.w, r.h, r.h / 2, on ? C_OK : C_LINE2);
+    padlock(c, r.x + 20, r.y + r.h / 2, 18, on ? C_OK : C_DIM, C_PANEL2, !on);
+    c.setFont(fontSmall());
+    c.setTextDatum(lgfx::middle_left);
+    c.setTextColor(C_TEXT, C_PANEL2);
+    c.drawString(on ? "Screen lock: on (PIN)" : have ? "Screen lock: off" : "Screen lock: off - set a PIN", r.x + 38, r.y + r.h / 2 + 1);
+    c.setTextDatum(lgfx::middle_right);
+    c.setTextColor(C_DIM, C_PANEL2);
+    c.drawString("Open >", r.x + r.w - 14, r.y + r.h / 2 + 1);
+  }
+
+  // ---- (1.4.0) the screen lock's pages; pmx_ held -------------------------------------------------------------
+  // a padlock centred at (cx, cy), s high; open = its shackle lifted
+  static void padlock(M5Canvas& c, int cx, int cy, int s, uint16_t col, uint16_t bg, bool open = false) {
+    int bw = s * 8 / 10, bh = s * 55 / 100, by = cy - s / 2 + s * 45 / 100;
+    int r = bw * 30 / 100 + 1, sy = by - (open ? s / 8 : 0);
+    int th = s / 9 < 2 ? 2 : s / 9;
+    c.fillArc(cx, sy, r, r - th, 180, 360, col);
+    c.fillRect(cx - r, sy, th, by - sy + 2, col);
+    if (!open) c.fillRect(cx + r - th + 1, sy, th, by - sy + 2, col);
+    c.fillSmoothRoundRect(cx - bw / 2, by, bw, bh, s / 8 + 1, col);
+    int kr = s / 12 + 1;
+    c.fillCircle(cx, by + bh * 4 / 10, kr, bg);
+    c.fillRect(cx - kr / 2, by + bh * 4 / 10, kr, bh * 35 / 100, bg);
+  }
+  static void centerText(M5Canvas& c, const char* t, int cx, int y, int maxW) {
+    c.setTextDatum(lgfx::middle_center);
+    if (c.textWidth(t) <= maxW) { c.drawString(t, cx, y); return; }
+    // two lines, cut at the space nearest the middle
+    char a[64];
+    copyStr(a, sizeof a, t);
+    int n = (int)strlen(a), best = -1;
+    for (int i = 0; i < n; i++)
+      if (a[i] == ' ' && (best < 0 || abs(i - n / 2) < abs(best - n / 2))) best = i;
+    if (best < 0) { c.drawString(a, cx, y); return; }
+    a[best] = 0;
+    int lh = c.fontHeight();
+    c.drawString(a, cx, y - lh / 2);
+    c.drawString(a + best + 1, cx, y + lh / 2 + 1);
+  }
+  static void waitText(char* out, size_t cap, uint32_t ms) {
+    uint32_t sLeft = (ms + 999) / 1000;
+    snprintf(out, cap, "%lu:%02lu", (unsigned long)(sLeft / 60), (unsigned long)(sLeft % 60));
+  }
+  // the locked clock: the time, the date, a padlock and "Tap to unlock" (or the wait after too many tries)
+  void lockedPage(M5Canvas& c, uint32_t now) {
+    statusBar(c, snap_.name);
+    c.setTextDatum(lgfx::middle_center);
+    c.setFont(fontBig());
+    c.setTextColor(C_TEXT, C_BG);
+    c.drawString(snap_.clock, core2::SCREEN_W / 2, 76);
+    c.setFont(fontText());
+    c.setTextColor(C_DIM, C_BG);
+    c.drawString(snap_.date, core2::SCREEN_W / 2, 114);
+    uint32_t w = lock_.waitLeftMs(now);
+    padlock(c, core2::SCREEN_W / 2, 158, 34, w ? C_WARN : C_INFO, C_BG);
+    char t[48];
+    if (w) {
+      char m[12];
+      waitText(m, sizeof m, w);
+      snprintf(t, sizeof t, "Too many tries - wait %s", m);
+    }
+    chipCentered(c, 196, w ? t : "Tap to unlock", w ? C_WARN : C_INFO);
+  }
+  // the keypad: the left side the padlock, the title, the dots, a hint and Cancel; the right side twelve round keys
+  void padPage(M5Canvas& c, uint32_t now) {
+    using namespace core2lock;
+    uint32_t w = (lock_.pu == PU_UNLOCK || lock_.pu == PU_CHECK) ? lock_.waitLeftMs(now) : 0;
+    bool shake = lock_.shakeOn(now);
+    c.fillSmoothRoundRect(6, 6, 116, 228, 14, C_PANEL);
+    padlock(c, 64, 30, 30, shake ? C_CRIT : w ? C_WARN : C_INFO, C_PANEL, false);
+    c.setFont(fontTextB());
+    c.setTextColor(C_TEXT, C_PANEL);
+    c.setTextDatum(lgfx::middle_center);
+    c.drawString(lock_.title(), 64, 64);
+    // the dots: one for each digit typed, at least four places
+    int places = lock_.n > PIN_MIN ? lock_.n : PIN_MIN;
+    int step = 13, x0 = 64 - (places - 1) * step / 2 + lock_.shakeDx(now);
+    for (int i = 0; i < places; i++) {
+      int cx = x0 + i * step;
+      if (i < lock_.n) c.fillSmoothCircle(cx, 92, 5, shake ? C_CRIT : C_TEXT);
+      else { c.fillSmoothCircle(cx, 92, 5, shake ? C_CRIT : C_LINE2); c.fillSmoothCircle(cx, 92, 3, C_PANEL); }
+    }
+    // the hint, a message or the wait
+    c.setFont(fontSmall());
+    char t[40];
+    if (w) {
+      c.setTextColor(C_WARN, C_PANEL);
+      centerText(c, "Too many tries", 64, 124, 108);
+      c.setFont(fontMid());
+      waitText(t, sizeof t, w);
+      c.setTextDatum(lgfx::middle_center);
+      c.drawString(t, 64, 156);
+    } else if (lock_.msgOn(now)) {
+      c.setTextColor(lock_.msg == MSG_SAVED || lock_.msg == MSG_ON ? C_OK : C_CRIT, C_PANEL);
+      centerText(c, msgText(lock_.msg), 64, 128, 108);
+      if (lock_.msg == MSG_WRONG && lock_.triesLeft() > 0 && lock_.triesLeft() < FREE_TRIES) {
+        snprintf(t, sizeof t, "%d %s left", lock_.triesLeft(), lock_.triesLeft() == 1 ? "try" : "tries");
+        c.setTextColor(C_DIM, C_PANEL);
+        centerText(c, t, 64, 158, 108);
+      }
+    } else {
+      c.setTextColor(C_DIM, C_PANEL);
+      const char* hint = lock_.pu == PU_NEW ? "4 to 8 digits" : lock_.pu == PU_AGAIN ? "The same once more"
+                         : lock_.pu == PU_CHECK ? "To change the lock" : "To use the screen";
+      centerText(c, hint, 64, 128, 108);
+    }
+    // Cancel
+    const core2::Rect& cr = CANCEL_RECT;
+    bool cp = pressKey_ == KEY_CANCEL;
+    c.fillSmoothRoundRect(cr.x, cr.y, cr.w, cr.h, cr.h / 2, cp ? C_LINE2 : C_PANEL2);
+    c.drawRoundRect(cr.x, cr.y, cr.w, cr.h, cr.h / 2, C_LINE2);
+    c.setFont(fontTextB());
+    c.setTextColor(C_TEXT);
+    c.setTextDatum(lgfx::middle_center);
+    c.drawString("Cancel", cr.x + cr.w / 2, cr.y + cr.h / 2 + 1);
+    // the keys
+    for (int i = 0; i < 12; i++) {
+      int k = keyOfCell(i), cx = keyCx(i), cy = keyCy(i);
+      bool pressed = pressKey_ == k && !w;
+      bool okKey = k == KEY_OK, ready = lock_.n >= PIN_MIN;
+      uint16_t ring = w ? C_LINE : okKey && ready ? C_OK : C_LINE2;
+      uint16_t face = pressed ? C_INFO : okKey && ready && !w ? C_OK : C_PANEL2;
+      c.fillSmoothCircle(cx, cy, KEY_R, ring);
+      c.fillSmoothCircle(cx, cy, KEY_R - 2, face);
+      uint16_t fg = w ? C_LINE2 : pressed || (okKey && ready) ? 0xFFFF : C_TEXT;
+      c.setTextColor(fg);
+      c.setTextDatum(lgfx::middle_center);
+      if (k >= 0 && k <= 9) {
+        char d[2] = {(char)('0' + k), 0};
+        c.setFont(fontMid());
+        c.drawString(d, cx, cy + 1);
+      } else if (okKey) {
+        c.setFont(fontTextB());
+        c.drawString("OK", cx, cy + 1);
+      } else {   // back: a key cap with an x
+        uint16_t g = w ? C_LINE2 : pressed ? 0xFFFF : C_DIM;
+        c.fillTriangle(cx - 12, cy, cx - 4, cy - 8, cx - 4, cy + 8, g);
+        c.fillRoundRect(cx - 5, cy - 8, 17, 17, 3, g);
+        c.drawWideLine(cx - 1, cy - 4, cx + 7, cy + 4, 1.2f, face);
+        c.drawWideLine(cx - 1, cy + 4, cx + 7, cy - 4, 1.2f, face);
+      }
+    }
+  }
+  void menuButton(M5Canvas& c, const core2::Rect& r, const char* label, bool enabled, bool pressed, uint16_t accent) {
+    uint16_t bg = pressed ? C_LINE2 : C_PANEL2;
+    c.fillSmoothRoundRect(r.x, r.y, r.w, r.h, 12, bg);
+    c.drawRoundRect(r.x, r.y, r.w, r.h, 12, enabled ? accent : C_LINE);
+    c.setFont(fontTextB());
+    c.setTextDatum(lgfx::middle_center);
+    c.setTextColor(enabled ? C_TEXT : C_LINE2, bg);
+    c.drawString(label, r.x + r.w / 2, r.y + r.h / 2 + 1);
+  }
+  // the lock's own page: the switch, Set / Change PIN, Remove PIN, a message, Lock now, Back
+  void menuPage(M5Canvas& c, uint32_t now) {
+    using namespace core2lock;
+    statusBar(c, "Screen lock");
+    const core2::Rect& tr = MENU_TOGGLE;
+    bool on = lock_.on;
+    c.fillSmoothRoundRect(tr.x, tr.y, tr.w, tr.h, 12, pressKey_ == MI_TOGGLE ? C_PANEL2 : C_PANEL);
+    padlock(c, tr.x + 24, tr.y + tr.h / 2, 26, lock_.engaged() ? C_OK : C_DIM, pressKey_ == MI_TOGGLE ? C_PANEL2 : C_PANEL, !on);
+    c.setTextDatum(lgfx::top_left);
+    c.setFont(fontTextB());
+    c.setTextColor(C_TEXT);
+    c.drawString("Lock with a PIN", tr.x + 48, tr.y + 10);
+    c.setFont(fontSmall());
+    c.setTextColor(C_DIM);
+    c.drawString(on && lock_.have ? "Locks when the display sleeps" : lock_.have ? "Off - the PIN is kept" : "No PIN yet: on sets one",
+                 tr.x + 48, tr.y + 34);
+    // the switch
+    int sx = tr.x + tr.w - 60, sy = tr.y + tr.h / 2 - 12;
+    c.fillSmoothRoundRect(sx, sy, 48, 24, 12, on ? C_OK : C_LINE2);
+    c.fillSmoothCircle(on ? sx + 36 : sx + 12, sy + 12, 9, 0xFFFF);
+    menuButton(c, MENU_CHANGE, lock_.have ? "Change PIN" : "Set a PIN", true, pressKey_ == MI_CHANGE, C_INFO);
+    menuButton(c, MENU_REMOVE, "Remove PIN", lock_.have, pressKey_ == MI_REMOVE, C_CRIT);
+    // a message, else where this page is
+    c.setFont(fontSmall());
+    c.setTextDatum(lgfx::middle_center);
+    if (lock_.msgOn(now)) {
+      Msg m = lock_.msg;
+      c.setTextColor(m == MSG_SAVED || m == MSG_ON || m == MSG_OFF || m == MSG_REMOVED ? C_OK : C_WARN);
+      c.drawString(msgText(m), core2::SCREEN_W / 2, 162);
+    } else {
+      c.setTextColor(C_DIM);
+      c.drawString("Here also by a long press on the Home clock", core2::SCREEN_W / 2, 156);
+      c.drawString("Forgotten? The gateway's web page removes it", core2::SCREEN_W / 2, 172);
+    }
+    menuButton(c, MENU_LOCKNOW, "Lock now", lock_.engaged(), pressKey_ == MI_LOCKNOW, C_OK);
+    menuButton(c, MENU_BACK, "Back", true, pressKey_ == MI_BACK, C_LINE2);
   }
 
   Set set_;
@@ -850,6 +1266,11 @@ class Screen : public Module {
   uint32_t lastDraw_ = 0;
   char sirenErr_[64] = "";
   uint32_t sirenErrAt_ = 0;
+  // (1.4.0) the screen lock: loop() and the web page (settings, pin_status, pin_remove) share it (pmx_)
+  mutable std::mutex pmx_;
+  core2lock::Lock lock_;
+  int pressKey_ = -1;                // the key or button under the finger on the lock's pages
+  bool clockPress_ = false, asleep_ = false;
   static constexpr core2::Rect kSirenRect = {20, 198, 280, 34};
 };
 

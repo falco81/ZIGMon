@@ -29,6 +29,7 @@ EXTRA = {
     'efr32radio': ['efr_*.*', 'efr32_fw.h'],
     'tiradio': ['ti_*.*'],
     'led': ['led_*.*'],
+    'screen': ['core2_pinlock.h'],
 }
 
 

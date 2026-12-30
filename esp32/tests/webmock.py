@@ -873,14 +873,17 @@ def small_module(p, body):
 # (PROTOCOL.md 26) state "core2": the M5Stack Core2's screen module - its pages ("screens") and ZIGMon's screens on it
 SCR_MOD = {'id': 'screen', 'name': 'Screen', 'version': '1.3.0', 'icon': 'monitor'}
 SCR_SET = {'brightness': 60, 'dim_after_s': 60, 'dim_level': 10, 'off_in_silent': True, 'buzz': True,
-           'screens': 'home,deck,zigmon,audio,gateway'}
+           'screens': 'home,deck,zigmon,audio,gateway', 'pin_lock': True}
+# (screen 1.4.0) the screen lock: a PIN set on the display (never its value), the wrong tries; every pin_remove POST
+SCR_PIN = {'set': True, 'fails': 2, 'removed': 0}
 SCR_SCHEMA = {'settings': [
     {'key': 'brightness', 'label': 'Brightness', 'type': 'number', 'min': 5, 'max': 100, 'unit': '%', 'help': 'The backlight while the screen is in use'},
     {'key': 'dim_after_s', 'label': 'Dim after', 'type': 'number', 'min': 0, 'max': 3600, 'unit': 's', 'help': 'Untouched this long, the backlight dims'},
     {'key': 'dim_level', 'label': 'Dimmed brightness', 'type': 'number', 'min': 0, 'max': 50, 'unit': '%', 'help': 'The backlight while dimmed'},
     {'key': 'off_in_silent', 'label': 'Off in silent mode', 'type': 'bool', 'help': 'The backlight off while silent mode is on'},
     {'key': 'buzz', 'label': 'Buzz on a touch', 'type': 'bool', 'help': 'A short buzz when a button or a tile is pressed'},
-    {'key': 'screens', 'label': 'Screens', 'type': 'text', 'max_len': 60, 'help': 'Which pages, in their order'}]}
+    {'key': 'screens', 'label': 'Screens', 'type': 'text', 'max_len': 60, 'help': 'Which pages, in their order'},
+    {'key': 'pin_lock', 'label': 'Lock with a PIN', 'type': 'bool', 'help': 'Once the display sleeps, a PIN unlocks it'}]}
 SCR_POSTS = []   # every POST /m/screen/settings: its body (the tests)
 
 
@@ -897,17 +900,31 @@ def screen_api(p, body):
             l = [x for x in str(body['screens']).split(',') if x]
             if not l or any(x not in names for x in l) or len(set(l)) != len(l):
                 return 400, {'ok': False, 'error': 'screens: names from home, deck, zigmon, audio, gateway, each once (comma between)'}
+        if body.get('pin_lock') is True and not SCR_PIN['set']:
+            return 400, {'ok': False, 'error': 'pin_lock: set a PIN on the display first (its Gateway page, Screen lock)'}
         for k, v in body.items():
             if k == 'enabled':
                 ENABLED['screen'] = bool(v)
             elif k in SCR_SET:
                 SCR_SET[k] = v
         return 200, {'ok': True, 'enabled': ENABLED.get('screen', False), 'reboot': False}
+    if p == '/m/screen/x/pin_status' and body is None:
+        return 200, scr_pin_status()
+    if p == '/m/screen/x/pin_remove' and body is not None:
+        SCR_PIN.update(set=False, fails=0, removed=SCR_PIN['removed'] + 1)
+        SCR_SET['pin_lock'] = False
+        return 200, dict(scr_pin_status(), removed=True)
     if p == '/m/screen/x/screens_status' and body is None:
         return 200, {'ok': True, 'have': True, 'rev': 7, 'screens': 2, 'showing': 2, 'presses': 3, 'w': 320, 'h': 240,
                      'shown': 'zigmon' in SCR_SET['screens'].split(','),
                      'list': [{'id': 'home', 'name': 'Living room', 'widgets': 4}, {'id': 'power', 'name': 'Power', 'widgets': 3}]}
     return 404, {'ok': False, 'error': 'not found'}
+
+
+def scr_pin_status():
+    on = bool(SCR_SET['pin_lock'])
+    return {'ok': True, 'pin_set': SCR_PIN['set'], 'pin_lock': on, 'engaged': on and SCR_PIN['set'], 'locked': on and SCR_PIN['set'],
+            'wrong_tries': SCR_PIN['fails'], 'wait_s': 0}
 
 
 def btn_overview():

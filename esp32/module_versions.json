@@ -217,12 +217,13 @@
  },
  "screen": {
   "files": [
+   "core2_pinlock.h",
    "mod_screen.cpp",
    "screen_draw.h",
    "screen_surface.h"
   ],
-  "sha": "4cf4e4276558c07c",
-  "version": "1.3.0"
+  "sha": "c703e31d0181a2a3",
+  "version": "1.4.0"
  },
  "tiradio": {
   "files": [

@@ -44,6 +44,8 @@ uint8_t classify(const char* ns, const char* key) {
     if (key[0] == 'b' && slot) return C_STATE;                        // (1.10.5) its last battery reading
     return C_NORMAL;
   }
+  // (screen 1.4.0) the Core2's screen lock: its PIN's salted hash sealed as a password's, the wrong tries a state
+  if (eq(ns, "m_screen")) return (eq(key, "pin_s") || eq(key, "pin_h")) ? C_SECRET : eq(key, "pin_f") ? C_STATE : C_NORMAL;
   if (eq(ns, "m_gpower")) return eq(key, "dev") ? C_SECRET : C_NORMAL;
   if (eq(ns, "m_blesniff")) return C_NORMAL;   // (1.11.0) the Bluetooth sniffer: its settings, trusted addresses - nothing secret   // (1.5.0) the Green Power switches with their keys
   // what the modules keep while running

@@ -3011,6 +3011,25 @@ for X / Y `"button":"x"|"y"` instead of `"widget"`. ZIGMon runs it as 26.2 (`pir
 screen and show that item (else 404, nothing runs), with the deck's grants, an item that asks a hold only when
 `held_ms` is 700; the screen's values go back at once.
 
+### 26.5 The Core2's screen lock with a PIN (module `screen` 1.4.0, additive; off by default)
+
+The Screen module's setting `pin_lock` (bool, default false) and a PIN set on the display itself (4-8 digits, typed
+twice) lock the touch screen once the display dims or goes dark; both are needed. Locked, the display shows only the
+clock and "Tap to unlock": a touch while dark only wakes it, the next tap opens the keypad; no tile, widget, X / Y, swipe,
+page change or button under the display runs anything (so no `screen_press` and no deck press leave it). The right PIN
+unlocks until the next sleep. Five wrong tries are free, then the keypad waits 30 s, doubling with each further wrong try
+up to 600 s; the count is kept in NVS, so a restart starts the wait again. On the display (the Gateway page's "Screen
+lock", or a 1.5 s press on the Home clock): the switch, set / change, remove, lock now; switching off, changing,
+removing and switching on with a PIN kept ask the current PIN. Only HMAC-SHA256(salt, `"zgw-screen-pin\n"` + digits)
+with a random 16-byte salt of the device is kept (core2_pinlock.h), compared in constant time, the digits wiped once
+checked; the PIN never leaves the device.
+
+The gateway's own admin: `GET /api/m/screen/x/pin_status` `{"pin_set":bool,"pin_lock":bool,"engaged":bool,
+"locked":bool,"wrong_tries":N,"wait_s":N}`; `POST /api/m/screen/x/pin_remove` `{}` removes the PIN (a forgotten one):
+the lock off, the tries reset, the display unlocked (logged `screen PIN lock removed by web UI`); `pin_lock` false in the
+module's settings switches it off without the PIN (kept for later), `true` is refused (400) with no PIN set. ZIGMon sees
+only on / off: `"pin_lock":bool` in `GET .../m/screen/status` and ", PIN lock on" in the module's overview text.
+
 ## 27. Single sign-on from ZIGMon to the web page (firmware 1.15.5, ZIGMon 5.94.0, additive)
 
 ZIGMon's "Web page" button opens the gateway's own web page already signed in; the gateway's address typed into a
