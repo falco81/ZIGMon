@@ -13,6 +13,10 @@
 #include "core_sys.h"
 #include "core_util.h"
 #include "gw_config.h"
+#include <string.h>
+#ifndef configMAX_TASK_NAME_LEN
+#  define configMAX_TASK_NAME_LEN 16
+#endif
 
 namespace gw {
 namespace mem {
@@ -78,7 +82,17 @@ static void tlsFree(void* p) { heap_caps_free(p); }
 // hardware); another connection closes the idle one (lru_purge). Everything else stays on the heap.
 static constexpr size_t TLS_SLOT = 16800;       // one record buffer (16 717 B on this core), rounded up
 static constexpr size_t TLS_SLOT_MIN = 16000;   // smaller requests are not record buffers
+#if GW_IS_PICO
+// (Pico) 520 KB of SRAM, about 265 KB free with Wi-Fi and the server up: four sessions - ZIGMon's two kept connections
+// and two for a browser. Its Mbed TLS sends in 4 KB records (MBEDTLS_SSL_OUT_CONTENT_LEN, zgw_pico_mbedtls.h), so a
+// session takes one 16.7 KB buffer (the incoming records); the outgoing one, the context and the connection's task stack
+// (16 KB) come from the heap - about 40 KB a session in all.
+static constexpr int TLS_SLOTS_MAX = 4;
+static constexpr int TLS_SLOTS_PER_SESSION = 1;
+#else
 static constexpr int TLS_SLOTS_MAX = 2;   // one session: two did not fit beside Wi-Fi (1 KB left)
+static constexpr int TLS_SLOTS_PER_SESSION = 2;
+#endif
 static void* g_slot[TLS_SLOTS_MAX];
 static bool g_slotUsed[TLS_SLOTS_MAX];
 static int g_slots = 0;
@@ -124,11 +138,11 @@ static void poolBegin() {
     if (!p) break;
     g_slot[g_slots++] = p;
   }
-  g_slots &= ~1;   // whole sessions only
+  g_slots -= g_slots % TLS_SLOTS_PER_SESSION;   // whole sessions only
   if (g_slots && mbedtls_platform_set_calloc_free(poolCalloc, poolFree) == 0) {
     static char what[96];
     snprintf(what, sizeof what, "internal, record buffers for %d HTTPS session%s kept from the start (no PSRAM)",
-             g_slots / 2, g_slots == 2 ? "" : "s");
+             g_slots / TLS_SLOTS_PER_SESSION, g_slots == TLS_SLOTS_PER_SESSION ? "" : "s");
     g_tlsAlloc = what;
     return;
   }
@@ -167,13 +181,13 @@ void afterBoot() {
 
 bool tlsInPsram() { return g_tlsPsram; }
 #if GW_TLS_ALLOC_HOOK
-int tlsSessionsKept() { return g_slots / 2; }
+int tlsSessionsKept() { return g_slots / TLS_SLOTS_PER_SESSION; }
 int tlsSessionsInUse() {
   int n = 0;
   portENTER_CRITICAL(&g_slotMux);
   for (int i = 0; i < g_slots; i++) n += g_slotUsed[i] ? 1 : 0;
   portEXIT_CRITICAL(&g_slotMux);
-  return (n + 1) / 2;
+  return (n + TLS_SLOTS_PER_SESSION - 1) / TLS_SLOTS_PER_SESSION;
 }
 #else
 int tlsSessionsKept() { return 0; }
@@ -313,7 +327,7 @@ void registerTask(const char* name, void* handle) {
 
 // Tasks of the core and of ESP-IDF, found by name (INCLUDE_xTaskGetHandle is on in ESP-IDF).
 // (1.3.0) also the modules' own (when running) and ESP-IDF's network tasks
-static const char* const kSystemTasks[] = {"loopTask", "httpd", "nimble_host", "efr32", "gw_wsniff", "gw_hid", "gw_bproxy",
+static const char* const kSystemTasks[] = {"loopTask", "main", "wdfeed", "httpd", "nimble_host", "efr32", "gw_wsniff", "gw_hid", "gw_bproxy",
                                            "gw_github", "tiT", "w5500_tsk", "sys_evt"};
 static const size_t MAX_LINES = 20;
 
@@ -331,6 +345,9 @@ static size_t collect(TaskLine* out, size_t cap) {
     bool dup = false;
     for (size_t i = 0; i < n && !dup; i++) dup = strcmp(out[i].name, name) == 0;
     if (dup) continue;
+    // (Pico) FreeRTOS asserts on a name longer than its configMAX_TASK_NAME_LEN - 1 (arduino-pico: 9): "nimble_host"
+    // stopped the gateway with interrupts off (`mem`, the System page) - such a name is no task there anyway
+    if (strlen(name) >= configMAX_TASK_NAME_LEN) continue;
     TaskHandle_t h = xTaskGetHandle(name);
     if (h) out[n++] = {name, (uint32_t)uxTaskGetStackHighWaterMark(h)};
   }
