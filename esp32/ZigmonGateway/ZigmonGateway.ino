@@ -28,6 +28,7 @@
 #include "core_announce.h"
 #include "core_auth.h"
 #include "core_board_hw.h"
+#include "core_bootcrumb.h"
 #include "core_cert.h"
 #include "core_cli.h"
 #include "core_config.h"
@@ -84,6 +85,9 @@
 #if GW_IS_LINUX
 #include <thread>
 #include "linux_platform.h"
+#endif
+#if GW_IS_PICO
+#include "pico_platform.h"
 #endif
 
 static void registerModules() {
@@ -160,43 +164,64 @@ SET_LOOP_TASK_STACK_SIZE(GW_LOOP_STACK);
 #endif
 
 void setup() {
+  using namespace gw::bootcrumb;
+  // (Pico) First of all: where the last start stopped (the watchdog's scratch registers), the watchdog armed; then
+  // setup() and loop() again in a task with a stack of their own (the core's is 4 KB: pico_platform.h)
+  begin();
+#if GW_IS_PICO
+  if (gwPicoMoveToMainTask(GW_PICO_MAIN_STACK)) return;
+#endif
   // (Ethernet) The board's own parts first: a radio chip this firmware does not use held in reset,
   // its LEDs dark (core_board_hw.h).
-  gw::board::earlyInit();
+  stage(S_EARLY);
+  if (!skipped(S_EARLY)) gw::board::earlyInit();
   // Before anything else: some boards light their RGB LED at power-up; it must not stay lit.
-  gw::ledEarlyOff();
+  stage(S_LED);
+  if (!skipped(S_LED)) gw::ledEarlyOff();
   // (1.0.2) Before any TLS: mbedTLS allocates in PSRAM (when the core and the board allow it),
   // so the web server's and the cloud import's TLS sessions don't exhaust internal RAM.
-  gw::mem::begin();
+  stage(S_MEM);
+  if (!skipped(S_MEM)) gw::mem::begin();
 
+  stage(S_SERIAL);
   Serial.begin(115200);
   // USB CDC (native USB on the S3/C3) needs a moment for the host to open the port.
   uint32_t t0 = millis();
   while (!Serial && millis() - t0 < 1500) delay(10);
 
+  stage(S_LOG);
   gw::lockInit();
   gw::log::begin();
   Serial.println();
   Serial.printf("ZIGMon Gateway %s on %s, board %s (%s)\n", GW_FW_VERSION, gw::chipModel(), gw::board::key(),
                 gw::havePsram() ? "PSRAM found" : "no PSRAM");
+  report();   // where the last start stopped, rescue mode
   LOGI("mem", "mbedTLS allocations: %s", gw::mem::tlsAllocator());
   gw::mem::log("boot", "at start");
 
-  gw::config::begin();
-  gw::health::begin();        // (1.3) this boot counted: three early crashes in a row = safe mode
-  gw::wifimulti::begin();     // (1.3) the fallback Wi-Fi networks
-  gw::datafs::begin();        // (1.3.0) the data partition, when switched on (off by default)
-  {
+  stage(S_CONFIG);
+  if (!skipped(S_CONFIG)) gw::config::begin();
+  stage(S_HEALTH);
+  if (!skipped(S_HEALTH)) gw::health::begin();        // (1.3) this boot counted: three early crashes in a row = safe mode
+  stage(S_WIFIMULTI);
+  if (!skipped(S_WIFIMULTI)) gw::wifimulti::begin();  // (1.3) the fallback Wi-Fi networks
+  stage(S_DATAFS);
+  if (!skipped(S_DATAFS)) gw::datafs::begin();        // (1.3.0) the data partition, when switched on (off by default)
+  stage(S_BOARD);
+  if (!skipped(S_BOARD)) {
     gw::Guard g;
     gw::board::begin();       // (Ethernet) the board's pins claimed, the radio logged
   }
-  {
+  stage(S_CORE2);
+  if (!skipped(S_CORE2)) {
     gw::Guard g;
     gw::core2hw::begin();     // (1.14.0) the M5Stack Core2: its display (dark), touch panel and power chip
   }
   // (1.0.3) The boot decision of a firmware update: on trial, or back to the previous image.
-  gw::ota::begin();
-  gw::ghupdate::begin();      // (1.1.0) updates from GitHub: the setting (off by default)
+  stage(S_OTA);
+  if (!skipped(S_OTA)) gw::ota::begin();
+  stage(S_GHUPDATE);
+  if (!skipped(S_GHUPDATE)) gw::ghupdate::begin();      // (1.1.0) updates from GitHub: the setting (off by default)
 #if GW_IS_LINUX
   // (1.15.0) an update over the air brings the program only: a helper older than this firmware is said in the log
   std::thread([] {
@@ -207,62 +232,94 @@ void setup() {
            GW_PI_HELPER_VERSION);
   }).detach();
 #endif
-  gw::log::setLevel((gw::log::Level)gw::config::logLevel());
-  gw::events::begin();
-  gw::auth::begin();
-  gw::worker::begin();        // the network worker (cloud import, network tests)
-  gw::announce::begin();      // (PROTOCOL.md 15) "Tell ZIGMon when my address changes" (off by default)
+  if (!skipped(S_CONFIG)) gw::log::setLevel((gw::log::Level)gw::config::logLevel());
+  stage(S_EVENTS);
+  if (!skipped(S_EVENTS)) gw::events::begin();
+  stage(S_AUTH);
+  if (!skipped(S_AUTH)) gw::auth::begin();
+  stage(S_WORKER);
+  if (!skipped(S_WORKER)) gw::worker::begin();        // the network worker (cloud import, network tests)
+  stage(S_ANNOUNCE);
+  if (!skipped(S_ANNOUNCE)) gw::announce::begin();    // (PROTOCOL.md 15) "Tell ZIGMon when my address changes" (off by default)
 
-  registerModules();
-  gw::registry::beginAll();   // modules load their NVS settings; the BLE task waits for a job
-  gw::fallback::begin();      // (PROTOCOL.md 20) the fallback rules from ZIGMon (none until ZIGMon sends them)
+  stage(S_MODULES);
+  if (!skipped(S_MODULES)) {
+    registerModules();
+    gw::registry::beginAll();   // modules load their NVS settings; the BLE task waits for a job
+  }
+  stage(S_FALLBACK);
+  if (!skipped(S_FALLBACK)) gw::fallback::begin();    // (PROTOCOL.md 20) the fallback rules from ZIGMon (none until ZIGMon sends them)
   gw::mem::log("boot", "after the modules");
 
-  gw::net::begin();           // Wi-Fi and/or Ethernet up (lwIP is needed by the servers)
+  stage(S_NET);
+  if (!skipped(S_NET)) gw::net::begin();              // Wi-Fi and/or Ethernet up (lwIP is needed by the servers)
   gw::mem::log("boot", "after the network");
-  if (!gw::cert::ensure()) {
+  stage(S_CERT);
+  if (skipped(S_CERT) || skipped(S_HTTPS)) {
+    LOGW("boot", "rescue mode: the web UI and the ZIGMon API are off (`boot`)");
+  } else if (!gw::cert::ensure()) {
     LOGE("boot", "no TLS certificate: the web UI and the ZIGMon API are off");
-  } else if (!gw::https::begin()) {
+  } else if ((stage(S_HTTPS), !gw::https::begin())) {
     LOGE("boot", "the HTTPS server did not start");
   } else {
     gw::signal::setHttpsUp(true);   // else the status LED shows red
   }
-  LOGI("boot", "id %s, hostname %s.local, cert %.16s...", gw::gatewayId(), gw::config::net().hostname,
-       gw::cert::fingerprint());
+  if (!skipped(S_CONFIG))
+    LOGI("boot", "id %s, hostname %s.local, cert %.16s...", gw::gatewayId(), gw::config::net().hostname,
+         gw::cert::fingerprint());
   gw::mem::log("boot", "after the HTTPS server");
   gw::mem::selfCheck("at boot");   // warns in the log and on the System page
   gw::mem::afterBoot();            // (1.3.0, RAM) from now on malloc() above 256 bytes: PSRAM first
-  if (!gw::auth::passwordSet())
+  if (!skipped(S_AUTH) && !gw::auth::passwordSet())
     LOGW("boot", "no admin password yet: run `password` here (or use the first-run page for 10 min)");
+  stage(S_CLI);
   gw::cli::begin();
+  setupDone();
 }
 
 // (PROTOCOL.md 11.12) Each step names itself (gw::console::loopStage: one pointer store): a web console line the loop
-// did not take in time says what it was busy in. registry::loopAll names each module.
+// did not take in time says what it was busy in. registry::loopAll names each module. (Pico) Each also leaves its crumb
+// (gw::bootcrumb::stage: where a hang or a crash stopped, the watchdog's heartbeat); in rescue mode a skipped part's
+// loop is not run.
 void loop() {
   using gw::console::loopStage;
+  using namespace gw::bootcrumb;
+  stage(S_L_CLI);
   loopStage("cli");
   gw::cli::loop();
+  stage(S_L_NET);
   loopStage("network");
-  gw::net::loop();
+  if (!skipped(S_NET)) gw::net::loop();
+  stage(S_L_BOARD);
   loopStage("board");
-  gw::board::loop();          // (Ethernet) the link LED
+  if (!skipped(S_BOARD)) gw::board::loop();          // (Ethernet) the link LED
+  stage(S_L_OTA);
   loopStage("ota");
-  gw::ota::loop();            // (1.0.3) confirm or revert a firmware on trial
-  gw::registry::loopAll();
-  gw::core2hw::loop();        // (1.14.0) a vibration ended on time, the battery fresh
+  if (!skipped(S_OTA)) gw::ota::loop();              // (1.0.3) confirm or revert a firmware on trial
+  stage(S_L_MODULES);
+  if (!skipped(S_MODULES)) gw::registry::loopAll();
+  stage(S_L_CORE2);
+  if (!skipped(S_CORE2)) gw::core2hw::loop();        // (1.14.0) a vibration ended on time, the battery fresh
+  stage(S_L_FALLBACK);
   loopStage("fallback");
-  gw::fallback::loop();       // (PROTOCOL.md 20) a counter checked while ZIGMon is online; runs them while it is not
+  if (!skipped(S_FALLBACK)) gw::fallback::loop();    // (PROTOCOL.md 20) a counter checked while ZIGMon is online; runs them while it is not
+  stage(S_L_HEALTH);
   loopStage("health");
-  gw::health::loop();         // (1.3) stable after 60 s, the weekly reboot, the watchdog
+  if (!skipped(S_HEALTH)) gw::health::loop();        // (1.3) stable after 60 s, the weekly reboot, the watchdog
+  stage(S_L_DATAFS);
   loopStage("datafs");
-  gw::datafs::loop();         // (1.3.0) its format, the persistent log's flush
+  if (!skipped(S_DATAFS)) gw::datafs::loop();        // (1.3.0) its format, the persistent log's flush
+  stage(S_L_ANNOUNCE);
   loopStage("announce");
-  gw::announce::loop();       // (PROTOCOL.md 15) a notice to ZIGMon when the address changed (opt-in)
+  if (!skipped(S_ANNOUNCE)) gw::announce::loop();    // (PROTOCOL.md 15) a notice to ZIGMon when the address changed (opt-in)
+  stage(S_L_DEFERRED);
   loopStage("deferred");
   gw::runDeferred();
+  stage(S_L_MEM);
   loopStage("mem");
   gw::mem::loop();            // (1.3.0, RAM) samples internal RAM, renews the banner, logs a failed allocation
+  gw::bootcrumb::loop();      // a minute up: an old stop no longer counts toward rescue mode
+  stage(S_L_IDLE);
   loopStage("idle");
   delay(5);
 }

@@ -14,6 +14,7 @@
 #     (1.3) tests/test_generic.cpp: the I2C sensor drivers, 1-Wire, GPIO, the Wi-Fi networks, the backup,
 #     local rules and safe mode.
 #     tests/test_fallback.cpp: the fallback rules from ZIGMon (PROTOCOL.md 20).
+#     (Pico) tests/test_boot.cpp: the boot crumbs and rescue mode (boot_logic).
 #     (EFR32) tests/test_efr32.cpp: the EFR32 second radio - the ESP32's protocol code against the EFR32
 #     firmware's own (efr32/src, compiled for x86), XMODEM-CRC against a simulated Gecko bootloader, the
 #     banner, the EZSP/ASH and HDLC detection, .gbl checks, the spectrum, the Light remotes' EFR32 backend;
@@ -392,6 +393,11 @@ echo
   -o "$out/memwatch"
 "$out/memwatch"
 python3 "$here/../../test/review562_esp32_ram.py" --source-only
+
+# (Pico) the boot crumbs and rescue mode: where a start stopped, two in a row at the same stage skip it and what needs it
+echo
+"$CXX" -std=gnu++17 -O1 $WARN -Werror -g $SAN "$here/test_boot.cpp" "$sketch/boot_logic.cpp" -o "$out/boot"
+"$out/boot"
 
 # (PROTOCOL.md 11.12) the web console: its rules (webinit, password and secret dumps refused, a typed word before a
 # restart or an erasure, the factory reset's password), the bounded capture freed after each command, private keys

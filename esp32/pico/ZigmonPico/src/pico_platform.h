@@ -17,3 +17,15 @@ bool gwPicoBootsel();
 const char* gwPicoFwVersion();
 // why the last update image was refused (pico_ota.cpp's whole-image check), or nullptr
 extern const char* gwPicoOtaLastProblem;
+// (Pico) setup() and loop() in a task of their own: the core runs them in its "CORE0" task, whose stack is 4 KB - the
+// start (the file system, the settings, printf, Mbed TLS's key pair) needs several times that, and an overflow there
+// stops core 0 in the kernel's check, USB with it. Called first in setup(): true in the core's task (which then ends),
+// false in the new one (go on). stackBytes: the new task's stack.
+bool gwPicoMoveToMainTask(uint32_t stackBytes);
+// (Pico) How the last start crashed, kept in RAM through the watchdog reset that follows (pico_platform.cpp): a hard
+// fault (the instruction's address pc, lr), a task's stack overflow (its name). False when nothing was kept (a power
+// cycle, a hang the watchdog reset, another program before). Read once: cleared by the read.
+enum GwPicoCrashKind : uint32_t { GW_PICO_CRASH_FAULT = 1, GW_PICO_CRASH_STACK = 2 };
+bool gwPicoLastCrash(uint32_t* kind, uint32_t* pc, uint32_t* lr, char* task, size_t taskLen);
+// FreeRTOS allocations that failed (a task or a queue not made): counted, no longer fatal
+uint32_t gwPicoRtosAllocFails();

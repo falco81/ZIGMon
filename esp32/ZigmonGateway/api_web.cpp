@@ -17,6 +17,7 @@
 #include "core_cert.h"
 #include "core_cli.h"
 #include "core_config.h"
+#include "core_bootcrumb.h"
 #include "core_coredump.h"
 #include "core_datafs.h"
 #include "core_download.h"
@@ -448,6 +449,7 @@ void systemGet(Ctx& c) {
   m["worker"] = worker::mode();
   storage::toJson(d["storage"].to<JsonObject>());   // (1.1.1) the flash and its partitions
   coredump::toJson(d["coredump"].to<JsonObject>());   // (1.3.0) the last crash, when the partition holds one
+  bootcrumb::toJson(d["boot"].to<JsonObject>());      // (Pico) where the last start stopped, rescue mode
   cli::webStatus(d["console"].to<JsonObject>());      // (PROTOCOL.md 11.12) the web console: ready, or why not
   d["local"] = net::formatLocal(nowUnix());
   LogCtx lc{d["log"].to<JsonArray>()};

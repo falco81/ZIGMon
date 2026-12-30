@@ -2813,6 +2813,22 @@ at most the 2 MB slot, an RP2350 vector table at its start, the same marker insi
 firmware.json) announced is checked as the bytes come, as on every board. A refused image is deleted and nothing is
 written. The Firmware page and ZIGMon's update dialog say how to recover a Pico whose new firmware does not start: BOOTSEL.
 
+**A start that hangs or crashes is never a brick** (core_bootcrumb, boot_logic). arduino-pico runs `setup()` and `loop()`
+in its "CORE0" task with a 4 KB stack - too little for this firmware (the file system, the settings, printf, Mbed TLS's
+key pair) - so they run in a task of their own with 16 KB (`GW_PICO_MAIN_STACK`, `gwPicoMoveToMainTask`). The core's
+crash handlers stop a core for good, USB with it (the port stays listed in Windows, a terminal hangs opening it, "Error
+31" when the cable is pulled); the gateway's own replace them: a hard fault (its pc and lr) or a task's stack overflow
+(its name) is kept in RAM and the chip resets at once; a failed FreeRTOS allocation returns its error instead of
+stopping. The hardware watchdog (8 s) is armed first thing in `setup()` and fed by a small task while the main task moves
+(one step of the start may take 90 s, of the loop 60 s). Each step of `setup()` and `loop()` leaves its number in the
+watchdog's scratch registers, and the start's steps are printed on the USB console (`[boot 1234 ms] net::begin (Wi-Fi)`).
+The next start says where the last one stopped (the console, the log, `status`, `boot`, the System page's *Last start*);
+after **two starts in a row stopped at the same step** the following ones skip it and what needs it - **rescue mode**:
+the USB console stays alive (`status`, `log`, `wifi`, `password`, `pair`, `boot`), the web UI is off when its parts are
+skipped. `boot` shows the crumbs, `boot normal` (or a power cycle: the scratch registers do not survive it) starts
+normally again; `boot hang` and `boot fault` test the watchdog and the fault handler. Safe mode (three early crashes in a
+row: no module) works too, the watchdog's reset reading as a crash.
+
 What a first hardware test should check, in this order: the UF2 boots and the console answers (`status`); Wi-Fi joins
 (`wifi set`), the HTTPS page loads (certificate generation takes a while on the first start); pairing with ZIGMon; `mem`
 after one and three browser sessions; an update over the air (the image lands in LittleFS, the OTA bootloader rewrites the
