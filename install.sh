@@ -15,7 +15,7 @@
 #
 set -euo pipefail
 
-VERSION="5.95.3"
+VERSION="5.95.4"
 SERVICE_USER="zigmon"
 LIB_DIR="/usr/local/lib/zigmon"
 BIN_LINK="/usr/local/bin/zigmon"

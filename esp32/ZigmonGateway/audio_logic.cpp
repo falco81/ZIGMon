@@ -407,18 +407,22 @@ const char* check(const Settings& s, const Caps& c, char* buf, size_t cap) {
     if ((unsigned char)*p < 0x20 || *p == '"' || *p == '\\') return "bt_name: no quotes, backslashes or control characters";
   if (s.recordMaxS < 1 || s.recordMaxS > 3600) return "record_max_s: 1 to 3600";
   if (s.liveMaxS < 1 || s.liveMaxS > 7200) return "live_max_s: 1 to 7200";
+  // (1.15.10) a Bluetooth board may still have I2S of its own (the M5Stack Core2's built-in speaker: i2sOut): only the
+  // side it lacks refuses pins - saving the Core2's settings failed on its own fixed speaker pins
   struct One {
     int8_t pin;
     const char* key;
-  } pins[] = {{s.i2sBclk, "i2s_bclk"}, {s.i2sLrclk, "i2s_lrclk"}, {s.i2sDout, "i2s_dout"}, {s.ampSd, "amp_sd"},
-              {s.micSck, "mic_sck"},   {s.micWs, "mic_ws"},       {s.micSd, "mic_sd"}};
+    bool out;
+  } pins[] = {{s.i2sBclk, "i2s_bclk", true}, {s.i2sLrclk, "i2s_lrclk", true}, {s.i2sDout, "i2s_dout", true},
+              {s.ampSd, "amp_sd", true},     {s.micSck, "mic_sck", false},    {s.micWs, "mic_ws", false},
+              {s.micSd, "mic_sd", false}};
   const size_t np = sizeof pins / sizeof pins[0];
   for (size_t i = 0; i < np; i++) {
     if (!pinOk(pins[i].pin)) {
       snprintf(buf, cap, "%s: -1 (none) or a GPIO 0-48", pins[i].key);
       return buf;
     }
-    if (pins[i].pin >= 0 && c.btClassic) {
+    if (pins[i].pin >= 0 && c.btClassic && !(pins[i].out ? c.i2sOut : c.i2sIn)) {
       snprintf(buf, cap, "%s: this board plays and listens over Bluetooth (no I2S pins)", pins[i].key);
       return buf;
     }

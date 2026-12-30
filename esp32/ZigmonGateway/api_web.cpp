@@ -444,7 +444,7 @@ void systemGet(Ctx& c) {
   board::unavailableJson(d["unavailable"].to<JsonArray>());   // (Pico) the modules this board cannot run, and why
   JsonObject m = d["mem"].to<JsonObject>();
   mem::toJson(m);
-  m["psram_expected"] = board::current().psramBytes;   // what the board has (0: it depends)
+  m["psram_expected"] = board::psramUsable();   // what the board has (0: it depends)
   m["worker"] = worker::mode();
   storage::toJson(d["storage"].to<JsonObject>());   // (1.1.1) the flash and its partitions
   coredump::toJson(d["coredump"].to<JsonObject>());   // (1.3.0) the last crash, when the partition holds one

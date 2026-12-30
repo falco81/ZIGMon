@@ -57,6 +57,7 @@ back as the firmware does, and
 
     python3 test/mockesp.py --image 1.0.4 [esp32s3] out.bin     # a fake image for a firmware repository
 """
+import socket
 import base64
 import collections
 import hashlib
@@ -324,6 +325,7 @@ class FakeGateway(object):
         self.nonces = collections.deque(maxlen=64)
         self.seen_nonces = []            # every nonce ever received, for the tests
         self.requests = []               # (method, path) of every request
+        self.open_socks = set()          # (ZIGMon 5.95.4) the connections open now: stop() closes them
         self.conns = 0                   # (ZIGMon 5.85.0) TLS connections it was opened, for the kept-connection tests
         self.answers = 0
         self.close_quiet_every = 0       # (5.85.0) every n-th answer, the connection closed after it without a word
@@ -401,7 +403,15 @@ class FakeGateway(object):
             def setup(self):
                 with gw.lock:
                     gw.conns += 1
+                    gw.open_socks.add(self.request)   # (ZIGMon 5.95.4) closed by stop(), as a power-off would
                 BaseHTTPRequestHandler.setup(self)
+
+            def finish(self):
+                try:
+                    BaseHTTPRequestHandler.finish(self)
+                finally:
+                    with gw.lock:
+                        gw.open_socks.discard(self.request)
 
             def log_message(self, *a):
                 pass
@@ -459,6 +469,19 @@ class FakeGateway(object):
         if srv is not None:
             srv.shutdown()
             srv.server_close()
+        # (ZIGMon 5.95.4) the connections a client keeps go too: a gateway switched off answers none of them
+        with self.lock:
+            socks = list(self.open_socks)
+            self.open_socks.clear()
+        for so in socks:
+            try:
+                so.shutdown(socket.SHUT_RDWR)
+            except Exception:                                # noqa: BLE001
+                pass
+            try:
+                so.close()
+            except Exception:                                # noqa: BLE001
+                pass
         with self.cond:
             self.cond.notify_all()
 
