@@ -57618,7 +57618,9 @@ function flOpenConsole() {
             if (i < all.length - 1) { flLog(mine.part.replace(/\x1b\[[0-9;]*[A-Za-z]/g, '')); mine.part = ''; }
           });
           (mine.waiters || []).slice().forEach(function (w) { w.check(); });
-          pump();
+          // (5.96.1) the next read after a turn of the event loop: a port that answers at once, again and again (a Pico
+          // coming back after its flash: empty reads), chained reads without end and froze the browser
+          setTimeout(pump, r.value && r.value.length ? 0 : 50);
         }, function () {});
       };
       pump();
@@ -57662,7 +57664,8 @@ function flWaitFor(re, ms, from) {
   var start = from === undefined ? 0 : Math.max(0, from);
   return new Promise(function (res, rej) {
     var w = {check: function () {
-      var t = mine.con.slice(start);
+      // (5.96.1) its last 16 kB at most: the whole console each time, chunk by chunk, was slow enough to stall the page
+      var t = mine.con.slice(Math.max(start, mine.con.length - 16384));
       if (re.test(t)) { done(); res(t); }
     }};
     var timer = setTimeout(function () { done(); rej(new Error('no answer from its console')); }, ms);
