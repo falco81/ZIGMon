@@ -208,11 +208,15 @@ button.danger:hover { background: rgba(248, 81, 73, .2); }
 button.ghost { background: transparent; }
 button.small { min-height: 38px; padding: 0 14px; font-size: 13.5px; border-radius: 10px; }
 button.icon { width: var(--tap); padding: 0; }
-button.busy { pointer-events: none; }
+/* (1.15.8) the spinner sits over the button, outside its layout: a button whose icon is above its text (Open, Refresh)
+   no longer moves its text up while it works, nor does a row button grow wider */
+button.busy { pointer-events: none; position: relative; }
 button.busy::after {
-  content: ""; width: 14px; height: 14px; border-radius: 50%; border: 2px solid currentColor;
-  border-right-color: transparent; animation: spin .7s linear infinite;
+  content: ""; position: absolute; top: 50%; right: 8px; width: 14px; height: 14px; margin-top: -7px; box-sizing: border-box;
+  border-radius: 50%; border: 2px solid currentColor; border-right-color: transparent; animation: spin .7s linear infinite;
 }
+button.icon.busy::after { right: 50%; margin-right: -7px; }
+button.icon.busy > svg { visibility: hidden; }
 @keyframes spin { to { transform: rotate(360deg); } }
 
 .field { display: block; margin: 0 0 var(--s4); min-width: 0; }
