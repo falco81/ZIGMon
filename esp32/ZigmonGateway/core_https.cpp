@@ -210,6 +210,9 @@ static bool registerAll(httpd_handle_t h, esp_err_t (*fn)(httpd_req_t*), bool po
   return true;
 }
 
+static int g_sessions = 0;
+int sessions() { return g_sessions; }
+
 bool begin() {
   httpd_ssl_config_t conf = HTTPD_SSL_CONFIG_DEFAULT();
 #if defined(ESP_IDF_VERSION_MAJOR) && ESP_IDF_VERSION_MAJOR >= 5
@@ -228,8 +231,12 @@ bool begin() {
   // (1.12.2) No PSRAM: as many sessions as have their record buffers kept (core_memdiag.cpp); one more
   // connection closes the least recently used idle one (lru_purge) and takes its buffers.
   const int kept = mem::tlsSessionsKept();
-  const int sessions = kept > 0 ? kept : GW_HTTPD_MAX_SOCKETS;
+  // (1.16.2) with PSRAM (mbedTLS's buffers there) two more: ZIGMon keeps one connection for its calls and one for its
+  // long poll; with three, the browser had one left - ZIGMon closed its own quickly, and each press then waited for a
+  // new TLS handshake
+  const int sessions = kept > 0 ? kept : (havePsram() ? GW_HTTPD_MAX_SOCKETS_PSRAM : GW_HTTPD_MAX_SOCKETS);
   conf.httpd.max_open_sockets = sessions;
+  g_sessions = sessions;
   conf.httpd.backlog_conn = 8;
   conf.httpd.max_uri_handlers = 4;
   conf.httpd.max_resp_headers = 16;

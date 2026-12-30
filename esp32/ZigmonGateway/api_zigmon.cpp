@@ -22,6 +22,7 @@
 #include "core_sdcard.h"
 #include "core_log.h"
 #include "core_mem.h"
+#include "core_https.h"
 #include "core_net.h"
 #include "core_pairing.h"
 #include "core_radiofw.h"
@@ -174,6 +175,7 @@ static void hello(https::Response& r) {
   d["ota_gentle"] = true;               // (1.15.8) /firmware/begin {"gentle": true}: a gentle first start
   d["wifi_own"] = 1;                    // (PROTOCOL.md 18.5) POST /wifi-own: your network from ZIGMon (UniFi), format 1
   d["zigbee_names"] = 1;                // (PROTOCOL.md 21, 1.3.5) POST /zigbee-names: the house's Zigbee devices by IEEE
+  d["sessions"] = https::sessions();   // (1.16.2) additive: ZIGMon keeps its connection longer at 5
   d["sso"] = 1;                         // (PROTOCOL.md 27, 1.15.5) POST /zigmon/v1/sso: a one-time sign-in to the web page
   d["module_calls"] = 1;                // (PROTOCOL.md 24, 1.12.0) /zigmon/v1/m/<module>/<call>: a module's own signed calls
 #if GW_WITH_PSCREENS

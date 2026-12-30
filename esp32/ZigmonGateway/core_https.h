@@ -18,6 +18,7 @@ namespace gw {
 namespace https {
 
 bool begin();
+int sessions();   // (1.16.2) how many HTTPS sessions it keeps at most (hello: ZIGMon keeps its connection longer at 5)
 
 // (1.0.2) Closes every open client session of the HTTPS server (browsers reconnect by
 // themselves). The last resort when an outgoing TLS call finds no memory for its session.

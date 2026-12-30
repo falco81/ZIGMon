@@ -13725,6 +13725,7 @@ class EspGateways(object):
                         ESP_ACTION_WORDS.add(a)
 
     ESP_KEEP_WAIT_S = 0.3        # (5.95.4) a call waits this long for the gateway's kept connection, else opens its own
+    ESP_KEEP_IDLE_LONG_S = 30.0  # (5.96.2) ... a gateway that says it has 5 sessions (1.16.2 with PSRAM): kept longer
     ESP_KEEP_IDLE_S = 3.0        # (5.96.1) kept only through a burst of calls, then closed: a gateway has few sessions
                                  # (3 on an ESP32) and the long poll holds one; kept for a minute it left the browser
                                  # one, whose parallel requests then failed ("the gateway does not answer")
@@ -13735,6 +13736,14 @@ class EspGateways(object):
         when another call holds it, after ESP_KEEP_WAIT_S on a connection of its own, as before."""
         host, port, _ = esp_address(row['address'])
         held = None
+        # (5.96.2) firmware 1.16.2 on a board with PSRAM has 5 sessions: kept 30 s (no TLS handshake before a deck
+        # press); older or smaller ones 3 - closed after 3 s idle, so the browser keeps its sessions
+        idle_s = self.ESP_KEEP_IDLE_S
+        if row.get('id'):
+            h = dict(row.get('hello') or {}, **((self._esp_rt_of(row['id']).get('hello')) or {}))
+            k = esp_version_key(h.get('fw'))
+            if k is not None and k >= (1, 16, 2) and (h.get('sessions') or 0) >= 5:
+                idle_s = self.ESP_KEEP_IDLE_LONG_S
         if keep is None and row.get('id'):
             rt = self._esp_rt_of(row['id'])
             pair = rt.get('keep_ctl')
@@ -13744,8 +13753,12 @@ class EspGateways(object):
             if pair[1].acquire(timeout=self.ESP_KEEP_WAIT_S):
                 held = pair
                 keep = pair[0]
-                if time.monotonic() - pair[2][0] > self.ESP_KEEP_IDLE_S:
+                if time.monotonic() - pair[2][0] > idle_s:
                     keep.close()
+                if len(pair[2]) < 2:
+                    pair[2].append(idle_s)
+                else:
+                    pair[2][1] = idle_s
         try:
             return esp_signed(host, port, row['fingerprint'], row['key'], method, ESP_BASE + path, obj,
                               timeout or self.ESP_TIMEOUT_S, raw=raw, keep=keep)
@@ -13759,20 +13772,22 @@ class EspGateways(object):
         """(5.96.1) The kept connection closed once it has been idle ESP_KEEP_IDLE_S (one timer per gateway)."""
         if len(pair) > 3 and pair[3][0] is not None:
             return
+        lim = pair[2][1] if len(pair[2]) > 1 else self.ESP_KEEP_IDLE_S
+
         def later():
             if len(pair) > 3:
                 pair[3][0] = None
             idle = time.monotonic() - pair[2][0]
-            if idle < self.ESP_KEEP_IDLE_S:
+            if idle < lim:
                 self._esp_keep_close_later(pair)
                 return
             if pair[1].acquire(blocking=False):
                 try:
-                    if time.monotonic() - pair[2][0] >= self.ESP_KEEP_IDLE_S:
+                    if time.monotonic() - pair[2][0] >= lim:
                         pair[0].close()
                 finally:
                     pair[1].release()
-        t = threading.Timer(max(0.2, self.ESP_KEEP_IDLE_S - (time.monotonic() - pair[2][0]) + 0.05), later)
+        t = threading.Timer(max(0.2, lim - (time.monotonic() - pair[2][0]) + 0.05), later)
         t.daemon = True
         if len(pair) > 3:
             pair[3][0] = t
@@ -14349,6 +14364,9 @@ class EspGateways(object):
         # (5.94.0, firmware 1.15.5, PROTOCOL.md 27) it gives a one-time sign-in to its web page: POST /sso
         if h.get('sso') == 1 and not isinstance(h.get('sso'), bool):
             out['sso'] = 1
+        # (firmware 1.16.2) how many HTTPS sessions it keeps: at 5, ZIGMon keeps its connection longer
+        if isinstance(h.get('sessions'), int) and not isinstance(h.get('sessions'), bool) and 1 <= h['sessions'] <= 16:
+            out['sessions'] = h['sessions']
         # (esp32 PROTOCOL.md 26.3) it draws ZIGMon's screens on its display: the size, the module, touch
         ps = h.get('pscreens')
         if isinstance(ps, dict) and str(ps.get('module') or '') in ('pirateaudio', 'screen'):

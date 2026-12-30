@@ -225,6 +225,7 @@
 // core_memdiag.h). The web UI is one gzipped page (CSS and JS inlined), so a browser needs one
 // connection; LRU purge closes the idle one when a fourth client comes. Was 4.
 #define GW_HTTPD_MAX_SOCKETS     3
+#define GW_HTTPD_MAX_SOCKETS_PSRAM 5    // (1.16.2) with PSRAM: ZIGMon's two kept connections and three for a browser
 
 // Long polling hands a request to another task with httpd_req_async_handler_begin(), which
 // ESP-IDF has since v5.1 (Arduino core 3.0+). Set to 0 to make /events answer immediately

@@ -167,6 +167,7 @@ class Calls(object):
     ESP_TIMEOUT_S = 5.0
     ESP_KEEP_WAIT_S = 0.05
     ESP_KEEP_IDLE_S = 60.0
+    ESP_KEEP_IDLE_LONG_S = 30.0
     _esp_keep_close_later = zigmon.EspGateways._esp_keep_close_later
 
     def __init__(self):
@@ -217,6 +218,25 @@ try:
     check(not closed, 'kept between the calls of a burst')
     time.sleep(0.6)
     check(closed == [1] and k.conn is None, 'closed once idle: %r' % closed)
+    # (5.96.2) a gateway that says it has 5 sessions (1.16.2): kept 30 s - no handshake before a deck press
+    c3 = Calls()
+    c3.ESP_KEEP_IDLE_S, c3.ESP_KEEP_IDLE_LONG_S = 0.3, 30.0
+    c3.rt['g9'] = {'hello': {'fw': '1.16.2', 'sessions': 5}}
+    closed2 = []
+
+    class Conn2(object):
+        def close(self):
+            closed2.append(1)
+    row9 = {'id': 'g9', 'address': '192.0.2.11:443', 'fingerprint': 'cc', 'key': '00'}
+    call(c3, row9, 'GET', '/a')
+    seen[-1].conn = Conn2()
+    call(c3, row9, 'GET', '/b')
+    time.sleep(0.7)
+    check(not closed2, 'five sessions: kept past the short idle')
+    c3.rt['g9']['hello'] = {'fw': '1.16.1', 'sessions': 3}
+    call(c3, row9, 'GET', '/c')
+    time.sleep(0.7)
+    check(closed2 == [1], 'three sessions: closed after the short idle: %r' % closed2)
 finally:
     zigmon.esp_signed = real
 
