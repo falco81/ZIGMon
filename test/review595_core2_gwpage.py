@@ -61,7 +61,7 @@ try:
             res = {'bad': ['the page script: ' + (got.stdout + got.stderr)[-2500:]]}
         for b_ in res.get('bad') or []:
             check(False, b_)
-        check(res.get('checked', 0) >= 20, 'the page checked too little: %r' % res.get('checked'))
+        check(res.get('checked', 0) >= 55, 'the page checked too little: %r' % res.get('checked'))
         print('  %d page checks; screenshots in %s' % (res.get('checked', 0), shots))
 finally:
     if proc is not None:

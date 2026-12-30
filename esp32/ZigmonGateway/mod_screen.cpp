@@ -28,6 +28,7 @@
 #include <atomic>
 #include <mutex>
 
+#include "backlight_logic.h"
 #include "core2_logic.h"
 #include "core2_pinlock.h"
 #include "core_config.h"
@@ -63,12 +64,19 @@ using irrf::jsonLong;
 const char* const MOD = "screen";
 const char* const NVS = "m_screen";
 
+// (1.4.0) the backlight as the Pi's Pirate Audio HAT (backlight_logic.h): in use, dimmed, at night, off in silent mode
 struct Set {
-  uint8_t brightness = 60;    // %
-  uint16_t dimS = 60;         // 0 = never
-  uint8_t dimLevel = 10;      // % while dimmed
+  uint8_t brightness = 60;    // % (1..100)
+  uint16_t dimS = 60;         // "Dim after" s (dark_after_s; 0 = never)
+  uint8_t dimLevel = 10;      // % while dimmed (0 = dark: the first touch only wakes it)
+  uint8_t nightLevel = 10;    // % at night (0 = dark at night: a touch shows it for 15 s)
+  int8_t nightFrom = 22, nightTo = 7;   // hours (equal = no night)
   bool offSilent = true;      // the backlight off while silent mode is on
-  bool buzz = true;           // a short buzz on a touch
+  bool buzz = true;           // a short buzz on a touch (1.4.0: "Touch vibration")
+  uint8_t vibStrength = 60;   // (1.4.0) 1..100: 2.5 .. 3.3 V on the motor
+  uint8_t rotateS = 0;        // the next page by itself every this many s untouched (0 = never)
+  bool flip = false;          // the picture turned 180 degrees (rotation 180)
+  bool powerKey = true;       // the power button's click sleeps / wakes the display
   core2::ScrList screens = core2::scrDefault();   // (PROTOCOL.md 26) which pages, in which order
 };
 
@@ -100,9 +108,12 @@ struct Snap {
   int levelDb;
   bool silent;
   uint32_t idLeft;
+  int hour;                   // (1.4.0) local, -1 = the clock not set (the night)
 };
 
-enum PageKind : uint8_t { P_HOME, P_DECK, P_AUDIO, P_GATEWAY, P_ZIGMON };
+enum PageKind : uint8_t { P_HOME, P_DECK, P_AUDIO, P_GATEWAY, P_ZIGMON, P_BATTERY };
+const char* const E_BATT = "screen.battery";       // (1.4.0) the power chip's battery: per cent, voltage, charging
+const char* const E_CHARGING = "screen.charging";
 
 class Screen : public Module {
  public:
@@ -125,6 +136,19 @@ class Screen : public Module {
       set_.dimLevel = p.getUChar("diml", 10);
       set_.offSilent = p.getBool("offs", true);
       set_.buzz = p.getBool("buzz", true);
+      // (1.4.0) as the Pi's: the night, the next page by itself, the rotation, the power button (kept: bri, dim, diml)
+      set_.nightLevel = p.getUChar("nlvl", 10);
+      set_.nightFrom = (int8_t)p.getChar("nfrom", 22);
+      set_.nightTo = (int8_t)p.getChar("nto", 7);
+      set_.rotateS = p.getUChar("rot_s", 0);
+      set_.flip = p.getBool("flip", false);
+      set_.powerKey = p.getBool("pwrk", true);
+      set_.vibStrength = p.getUChar("vibs", 60);
+      if (set_.vibStrength < 1 || set_.vibStrength > 100) set_.vibStrength = 60;
+      if (set_.brightness < 1 || set_.brightness > 100) set_.brightness = 60;
+      if (set_.nightFrom < 0 || set_.nightFrom > 23) set_.nightFrom = 22;
+      if (set_.nightTo < 0 || set_.nightTo > 23) set_.nightTo = 7;
+      if (!backlight::validRotateS(set_.rotateS)) set_.rotateS = 0;
       char sc[96];
       if (p.getString("scr", sc, sizeof sc) > 0) core2::scrParse(sc, &set_.screens);
       // (1.4.0) the screen lock: the switch, the PIN's salt and hash, the wrong tries in a row
@@ -154,6 +178,8 @@ class Screen : public Module {
         return false;
       }
     }
+    core2hw::flip(set_.flip);
+    flipped_ = set_.flip;
     touchedAt_ = millis();
     dirty_ = true;
     return true;
@@ -166,9 +192,40 @@ class Screen : public Module {
   void loop() override {
     if (!enabled() || !canvas_) return;
     uint32_t now = millis();
+    // (1.4.0) the touch every 25 ms (M5GFX reads the panel only while its INT line says a finger is down), apart
+    // from the draw tick: short taps are not missed, a press shows sooner
+    if (now - lastTouch_ >= 25) {
+      lastTouch_ = now;
+      handleTouch(now);
+      if (dirty_ && lit_ && (pressTile_ >= 0 || pressHit_ != pscr::HIT_NONE || pressKey_ >= 0) && now - lastDraw_ >= 40) {
+        dirty_ = false;   // the finger's press shown at once, not at the next tick
+        lastDraw_ = now;
+        draw();
+      }
+    }
     if (now - lastTick_ < 100) return;
     lastTick_ = now;
-    handleTouch(now);
+    powerButton(now);
+    if (uint8_t v = prevVib_.exchange(0)) core2hw::haptic(core2::HAP_TAP, v);
+    if (net::syncCount() != syncSeen_) {   // (1.4.0) NTP answered: the RTC keeps the time while offline
+      syncSeen_ = net::syncCount();
+      if (clockSet() && core2hw::rtcWrite(nowUnix())) LOGI(MOD, "the RTC set from NTP");
+    }
+    bool wantFlip = previewing(now) && prevFlip_ >= 0 ? prevFlip_ == 1 : set_.flip;   // (1.4.0) 180 degrees
+    if (wantFlip != flipped_) {
+      flipped_ = wantFlip;
+      core2hw::flip(wantFlip);
+      dirty_ = true;
+    }
+    // (1.4.0) the next page by itself, as the Pi's (not on the lock's pages, not with a finger down)
+    if (backlight::advanceDue(set_.rotateS, lit_, now - touchedAt_, now - advancedAt_)) {
+      advancedAt_ = now;
+      if (!wasDown_ && lockUi() == core2lock::UI_OPEN && nPages() > 1) {
+        page_ = core2::nextPage(page_, 1, nPages());
+        dirty_ = true;
+      }
+    }
+    if (!powAt_ || now - powAt_ >= core2::POWER_EVERY_S * 1000u) samplePower(now);   // (1.4.0) the Battery page's chart
     if (now - lastSnap_ >= 1000 || dirty_) {
       lastSnap_ = now;
       gather();
@@ -197,11 +254,46 @@ class Screen : public Module {
     }
   }
 
-  // ---- entities: none of its own (the screen shows, it measures nothing) --------------------------------------
-  void describe(JsonArray) override {}
-  void state(JsonObject) override {}
-  bool stateOf(const char*, JsonObject) override { return false; }
-  CommandResult command(const char*, const char*, JsonObjectConst) override {
+  // ---- (1.4.0) entities: the power chip's battery (the per cent, its voltage, charging), with a power chip ------
+  void describe(JsonArray out) override {
+    if (core2hw::pmic() == core2::PMIC_NONE) return;
+    JsonObject b = out.add<JsonObject>();
+    b["id"] = E_BATT;
+    b["module"] = MOD;
+    b["type"] = "sensor";
+    b["name"] = "Core2 battery";
+    b["unit"] = "%";
+    b["device_class"] = "battery";
+    b["actions"].to<JsonArray>();
+    JsonArray a = b["attrs"].to<JsonArray>();
+    numAttr(a, "voltage", "Voltage", "V");
+    numAttr(a, "current_ma", "Current", "mA");
+    numAttr(a, "power_mw", "Power", "mW");
+    numAttr(a, "usb_v", "USB voltage", "V");
+    b["confirm"].to<JsonArray>();
+    JsonObject c = out.add<JsonObject>();
+    c["id"] = E_CHARGING;
+    c["module"] = MOD;
+    c["type"] = "binary_sensor";
+    c["name"] = "Core2 charging";
+    c["device_class"] = "battery_charging";
+    c["actions"].to<JsonArray>();
+    c["attrs"].to<JsonArray>();
+    c["confirm"].to<JsonArray>();
+  }
+  void state(JsonObject out) override {
+    if (core2hw::pmic() == core2::PMIC_NONE) return;
+    fillBatt(out[E_BATT].to<JsonObject>());
+    fillCharging(out[E_CHARGING].to<JsonObject>());
+  }
+  bool stateOf(const char* eid, JsonObject out) override {
+    if (core2hw::pmic() == core2::PMIC_NONE) return false;
+    if (!strcmp(eid, E_BATT)) { fillBatt(out); return true; }
+    if (!strcmp(eid, E_CHARGING)) { fillCharging(out); return true; }
+    return false;
+  }
+  CommandResult command(const char* eid, const char*, JsonObjectConst) override {
+    if (!strcmp(eid, E_BATT) || !strcmp(eid, E_CHARGING)) return CommandResult::fail(400, "a sensor has no actions");
     return CommandResult::fail(404, "unknown entity");
   }
   void overview(JsonObject out) override {
@@ -273,6 +365,42 @@ class Screen : public Module {
   int webCall(const char* nm, bool post, JsonObjectConst in, JsonObject out, String& err) override {
     if (!strcmp(nm, "screens") || !strcmp(nm, "values")) return zigmonCall(nm, post, in, out, err);
     if (!strcmp(nm, "screens_status")) return zigmonCall("status", false, in, out, err);
+    // (1.4.0) the page's sliders, as the Pi's x/preview: {"brightness": 1-100} or {"level": 0-100} the backlight at that
+    // level, {"rotation": 0|180} the picture turned so, {"end": true} back now; held 10 s untouched, saving ends it
+    if (!strcmp(nm, "preview") && post) {
+      uint32_t now = millis();
+      if (in["end"] | false) { previewUntil_ = 0; prevLevel_ = -1; prevFlip_ = -1; lastLevel_ = 255; dirty_ = true; return 200; }
+      long n;
+      bool any = false;
+      for (const char* k : {"brightness", "level"}) {
+        if (in[k].isNull()) continue;
+        if (!jsonLong(in[k], &n) || n < 0 || n > 100) { err = String(k) + ": 0 to 100"; return 400; }
+        prevLevel_ = (int)n;
+        any = true;
+      }
+      if (!in["vibrate"].isNull()) {   // the strength slider: one tap felt at that strength
+        if (!jsonLong(in["vibrate"], &n) || n < 1 || n > 100) { err = "vibrate: 1 to 100"; return 400; }
+        prevVib_.store((uint8_t)n);   // felt from loop() (the power chip's I2C from one task)
+        return 200;
+      }
+      if (!in["rotation"].isNull()) {
+        const char* rv = in["rotation"].is<const char*>() ? in["rotation"].as<const char*>() : nullptr;
+        long v = rv ? atol(rv) : (jsonLong(in["rotation"], &n) ? n : -1);
+        if (v != 0 && v != 180) { err = "rotation: 0 or 180"; return 400; }
+        prevFlip_ = v == 180 ? 1 : 0;
+        any = true;
+      }
+      if (!any) { err = "brightness, level, rotation or end"; return 400; }
+      previewUntil_ = (now + backlight::PREVIEW_MS) | 1;
+      touchedAt_ = now;
+      out["until_ms"] = backlight::PREVIEW_MS;
+      return 200;
+    }
+    // (1.4.0) the power chip in full and the last 10 minutes (the web page's Battery card)
+    if (!strcmp(nm, "power")) {
+      powerJson(out, true);
+      return 200;
+    }
     // (1.4.0) the screen lock: whether a PIN is set and the lock on (never the PIN), and its removal by an administrator
     if (!strcmp(nm, "pin_status")) {
       std::lock_guard<std::mutex> g(pmx_);
@@ -298,11 +426,28 @@ class Screen : public Module {
 
   void settingsSchema(JsonObject s) override {
     JsonArray f = s["settings"].to<JsonArray>();
-    numF(f, "brightness", "Brightness", 5, 100, "%", "The backlight while the screen is in use");
-    numF(f, "dim_after_s", "Dim after", 0, 3600, "s", "Untouched this long, the backlight dims (0 = never); a touch wakes it");
-    numF(f, "dim_level", "Dimmed brightness", 0, 50, "%", "The backlight while dimmed (0 = off)");
-    flagF(f, "off_in_silent", "Off in silent mode", "The backlight off while silent mode is on (a touch shows it for a while)");
-    flagF(f, "buzz", "Buzz on a touch", "A short buzz of the vibration motor when a button or a tile is pressed");
+    // (1.4.0) the same keys as the Pi's Pirate Audio HAT (its page's sliders)
+    numF(f, "brightness", "Brightness", 1, 100, "%", "The backlight while the screen is in use");
+    numF(f, "dark_after_s", "Dim after", 0, 3600, "s", "Untouched this long, the backlight dims to the level below (0 = never); a touch wakes it");
+    numF(f, "dim_level", "Dimmed brightness", 0, 50, "%", "0 = dark (then the first touch only wakes it)");
+    numF(f, "night_from", "Night from", 0, 23, "h", "From this hour the backlight is at the night level (the same hour in both = no night)");
+    numF(f, "night_to", "Night until", 0, 23, "h", "Until this hour");
+    numF(f, "night_level", "Night brightness", 0, 50, "%", "0 = dark at night (a touch shows it for a while)");
+    flagF(f, "off_in_silent", "Off in silent mode", "The backlight off while silent mode is on (a touch shows it for 15 s)");
+    numF(f, "rotate_s", "Next screen by itself", 0, 60, "s", "Untouched this long, the next page shows (0 = never; else 5 to 60)");
+    {
+      JsonObject r = f.add<JsonObject>();
+      r["key"] = "rotation"; r["label"] = "Rotation"; r["type"] = "select";
+      JsonArray o = r["options"].to<JsonArray>();
+      o.add("0");
+      o.add("180");
+      r["help"] = "180: the picture upside down (the USB socket on top); the touch and the three buttons follow";
+    }
+    flagF(f, "power_key", "Power button sleeps the display",
+          "A short press of the power button puts the display to sleep (dark, a PIN lock engages), another wakes it. "
+          "Held 6 s it still powers off");
+    flagF(f, "buzz", "Touch vibration", "A short pulse of the vibration motor when a button or a tile is pressed (a hold that fires: two)");
+    numF(f, "vib_strength", "Vibration strength", 1, 100, "%", "1 = gentle (2.5 V on the motor) .. 100 = strong (3.3 V)");
     JsonObject sc = f.add<JsonObject>();
     sc["key"] = "screens"; sc["label"] = "Screens"; sc["type"] = "text"; sc["max_len"] = 60;
     sc["help"] = "Which pages, in their order, by name: home, deck (all its pages), zigmon (the screens laid out in "
@@ -313,10 +458,17 @@ class Screen : public Module {
   }
   void settingsGet(JsonObject v) override {
     v["brightness"] = set_.brightness;
-    v["dim_after_s"] = set_.dimS;
+    v["dark_after_s"] = set_.dimS;
     v["dim_level"] = set_.dimLevel;
+    v["night_from"] = set_.nightFrom;
+    v["night_to"] = set_.nightTo;
+    v["night_level"] = set_.nightLevel;
     v["off_in_silent"] = set_.offSilent;
+    v["rotate_s"] = set_.rotateS;
+    v["rotation"] = set_.flip ? "180" : "0";
+    v["power_key"] = set_.powerKey;
     v["buzz"] = set_.buzz;
+    v["vib_strength"] = set_.vibStrength;
     char sc[64];
     core2::scrText(set_.screens, sc, sizeof sc);
     v["screens"] = sc;
@@ -327,12 +479,41 @@ class Screen : public Module {
     Set s = set_;
     long n;
     if (!in["brightness"].isNull()) {
-      if (!jsonLong(in["brightness"], &n) || n < 5 || n > 100) { err = "brightness: 5 to 100"; return false; }
+      if (!jsonLong(in["brightness"], &n) || n < 1 || n > 100) { err = "brightness: 1 to 100"; return false; }
       s.brightness = (uint8_t)n;
     }
-    if (!in["dim_after_s"].isNull()) {
-      if (!jsonLong(in["dim_after_s"], &n) || n < 0 || n > 3600) { err = "dim_after_s: 0 to 3600"; return false; }
+    // (1.4.0) "dark_after_s" as the Pi's; "dim_after_s" (1.3) still taken
+    for (const char* k : {"dim_after_s", "dark_after_s"}) {
+      if (in[k].isNull()) continue;
+      if (!jsonLong(in[k], &n) || n < 0 || n > 3600) { err = String(k) + ": 0 to 3600"; return false; }
       s.dimS = (uint16_t)n;
+    }
+    for (const char* k : {"night_from", "night_to"}) {
+      if (in[k].isNull()) continue;
+      if (!jsonLong(in[k], &n) || n < 0 || n > 23) { err = String(k) + ": 0 to 23"; return false; }
+      (k[6] == 'f' ? s.nightFrom : s.nightTo) = (int8_t)n;
+    }
+    if (!in["night_level"].isNull()) {
+      if (!jsonLong(in["night_level"], &n) || n < 0 || n > 50) { err = "night_level: 0 to 50"; return false; }
+      s.nightLevel = (uint8_t)n;
+    }
+    if (!in["rotate_s"].isNull()) {
+      if (!jsonLong(in["rotate_s"], &n) || !backlight::validRotateS(n)) { err = "rotate_s: 0, or 5 to 60"; return false; }
+      s.rotateS = (uint8_t)n;
+    }
+    if (!in["rotation"].isNull()) {
+      const char* rv = in["rotation"].is<const char*>() ? in["rotation"].as<const char*>() : nullptr;
+      long v = rv ? (strcmp(rv, "0") == 0 ? 0 : strcmp(rv, "180") == 0 ? 180 : -1) : (jsonLong(in["rotation"], &n) ? n : -1);
+      if (v != 0 && v != 180) { err = "rotation: 0 or 180 (the Core2's display is landscape)"; return false; }
+      s.flip = v == 180;
+    }
+    if (!in["vib_strength"].isNull()) {
+      if (!jsonLong(in["vib_strength"], &n) || n < 1 || n > 100) { err = "vib_strength: 1 to 100"; return false; }
+      s.vibStrength = (uint8_t)n;
+    }
+    if (!in["power_key"].isNull()) {
+      if (!in["power_key"].is<bool>()) { err = "power_key: true or false"; return false; }
+      s.powerKey = in["power_key"].as<bool>();
     }
     if (!in["dim_level"].isNull()) {
       if (!jsonLong(in["dim_level"], &n) || n < 0 || n > 50) { err = "dim_level: 0 to 50"; return false; }
@@ -375,6 +556,13 @@ class Screen : public Module {
     p.putBool("offs", s.offSilent);
     p.putBool("buzz", s.buzz);
     p.putString("scr", sc);
+    p.putUChar("nlvl", s.nightLevel);
+    p.putChar("nfrom", s.nightFrom);
+    p.putChar("nto", s.nightTo);
+    p.putUChar("rot_s", s.rotateS);
+    p.putBool("flip", s.flip);
+    p.putBool("pwrk", s.powerKey);
+    p.putUChar("vibs", s.vibStrength);
     p.end();
     if (pinOn >= 0) {
       std::lock_guard<std::mutex> g(pmx_);
@@ -385,8 +573,12 @@ class Screen : public Module {
     }
     // a new list of pages starts at its first one
     if (s.screens.n != set_.screens.n || memcmp(s.screens.kind, set_.screens.kind, s.screens.n) != 0) page_ = 0;
+    bool flipNow = s.flip != set_.flip;
     set_ = s;
+    (void)flipNow;   // loop() turns the picture (M5GFX from its own task only)
+    previewUntil_ = 0; prevLevel_ = -1; prevFlip_ = -1;   // saved: what was tried is now the setting
     touchedAt_ = millis();
+    pkey_.touched();
     lastLevel_ = 255;   // applied again
     dirty_ = true;
     return true;
@@ -397,6 +589,45 @@ class Screen : public Module {
     JsonObject o = f.add<JsonObject>();
     o["key"] = k; o["label"] = l; o["type"] = "number"; o["min"] = mn; o["max"] = mx; o["help"] = h;
     if (unit) o["unit"] = unit;
+  }
+  static void numAttr(JsonArray a, const char* key, const char* label, const char* unit) {
+    JsonObject o = a.add<JsonObject>();
+    o["key"] = key; o["label"] = label; o["type"] = "number"; o["unit"] = unit;
+  }
+  void fillBatt(JsonObject st) {
+    core2::Power p;
+    {
+      std::lock_guard<std::mutex> g(pwx_);
+      p = pow_;
+    }
+    bool have = core2::battPresent(p.battMv);
+    st["available"] = have;
+    st["busy"] = false;
+    JsonObject a = st["attrs"].to<JsonObject>();
+    if (have) {
+      st["value"] = p.pct;
+      a["voltage"] = roundf((float)p.battMv / 10.0f) / 100.0f;
+    } else {
+      st["value"] = nullptr;
+      a["voltage"] = nullptr;
+    }
+    int32_t mw;
+    if (p.haveBattMa) a["current_ma"] = p.battMa;
+    if (battMw(p, &mw)) a["power_mw"] = mw;
+    if (p.haveVbusMv) a["usb_v"] = roundf((float)p.vbusMv / 10.0f) / 100.0f;
+    st["last"] = nullptr;
+  }
+  void fillCharging(JsonObject st) {
+    core2::Power p;
+    {
+      std::lock_guard<std::mutex> g(pwx_);
+      p = pow_;
+    }
+    st["available"] = core2::battPresent(p.battMv);
+    st["busy"] = false;
+    st["value"] = p.charging;
+    st["attrs"].to<JsonObject>();
+    st["last"] = nullptr;
   }
   static void flagF(JsonArray f, const char* k, const char* l, const char* h) {
     JsonObject o = f.add<JsonObject>();
@@ -414,6 +645,7 @@ class Screen : public Module {
       case core2::SK_ZIGMON: return P_ZIGMON;
       case core2::SK_AUDIO: return P_AUDIO;
       case core2::SK_GATEWAY: return P_GATEWAY;
+      case core2::SK_BATTERY: return P_BATTERY;
       default: return P_HOME;
     }
   }
@@ -501,9 +733,12 @@ class Screen : public Module {
   void handleTouch(uint32_t now) {
     int x = 0, y = 0;
     bool down = core2hw::touch(&x, &y);
+    if (down) backlight::touchMap(flipped_, core2::SCREEN_W, core2::SCREEN_H, &x, &y);   // (1.4.0) 180 degrees
     if (down) {
-      bool woke = !lit_ || dimmed_;
+      // (1.4.0) as the Pi's: only while dark the first touch just wakes it (dimmed, it acts)
+      bool woke = !lit_;
       touchedAt_ = now;
+      pkey_.touched();
       if (woke) {   // the first touch only wakes it
         swallow_ = true;
         dirty_ = true;
@@ -561,7 +796,7 @@ class Screen : public Module {
           dirty_ = true;
           if (pct >= 100 && !fired_) {
             fired_ = true;
-            if (screenPress(pressZPage_, pressHit_, true)) core2hw::vibrate(60);
+            if (screenPress(pressZPage_, pressHit_, true)) haptic(core2::HAP_HOLD);
           }
         }
       }
@@ -572,7 +807,7 @@ class Screen : public Module {
         if (pct >= 100 && !fired_) {
           fired_ = true;
           deck::press(pressDeckPage_, pressTile_);
-          core2hw::vibrate(60);
+          haptic(core2::HAP_HOLD);
         }
       }
       return;
@@ -669,12 +904,12 @@ class Screen : public Module {
     bool buzz = core2::screenSoundAllowed(snap_.silent);
     switch (r) {
       case core2lock::R_WRONG:
-        if (buzz) core2hw::vibrate(220, 90);
+        if (buzz) core2hw::haptic(core2::HAP_ALERT, set_.vibStrength);   // a wrong PIN: felt even with the touch buzz off
         LOGW(MOD, "a wrong screen PIN (%u in a row)", (unsigned)lock_.fails);   // never the digits
         break;
       case core2lock::R_MISMATCH:
       case core2lock::R_SHORT:
-        if (buzz) core2hw::vibrate(150, 80);
+        if (buzz) core2hw::haptic(core2::HAP_HOLD, set_.vibStrength);
         break;
       case core2lock::R_UNLOCKED: LOGI(MOD, "screen unlocked with its PIN"); break;
       case core2lock::R_SAVED: LOGI(MOD, "screen PIN set on the display (lock %s)", lock_.on ? "on" : "off"); break;
@@ -684,9 +919,111 @@ class Screen : public Module {
       default: break;
     }
     if (r == core2lock::R_SAVED || r == core2lock::R_ON || r == core2lock::R_UNLOCKED) {
-      if (buzz) core2hw::vibrate(40, 70);
+      if (buzz) core2hw::haptic(core2::HAP_TAP, set_.vibStrength);
     }
   }
+  // ---- (1.4.0) the slider's preview, the power button, the battery ---------------------------------------------
+  bool previewing(uint32_t now) {
+    if (!previewUntil_) return false;
+    if ((int32_t)(previewUntil_ - now) > 0) return true;
+    previewUntil_ = 0;
+    prevLevel_ = -1;
+    prevFlip_ = -1;
+    lastLevel_ = 255;
+    return false;
+  }
+  // the power button's click: lit -> dark (as the sleep timeout: a PIN lock engages), dark -> awake (one I2C read)
+  void powerButton(uint32_t now) {
+    if (core2hw::powerKey() != core2::PEK_SHORT) return;
+    backlight::KeyAct a = pkey_.press(set_.powerKey, !lit_);
+    if (a == backlight::K_WAKE) {
+      touchedAt_ = now;
+      dirty_ = true;
+      LOGI(MOD, "the power button woke the display");
+    } else if (a == backlight::K_SLEEP) {
+      previewUntil_ = 0;
+      prevLevel_ = -1;
+      LOGI(MOD, "the power button put the display to sleep");
+    }
+  }
+  // every 10 s: the power chip's reading into the ring; the entities told of a change
+  void samplePower(uint32_t now) {
+    powAt_ = now | 1;
+    core2::Power p;
+    core2hw::power(&p);
+    core2::PowerSample x{p.battMv, p.haveBattMa ? p.battMa : (int16_t)INT16_MIN, (int8_t)p.pct,
+                         (uint8_t)((p.charging ? 1 : 0) | (p.vbus ? 2 : 0))};
+    bool changed;
+    {
+      std::lock_guard<std::mutex> g(pwx_);
+      changed = p.pct != pow_.pct || p.charging != pow_.charging || core2::battPresent(p.battMv) != core2::battPresent(pow_.battMv) ||
+                (p.battMv > battSent_ ? p.battMv - battSent_ : battSent_ - p.battMv) >= 50;
+      pow_ = p;
+      ring_.push(x);
+      if (changed) battSent_ = p.battMv;
+    }
+    if (changed && p.pmic != core2::PMIC_NONE) {
+      events::emitEntity(E_BATT, "state");
+      events::emitEntity(E_CHARGING, "state");
+    }
+    if (snapPage() == P_BATTERY) dirty_ = true;
+  }
+  PageKind snapPage() const {
+    int dp;
+    return kindOf(page_, &dp);
+  }
+  // minutes to full / left, from the current (AXP192) or from the level's trend (AXP2101); -1 = none. pwx_ held
+  int etaLocked() const {
+    const core2::Power& p = pow_;
+    if (!core2::battPresent(p.battMv) || (p.vbus && !p.charging)) return -1;
+    if (p.haveBattMa) return core2::etaFromCurrent(p.pct, p.battMa, p.charging);
+    if (ring_.n < 13) return -1;   // two minutes at least
+    return core2::etaFromTrend(ring_.at(0).pct, ring_.at(ring_.n - 1).pct, (uint32_t)(ring_.n - 1) * core2::POWER_EVERY_S,
+                               p.charging);
+  }
+  // the web page's Battery card: what the chip reads (only what it can), the estimate, the last 10 minutes
+  void powerJson(JsonObject out, bool history) {
+    std::lock_guard<std::mutex> g(pwx_);
+    const core2::Power& p = pow_;
+    out["pmic"] = core2::pmicName(p.pmic);
+    bool bat = core2::battPresent(p.battMv);
+    out["battery"] = bat;
+    if (bat) {
+      out["mv"] = p.battMv;
+      out["pct"] = p.pct;
+      out["pct_from"] = p.gauge ? "gauge" : "voltage";
+    }
+    out["charging"] = p.charging;
+    out["usb"] = p.vbus;
+    out["source"] = core2::powerSource(p);
+    if (p.haveVbusMv) out["usb_mv"] = p.vbusMv;
+    if (p.haveVbusMa) out["usb_ma"] = p.vbusMa;
+    if (p.haveSysMv) out["sys_mv"] = p.sysMv;
+    if (p.haveBattMa) out["batt_ma"] = p.battMa;
+    int32_t mw;
+    if (battMw(p, &mw)) out["batt_mw"] = mw;
+    if (p.haveVbusMv && p.haveVbusMa) out["usb_mw"] = (int32_t)p.vbusMv * p.vbusMa / 1000;
+    if (p.haveTemp) out["chip_c"] = p.tempC10 / 10.0;
+    int eta = etaLocked();
+    if (eta >= 0) {
+      out["eta_min"] = eta;
+      out["eta_is"] = p.charging ? "to_full" : "left";
+      out["eta_from"] = p.haveBattMa ? "current" : "trend";
+    }
+    out["capacity_mah"] = core2::BATT_MAH;
+    if (p.haveCoulomb) out["counted_mah"] = p.coulombMah;   // (AXP192) charged minus discharged since the start
+    if (!history) return;
+    out["every_s"] = core2::POWER_EVERY_S;
+    JsonArray mv = out["h_mv"].to<JsonArray>(), ma = out["h_ma"].to<JsonArray>(), pc = out["h_pct"].to<JsonArray>();
+    for (int i = 0; i < ring_.n; i++) {
+      const core2::PowerSample& x = ring_.at(i);
+      mv.add(x.mv);
+      if (x.ma == INT16_MIN) ma.add(nullptr);
+      else ma.add(x.ma);
+      pc.add(x.pct);
+    }
+  }
+
   // the record's changes into NVS; pmx_ held
   void persist() {
     uint8_t ch = lock_.changed;
@@ -717,8 +1054,12 @@ class Screen : public Module {
     out["wrong_tries"] = lock_.fails;
     out["wait_s"] = (lock_.waitLeftMs(now) + 999) / 1000;
   }
+  // (1.4.0) the touch vibration (the setting "buzz", its strength): a tap, a hold that fired
+  void haptic(core2::Haptic h) {
+    if (set_.buzz && core2::screenSoundAllowed(snap_.silent)) core2hw::haptic(h, set_.vibStrength);
+  }
   void feedback() {
-    if (set_.buzz && core2::screenSoundAllowed(snap_.silent)) core2hw::vibrate(18, 60);
+    haptic(core2::HAP_TAP);
   }
   // (1.14.0) the siren button's start and stop: the audio module's siren (priority 3, the highest volume allowed)
   void sirenEvent(core2::HoldEvent e) {
@@ -738,7 +1079,7 @@ class Screen : public Module {
       sirenErrAt_ = millis();
     } else if (e == core2::H_START) {
       sirenErr_[0] = 0;
-      core2hw::vibrate(60);
+      haptic(core2::HAP_HOLD);
     }
   }
 
@@ -761,13 +1102,25 @@ class Screen : public Module {
   }
 
   // ---- the backlight ------------------------------------------------------------------------------------------
+  // (1.4.0) backlight_logic.h, the Pi's rules: in use, at night after 15 s untouched, dimmed after "Dim after", off in
+  // silent mode after 15 s, full while identifying, dark when the power button put it to sleep; a level the web page's
+  // slider tries holds 10 s
   void applyBacklight(uint32_t now) {
-    bool silentOff = set_.offSilent && snap_.silent && now - touchedAt_ > 15000;
-    dimmed_ = set_.dimS && now - touchedAt_ > (uint32_t)set_.dimS * 1000u;
-    if (snap_.idLeft) dimmed_ = false, silentOff = false;
-    uint8_t pct = silentOff ? 0 : dimmed_ ? set_.dimLevel : set_.brightness;
+    uint8_t pct;
+    bool idle;
+    if (previewing(now) && prevLevel_ >= 0) {
+      pct = (uint8_t)prevLevel_;
+      idle = false;
+    } else {
+      backlight::Set bs{set_.brightness, set_.dimLevel, set_.nightLevel, set_.dimS, set_.nightFrom, set_.nightTo, set_.offSilent};
+      backlight::Out o = backlight::level(bs, snap_.hour, now - touchedAt_, snap_.silent, snap_.idLeft != 0, pkey_.forced);
+      pct = (uint8_t)o.level;
+      idle = o.idle;
+    }
+    dimmed_ = idle;
+    level_ = pct;
     lit_ = pct > 0;
-    bool asleep = dimmed_ || !lit_;
+    bool asleep = idle || !lit_;   // the display sleeps: "Dim after" passed, or dark
     if (asleep && !asleep_) {   // (1.4.0) the display sleeps: a keypad or the lock's page closes, the lock engages
       std::lock_guard<std::mutex> g(pmx_);
       lock_.sleep();
@@ -775,11 +1128,14 @@ class Screen : public Module {
       dirty_ = true;
     }
     asleep_ = asleep;
+    // (1.4.0) dark: the panel to Display OFF + Sleep In too (the touch stays awake); lit again: Sleep Out first
+    if (pct && core2hw::panelAsleep() && !core2hw::panelSleep(false)) return;   // too soon: the next tick
     if (pct != lastLevel_) {
       lastLevel_ = pct;
-      core2hw::backlight((uint8_t)(pct * 255 / 100));
+      core2hw::backlight(backlight::core2Duty(pct));
       if (lit_) dirty_ = true;
     }
+    if (!pct && !core2hw::panelAsleep()) core2hw::panelSleep(true);
   }
 
   // ---- gather -------------------------------------------------------------------------------------------------
@@ -841,7 +1197,9 @@ class Screen : public Module {
       localtime_r(&t, &lt);
       strftime(s.clock, sizeof s.clock, "%H:%M", &lt);
       strftime(s.date, sizeof s.date, "%a %d.%m.%Y", &lt);
+      s.hour = lt.tm_hour;
     } else {
+      s.hour = -1;
       copyStr(s.clock, sizeof s.clock, "--:--");
       copyStr(s.date, sizeof s.date, "clock not set");
     }
@@ -887,6 +1245,7 @@ class Screen : public Module {
       case P_DECK: deck::draw(c, dp, pressTile_, holdPct_); break;
       case P_AUDIO: audio(c); break;
       case P_GATEWAY: gateway(c); break;
+      case P_BATTERY: batteryPage(c); break;
     }
     dots(c);
     c.pushSprite(0, 0);
@@ -902,7 +1261,8 @@ class Screen : public Module {
     int dp = -1;
     PageKind k = kindOf(page_, &dp);
     if (k == P_DECK) deck::pageName(dp, title, sizeof title);
-    else copyStr(title, sizeof title, k == P_HOME ? snap_.name : k == P_AUDIO ? "Audio" : k == P_ZIGMON ? "ZIGMon" : "Gateway");
+    else copyStr(title, sizeof title, k == P_HOME ? snap_.name : k == P_AUDIO ? "Audio" : k == P_ZIGMON ? "ZIGMon"
+                                     : k == P_BATTERY ? "Battery" : "Gateway");
     if (!title[0]) snprintf(title, sizeof title, "Deck %d", dp + 1);
     if (over) copyStr(title, sizeof title, over);
     c.drawString(title, 8, 13);
@@ -1064,6 +1424,125 @@ class Screen : public Module {
     c.setTextDatum(lgfx::middle_right);
     c.setTextColor(C_DIM, C_PANEL2);
     c.drawString("Open >", r.x + r.w - 14, r.y + r.h / 2 + 1);
+  }
+
+  // ---- (1.4.0) the Battery page: a big gauge, its state and the estimate, what the power chip reads, the chart -----
+  void batteryPage(M5Canvas& c) {
+    core2::Power p;
+    core2::PowerRing r;
+    int eta;
+    {
+      std::lock_guard<std::mutex> g(pwx_);
+      p = pow_;
+      r = ring_;
+      eta = etaLocked();
+    }
+    bool bat = core2::battPresent(p.battMv);
+    uint16_t col = !bat ? C_LINE2 : p.charging ? C_INFO : p.pct < 20 ? C_CRIT : p.pct < 40 ? C_WARN : C_OK;
+    // the gauge
+    const int bx = 12, by = 34, bw = 126, bh = 60;
+    c.fillSmoothRoundRect(bx, by, bw, bh, 11, C_PANEL2);
+    c.drawRoundRect(bx, by, bw, bh, 11, C_LINE2);
+    c.drawRoundRect(bx + 1, by + 1, bw - 2, bh - 2, 10, C_LINE2);
+    c.fillSmoothRoundRect(bx + bw + 2, by + bh / 2 - 11, 7, 22, 3, C_LINE2);
+    if (bat && p.pct > 0) {
+      int fw = (bw - 12) * (p.pct > 100 ? 100 : p.pct) / 100;
+      c.fillSmoothRoundRect(bx + 6, by + 6, fw < 10 ? 10 : fw, bh - 12, 7, col);
+    }
+    char t[48], v[32];
+    c.setFont(fontMid());
+    c.setTextDatum(lgfx::middle_center);
+    c.setTextColor(C_TEXT);
+    if (bat) snprintf(t, sizeof t, "%d%%", p.pct);
+    else copyStr(t, sizeof t, "--");
+    c.drawString(t, bx + bw / 2, by + bh / 2 + 1);
+    if (p.charging) {   // a bolt at the gauge's right end
+      int x = bx + bw - 22, y = by + bh / 2;
+      c.fillTriangle(x + 4, y - 14, x - 4, y + 2, x + 2, y + 2, C_TEXT);
+      c.fillTriangle(x - 2, y + 14, x + 6, y - 2, x, y - 2, C_TEXT);
+    }
+    chip(c, bx, 104, !bat ? "No battery" : p.charging ? "Charging" : p.vbus ? "Full, on USB" : "On battery", col);
+    c.setFont(fontSmall());
+    c.setTextDatum(lgfx::middle_left);
+    c.setTextColor(C_DIM);
+    if (eta >= 0) {
+      core2::etaText(eta, v, sizeof v);
+      snprintf(t, sizeof t, p.charging ? "Full in ~%s" : "~%s left", v);
+      c.drawString(t, bx, 134);
+      c.drawString(p.haveBattMa ? "estimate from the current" : "estimate from the trend", bx, 148 - 2);
+    } else if (bat) {
+      c.drawString(p.charging ? "Full in: estimating..." : p.vbus ? "Kept full on USB" : "Time left: estimating...", bx, 134);
+    }
+    // what the chip reads (only what it can)
+    int y = 34;
+    auto row = [&](const char* label, const char* value) {
+      c.setTextDatum(lgfx::middle_left);
+      c.setTextColor(C_DIM);
+      c.drawString(label, 160, y + 7);
+      c.setTextDatum(lgfx::middle_right);
+      c.setTextColor(C_TEXT);
+      c.drawString(value, 312, y + 7);
+      c.drawFastHLine(160, y + 16, 152, C_LINE);
+      y += 18;
+    };
+    if (bat) { core2::voltText(p.battMv, v, sizeof v); row("Battery", v); }
+    if (p.haveBattMa && bat) {
+      snprintf(v, sizeof v, "%+d mA", (int)p.battMa);
+      row(p.battMa >= 0 ? "Charge current" : "Draw", v);
+      int32_t mw;
+      if (core2::battMw(p, &mw)) { snprintf(v, sizeof v, "%ld mW", (long)(mw < 0 ? -mw : mw)); row(mw >= 0 ? "Into battery" : "Power used", v); }
+    }
+    if (p.haveVbusMv) {
+      core2::voltText(p.vbusMv, v, sizeof v);
+      if (p.haveVbusMa) { size_t n = strlen(v); snprintf(v + n, sizeof v - n, "  %u mA", (unsigned)p.vbusMa); }
+      row("USB", v);
+    } else {
+      row("Power from", p.vbus ? "USB" : bat ? "Battery" : "-");
+    }
+    if (p.haveSysMv) { core2::voltText(p.sysMv, v, sizeof v); row("System", v); }
+    if (p.haveTemp) { core2::tempText(p.tempC10, v, sizeof v); row("Power chip", v); }
+    if (y < 140) row("Chip", core2::pmicName(p.pmic));
+    // the last 10 minutes: the voltage (green) and the current (blue), each on its own scale
+    const int cx = 8, cy = 152, cw = 304, ch = 74;
+    c.fillSmoothRoundRect(cx, cy, cw, ch, 10, C_PANEL);
+    c.setFont(fontSmall());
+    c.setTextDatum(lgfx::top_left);
+    c.setTextColor(C_DIM);
+    c.drawString("Last 10 min", cx + 8, cy + 5);
+    c.setTextDatum(lgfx::top_right);
+    int16_t alo = 0, ahi = 0;
+    bool haveMa = r.maRange(&alo, &ahi);
+    c.setTextColor(C_OK);
+    c.drawString("V", cx + cw - (haveMa ? 40 : 8), cy + 5);
+    if (haveMa) { c.setTextColor(C_INFO); c.drawString("mA", cx + cw - 8, cy + 5); }
+    uint16_t lo = 0, hi = 0;
+    const int px = cx + 8, pw = cw - 16, py = cy + 22, ph = ch - 30;
+    if (r.n < 2 || !r.mvRange(&lo, &hi)) {
+      c.setTextDatum(lgfx::middle_center);
+      c.setTextColor(C_DIM);
+      c.drawString("Gathering: a point every 10 s", cx + cw / 2, py + ph / 2);
+      return;
+    }
+    for (int k = 1; k < 4; k++) c.drawFastHLine(px, py + ph * k / 4, pw, C_LINE);
+    if (hi - lo < 40) { int mid = (lo + hi) / 2; lo = (uint16_t)(mid - 20); hi = (uint16_t)(mid + 20); }
+    if (ahi - alo < 20) { int mid = (alo + ahi) / 2; alo = (int16_t)(mid - 10); ahi = (int16_t)(mid + 10); }
+    auto xAt = [&](int i) { return px + i * pw / (core2::POWER_SAMPLES - 1); };
+    int prevX = -1, prevY = 0, prevAX = -1, prevAY = 0;
+    for (int i = 0; i < r.n; i++) {
+      const core2::PowerSample& sm = r.at(i);
+      int x = xAt(core2::POWER_SAMPLES - r.n + i);
+      if (sm.mv) {
+        int yy = py + ph - (int)(sm.mv - lo) * ph / (hi - lo);
+        if (prevX >= 0) c.drawWideLine(prevX, prevY, x, yy, 1.2f, C_OK);
+        prevX = x; prevY = yy;
+      }
+      if (sm.ma != INT16_MIN) {
+        int yy = py + ph - (int)(sm.ma - alo) * ph / (ahi - alo);
+        if (prevAX >= 0) c.drawWideLine(prevAX, prevAY, x, yy, 1.0f, C_INFO);
+        prevAX = x; prevAY = yy;
+      }
+    }
+    if (prevX >= 0) c.fillSmoothCircle(prevX, prevY, 3, C_OK);
   }
 
   // ---- (1.4.0) the screen lock's pages; pmx_ held -------------------------------------------------------------
@@ -1271,6 +1750,18 @@ class Screen : public Module {
   core2lock::Lock lock_;
   int pressKey_ = -1;                // the key or button under the finger on the lock's pages
   bool clockPress_ = false, asleep_ = false;
+  // (1.4.0) the Pi's display settings: a slider's level tried (x/preview), the picture turned, the next page by itself,
+  // the power button, the battery's last minutes
+  uint32_t previewUntil_ = 0, advancedAt_ = 0, powAt_ = 0, lastTouch_ = 0, syncSeen_ = 0;
+  std::atomic<uint8_t> prevVib_{0};
+  int prevLevel_ = -1, prevFlip_ = -1;
+  uint8_t level_ = 0;
+  bool flipped_ = false;
+  backlight::PowerKey pkey_;
+  mutable std::mutex pwx_;           // the ring and the last reading: loop() writes, the web page reads
+  core2::PowerRing ring_;
+  core2::Power pow_ = {};
+  uint16_t battSent_ = 0;
   static constexpr core2::Rect kSirenRect = {20, 198, 280, 34};
 };
 

@@ -34,6 +34,7 @@
 #include "drv_i2c.h"
 #include "gen_util.h"
 #include "gpio_logic.h"
+#include "led_logic.h"
 
 namespace gw {
 namespace {
@@ -125,7 +126,7 @@ class I2c : public Module {
  public:
   const char* id() const override { return MOD; }
   const char* name() const override { return "I2C sensors"; }
-  const char* version() const override { return "1.0.2"; }
+  const char* version() const override { return "1.0.3"; }
   const char* icon() const override { return "thermo"; }
   bool enabled() const override { return enabled_; }
   bool ownsSwitch() const override { return true; }
@@ -137,9 +138,11 @@ class I2c : public Module {
 
   void begin() override {
     max_ = board::scaled(12, 8);
-    // the DevKitC's free pins; a board without a header has none until they are set
-    sda_ = board::current().gpioHeader ? 8 : -1;
-    scl_ = board::current().gpioHeader ? 9 : -1;
+    // the DevKitC's free pins, the Core2's Port A (32 / 33); a board without a header has none until they are set
+    int ds, dc;
+    board::i2cDefaultPins(board::current(), &ds, &dc);
+    sda_ = (int8_t)ds;
+    scl_ = (int8_t)dc;
     loadCfg();
 #if GW_IS_LINUX
     sda_ = 2;   // (Pi) the header's I2C: GPIO 2 (pin 3) and GPIO 3 (pin 5), /dev/i2c-1
@@ -692,6 +695,11 @@ class I2c : public Module {
 
   // ---- on / off --------------------------------------------------------------------------------------------------
   bool bringUp(bool announce) {
+    // (1.0.3) never on the classic ESP32's SPI flash pins (6-11): driving them hangs the chip
+    if (board::flashPin((uint8_t)led::buildTarget(), sda_) || board::flashPin((uint8_t)led::buildTarget(), scl_)) {
+      LOGE(MOD, "SDA %d / SCL %d: GPIO 6-11 belong to the SPI flash; set other pins", sda_, scl_);
+      return false;
+    }
     cfg_ = (DevCfg*)bigAlloc(sizeof(DevCfg) * max_);
     run_ = (DevRun*)bigAlloc(sizeof(DevRun) * max_);
     if (!cfg_ || !run_) {

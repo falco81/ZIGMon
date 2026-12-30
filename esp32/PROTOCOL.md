@@ -3011,6 +3011,22 @@ for X / Y `"button":"x"|"y"` instead of `"widget"`. ZIGMon runs it as 26.2 (`pir
 screen and show that item (else 404, nothing runs), with the deck's grants, an item that asks a hold only when
 `held_ms` is 700; the screen's values go back at once.
 
+### 26.4a The Core2's display settings, power button and Battery page (module `screen` 1.4.0, additive)
+
+The Screen module's settings now carry the Pi's (`pirateaudio`) display keys with the same meaning: `brightness` 1-100,
+`dim_level` 0-50, `night_level` 0-50, `night_from` / `night_to` 0-23, `dark_after_s` 0-3600 (1.3's `dim_after_s` still
+taken), `off_in_silent`, `rotate_s` 0 or 5-60, plus `rotation` "0" | "180", `power_key` bool (default true), `buzz`,
+`screens` (now also `battery`; the default `home,deck,zigmon,audio,gateway,battery`), `pin_lock` (26.5). The page's
+`POST /api/m/screen/x/preview` is the Pi's (`{"brightness"|"level": 0-100}`, `{"rotation": 0|180}`, `{"end": true}`; 10 s).
+The rules (backlight_logic.h, shared): in use; at night the night level after 15 s untouched; after `dark_after_s`
+the dimmed level (if lower); off in silent mode after 15 s; full while identifying; dark after a click of the power
+button until a touch or another click. "The display sleeps" (a PIN lock engages) = `dark_after_s` passed, or dark.
+`GET /api/m/screen/x/power`: `{"pmic","battery","mv","pct","pct_from":"gauge"|"voltage","charging","usb","source",
+"usb_mv"?,"usb_ma"?,"sys_mv"?,"batt_ma"?,"batt_mw"?,"usb_mw"?,"chip_c"?,"eta_min"?,"eta_is":"to_full"|"left",
+"eta_from":"current"|"trend","capacity_mah","every_s","h_mv":[..],"h_ma":[..|null],"h_pct":[..]}` - a key with `?` only
+when the chip reads it. Entities (with a power chip): `screen.battery` (sensor, %, attrs `voltage`, `current_ma`,
+`power_mw`, `usb_v`) and `screen.charging` (binary_sensor), their state sent on a change (1 %, 50 mV, charging).
+
 ### 26.5 The Core2's screen lock with a PIN (module `screen` 1.4.0, additive; off by default)
 
 The Screen module's setting `pin_lock` (bool, default false) and a PIN set on the display itself (4-8 digits, typed

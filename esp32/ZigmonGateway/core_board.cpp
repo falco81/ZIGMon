@@ -153,7 +153,8 @@ const Profile kSlzbU = {
 // board_M5StackCore2; M5GFX's panel and touch for it). Internal I2C: SDA 21, SCL 22 (the power chip, touch FT6336U
 // at 0x38, RTC BM8563, IMU MPU6886). The display ILI9342C on SPI: SCLK 18, MOSI 23, MISO 38, CS 5, DC 15. The SD card
 // CS 4. The speaker NS4168 on I2S: BCLK 12, LRCK 0, DOUT 2; the microphone SPM1423 (PDM): CLK 0, DATA 34. Touch INT 39.
-// The Port A (Grove, red) is the same I2C on GPIO 32 / 33.
+// The Port A (Grove, red) is a separate I2C bus on GPIO 32 (SDA) / 33 (SCL), not the internal one: the I2C module's
+// default there.
 const Reserved kCore2Fixed[] = {
     {0, "speaker LRCK / microphone clock"}, {1, "serial console TX"},   {2, "speaker data"},
     {3, "serial console RX"},              {4, "SD card CS"},           {5, "display CS"},

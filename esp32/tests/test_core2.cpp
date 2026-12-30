@@ -6,6 +6,7 @@
 
 #include <string>
 
+#include "../ZigmonGateway/backlight_logic.h"
 #include "../ZigmonGateway/core2_logic.h"
 
 using namespace gw::core2;
@@ -33,6 +34,22 @@ static void testPmic() {
   CHECK(vibrationOps(PMIC_AXP192, 100, o) == 2 && o[0].reg == 0x28 && o[0].set == 15 && o[0].keep == 0xF0 &&
         o[1].reg == 0x12 && o[1].set == 0x08);
   CHECK(vibrationOps(PMIC_AXP192, 0, o) == 2 && o[0].set == 0 && o[1].set == 0 && o[1].keep == 0xF7);
+  // (screen 1.4.0) 1..100 = 2.5 .. 3.3 V on both (the motor starts at about 2.3 V): AXP192 7..15, AXP2101 20..28
+  CHECK(vibrationOps(PMIC_AXP192, 1, o) == 2 && o[0].set == 7 && vibrationOps(PMIC_AXP192, 50, o) && o[0].set == 11);
+  CHECK(vibrationOps(PMIC_AXP2101, 1, o) == 2 && o[0].set == 20 && vibrationOps(PMIC_AXP2101, 50, o) && o[0].set == 24);
+  for (int st = 1; st <= 100; st++) {
+    vibrationOps(PMIC_AXP2101, (uint8_t)st, o);
+    CHECK(o[0].set >= 20 && o[0].set <= 28);   // never under 2.5 V
+  }
+  uint16_t seg[HAP_MAX];
+  CHECK(hapticPattern(HAP_TAP, seg) == 1 && seg[0] >= 35 && seg[0] <= 50);
+  CHECK(hapticPattern(HAP_HOLD, seg) == 3 && seg[0] >= 35 && seg[2] >= 35 && seg[1] > 0);
+  CHECK(hapticPattern(HAP_ALERT, seg) == 5 && seg[0] > 100 && seg[4] > 100);
+  // the charger: 4.2 V, 190 mA (AXP192, 0x33 = 0xC1, its end current kept), the RTC's cell, a 6 s power off
+  CHECK(chargerOps(PMIC_AXP192, o) == 3 && o[0].reg == 0x33 && o[0].set == 0xC1 && o[0].keep == 0x10 && o[1].reg == 0x35 &&
+        o[1].set == 0xA2 && o[2].reg == 0x36 && (o[2].set & 0x03) == 0x01 && (o[2].set & 0x08));
+  CHECK(chargerOps(PMIC_AXP2101, o) == 3 && o[0].reg == 0x62 && o[0].set == 0x08 && o[1].reg == 0x64 && o[1].set == 0x03 &&
+        o[2].reg == 0x27 && o[2].set == 0x01 && chargerOps(PMIC_NONE, o) == 0);
   CHECK(vibrationOps(PMIC_AXP2101, 100, o) == 2 && o[0].reg == 0x99 && o[0].set == 28 && o[1].reg == 0x90 &&
         o[1].set == 0x80);
   CHECK(vibrationOps(PMIC_AXP2101, 0, o) == 2 && o[1].keep == 0x7F);
@@ -41,7 +58,9 @@ static void testPmic() {
   CHECK(ledOps(PMIC_AXP192, 255, o) == 2 && o[1].set == 0);
   CHECK(ledOps(PMIC_AXP2101, 1, o) == 1 && o[0].reg == 0x69 && o[0].set == 0x35);
   CHECK(ledOps(PMIC_AXP2101, 0, o) == 1 && o[0].set == 0x05);
-  CHECK(adcOps(PMIC_AXP192, o) == 1 && o[0].reg == 0x82 && o[0].set == 0x80);
+  // (screen 1.4.0) AXP192: the battery's voltage and current, ACIN, VBUS (0x82 bits 7..2), the chip's temperature (0x83 bit 7)
+  CHECK(adcOps(PMIC_AXP192, o) == 3 && o[0].reg == 0x82 && o[0].set == 0xFF && o[0].keep == 0 && o[1].reg == 0x83 &&
+        o[1].set == 0x80 && o[1].keep == 0xFF && o[2].reg == 0xB8 && o[2].set == 0x80);
   CHECK(adcOps(PMIC_AXP2101, o) == 1 && o[0].reg == 0x30);
 }
 
@@ -53,10 +72,15 @@ static void testBattery() {
   // AXP2101: 14 bits, 1 mV (0x34 hi & 0x3F, 0x35)
   CHECK(battMv(PMIC_AXP2101, 0x0F, 0xA0) == 4000);
   CHECK(battMv(PMIC_AXP2101, 0xC0 | 0x0F, 0xA0) == 4000);   // the top two bits are not the voltage
-  CHECK(charging(PMIC_AXP192, 0x04) && !charging(PMIC_AXP192, 0x00));
+  // (screen 1.4.0) the AXP192's charge status 0x01 bit 6 (0x00 bit 2 is only the current's direction)
+  CHECK(statusReg(PMIC_AXP192) == 0x01 && charging(PMIC_AXP192, 0x40) && !charging(PMIC_AXP192, 0x04) && !charging(PMIC_AXP192, 0x00));
+  CHECK(battConnected(PMIC_AXP192, 0x00, 0x20) && !battConnected(PMIC_AXP192, 0xFF, 0xDF));
+  CHECK(battConnected(PMIC_AXP2101, 0x08, 0x00) && !battConnected(PMIC_AXP2101, 0xF7, 0xFF) && !battConnected(PMIC_NONE, 0xFF, 0xFF));
   CHECK(charging(PMIC_AXP2101, 0x20) && !charging(PMIC_AXP2101, 0x40) && !charging(PMIC_AXP2101, 0x00));
   CHECK(battPercent(0) == -1 && battPercent(3300) == 0 && battPercent(4150) == 100 && battPercent(4200) == 100);
-  CHECK(battPercent(3725) == 50);
+  // (screen 1.4.0) a Li-ion curve, not a straight line: 3.80 V is half, 3.70 V a fifth, 4.05 V nine tenths
+  CHECK(battPercent(3800) == 50 && battPercent(3700) == 20 && battPercent(4050) == 90 && battPercent(3400) == 2);
+  for (int mv = 3300; mv < 4200; mv += 7) CHECK(battPercent((uint16_t)mv) <= battPercent((uint16_t)(mv + 7)));   // never down
 }
 
 static void testScreen() {
@@ -182,31 +206,190 @@ static void testLooks() {
 
 // (PROTOCOL.md 26) the screen's pages chosen and ordered, ZIGMon's screens among them as on the Pi's HAT
 static void testScreenList() {
-  printf("the screen's pages: home, deck, zigmon, audio, gateway\n");
-  ScrList d = scrDefault();
+  printf("the screen's pages: home, deck, zigmon, audio, gateway, battery\n");
+  ScrList d = scrDefault(), l0;
   char t[64];
   scrText(d, t, sizeof t);
-  CHECK(!strcmp(t, "home,deck,zigmon,audio,gateway"));
+  CHECK(!strcmp(t, "home,deck,zigmon,audio,gateway,battery"));
+  CHECK(scrParse("battery,home", &l0) && l0.n == 2 && l0.kind[0] == SK_BATTERY && !strcmp(scrKindName(SK_BATTERY), "battery"));
   ScrList l = d;
   CHECK(scrParse("zigmon, home,gateway", &l) && l.n == 3 && l.kind[0] == SK_ZIGMON && l.kind[2] == SK_GATEWAY);
   ScrList keep = l;
   CHECK(!scrParse("home,home", &l) && !scrParse("home,clock", &l) && !scrParse("", &l) && !scrParse(" , ", &l) &&
         l.n == keep.n && l.kind[0] == keep.kind[0]);   // refused: untouched
-  // the default with 2 deck pages, 3 of ZIGMon's screens showing, the audio module off: home, 2 deck, 3 zigmon, gateway
-  CHECK(scrPages(d, false, 2, 3) == 7);
+  // the default with 2 deck pages, 3 of ZIGMon's screens showing, the audio module off: home, 2 deck, 3 zigmon, gateway,
+  // battery
+  CHECK(scrPages(d, false, 2, 3) == 8);
   CHECK(scrPageAt(d, 0, false, 2, 3).kind == SK_HOME);
   CHECK(scrPageAt(d, 2, false, 2, 3).kind == SK_DECK && scrPageAt(d, 2, false, 2, 3).index == 1);
   CHECK(scrPageAt(d, 3, false, 2, 3).kind == SK_ZIGMON && scrPageAt(d, 3, false, 2, 3).index == 0);
   CHECK(scrPageAt(d, 5, false, 2, 3).kind == SK_ZIGMON && scrPageAt(d, 5, false, 2, 3).index == 2);
-  CHECK(scrPageAt(d, 6, false, 2, 3).kind == SK_GATEWAY && scrPageAt(d, 7, false, 2, 3).kind == SK_HOME);   // around
-  CHECK(scrPages(d, true, 2, 3) == 8 && scrPageAt(d, 6, true, 2, 3).kind == SK_AUDIO);
+  CHECK(scrPageAt(d, 6, false, 2, 3).kind == SK_GATEWAY && scrPageAt(d, 7, false, 2, 3).kind == SK_BATTERY &&
+        scrPageAt(d, 8, false, 2, 3).kind == SK_HOME);   // around
+  CHECK(scrPages(d, true, 2, 3) == 9 && scrPageAt(d, 6, true, 2, 3).kind == SK_AUDIO);
   // none of ZIGMon's screens show (none sent, or none in their hours): the kind takes no page
-  CHECK(scrPages(d, false, 0, 0) == 2 && scrPageAt(d, 1, false, 0, 0).kind == SK_GATEWAY);
+  CHECK(scrPages(d, false, 0, 0) == 3 && scrPageAt(d, 1, false, 0, 0).kind == SK_GATEWAY);
   CHECK(scrFirstOf(d, SK_ZIGMON, false, 2, 3) == 3 && scrFirstOf(d, SK_ZIGMON, false, 2, 0) == -1);
   // "zigmon" taken out: the ZIGMon screens are off
   CHECK(scrParse("home,deck,gateway", &l) && !scrHas(l, SK_ZIGMON) && scrPages(l, false, 1, 5) == 3);
   // a list with nothing to show now still has a page: home
   CHECK(scrParse("zigmon", &l) && scrPages(l, false, 0, 0) == 1 && scrPageAt(l, 0, false, 0, 0).kind == SK_HOME);
+}
+
+// (screen 1.4.0) the power chip in full: the Battery page's values, estimates, texts, the chart's ring
+static void testPower() {
+  printf("the power chip in full (the Battery page)\n");
+  // AXP192: VBUS 5000 mV = 2941 steps of 1.7 mV = 0xB7D (hi 0xB7, lo 0x0D); 0.375 mA steps; 13-bit 0.5 mA currents
+  CHECK(adc12(0xB7, 0x0D) == 0xB7D && axp192Mv17(0xB7, 0x0D) == 4999);
+  CHECK(axp192VbusMa(0x32, 0x00) == 300 && axp192AcinMa(0x10, 0x00) == 160);
+  CHECK(adc13(0x0F, 0x00) == 480 && axp192BattMa(0x0F, 0x00) == 240 && axp192BattMa(0x0F, 0xE0) == 240);   // low 5 bits only
+  // the chip's temperature: 0.1 C from -144.7 C (raw 0x6E0 = 1760 -> 31.3 C)
+  CHECK(axp192TempC10(0x6E, 0x00) == 313);
+  // AXP2101: 14 bits; its die 22 C + (7274 - raw) / 20 (raw 7074 -> 32 C)
+  CHECK(adc14(0xDB, 0xA2) == 0x1BA2 && axp2101TempC10(0x1B, 0xA2) == 320);
+  Power p{};
+  p.pmic = PMIC_AXP192;
+  p.battMv = 4000;
+  p.haveBattMa = true;
+  p.battMa = -150;
+  int32_t mw = 0;
+  CHECK(battMw(p, &mw) && mw == -600);
+  p.haveBattMa = false;
+  CHECK(!battMw(p, &mw));   // the AXP2101: no current, no power
+  p.vbus = true;
+  p.charging = true;
+  CHECK(!strcmp(powerSource(p), "USB, charging"));
+  p.charging = false;
+  CHECK(!strcmp(powerSource(p), "USB, battery full"));
+  p.vbus = false;
+  CHECK(!strcmp(powerSource(p), "Battery"));
+  p.battMv = 0;
+  CHECK(!strcmp(powerSource(p), "Unknown"));
+  // estimates: 390 mAh; discharging 50 % at 195 mA = 1 h; charging slows past 80 %
+  CHECK(etaFromCurrent(50, -195, false) == 60);
+  CHECK(etaFromCurrent(50, 195, false) == -1 && etaFromCurrent(50, 0, false) == -1 && etaFromCurrent(-1, -100, false) == -1);
+  CHECK(etaFromCurrent(50, 390, true) == 30 + 12);    // half the battery in 30 min, the last fifth counted twice (12)
+  CHECK(etaFromCurrent(90, 390, true) == 6 + 6);
+  CHECK(etaFromCurrent(100, 390, true) == -1 && etaFromCurrent(50, -100, true) == -1);
+  // from the trend (no current): 80 -> 78 % in 10 min: 78 % left = 390 min
+  CHECK(etaFromTrend(80, 78, 600, false) == 390);
+  CHECK(etaFromTrend(60, 62, 600, true) == 190);
+  CHECK(etaFromTrend(80, 80, 600, false) == -1 && etaFromTrend(80, 82, 600, false) == -1 && etaFromTrend(80, 70, 60, false) == -1);
+  char t[32];
+  etaText(45, t, sizeof t);
+  CHECK(!strcmp(t, "45 min"));
+  etaText(80, t, sizeof t);
+  CHECK(!strcmp(t, "1 h 20 min"));
+  etaText(3000, t, sizeof t);
+  CHECK(!strcmp(t, "50 h"));
+  etaText(-1, t, sizeof t);
+  CHECK(!t[0]);
+  voltText(4097, t, sizeof t);
+  CHECK(!strcmp(t, "4.09 V"));
+  tempText(313, t, sizeof t);
+  CHECK(!strcmp(t, "31.3 \xC2\xB0" "C"));
+  tempText(-55, t, sizeof t);
+  CHECK(!strcmp(t, "-5.5 \xC2\xB0" "C"));
+  // the AXP192's burst 0x56..0x7F: VBUS 5 V (0xB7D), 300 mA, the chip 31.3 C, the battery 3.7 V, charging 240 mA, APS 4.9 V
+  uint8_t bu[AXP192_BURST_LEN] = {0};
+  auto put = [&](uint8_t reg, uint8_t hi, uint8_t lo) { bu[reg - AXP192_BURST_AT] = hi; bu[reg - AXP192_BURST_AT + 1] = lo; };
+  put(0x5A, 0xB7, 0x0D); put(0x5C, 0x32, 0x00); put(0x5E, 0x6E, 0x00); put(0x78, 0xD2, 0x04); put(0x7A, 0x0F, 0x00);
+  put(0x7E, 0xDA, 0x0C);   // 3500 x 1.4 mV
+  CHECK(AXP192_BURST_LEN == 42);
+  Axp192Adc ad = axp192Burst(bu);
+  CHECK(ad.vbusMv == 4999 && ad.vbusMa == 300 && ad.tempC10 == 313 && ad.battMv == 3700 && ad.chargeMa == 240 && ad.dischargeMa == 0 &&
+        ad.apsMv == 4900 && ad.acinMv == 0);
+  // the coulomb counter: 0.364 mAh a count (65536 x 0.5 / 3600 / 25): 9890 more in than out = 3600 mAh, 11 = 4 mAh
+  uint8_t cc[8] = {0, 0, 0x26, 0xA2, 0, 0, 0, 0};
+  CHECK(axp192CoulombMah(cc) == 3600);
+  uint8_t cd[8] = {0, 0, 0, 0x0B + 5, 0, 0, 0, 0x0B + 5 + 11};
+  CHECK(axp192CoulombMah(cd) == -4);
+  // the RTC (BM8563): BCD, VL, the century; 2026-12-30 13:45:07 UTC (a Wednesday)
+  int64_t u = 0;
+  uint8_t rt[7];
+  int64_t when = daysFromCivil(2026, 12, 30) * 86400 + 13 * 3600 + 45 * 60 + 7;
+  CHECK(daysFromCivil(1970, 1, 1) == 0 && daysFromCivil(2000, 3, 1) == 11017);
+  rtcEncode(when, rt);
+  CHECK(rt[0] == 0x07 && rt[1] == 0x45 && rt[2] == 0x13 && rt[3] == 0x30 && rt[4] == 3 && rt[5] == 0x12 && rt[6] == 0x26);
+  CHECK(rtcDecode(rt, &u) && u == when);
+  rt[0] |= 0x80;   // VL: lost its supply
+  CHECK(!rtcDecode(rt, &u));
+  uint8_t bad[7] = {0x00, 0x00, 0x25, 0x01, 0, 0x01, 0x24};   // hour 25
+  CHECK(!rtcDecode(bad, &u));
+  rtcEncode(daysFromCivil(2028, 2, 29) * 86400, rt);   // a leap day
+  CHECK(rt[3] == 0x29 && rt[5] == 0x02 && rt[6] == 0x28 && rtcDecode(rt, &u) && u == daysFromCivil(2028, 2, 29) * 86400);
+  // the ring: the last 60, the oldest first; the ranges of what was measured
+  static PowerRing r;
+  uint16_t lo = 0, hi = 0;
+  int16_t alo = 0, ahi = 0;
+  CHECK(!r.mvRange(&lo, &hi) && !r.maRange(&alo, &ahi));
+  for (int i = 0; i < 70; i++) r.push(PowerSample{(uint16_t)(3900 + i), (int16_t)(i % 2 ? INT16_MIN : -100 - i), 50, 0});
+  CHECK(r.n == POWER_SAMPLES && r.at(0).mv == 3910 && r.at(POWER_SAMPLES - 1).mv == 3969);
+  CHECK(r.mvRange(&lo, &hi) && lo == 3910 && hi == 3969);
+  CHECK(r.maRange(&alo, &ahi) && alo == -168 && ahi == -110);
+  // the power button: AXP192 0x46 bit 1 a click, bit 0 a long press; AXP2101 0x49 bit 3 / bit 2
+  RegOp o[MAX_OPS];
+  CHECK(pekStatusReg(PMIC_AXP192) == 0x46 && pekStatusReg(PMIC_AXP2101) == 0x49 && pekStatusReg(PMIC_NONE) == 0);
+  CHECK(pekOf(PMIC_AXP192, 0x02) == PEK_SHORT && pekOf(PMIC_AXP192, 0x01) == PEK_LONG && pekOf(PMIC_AXP192, 0xFC) == PEK_NONE);
+  CHECK(pekOf(PMIC_AXP2101, 0x08) == PEK_SHORT && pekOf(PMIC_AXP2101, 0x04) == PEK_LONG && pekOf(PMIC_AXP2101, 0x03) == PEK_NONE);
+  CHECK(pekOf(PMIC_AXP192, 0x03) == PEK_SHORT);   // both at once: the click counts
+  CHECK(pekEnableOps(PMIC_AXP192, o) == 1 && o[0].reg == 0x42 && o[0].set == 0x03 && o[0].keep == 0xFF);
+  CHECK(pekEnableOps(PMIC_AXP2101, o) == 1 && o[0].reg == 0x41 && o[0].set == 0x0C && pekEnableOps(PMIC_NONE, o) == 0);
+}
+
+// (screen 1.4.0) the backlight, as the Pi's (backlight_logic.h, shared with mod_pirateaudio.cpp)
+static void testBacklight() {
+  printf("the backlight: in use, dimmed, night, silent, identify; the next page by itself; the power button; 180 degrees\n");
+  namespace bl = gw::backlight;
+  bl::Set s{60, 10, 5, 60, 22, 7, true};
+  CHECK(bl::level(s, 12, 0, false, false).level == 60 && !bl::level(s, 12, 0, false, false).idle);
+  // untouched past "Dim after": dimmed (the display sleeps)
+  CHECK(bl::level(s, 12, 60001, false, false).level == 10 && bl::level(s, 12, 60001, false, false).idle);
+  CHECK(bl::level(s, 12, 59999, false, false).level == 60);
+  // night 22 -> 7: after 15 s untouched the night's level, across midnight
+  CHECK(bl::level(s, 23, 16000, false, false).level == 5 && bl::level(s, 3, 16000, false, false).level == 5);
+  CHECK(bl::level(s, 23, 14000, false, false).level == 60 && bl::level(s, 7, 16000, false, false).level == 60);
+  // dimmed brighter than the night: the night stays
+  CHECK(bl::level(s, 23, 70000, false, false).level == 5);
+  // silent mode: off after 15 s
+  CHECK(bl::level(s, 12, 16000, true, false).level == 0 && bl::level(s, 12, 14000, true, false).level == 60);
+  s.offSilent = false;
+  CHECK(bl::level(s, 12, 16000, true, false).level == 60);
+  // identify: full, never idle
+  CHECK(bl::level(s, 12, 999999, true, true).level == 100 && !bl::level(s, 12, 999999, true, true).idle);
+  // no night (same hour), never dims (0), the clock not set
+  bl::Set n{60, 0, 0, 0, 0, 0, false};
+  CHECK(bl::level(n, 23, 9999999, false, false).level == 60 && !bl::level(n, 23, 9999999, false, false).idle);
+  CHECK(!bl::nightNow(-1, 22, 7) && bl::nightNow(22, 22, 7) && !bl::nightNow(12, 22, 7) && bl::nightNow(10, 9, 17));
+  // dimmed to 0: dark
+  n.darkS = 30;
+  CHECK(bl::level(n, 12, 30001, false, false).level == 0 && bl::level(n, 12, 30001, false, false).idle);
+  // the power button put it to sleep: dark and idle until a touch
+  CHECK(bl::level(s, 12, 0, false, false, true).level == 0 && bl::level(s, 12, 0, false, false, true).idle);
+  bl::PowerKey k;
+  CHECK(k.press(true, false) == bl::K_SLEEP && k.forced);
+  CHECK(k.press(true, true) == bl::K_WAKE && !k.forced);
+  CHECK(k.press(true, true) == bl::K_WAKE);   // dark by the timeout: a press wakes it too
+  CHECK(k.press(true, false) == bl::K_SLEEP);
+  k.touched();
+  CHECK(!k.forced);
+  CHECK(k.press(false, false) == bl::K_NONE && !k.forced);   // the switch off: the button does nothing
+  // the next page by itself
+  CHECK(!bl::advanceDue(0, true, 999999, 999999) && !bl::advanceDue(10, false, 99999, 99999));
+  CHECK(bl::advanceDue(10, true, 10001, 10001) && !bl::advanceDue(10, true, 9000, 99999) && !bl::advanceDue(10, true, 99999, 9000));
+  CHECK(bl::validRotateS(0) && bl::validRotateS(5) && bl::validRotateS(60) && !bl::validRotateS(3) && !bl::validRotateS(61));
+  // M5GFX's 0..255
+  CHECK(bl::core2Duty(0) == 0 && bl::core2Duty(1) == 3 && bl::core2Duty(50) == 128 && bl::core2Duty(100) == 255 &&
+        bl::core2Duty(150) == 255);
+  // 180 degrees: the picture's point, the buttons mirrored
+  int x = 10, y = 20;
+  bl::touchMap(false, 320, 240, &x, &y);
+  CHECK(x == 10 && y == 20);
+  bl::touchMap(true, 320, 240, &x, &y);
+  CHECK(x == 309 && y == 219);
+  x = 5; y = 260;   // the left button under the display, seen from the other side: the right one
+  bl::touchMap(true, 320, 240, &x, &y);
+  CHECK(x == 314 && y == 260 && touchButton(x, y) == 2);
 }
 
 int main() {
@@ -218,6 +401,8 @@ int main() {
   testScreen();
   testDeck();
   testHoldAndMic();
+  testPower();
+  testBacklight();
   printf("%d passed, %d failed\n", g_pass, g_fail);
   return g_fail ? 1 : 0;
 }

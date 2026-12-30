@@ -133,8 +133,8 @@
   "files": [
    "mod_i2c.cpp"
   ],
-  "sha": "df764997f213b2d4",
-  "version": "1.0.2"
+  "sha": "5e2e2a4a7b363a85",
+  "version": "1.0.3"
  },
  "ir": {
   "files": [
@@ -180,8 +180,8 @@
   "files": [
    "mod_pirateaudio.cpp"
   ],
-  "sha": "e3f4e7e62a36cbfd",
-  "version": "1.6.0"
+  "sha": "30454273d85a59a2",
+  "version": "1.6.1"
  },
  "radiohist": {
   "files": [
@@ -222,7 +222,7 @@
    "screen_draw.h",
    "screen_surface.h"
   ],
-  "sha": "c703e31d0181a2a3",
+  "sha": "0c46bc232f59614b",
   "version": "1.4.0"
  },
  "tiradio": {

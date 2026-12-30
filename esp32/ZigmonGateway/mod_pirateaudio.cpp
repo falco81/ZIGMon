@@ -49,6 +49,7 @@
 #include "linux_platform.h"
 #include "mod_deck.h"
 #include "pirate_screens.h"
+#include "backlight_logic.h"
 #include "pirate_logic.h"
 
 namespace gw {
@@ -96,7 +97,7 @@ class Pirate : public Module {
  public:
   const char* id() const override { return MOD; }
   const char* name() const override { return "Pirate Audio"; }
-  const char* version() const override { return "1.6.0"; }
+  const char* version() const override { return "1.6.1"; }
   const char* icon() const override { return "monitor"; }
   const char* description() const override {
     return "The Pimoroni Pirate Audio HAT: its 240x240 display shows the clock, what plays, the deck's tiles and the "
@@ -217,7 +218,7 @@ class Pirate : public Module {
         LOGW(MOD, "%s", why);
       }
     }
-    if (set_.rotateS && lit_ && now - touchedAt_ > (uint32_t)set_.rotateS * 1000u && now - rotatedAt_ > (uint32_t)set_.rotateS * 1000u) {
+    if (backlight::advanceDue(set_.rotateS, lit_, now - touchedAt_, now - rotatedAt_)) {   // (shared with the Core2)
       rotatedAt_ = now;   // the next screen by itself (a deck page with a tile held stays)
       if (!btns_.down(BY) && nPages() > 1) { page_ = (page_ + 1) % nPages(); cursor_ = 0; dirty_ = true; }
     }
@@ -845,11 +846,9 @@ class Pirate : public Module {
       }
       return;
     }
-    int level = set_.brightness;
-    if (nightNow(hour_, set_.nightFrom, set_.nightTo) && now - touchedAt_ > 15000) level = set_.nightLevel;
-    if (set_.darkS && now - touchedAt_ > (uint32_t)set_.darkS * 1000u && set_.dimLevel < level) level = set_.dimLevel;
-    if (set_.offSilent && snap_.silent && now - touchedAt_ > 15000) level = 0;
-    if (snap_.idLeft) level = 100;
+    // (backlight_logic.h, shared with the Core2's screen) in use, night, dimmed, off in silent mode, identify
+    backlight::Set bs{set_.brightness, set_.dimLevel, set_.nightLevel, set_.darkS, set_.nightFrom, set_.nightTo, set_.offSilent};
+    int level = backlight::level(bs, hour_, now - touchedAt_, snap_.silent, snap_.idLeft != 0).level;
     bool want = level > 0;
     if (level != blLevel_ || !blSet_) {
       bool wasLit = lit_;

@@ -243,6 +243,7 @@
     bulb: 'M9 18h6M10 21h4M12 3a6 6 0 0 0-3.6 10.8c.6.5 1.1 1.3 1.1 2.2h5c0-.9.5-1.7 1.1-2.2A6 6 0 0 0 12 3z',
     sun: 'M12 16a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4',
     moon: 'M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z',
+    battery: 'M3 8a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM21 10v4M7 10v4M11 10v4',
     // (1.3.0) downloads, the core dump
     download: 'M12 4v12M7 11l5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4',
     bug: 'M8 8a4 4 0 0 1 8 0v6a4 4 0 0 1-8 0zM8 12H3M21 12h-5M5 6l3 2M19 6l-3 2M5 19l3-2M19 19l-3-2M12 4v16',
@@ -7285,8 +7286,14 @@ function qsTake(i) {
     drawGrid();
     return grid;
   }
-  function pirateSettings(page, ctx, fields) {
-    const P = ctx.paSet = { el: h('div.pa-set'), v: Object.assign({}, ctx.d.settings || {}), pend: {}, t: 0, prevAt: 0, prevT: 0 };
+  // (PROTOCOL.md 26) a display's settings page, the same for the Pi's Pirate Audio HAT and (screen 1.4.0) the M5Stack
+  // Core2: Brightness (a picture, In use / Dimmed / At night, tried live while dragging), Orientation, Dimming and night
+  // (Dim after, the night's two handles, Off in silent mode), Screens (thumbnails, Next screen by itself, Deck pages as);
+  // D: {mod, slot, defs, shot(kind, scale), orient(P, keys) -> card or null, screensTop(P, keys) -> elements,
+  // cards(P, keys) -> more cards, known: more keys it draws, saved(), poke: 'press' | 'touch'}
+  function displaySettings(page, ctx, fields, D) {
+    const P = ctx[D.slot] = { el: h('div.pa-set'), v: Object.assign({}, ctx.d.settings || {}), pend: {}, t: 0, prevAt: 0, prevT: 0 };
+    const poke = D.poke || 'press';
     add(page, P.el);
     const keys = new Set(fields.map((f) => f.key));
     const state = h('span.pa-saved', '');
@@ -7297,7 +7304,7 @@ function qsTake(i) {
       clearTimeout(P.t);
       P.t = setTimeout(async () => {
         const body = P.pend; P.pend = {};
-        try { await api('/m/pirateaudio/settings', body); setState('Saved', 'ok'); }
+        try { await api('/m/' + D.mod + '/settings', body); setState('Saved', 'ok'); if (D.saved) D.saved(); }
         catch (e) { setState('Not saved: ' + (e.message || e), 'bad'); toast(String(e.message || e), 'crit'); }
       }, 450);
     };
@@ -7305,11 +7312,12 @@ function qsTake(i) {
     // the value tried on the display while a slider moves: leading and trailing, at most one request every 80 ms
     const preview = (body) => {
       P.prevBody = body;
-      const go = () => { P.prevAt = Date.now(); P.prevT = 0; const b = P.prevBody; api('/m/pirateaudio/x/preview', b).catch(() => {}); };
+      const go = () => { P.prevAt = Date.now(); P.prevT = 0; const b = P.prevBody; api('/m/' + D.mod + '/x/preview', b).catch(() => {}); };
       const wait = 80 - (Date.now() - P.prevAt);
       if (wait <= 0) go(); else if (!P.prevT) P.prevT = setTimeout(go, wait);
     };
     P.preview = preview;
+    P.setState = setState;
     // a big slider: its bubble, its track filled to the value; input = try it, change = save it
     const slider = (key, label, ic, min, max, unit, prevKey, hint) => {
       const val = h('b.pa-val');
@@ -7330,50 +7338,40 @@ function qsTake(i) {
       paint();
       return h('div.pa-slider', h('div.pa-sl-top', icon(ic), h('span', label), val), r, hint ? h('div.help', hint) : null);
     };
+    P.steps = steps;
+    P.slider = slider;
     const seg = (key, opts) => {
       const box = h('div.seg.pa-seg', { 'data-key': key });
       const draw = () => { clear(box); for (const o of opts) add(box, h('button' + (String(P.v[key]) === o[0] ? '.on' : ''), { type: 'button', 'data-v': o[0], onclick: () => { const x = {}; x[key] = o[0]; save(x); draw(); } }, o[1])); };
       draw();
       return box;
     };
+    P.seg = seg;
     // the brightness card: what the display looks like at that level, the three levels
-    P.glow = h('div.pa-glow', paShot(((P.v.screens || 'home').split(',')[0] || 'home'), 1));
+    P.glow = h('div.pa-glow', D.shot(((P.v.screens || 'home').split(',')[0] || 'home'), 1));
     const modeBadge = h('span.pa-mode');
     P.modeBadge = modeBadge;
     const bright = h('div.card.pa-card',
       h('h2', icon('sun'), 'Brightness', h('span.right', modeBadge)),
       h('div.pa-bright', P.glow, h('div.pa-bright-sl',
         keys.has('brightness') ? slider('brightness', 'In use', 'sun', 1, 100, ' %', 'brightness', 'Drag: the display follows as you move it; saved when you let go. 1 % is barely lit, 100 % the backlight\'s full light; the steps follow the eye (gateway firmware 1.15.3).') : null,
-        keys.has('dim_level') ? slider('dim_level', 'Dimmed', 'moon', 0, 50, ' %', 'level', '0 = dark (the first press only wakes it)') : null,
-        keys.has('night_level') ? slider('night_level', 'At night', 'moon', 0, 50, ' %', 'level', '0 = dark at night (a press shows it for a while)') : null)));
-    // orientation: four HATs, the buttons
-    const rots = h('div.pa-rots');
-    const drawRots = () => {
-      clear(rots);
-      for (const r of ['270', '0', '90', '180']) {
-        add(rots, h('button.pa-rot' + (String(P.v.rotation) === r ? '.on' : ''), { type: 'button', 'data-rot': r,
-          onclick: () => { preview({ rotation: +r }); save({ rotation: r }); drawRots(); } },
-        paHat(+r, P.v.button_map === 'fixed'), h('span', r === '270' ? 'Upright (270\u00b0)' : r + '\u00b0')));
-      }
-    };
-    drawRots();
-    const bmap = seg('button_map', [['turn', 'Turn with the picture'], ['fixed', 'As printed']]);
-    bmap.addEventListener('click', () => setTimeout(drawRots, 0));
-    const orient = h('div.card.pa-card',
-      h('h2', icon('monitor'), 'Orientation'),
-      keys.has('rotation') ? rots : null,
-      h('div.pa-row', h('div', h('div.pa-lbl', 'Buttons'), keys.has('button_map') ? bmap : null,
-        h('div.help', 'Turn with the picture: each button does what the label beside it says. As printed: A, B, X and Y keep their own job.')),
-      keys.has('y_pin') ? h('div', h('div.pa-lbl', 'Y button pin'), seg('y_pin', [['auto', 'Auto'], ['24', 'GPIO 24'], ['20', 'GPIO 20 (pre-2020)']])) : null));
+        keys.has('dim_level') ? slider('dim_level', 'Dimmed', 'moon', 0, 50, ' %', 'level', '0 = dark (the first ' + poke + ' only wakes it)') : null,
+        keys.has('night_level') ? slider('night_level', 'At night', 'moon', 0, 50, ' %', 'level', '0 = dark at night (a ' + poke + ' shows it for a while)') : null)));
+    const orient = D.orient(P, keys);
     // the screens: thumbnails, on/off by a click, the order by dragging (or the arrows)
-    const list = () => String(P.v.screens || '').split(',').filter((x) => PA_SCREENS.some((s) => s[0] === x));
-    const grid = scrPicker(PA_SCREENS, list, (l) => { save({ screens: l.join(',') }); if (P.glow) { clear(P.glow); add(P.glow, paShot(l[0] || 'home', 1)); } }, (k) => paShot(k, 0.5));
+    const list = () => String(P.v.screens || '').split(',').filter((x) => D.defs.some((s) => s[0] === x));
+    P.list = list;
+    const setList = (l) => { save({ screens: l.join(',') }); if (P.glow) { clear(P.glow); add(P.glow, D.shot(l[0] || 'home', 1)); } if (P.onList) P.onList(l); };
+    const mkGrid = () => scrPicker(D.defs, list, setList, (k) => D.shot(k, 0.5));
+    const grid = h('div', mkGrid());
+    P.redrawGrid = () => { clear(grid); add(grid, mkGrid()); if (P.glow) { clear(P.glow); add(P.glow, D.shot(list()[0] || 'home', 1)); } };
     const screens = h('div.card.pa-card.pa-wide',
       h('h2', icon('tv'), 'Screens', h('span.right.dim.small', 'click to show or hide \u00b7 drag to reorder')),
+      D.screensTop ? D.screensTop(P, keys) : null,
       keys.has('screens') ? grid : null,
       h('div.pa-row',
         keys.has('rotate_s') ? steps('rotate_s', 'Next screen by itself', 'refresh', PA_ADV, 'Untouched this long, the next screen shows.') : null,
-        keys.has('deck_style') ? h('div', h('div.pa-lbl', 'Deck pages as'), seg('deck_style', [['tiles', 'Tiles'], ['list', 'A list'], ['big', 'One big value']]), h('div.help', 'X moves, Y runs as always.')) : null));
+        keys.has('deck_style') ? h('div', h('div.pa-lbl', 'Deck pages as'), seg('deck_style', [['tiles', 'Tiles'], ['list', 'A list'], ['big', 'One big value']]), h('div.help', D.deckHelp || 'X moves, Y runs as always.')) : null));
     // when it dims, the night
     const ring = h('div.pa-night');
     const drawNight = () => {
@@ -7395,18 +7393,43 @@ function qsTake(i) {
     const timing = h('div.card.pa-card.pa-wide',
       h('h2', icon('clock'), 'Dimming and night'),
       h('div.pa-timing',
-        h('div', keys.has('dark_after_s') ? steps('dark_after_s', 'Dim after', 'moon', PA_DIM, 'Untouched this long, the backlight goes to the Dimmed level; a press wakes it.') : null,
-          keys.has('off_in_silent') ? h('div.pa-row.pa-sil', silent, h('div', h('b', 'Off in silent mode'), h('div.help', 'The backlight off while silent mode is on (a press shows it for 15 s).'))) : null),
+        h('div', keys.has('dark_after_s') ? steps('dark_after_s', 'Dim after', 'moon', PA_DIM, 'Untouched this long, the backlight goes to the Dimmed level; a ' + poke + ' wakes it.' + (D.dimHelp || '')) : null,
+          keys.has('off_in_silent') ? h('div.pa-row.pa-sil', silent, h('div', h('b', 'Off in silent mode'), h('div.help', 'The backlight off while silent mode is on (a ' + poke + ' shows it for 15 s).'))) : null,
+          D.timingMore ? D.timingMore(P, keys) : null),
         keys.has('night_from') ? h('div', ring, h('div.help', 'Drag the two handles: between them the backlight is at the At night level. Both on the same hour = no night.')) : null));
-    add(P.el, [section('Display', state), h('div.pa-grid', bright, orient, timing, screens)]);
+    add(P.el, [section('Display', state), h('div.pa-grid', bright, orient, timing, screens, D.cards ? D.cards(P, keys) : null)]);
     // the rest, if the module gains settings this page does not know: the plain fields
-    const known = new Set(['brightness', 'dim_level', 'night_level', 'rotation', 'button_map', 'y_pin', 'screens', 'rotate_s', 'deck_style', 'night_from', 'night_to', 'dark_after_s', 'off_in_silent']);
+    const known = new Set(['brightness', 'dim_level', 'night_level', 'rotation', 'button_map', 'y_pin', 'screens', 'rotate_s', 'deck_style', 'night_from', 'night_to', 'dark_after_s', 'off_in_silent'].concat(D.known || []));
     const rest = fields.filter((f) => !known.has(f.key));
     if (rest.length) {
       const form = h('form.card', h('div.form-grid', rest.map((f) => fieldEl(f, P.v[f.key], 'edit'))), h('div.card-foot', h('button.primary', { type: 'submit' }, 'Save')));
       form.addEventListener('submit', (e) => { e.preventDefault(); save(readForm(form, rest, 'edit')); });
       add(P.el, form);
     }
+  }
+  function pirateSettings(page, ctx, fields) {
+    displaySettings(page, ctx, fields, { mod: 'pirateaudio', slot: 'paSet', defs: PA_SCREENS, shot: paShot, orient: paOrient });
+  }
+  // the Pi's orientation: four HATs, the buttons
+  function paOrient(P, keys) {
+    const rots = h('div.pa-rots');
+    const drawRots = () => {
+      clear(rots);
+      for (const r of ['270', '0', '90', '180']) {
+        add(rots, h('button.pa-rot' + (String(P.v.rotation) === r ? '.on' : ''), { type: 'button', 'data-rot': r,
+          onclick: () => { P.preview({ rotation: +r }); P.save({ rotation: r }); drawRots(); } },
+        paHat(+r, P.v.button_map === 'fixed'), h('span', r === '270' ? 'Upright (270\u00b0)' : r + '\u00b0')));
+      }
+    };
+    drawRots();
+    const bmap = P.seg('button_map', [['turn', 'Turn with the picture'], ['fixed', 'As printed']]);
+    bmap.addEventListener('click', () => setTimeout(drawRots, 0));
+    return h('div.card.pa-card',
+      h('h2', icon('monitor'), 'Orientation'),
+      keys.has('rotation') ? rots : null,
+      h('div.pa-row', h('div', h('div.pa-lbl', 'Buttons'), keys.has('button_map') ? bmap : null,
+        h('div.help', 'Turn with the picture: each button does what the label beside it says. As printed: A, B, X and Y keep their own job.')),
+      keys.has('y_pin') ? h('div', h('div.pa-lbl', 'Y button pin'), P.seg('y_pin', [['auto', 'Auto'], ['24', 'GPIO 24'], ['20', 'GPIO 20 (pre-2020)']])) : null));
   }
   // ---- (PROTOCOL.md 26) the M5Stack Core2's screen: ZIGMon's screens on it and its pages, in the HAT's style ----------
   const C2_SCREENS = [
@@ -7415,6 +7438,7 @@ function qsTake(i) {
     ['zigmon', 'ZIGMon screens', 'Laid out in ZIGMon: tap a widget to run it'],
     ['audio', 'Audio', 'What plays, the volume, the siren'],
     ['gateway', 'Gateway', 'Firmware, memory, the battery'],
+    ['battery', 'Battery', 'Level, charging, current, USB, the last 10 minutes'],
   ];
   // a page as the Core2 draws it, small (a canvas 320 x 240 drawn at `scale`)
   function c2Shot(kind, scale) {
@@ -7442,14 +7466,65 @@ function qsTake(i) {
       rr(20, 130, 280, 14, 7, '#262c37'); rr(20, 130, 160, 14, 7, '#58a6ff'); rr(20, 198, 280, 34, 17, '#161b22'); txt('Hold for the siren', 160, 220, 13, '#e6e9ef', 'center', 700); }
     else if (kind === 'gateway') { rr(8, 32, 304, 64, 12, '#161b22'); txt('Firmware 1.15', 18, 58, 14, '#e6e9ef', 'left', 700);
       [['Internal RAM', 0.4, '#3fb950'], ['PSRAM', 0.8, '#3fb950'], ['Battery', 0.65, '#3fb950']].forEach((r, i) => { txt(r[0], 14, 118 + i * 32, 11, '#8b94a3'); rr(14, 124 + i * 32, 292, 8, 4, '#262c37'); rr(14, 124 + i * 32, 292 * r[1], 8, 4, r[2]); }); }
+    else if (kind === 'battery') { g.strokeStyle = '#334055'; g.lineWidth = 2; rr(12, 34, 126, 60, 11, '#1b212b'); g.beginPath(); g.roundRect ? g.roundRect(12, 34, 126, 60, 11) : g.rect(12, 34, 126, 60); g.stroke();
+      rr(140, 53, 7, 22, 3, '#334055'); rr(18, 40, 82, 48, 7, '#58a6ff'); txt('72%', 75, 72, 18, '#e6e9ef', 'center', 800);
+      rr(12, 104, 76, 18, 9, '#1b212b'); txt('Charging', 28, 117, 11, '#e6e9ef');
+      [['Battery', '4.09 V'], ['Charge current', '+182 mA'], ['Into battery', '744 mW'], ['USB', '5.02 V  310 mA'], ['Power chip', '41.3\u00b0C']].forEach((r, i) => { txt(r[0], 160, 46 + i * 18, 11, '#8b94a3'); txt(r[1], 312, 46 + i * 18, 11, '#e6e9ef', 'right'); });
+      rr(8, 152, 304, 74, 10, '#161b22'); g.strokeStyle = '#3fb950'; g.lineWidth = 2; g.beginPath(); [40, 38, 36, 35, 33, 30, 28, 27, 25, 22].forEach((v, i) => { const x = 16 + i * 32, y = 174 + v; if (i) g.lineTo(x, y); else g.moveTo(x, y); }); g.stroke(); }
     return c;
   }
   function core2Page(page, ctx) {
     ctx.c2 = h('div');
-    add(page, [section('ZIGMon screens'), ctx.c2]);
+    ctx.c2Bat = h('div.card.c2-batcard', { 'data-card': 'battery' });
+    add(page, [section('Battery'), ctx.c2Bat, section('ZIGMon screens'), ctx.c2]);
     core2Refresh(ctx);
   }
+  // (screen 1.4.0) the Core2's power chip in full: the gauge, what it reads (only what it can), the estimate, the chart
+  async function core2Battery(ctx) {
+    const box = ctx.c2Bat;
+    if (!box) return;
+    const pw = await api('/m/screen/x/power').catch(() => null);
+    if (!pw || !ctx.c2Bat) return;
+    clear(box);
+    const bat = !!pw.battery, pct = bat ? pw.pct : null;
+    const state = !bat ? 'No battery' : pw.charging ? 'Charging' : pw.usb ? 'Full, on USB' : 'On battery';
+    const kind = !bat ? 'plain' : pw.charging ? 'info' : pct < 20 ? 'crit' : pct < 40 ? 'warn' : 'ok';
+    const v = (mv) => (mv / 1000).toFixed(2) + ' V';
+    const mins = (m) => m < 60 ? m + ' min' : m < 2880 ? Math.floor(m / 60) + ' h ' + (m % 60) + ' min' : Math.floor(m / 60) + ' h';
+    const rows = [];
+    if (bat) rows.push(['Battery', v(pw.mv) + (pw.pct_from === 'gauge' ? ' \u00b7 level from the fuel gauge' : ' \u00b7 level from the voltage')]);
+    if (pw.batt_ma != null) rows.push([pw.batt_ma >= 0 ? 'Charge current' : 'Draw from the battery', (pw.batt_ma > 0 ? '+' : '') + pw.batt_ma + ' mA']);
+    if (pw.batt_mw != null) rows.push([pw.batt_mw >= 0 ? 'Into the battery' : 'Power used', Math.abs(pw.batt_mw) + ' mW']);
+    rows.push(['Power from', pw.source || '-']);
+    if (pw.usb_mv != null) rows.push(['USB', v(pw.usb_mv) + (pw.usb_ma != null ? '  ' + pw.usb_ma + ' mA' : '') + (pw.usb_mw != null ? '  (' + pw.usb_mw + ' mW)' : '')]);
+    if (pw.sys_mv != null) rows.push(['System rail', v(pw.sys_mv)]);
+    if (pw.chip_c != null) rows.push(['Power chip', pw.chip_c.toFixed(1) + ' \u00b0C']);
+    if (pw.counted_mah != null) rows.push(['Counted since start', (pw.counted_mah > 0 ? '+' : '') + pw.counted_mah + ' mAh (the coulomb counter)']);
+    if (pw.eta_min != null) rows.push([pw.eta_is === 'to_full' ? 'Full in' : 'Time left', h('span.c2-eta', '~' + mins(pw.eta_min) + ' ', h('span.dim.small', '(estimate from the ' + (pw.eta_from === 'current' ? 'current' : 'trend') + ', ' + pw.capacity_mah + ' mAh)'))]);
+    const fill = h('i' + (pw.charging ? '.chg' : pct < 20 ? '.low' : pct < 40 ? '.mid' : ''), { style: 'width:' + (bat ? Math.max(4, Math.min(100, pct)) : 0) + '%' });
+    const chart = h('canvas.c2-chart', { width: 640, height: 240, 'data-points': String((pw.h_mv || []).length) });
+    add(box, [h('h2', icon('battery'), 'Battery', h('span.right', badge(state, kind), ' ', badge(pw.pmic || 'none', 'plain'))),
+      h('div.c2-bat', h('div.c2-gauge', fill, h('b', bat ? pct + ' %' : '--')), kv(rows)),
+      chart,
+      h('div.help', 'The last 10 minutes, a point every ' + (pw.every_s || 10) + ' s: the battery\'s voltage (green)' + ((pw.h_ma || []).some((x) => x != null) ? ' and its current (blue, + charging)' : '') + '. Values the power chip cannot read are not shown. On the display: the Battery page.')]);
+    const g = chart.getContext('2d'), W = 640, H = 240, n = 60;
+    g.fillStyle = '#161b22'; g.fillRect(0, 0, W, H);
+    g.strokeStyle = '#262c37'; g.lineWidth = 1;
+    for (let k = 1; k < 4; k++) { g.beginPath(); g.moveTo(10, H * k / 4); g.lineTo(W - 10, H * k / 4); g.stroke(); }
+    const line = (arr, col, lo, hi) => {
+      g.strokeStyle = col; g.lineWidth = 3; g.beginPath();
+      let first = true;
+      arr.forEach((y, i) => { if (y == null || (col === '#3fb950' && !y)) return; const x = 10 + (n - arr.length + i) * (W - 20) / (n - 1), yy = H - 14 - (y - lo) * (H - 28) / (hi - lo || 1); if (first) g.moveTo(x, yy); else g.lineTo(x, yy); first = false; });
+      g.stroke();
+    };
+    const span = (arr, min) => { const a = arr.filter((x) => x != null && x !== 0); if (!a.length) return null; let lo = Math.min(...a), hi = Math.max(...a); if (hi - lo < min) { const m = (hi + lo) / 2; lo = m - min / 2; hi = m + min / 2; } return [lo, hi]; };
+    const sv = span(pw.h_mv || [], 40), sa = span(pw.h_ma || [], 20);
+    if (sv) line(pw.h_mv, '#3fb950', sv[0], sv[1]);
+    if (sa) line(pw.h_ma, '#58a6ff', sa[0], sa[1]);
+    if (!sv) { g.fillStyle = '#8b94a3'; g.font = '600 22px system-ui, sans-serif'; g.textAlign = 'center'; g.fillText('Gathering: a point every 10 s', W / 2, H / 2); }
+  }
   async function core2Refresh(ctx) {
+    core2Battery(ctx);
     const st = await api('/m/screen/x/screens_status').catch(() => null);
     if (!st || !ctx.c2) return;
     const sig = JSON.stringify(st);
@@ -7466,48 +7541,55 @@ function qsTake(i) {
         list.length ? h('div.c2-scrs', list) : h('div.dim', 'No screens yet'),
         h('div.help', 'On the display: tap a widget that shows an item to run it (hold one that asks to be held); X and Y sit in the top row; swipe or tap the arrows for the next screen.'))));
   }
+  // (screen 1.4.0) the Core2's settings: the Pi's page (displaySettings) with its own pictures, 0 or 180 degrees, the
+  // "ZIGMon screens" switch over the pages, the power button, the screen lock
   function core2Settings(page, ctx, fields) {
-    const P = ctx.c2Set = { el: h('div.pa-set'), v: Object.assign({}, ctx.d.settings || {}), pend: {}, t: 0 };
-    add(page, P.el);
-    const keys = new Set(fields.map((f) => f.key));
-    const state = h('span.pa-saved', '');
-    const setState = (t, k) => { state.textContent = t; state.className = 'pa-saved ' + (k || ''); };
-    const save = (patch) => {
-      Object.assign(P.v, patch); Object.assign(P.pend, patch);
-      setState('Saving\u2026', 'busy');
-      clearTimeout(P.t);
-      P.t = setTimeout(async () => {
-        const body = P.pend; P.pend = {};
-        try { await api('/m/screen/settings', body); setState('Saved', 'ok'); ctx.c2Sig = ''; core2Refresh(ctx); }
-        catch (e) { setState('Not saved: ' + (e.message || e), 'bad'); toast(String(e.message || e), 'crit'); }
-      }, 450);
-    };
-    const list = () => String(P.v.screens || '').split(',').filter((x) => C2_SCREENS.some((s) => s[0] === x));
-    const zOn = () => list().includes('zigmon');
-    const zSw = h('input', { type: 'checkbox', checked: zOn(), 'data-key': 'zigmon_on' });
-    let grid = null;
-    const setList = (l) => { save({ screens: l.join(',') }); zSw.checked = l.includes('zigmon'); };
-    zSw.addEventListener('change', () => {
-      const l = list();
-      if (zSw.checked && !l.includes('zigmon')) { const d = l.indexOf('deck'); l.splice(d >= 0 ? d + 1 : l.length, 0, 'zigmon'); }
-      else if (!zSw.checked) { if (l.length <= 1) { zSw.checked = true; toast('At least one screen stays', 'warn'); return; } l.splice(l.indexOf('zigmon'), 1); }
-      save({ screens: l.join(',') });
-      const ng = scrPicker(C2_SCREENS, list, setList, (k) => c2Shot(k, 0.5));
-      grid.replaceWith(ng); grid = ng;
+    displaySettings(page, ctx, fields, {
+      mod: 'screen', slot: 'c2Set', defs: C2_SCREENS, shot: c2Shot, poke: 'touch',
+      known: ['pin_lock', 'power_key', 'buzz', 'vib_strength'],
+      saved: () => { ctx.c2Sig = ''; core2Refresh(ctx); },
+      dimHelp: ' Dimmed or dark, a screen lock (below) engages.',
+      orient: (P, keys) => {
+        if (!keys.has('rotation')) return null;
+        const rots = h('div.pa-rots.c2-rots');
+        const drawRots = () => {
+          clear(rots);
+          for (const r of ['0', '180']) {
+            const pic = c2Shot('home', 0.4);
+            if (r === '180') pic.style.transform = 'rotate(180deg)';
+            add(rots, h('button.pa-rot' + (String(P.v.rotation || '0') === r ? '.on' : ''), { type: 'button', 'data-rot': r,
+              onclick: () => { P.preview({ rotation: +r }); P.save({ rotation: r }); drawRots(); } },
+            pic, h('span', r === '0' ? 'Landscape (0\u00b0)' : 'Upside down (180\u00b0)')));
+          }
+        };
+        drawRots();
+        return h('div.card.pa-card', h('h2', icon('monitor'), 'Orientation'), rots,
+          h('div.help', 'Upside down: the USB socket on top. The touch and the three buttons under the display follow the picture (the one on your left stays "previous").'));
+      },
+      screensTop: (P) => {
+        const zSw = h('input', { type: 'checkbox', checked: P.list().includes('zigmon'), 'data-key': 'zigmon_on' });
+        P.onList = (l) => { zSw.checked = l.includes('zigmon'); };
+        zSw.addEventListener('change', () => {
+          const l = P.list();
+          if (zSw.checked && !l.includes('zigmon')) { const d = l.indexOf('deck'); l.splice(d >= 0 ? d + 1 : l.length, 0, 'zigmon'); }
+          else if (!zSw.checked) { if (l.length <= 1) { zSw.checked = true; toast('At least one screen stays', 'warn'); return; } l.splice(l.indexOf('zigmon'), 1); }
+          P.save({ screens: l.join(',') });
+          P.redrawGrid();
+        });
+        return h('div.pa-row.pa-sil', h('label.switch', zSw), h('div', h('b', 'ZIGMon screens'),
+          h('div.help', 'The screens laid out in ZIGMon (the gateway \u2192 Display) among these pages; a tap on a widget runs its item.')));
+      },
+      timingMore: (P, keys) => {
+        const sw = (key, title, help) => h('div.pa-row.pa-sil', h('label.switch', h('input', { type: 'checkbox', checked: !!P.v[key], 'data-key': key,
+          onchange: (e) => { const o = {}; o[key] = e.target.checked; P.save(o); } })), h('div', h('b', title), h('div.help', help)));
+        return [keys.has('power_key') ? sw('power_key', 'Power button sleeps the display', 'A short press of the power button (left side) puts the display to sleep (dark: a screen lock engages), another wakes it. Held 6 s it still powers off.') : null,
+          keys.has('buzz') ? sw('buzz', 'Touch vibration', 'A short pulse of the vibration motor when a button or a tile is pressed; two when a hold fires.') : null,
+          keys.has('vib_strength') ? P.slider('vib_strength', 'Vibration strength', 'bell', 1, 100, ' %', 'vibrate', 'Felt on the Core2 while you drag; saved when you let go. 1 % = 2.5 V on the motor (gentle), 100 % = 3.3 V.') : null];
+      },
+      cards: (P, keys) => keys.has('pin_lock') ? c2LockCard(P) : null,
     });
-    grid = scrPicker(C2_SCREENS, list, setList, (k) => c2Shot(k, 0.5));
-    const screens = h('div.card.pa-card.pa-wide',
-      h('h2', icon('tv'), 'Screens', h('span.right.dim.small', 'click to show or hide \u00b7 drag to reorder')),
-      h('div.pa-row.pa-sil', h('label.switch', zSw), h('div', h('b', 'ZIGMon screens'),
-        h('div.help', 'The screens laid out in ZIGMon (the gateway \u2192 Display) among these pages; a tap on a widget runs its item.'))),
-      keys.has('screens') ? grid : null);
-    add(P.el, [section('Display', state), h('div.pa-grid', screens, keys.has('pin_lock') ? c2LockCard(P) : null)]);
-    const rest = fields.filter((f) => f.key !== 'screens' && f.key !== 'pin_lock');
-    if (rest.length) {
-      const form = h('form.card', h('div.form-grid', rest.map((f) => fieldEl(f, P.v[f.key], 'edit'))), h('div.card-foot', h('button.primary', { type: 'submit' }, 'Save')));
-      form.addEventListener('submit', (e) => { e.preventDefault(); save(readForm(form, rest, 'edit')); });
-      add(P.el, form);
-    }
+    const b = ctx.c2Set.modeBadge;
+    if (b) api('/m/screen/x/power').then((pw) => { clear(b); add(b, badge(pw.pmic && pw.pmic !== 'none' ? 'Power chip ' + pw.pmic : 'No power chip', pw.pmic && pw.pmic !== 'none' ? 'ok' : 'warn')); }).catch(() => {});
   }
   // (screen 1.4.0) the Core2's screen lock with a PIN: on or off, whether a PIN is set, the wrong tries; the switch (off
   // needs no PIN here: the administrator's) and the removal of a forgotten PIN. The PIN itself is set on the display,

@@ -194,6 +194,16 @@ inline bool isCore2(const Profile& p) { return p.id == GW_BOARD_M5CORE2; }
 inline bool isPi(const Profile& p) { return p.id == GW_BOARD_RPIZERO2W; }
 // (Pico) the Raspberry Pi Pico 2 W: the arduino-pico build (RP2350, no PSRAM, BTstack)
 inline bool isPico(const Profile& p) { return p.id == GW_BOARD_PICO2W; }
+// (i2c 1.0.3) the I2C module's default pins: the Core2's Port A (the red Grove socket: SDA 32, SCL 33 - a bus of its
+// own, not the internal one on 21 / 22), a DevKit's header 8 / 9, else none (set them first). Never the classic ESP32's
+// GPIO 6-11 (its SPI flash: driving them hangs the chip).
+inline void i2cDefaultPins(const Profile& p, int* sda, int* scl) {
+  if (isCore2(p)) { *sda = 32; *scl = 33; return; }
+  *sda = p.gpioHeader ? 8 : -1;
+  *scl = p.gpioHeader ? 9 : -1;
+}
+// a pin of the chip's SPI flash (never to be driven): the classic ESP32's GPIO 6-11 (target 0 = led::T_ESP32)
+inline bool flashPin(uint8_t target, int pin) { return target == 0 && pin >= 6 && pin <= 11; }
 
 // (Pico) The modules a board cannot run at all, and why (compiled out of its image): the gateway lists them in GET
 // /system, GET /modules and hello ("unavailable": [{id, name, why}]) so its page and ZIGMon show them as not
