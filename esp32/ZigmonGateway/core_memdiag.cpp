@@ -83,11 +83,11 @@ static void tlsFree(void* p) { heap_caps_free(p); }
 static constexpr size_t TLS_SLOT = 16800;       // one record buffer (16 717 B on this core), rounded up
 static constexpr size_t TLS_SLOT_MIN = 16000;   // smaller requests are not record buffers
 #if GW_IS_PICO
-// (Pico) 520 KB of SRAM, about 265 KB free with Wi-Fi and the server up: four sessions - ZIGMon's two kept connections
-// and two for a browser. Its Mbed TLS sends in 4 KB records (MBEDTLS_SSL_OUT_CONTENT_LEN, zgw_pico_mbedtls.h), so a
+// (Pico) 520 KB of SRAM, about 265 KB free with Wi-Fi and the server up: three sessions - ZIGMon's two kept connections
+// and one for a browser (more wait for the least recently used to close). Its Mbed TLS sends in 4 KB records (MBEDTLS_SSL_OUT_CONTENT_LEN, zgw_pico_mbedtls.h), so a
 // session takes one 16.7 KB buffer (the incoming records); the outgoing one, the context and the connection's task stack
 // (16 KB) come from the heap - about 40 KB a session in all.
-static constexpr int TLS_SLOTS_MAX = 4;
+static constexpr int TLS_SLOTS_MAX = 3;   // (test-4) four did not fit: about 46 KB a session in use, 69 KB left with two
 static constexpr int TLS_SLOTS_PER_SESSION = 1;
 #else
 static constexpr int TLS_SLOTS_MAX = 2;   // one session: two did not fit beside Wi-Fi (1 KB left)
