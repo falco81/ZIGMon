@@ -234,7 +234,12 @@ void begin() {
   else
     LOGI("board", "%s", p.name);
   uint32_t ps = mem::stats().psramTotal;
-  if (p.psramBytes && ps + 512u * 1024u < p.psramBytes)
+  uint32_t want = p.psramBytes;
+#if CONFIG_IDF_TARGET_ESP32
+  // (1.15.10) the classic ESP32 maps at most 4 MB of PSRAM (the M5Stack Core2's 8 MB chip shows 4 MB): not a fault
+  if (want > 4096u * 1024u) want = 4096u * 1024u;
+#endif
+  if (want && ps + 512u * 1024u < want)
     LOGW("board", "PSRAM: %lu KB found, the board has %lu KB (Tools > PSRAM: %s)", (unsigned long)(ps / 1024),
          (unsigned long)(p.psramBytes / 1024), p.psramOctal ? "OPI PSRAM" : "QSPI PSRAM");
 }
