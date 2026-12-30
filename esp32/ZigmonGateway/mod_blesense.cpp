@@ -170,7 +170,7 @@ class BleSense : public Module, public blescan::Listener {
  public:
   const char* id() const override { return MOD_ID; }
   const char* name() const override { return "BLE sensors"; }
-  const char* version() const override { return "1.2.2"; }
+  const char* version() const override { return "1.2.3"; }
   const char* icon() const override { return "thermo"; }
   const char* description() const override {
     return "BLE sensors read passively: LYWSD03MMC (ATC/PVVX), MiJia, SwitchBot, Govee, Mi Flora, BTHome (Shelly BLU), "
@@ -268,6 +268,10 @@ class BleSense : public Module, public blescan::Listener {
       char em[18];
       bleadv::macStr(d.mac, em);
       e["mac"] = em;   // (PROTOCOL.md 11.11) additive: ZIGMon tells the other gateways it is added here
+      // (PROTOCOL.md 5.3) what it is, whatever it is called: its address; a sub-entity's adds its place under it
+      const String base = entityId(d);
+      const String uidBase = String("mac:") + em;
+      e["uid"] = uidBase;
       e["actions"].to<JsonArray>();
       QMask q = quantities(d);
       if (q & blesense::Q_TEMP) e["unit"] = blesense::quantityUnit(0);
@@ -287,7 +291,9 @@ class BleSense : public Module, public blescan::Listener {
       for (int b = 0; b < N_BINARY; b++) {
         if (!(d.binaries & (1u << b))) continue;
         JsonObject x = out.add<JsonObject>();
-        x["id"] = subId(d, SUB_BINARY, b);
+        const String sid = subId(d, SUB_BINARY, b);
+        x["id"] = sid;
+        x["uid"] = uidBase + "#" + sid.substring(base.length() + 1);
         x["module"] = MOD_ID;
         x["type"] = "binary_sensor";
         x["name"] = String(d.name) + " " + blesense::binaryLabel(b);
@@ -300,7 +306,9 @@ class BleSense : public Module, public blescan::Listener {
       const uint8_t nb = nButtons(d.buttons);
       for (int k = 0; k < nb; k++) {
         JsonObject x = out.add<JsonObject>();
-        x["id"] = subId(d, SUB_BUTTON, nb > 1 ? k + 1 : 0);
+        const String sid = subId(d, SUB_BUTTON, nb > 1 ? k + 1 : 0);
+        x["id"] = sid;
+        x["uid"] = uidBase + "#" + sid.substring(base.length() + 1);
         x["module"] = MOD_ID;
         x["type"] = "button";
         x["input"] = true;
@@ -314,7 +322,9 @@ class BleSense : public Module, public blescan::Listener {
       }
       if (d.buttons & DIMMER_BIT) {
         JsonObject x = out.add<JsonObject>();
-        x["id"] = subId(d, SUB_DIMMER, 0);
+        const String sid = subId(d, SUB_DIMMER, 0);
+        x["id"] = sid;
+        x["uid"] = uidBase + "#" + sid.substring(base.length() + 1);
         x["module"] = MOD_ID;
         x["type"] = "button";
         x["input"] = true;

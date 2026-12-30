@@ -107,7 +107,7 @@ class BlePresence : public Module, public blescan::Listener {
  public:
   const char* id() const override { return MOD_ID; }
   const char* name() const override { return "BLE presence"; }
-  const char* version() const override { return "1.0.2"; }
+  const char* version() const override { return "1.0.3"; }
   const char* icon() const override { return "presence"; }
   const char* description() const override {
     return "Who is here, by BLE tags, iBeacons and phones (paired once, then known behind their rotating address): "
@@ -221,6 +221,7 @@ class BlePresence : public Module, public blescan::Listener {
           snprintf(key, sizeof key, "ibeacon:%s:%ld:%ld", u, (long)t.tid.major, (long)t.tid.minor);
         }
         e["tag"] = key;
+        e["uid"] = key;   // (PROTOCOL.md 5.3) the tag itself, whatever it is called
       }
       e["actions"].to<JsonArray>();
       JsonArray at = e["attrs"].to<JsonArray>();

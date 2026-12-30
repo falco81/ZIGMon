@@ -28,8 +28,8 @@
    "blepresence_logic.h",
    "mod_blepresence.cpp"
   ],
-  "sha": "6e0606a9f9d0fbb6",
-  "version": "1.0.2"
+  "sha": "6c7f742d9880cc45",
+  "version": "1.0.3"
  },
  "bleproxy": {
   "files": [
@@ -46,8 +46,8 @@
    "blesense_parse.h",
    "mod_blesense.cpp"
   ],
-  "sha": "e25e34be55db9a95",
-  "version": "1.2.2"
+  "sha": "c28355a9be6c68be",
+  "version": "1.2.3"
  },
  "blesniff": {
   "files": [
@@ -246,8 +246,8 @@
    "tuyalock_proto.cpp",
    "tuyalock_proto.h"
   ],
-  "sha": "1db4ab992e62106d",
-  "version": "1.2.2"
+  "sha": "cc08c607a2a57c52",
+  "version": "1.2.3"
  },
  "wifisniff": {
   "files": [
@@ -268,8 +268,8 @@
    "yeelock_proto.cpp",
    "yeelock_proto.h"
   ],
-  "sha": "525d0815ecee9b77",
-  "version": "1.1.2"
+  "sha": "1023178fba0614cb",
+  "version": "1.1.3"
  },
  "zbmon": {
   "files": [

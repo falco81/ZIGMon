@@ -10969,6 +10969,14 @@ ESP_ID_RE = re.compile(r'^[0-9a-f]{12}$')
 # devices keep the ids of the one it replaced (esp:<old>:<entity>), so their history, rules, scenes
 # and deck keys go on. new gateway id -> the id its devices are known by; refreshed from the rows.
 ESP_DEV_ALIAS = {}
+# (rename) A thing renamed on its gateway under a new entity id (deleted there and added again under another name, or
+# described anew by its stable "uid", esp32/PROTOCOL.md 5.3) keeps the device id it had: its history, deck keys
+# (kept by the Stream Deck app and ZIGMon Notifier on the PCs too), rules, scenes and buttons go on. Per gateway, the
+# entity id the gateway uses now -> the one its device is known by, and back; refreshed from the rows (dev_eids).
+ESP_EID_ALIAS = {}
+ESP_EID_BACK = {}
+# (rename) an ENTITY's stable identity as its gateway gives it ("uuid:...", "mac:AA:BB:...", "sn:..."): opaque
+ESP_UID_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_.:@#/+=-]{0,95}$')
 ESP_COLOR_RE = re.compile(r'^#[0-9a-fA-F]{6}$')
 # (5.61) what a light's features may say (PROTOCOL.md 11.9)
 ESP_LIGHT_FEATURES = ('onoff', 'brightness', 'brightness_step', 'color_temp', 'color_temp_step', 'color', 'saturation',
@@ -12602,6 +12610,12 @@ def esp_clean_entity(module, raw):
         out['mac'] = esp_mac_colons(raw['mac'])
     if isinstance(raw.get('parent'), str) and ESP_ENTITY_RE.match(raw['parent']):
         out['parent'] = raw['parent']
+    # (rename, PROTOCOL.md 5.3) what the thing is, whatever it is called: the same under a new name and a new entity
+    # id - and a 1-Wire sensor's ROM code, which says the same on a firmware without "uid"
+    if isinstance(raw.get('uid'), str) and ESP_UID_RE.match(raw['uid']):
+        out['uid'] = raw['uid']
+    if isinstance(raw.get('rom'), str) and re.match(r'^[0-9A-Fa-f]{2}-?[0-9A-Fa-f]{12,14}$', raw['rom']):
+        out['rom'] = raw['rom'].lower()
     if kind == 'remote':
         # (5.63, PROTOCOL.md 19) the key names its action "key" takes
         out['keys'] = [k for k in (raw.get('keys') or [])[:120] if isinstance(k, str) and REMOTE_KEY_RE.match(k)] \
@@ -13635,6 +13649,20 @@ class EspGateways(object):
         if alias != ESP_DEV_ALIAS:
             ESP_DEV_ALIAS.clear()
             ESP_DEV_ALIAS.update(alias)
+        # (rename) the entity ids whose devices keep an earlier id
+        eids = {}
+        for r in out:
+            m = r.get('dev_eids')
+            if isinstance(m, dict):
+                one = {k: v for k, v in m.items() if isinstance(k, str) and isinstance(v, str) and k != v
+                       and ESP_ENTITY_RE.match(k) and ESP_ENTITY_RE.match(v)}
+                if one:
+                    eids[r['id']] = one
+        if eids != ESP_EID_ALIAS:
+            ESP_EID_ALIAS.clear()
+            ESP_EID_ALIAS.update(eids)
+            ESP_EID_BACK.clear()
+            ESP_EID_BACK.update({g: {v: k for k, v in m.items()} for g, m in eids.items()})
         return out
 
     def esp_row(self, gwid):
@@ -13673,6 +13701,8 @@ class EspGateways(object):
 
     @staticmethod
     def esp_device_id(gwid, eid=None):
+        if eid is not None:
+            eid = (ESP_EID_ALIAS.get(gwid) or {}).get(eid, eid)     # (rename) a renamed thing keeps its device id
         gwid = ESP_DEV_ALIAS.get(gwid, gwid)       # (5.62) a replacement keeps the ids of the one it replaced
         return 'esp:%s' % gwid if eid is None else 'esp:%s:%s' % (gwid, eid)
 
@@ -13684,7 +13714,8 @@ class EspGateways(object):
         if not m:
             return None
         gw = next((new for new, old in ESP_DEV_ALIAS.items() if old == m.group(1)), m.group(1))
-        return (gw, m.group(2))
+        # (rename) the entity id the gateway uses now for a device that keeps an earlier one
+        return (gw, (ESP_EID_BACK.get(gw) or {}).get(m.group(2), m.group(2)))
 
     def _esp_learn_words(self, rows=None):
         for r in rows if rows is not None else self.esp_rows():
@@ -14614,6 +14645,7 @@ class EspGateways(object):
             if row is None:
                 raise ValueError('the gateway was taken away meanwhile')
             before = {e['id']: e for e in self.esp_entities(row)}
+            vers_before = {m.get('id'): m.get('version') for m in (row.get('described') or {}).get('modules') or []}
             # (5.60) a module switched on again brings its devices back: "new module" means new to use
             before_on = {m.get('id') for m in (row.get('described') or {}).get('modules') or []
                          if m.get('enabled', True) is not False and m.get('entities')}
@@ -14622,10 +14654,25 @@ class EspGateways(object):
             gone_kept = dict(row.get('gone') or {})
             used_before = {e['id'] for e in self.esp_used(row)}
             off_mods = {m['id'] for m in modules if not m['enabled']}
+            # (rename) a thing renamed on the gateway under a new entity id: the same thing (its uid, or the address it
+            # reports), its device, history and everything that names it kept - not a new one beside one gone
+            renames = self._esp_find_renames(before, gone_kept, [e for m in modules for e in m['entities']], seen)
+            for old_eid, new_eid in renames:
+                was = before.get(old_eid) or dict(gone_kept.get(old_eid) or {}, id=old_eid)
+                if old_eid in used_before:
+                    used_before.discard(old_eid)
+                    used_before.add(new_eid)
+                gone_kept.pop(old_eid, None)
+                before.pop(old_eid, None)
+                before[new_eid] = was
+            renamed_from = {n: o for o, n in renames}
             for eid, e in before.items():
                 if eid not in seen and eid in used_before:
                     gone_kept[eid] = {'name': e.get('name') or eid, 'type': e.get('type'), 'module': e.get('module'),
                                       'at': int(time.time())}
+                    for k in ('uid', 'mac', 'tag', 'rom', 'parent'):     # (rename) to know it again under a new id
+                        if e.get(k):
+                            gone_kept[eid][k] = e[k]
             for eid, g in gone_kept.items():
                 # (5.60) gone because its module is switched off, not because it was taken away
                 g['module_off'] = g.get('module') in off_mods
@@ -14635,6 +14682,34 @@ class EspGateways(object):
             row['gone'] = gone_kept
             row['described'] = {'at': int(time.time()), 'modules': modules}
             use = dict(row.get('use') or {})
+            pend0 = dict(row.get('pending_new') or {})
+            dev_eids = {k: v for k, v in (row.get('dev_eids') or {}).items() if isinstance(k, str) and isinstance(v, str)}
+            for new_eid, old_eid in renamed_from.items():
+                # what was chosen for it, and its device id, follow it to its new entity id
+                if old_eid in use:
+                    use[new_eid] = use.pop(old_eid)
+                if old_eid in pend0:
+                    pend0[new_eid] = pend0.pop(old_eid)
+                keep = dev_eids.pop(old_eid, old_eid)
+                if keep != new_eid:
+                    dev_eids[new_eid] = keep
+                else:
+                    dev_eids.pop(new_eid, None)
+            row['dev_eids'] = self._esp_eids_apart(dev_eids, seen | set(gone_kept))
+            row['pending_new'] = pend0
+            # (rename) what was renamed lately, for Detect to say ("renamed from ...") though the gateway's own "added"
+            # event had it described in the background before the dialog was opened: a week, while it is there
+            now_s = int(time.time())
+            rlog = {k: v for k, v in (row.get('renamed_log') or {}).items()
+                    if isinstance(v, dict) and k in seen and 0 <= now_s - int(v.get('at') or 0) < self.ESP_RENAMED_KEEP_S}
+            names_now = {e['id']: e['name'] for m in modules for e in m['entities']}
+            for eid, nm in names_now.items():
+                was = before.get(eid)
+                if not isinstance(was, dict) or (eid not in renamed_from and str(was.get('name') or '') == nm):
+                    continue
+                rlog.pop(renamed_from.get(eid) or eid, None)
+                rlog[eid] = {'from': renamed_from.get(eid), 'was': str(was.get('name') or ''), 'at': now_s}
+            row['renamed_log'] = rlog
             chosen = bool(use)          # (5.82.3) somebody chose what to use (Detect -> Use these)
             for eid in list(use):
                 # (5.60) what was chosen for a thing of a module switched off is kept for when it is on again
@@ -14658,11 +14733,20 @@ class EspGateways(object):
             row['use'] = use
             row['pending_new'] = pend
             self._esp_put(rows)
+            self.esp_rows()             # (rename) the device ids, at once
+        if renamed_from:
+            rt = self._esp_rt_of(gwid)
+            with self._esp_lock:
+                sts = rt.setdefault('states', {})
+                for new_eid, old_eid in renamed_from.items():
+                    if old_eid in sts and new_eid not in sts:
+                        sts[new_eid] = sts.pop(old_eid)
         self._esp_learn_words([row])
         self._esp_sync_devices(row)
         self._esp_fold_moved()      # (5.77.5) a thing moved here from another gateway: one device, its history
         new = [e for e in self.esp_entities(row) if e['id'] not in before]
         gone = [e for eid, e in before.items() if eid not in seen]
+        self._esp_said_renames(row, before, renamed_from, vers_before, by)
         self._esp_mark_gone(row)
         if before:
             # a module it did not have before: said on its own line, with how many devices it brings
@@ -14694,7 +14778,12 @@ class EspGateways(object):
         self.bump()
         return {'ok': True, 'id': gwid, 'modules': modules, 'use': row['use'],
                 'pending': sorted(row.get('pending_new') or {}),        # (5.82.3) new since the choice: not used yet
-                'entities': len(seen), 'new': [e['id'] for e in new], 'gone': [e['id'] for e in gone]}
+                'entities': len(seen), 'new': [e['id'] for e in new], 'gone': [e['id'] for e in gone],
+                # (rename) [{id, from, name, was, at}]: the same thing under a new id or name (lately); what is kept gone
+                'renamed': self._esp_renamed_view(row),
+                'kept_gone': [{'id': k, 'name': v.get('name') or k, 'module': v.get('module'), 'type': v.get('type'),
+                               'module_off': bool(v.get('module_off'))}
+                              for k, v in sorted((row.get('gone') or {}).items()) if isinstance(v, dict)]}
 
     def esp_use(self, gwid, use, by=''):
         """Which entities are used: those left out are not devices of the house (their history kept)."""
@@ -15012,6 +15101,7 @@ class EspGateways(object):
             if self.store.device(old_id) is not None:
                 self.migrate(old_id, new_id)
             self.live.pop(old_id, None)
+            self._esp_refs_rekey(old_id, new_id)      # (rename) its rules, scenes, buttons, rooms... with it
             log('%s moved from gateway %s to %s: one device now, with its history' % (
                 name, r.get('name') or r['id'], other.get('name') or other['id']))
             self.store.add_event('device', '%s moved from ESP32 gateway %s to %s (its history with it)' % (
@@ -15019,6 +15109,248 @@ class EspGateways(object):
         if moved:
             self.bump()
         return len(moved)
+
+    # -- (rename) a thing renamed on its gateway: the same device, not a new one beside one gone --
+    @staticmethod
+    def _esp_same_thing(a, b):
+        """True when two ENTITY descriptions of one gateway are one thing - the same "uid" (PROTOCOL.md 5.3), or, from a
+        firmware without one, the same module and type and the same address it reports (a BLE sensor's or lock's MAC, a
+        tag's identity, a 1-Wire ROM code); False when they are two; None when nothing tells."""
+        if a.get('module') != b.get('module'):
+            return False
+        ua, ub = str(a.get('uid') or '').lower(), str(b.get('uid') or '').lower()
+        if ua and ub:
+            return ua == ub
+        if a.get('type') != b.get('type'):
+            return False
+        for k in ('mac', 'tag', 'rom'):
+            va, vb = str(a.get(k) or '').lower(), str(b.get(k) or '').lower()
+            if va and vb:
+                return va == vb
+        return None
+
+    def _esp_find_renames(self, before, gone, current, seen):
+        """[(old entity id, new entity id)]: each thing that went from what the gateway described (or what is kept as
+        gone) and came back under another id - only where exactly one fits each way. A sub-entity (a BLE sensor's
+        button, its motion) goes with its parent: the same place under it, when it has no uid of its own."""
+        olds = {eid: dict(e, id=eid) for eid, e in before.items() if eid not in seen and isinstance(e, dict)}
+        for eid, g in (gone or {}).items():
+            if eid not in seen and eid not in olds and isinstance(g, dict):
+                olds[eid] = dict(g, id=eid)
+        news = [e for e in current if e['id'] not in before and e['id'] not in (gone or {})]
+        if not olds or not news:
+            return []
+
+        def pick(cands_new, cands_old, test):
+            out = []
+            for n in cands_new:
+                hits = [o for o in cands_old if test(o, n)]
+                if len(hits) == 1 and sum(1 for m in cands_new if test(hits[0], m)) == 1:
+                    out.append((hits[0]['id'], n['id']))
+            return out
+
+        same = self._esp_same_thing
+        pairs = pick([n for n in news if not n.get('parent')], [o for o in olds.values() if not o.get('parent')],
+                     lambda o, n: same(o, n) is True)
+        moved = dict(pairs)
+
+        def kid(o, n):
+            t = same(o, n)
+            if t is not None:
+                return t
+            po, pn = str(o.get('parent') or ''), str(n.get('parent') or '')
+            return bool(po and moved.get(po) == pn and o['id'].startswith(po) and n['id'].startswith(pn)
+                        and o['id'][len(po):] == n['id'][len(pn):])
+
+        pairs += pick([n for n in news if n.get('parent')], [o for o in olds.values() if o.get('parent')], kid)
+        return pairs
+
+    @staticmethod
+    def _esp_eids_apart(dev_eids, present):
+        """dev_eids (entity id -> the id its device keeps) with no two entities on one device: one that comes under
+        the entity id a renamed thing's device keeps gets a device id of its own (<id>..2 - never an entity id)."""
+        dev_eids = dict(dev_eids)
+        keys = sorted(set(present) | set(dev_eids))
+        on = {}
+        for k in keys:
+            on.setdefault(dev_eids.get(k, k), []).append(k)
+        taken = set(on) | set(keys)
+        for d, ks in list(on.items()):
+            if len(ks) < 2:
+                continue
+            for k in ks:
+                if k in dev_eids and dev_eids[k] == d and k != d:
+                    continue                  # the renamed one keeps its device
+                n = 2
+                while '%s..%d' % (k[:56], n) in taken:
+                    n += 1
+                dev_eids[k] = '%s..%d' % (k[:56], n)
+                taken.add(dev_eids[k])
+        return dev_eids
+
+    def _esp_refs_rekey(self, old_dev, new_dev):
+        """Every setting that names old_dev by its id names new_dev instead - whatever keeps it: rules, buttons and
+        their bindings, scenes, schedules, sequences, action and sensor groups, the Overview and its pins, rooms and the
+        heating, people, alerts, the desktop app's and the decks' installs, the names followed by renames - each kept
+        in meta - and the presses' log. Only the whole id: esp:<gw>:lock.a is never a part of esp:<gw>:lock.ab.
+        Returns how many settings were written anew."""
+        old_dev, new_dev = str(old_dev or ''), str(new_dev or '')
+        if not old_dev or not new_dev or old_dev == new_dev:
+            return 0
+        pat = re.compile(r'(?<![A-Za-z0-9_.:-])' + re.escape(old_dev) + r'(?![A-Za-z0-9_.-])')
+        try:
+            self.store.flush()
+        except Exception:                                    # noqa: BLE001
+            pass
+        with self.store.lock:
+            keys = [r[0] for r in self.store.db.execute('SELECT key FROM meta WHERE instr(value, ?) > 0', (old_dev,))]
+        done = 0
+        for k in keys:
+            if k == 'esp_gateways':
+                continue                       # the gateways' own rows: their entity ids, kept by esp_detect
+            v = self.store.get_meta(k)
+            if not isinstance(v, str):
+                continue
+            fresh = pat.sub(lambda m: new_dev, v)
+            if fresh != v:
+                self.store.set_meta(k, fresh)
+                done += 1
+        with self.store.lock:
+            self.store.db.execute('UPDATE taps_log SET device=? WHERE device=?', (new_dev, old_dev))
+        self._objects_cache = None
+        self.__dict__['_deck_items_kept'] = None
+        return done
+
+    def _esp_said_renames(self, row, before, renamed_from, vers_before, by=''):
+        """Each thing whose name or entity id changed on the gateway, said once in the events; returns
+        [{'id', 'from', 'name', 'was', 'device'}]. A name given to it here gives way to the gateway's new one, the
+        newer word - unless its module's version changed with it (a firmware naming its own thing anew)."""
+        out = []
+        gw = row.get('name') or row['id']
+        vers = {m.get('id'): m.get('version') for m in (row.get('described') or {}).get('modules') or []}
+        for e in self.esp_entities(row):
+            was = before.get(e['id'])
+            if not isinstance(was, dict):
+                continue
+            old_eid = renamed_from.get(e['id'])
+            old_name = str(was.get('name') or '')
+            if old_eid is None and old_name == e['name']:
+                continue
+            dev_id = self.esp_device_id(row['id'], e['id'])
+            dev = self.store.device(dev_id)
+            out.append({'id': e['id'], 'from': old_eid, 'name': e['name'], 'was': old_name, 'device': dev_id})
+            if dev is None:
+                continue
+            alias = dev.get('alias')
+            gave_way = ''
+            if alias and old_name != e['name'] and alias != e['name'] \
+                    and vers.get(e.get('module')) == vers_before.get(e.get('module')):
+                self.store.set_alias(dev_id, None)
+                gave_way = alias
+            if old_name != e['name']:
+                text = '%s renamed to %s on ESP32 gateway %s' % (gave_way or old_name or old_eid, e['name'], gw)
+            else:
+                text = '%s is %s on ESP32 gateway %s now' % (e['name'], e['id'], gw)
+            if old_eid:
+                text += ' (was %s): the same device, its history, deck keys, rules and buttons with it' % old_eid
+            if gave_way:
+                text += '; the name given here gives way to it'
+            if by:
+                text += ' (%s)' % esp_words(by, 60)
+            self.store.add_event('device', text, 'info', dev_id)
+            log(text)
+        if out:
+            self._objects_cache = None
+            try:
+                self.follow_renames()          # what wrote the old name (a script, a message) writes the new one
+            except Exception as e:             # noqa: BLE001
+                log('following a rename on a gateway: %s' % e, 'warn')
+        return out
+
+    ESP_RENAMED_KEEP_S = 7 * 86400         # (rename) how long Detect says "renamed from ..."
+
+    def _esp_renamed_view(self, row):
+        names = {e['id']: e['name'] for e in self.esp_entities(row)}
+        return [{'id': k, 'from': v.get('from'), 'name': names[k], 'was': v.get('was') or '', 'at': v.get('at')}
+                for k, v in sorted((row.get('renamed_log') or {}).items()) if k in names and isinstance(v, dict)]
+
+    def esp_reattach(self, gwid, old_eid, new_eid, by=''):
+        """(rename) By hand: what a gateway keeps as gone is the thing it now has under another id (renamed there by a
+        firmware that does not say so, or before this ZIGMon knew it again). The gone one's device stays - its history,
+        deck keys, rules, scenes, buttons, rooms - and becomes the new one's; what the new one gathered meanwhile goes
+        onto it and every setting that named the new one names it."""
+        old_eid, new_eid = str(old_eid or ''), str(new_eid or '')
+        with self._esp_lock:
+            rows = self.esp_rows()
+            row = next((r for r in rows if r['id'] == gwid), None)
+            if row is None:
+                raise ValueError('no such gateway')
+            gone = dict(row.get('gone') or {})
+            if old_eid not in gone:
+                raise ValueError('%s is not kept as gone on %s' % (old_eid or 'that', row.get('name') or gwid))
+            ent = next((e for e in self.esp_entities(row) if e['id'] == new_eid), None)
+            if ent is None:
+                raise ValueError('%s does not describe %s' % (row.get('name') or gwid, new_eid or 'that'))
+            g = gone[old_eid] if isinstance(gone[old_eid], dict) else {}
+            if g.get('module') and g.get('module') != ent.get('module'):
+                raise ValueError('%s and %s are of different modules' % (g.get('name') or old_eid, ent['name']))
+            if self._esp_same_thing(dict(g, id=old_eid), ent) is False:
+                raise ValueError('%s and %s are not one thing: the gateway says so' % (g.get('name') or old_eid, ent['name']))
+            dup_dev = self.esp_device_id(gwid, new_eid)
+            gone.pop(old_eid)
+            row['gone'] = gone
+            use = dict(row.get('use') or {})
+            use.pop(old_eid, None)
+            if use:
+                use[new_eid] = True
+            row['use'] = use
+            pend = dict(row.get('pending_new') or {})
+            pend.pop(new_eid, None)
+            row['pending_new'] = pend
+            dev_eids = dict(row.get('dev_eids') or {})
+            dev_eids.pop(new_eid, None)
+            keep = dev_eids.pop(old_eid, old_eid)
+            if keep != new_eid:
+                dev_eids[new_eid] = keep
+            row['dev_eids'] = self._esp_eids_apart(dev_eids, {e['id'] for e in self.esp_entities(row)} | set(gone))
+            rlog = dict(row.get('renamed_log') or {})
+            rlog[new_eid] = {'from': old_eid, 'was': str(g.get('name') or old_eid), 'at': int(time.time())}
+            row['renamed_log'] = rlog
+            self._esp_put(rows)
+            self.esp_rows()
+        new_dev = self.esp_device_id(gwid, new_eid)
+        if dup_dev != new_dev:
+            # the record the new id made meanwhile (a second card): its readings onto the kept one, then every
+            # setting that names it names the kept one
+            if self.store.device(dup_dev) is not None:
+                try:
+                    self.store.flush()          # its queued rows first, or they land under the old id after the move
+                except Exception:               # noqa: BLE001
+                    pass
+                self.migrate(dup_dev, new_dev)
+            self.live.pop(dup_dev, None)
+            self._esp_refs_rekey(dup_dev, new_dev)
+        rt = self._esp_rt_of(gwid)
+        rt.pop('fb_built', None)
+        self._esp_sync_devices(self.esp_row(gwid))
+        name = g.get('name') or old_eid
+        dev = self.store.device(new_dev) or {}
+        if dev.get('alias') and dev.get('alias') == name and name != ent['name']:
+            self.store.set_alias(new_dev, None)
+        self.store.add_event('device', '%s on ESP32 gateway %s is %s (%s) now: the same device, its history, deck keys, '
+                             'rules and buttons with it (%s)' % (name, row.get('name') or gwid, ent['name'], new_eid,
+                                                                  by or 'the dashboard'), 'info', new_dev)
+        self._objects_cache = None
+        try:
+            self.follow_renames()
+        except Exception as e:                   # noqa: BLE001
+            log('following a re-attach: %s' % e, 'warn')
+        try:
+            self._esp_full_state(self.esp_row(gwid))
+        except EspError:
+            pass
+        self.bump()
+        return {'ok': True, 'device': new_dev, 'message': '%s is %s now, with everything it had' % (name, ent['name'])}
 
     def _esp_kept_off_ids(self):
         """(5.78.1) The device ids of what the gateways keep while its module is switched off there (not a listener
@@ -15052,8 +15384,11 @@ class EspGateways(object):
                 raise ValueError('%s still has it - switch it off (not used) instead' % (row.get('name') or gwid))
             g = gone.pop(eid)
             row['gone'] = gone
+            dev_id = self.esp_device_id(gwid, eid)
+            if isinstance(row.get('dev_eids'), dict):
+                row['dev_eids'].pop(eid, None)      # (rename) its kept device id goes with it
             self._esp_put(rows)
-        dev_id = self.esp_device_id(gwid, eid)
+            self.esp_rows()
         if self.store.device(dev_id):
             self.store.mark_removed(dev_id)
         self.live.pop(dev_id, None)
@@ -17961,6 +18296,9 @@ class EspGateways(object):
             return self.esp_use(gwid, body.get('use'), by)
         if act == 'forget_entity':
             return self.esp_forget_entity(gwid, str(body.get('entity') or ''), by)
+        if act == 'reattach':
+            # (rename) a thing kept as gone is the one the gateway has under another id now
+            return self.esp_reattach(gwid, str(body.get('entity') or ''), str(body.get('to') or ''), by)
         if act == 'room':
             return self.esp_set_room(gwid, body.get('room'), by)                                    # (5.62)
         if act == 'rename':
@@ -18066,7 +18404,7 @@ class EspGateways(object):
             return self.esp_password(gwid, body.get('password'), body.get('generate') is True, by)
         if act == 'log':
             return self.esp_log(gwid, body.get('lines') or 200)
-        raise ValueError('action is one of probe, pair, detect, use, forget_entity, room, tag_rooms, rename, enable, disable, unpair, delete, '
+        raise ValueError('action is one of probe, pair, detect, use, forget_entity, reattach, room, tag_rooms, rename, enable, disable, unpair, delete, '
                          'reconnect, address, refind, identify, sso, module, fw_update, fw_cancel, fw_dismiss, fw_rollback, fw_delete, fw_notes, fw_settings, rmode_switch, '
                          'req_send, req_ignore, '
                          'config_get, config_set, config_bulk, template_save, template_apply, template_import, '
@@ -89460,7 +89798,7 @@ def espbk_takeover(d, old, new, by):
             raise ValueError('there is nothing of %s to take over' % old)
         made = [e['id'] for e in d.esp_entities(n)]
         n['devices_of'] = (o or {}).get('devices_of') or old
-        for k in ('use', 'gone', 'receivers', 'auto_restore'):
+        for k in ('use', 'gone', 'receivers', 'auto_restore', 'dev_eids'):
             if o and o.get(k) is not None:
                 n[k] = o[k]
         if o and o.get('name'):

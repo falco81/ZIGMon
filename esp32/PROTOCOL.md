@@ -215,6 +215,39 @@ and the gateway keeps at most 512 KB (the oldest quarter goes when it is full).
   binding, no notifier edge, no alert runs for a replayed event, and the live state stays what `/state` says. One event
   in ZIGMon's log says how many it took and from when to when.
 
+### 5.3 What a thing is, whatever it is called: the ENTITY's `uid` (additive; GW_FW_VERSION unchanged)
+
+An entity id is made from the name once, when the thing is added, and kept when it is renamed on its page (the
+`id` field is `create_only`). A thing deleted and added again under another name - a lock imported again, a sensor
+added again - gets a new id. So that ZIGMon still knows it, an ENTITY may carry **`"uid"`**: an opaque string (at most
+96 characters, `[A-Za-z0-9_.:@#/+=-]`, compared without regard to case) that names the thing itself and stays the
+same under any name and any id on that gateway's module. Firmware with it:
+
+| Module | `uid` |
+|---|---|
+| `tuyalock` | `uuid:<the lock's uuid>` |
+| `yeelock` | `sn:<the lock's serial number>` |
+| `blesense` | `mac:<AA:BB:CC:DD:EE:FF>`; its sub-entities (11.10) `mac:<...>#<their part of the id>` (`#button`, `#motion`) |
+| `blepresence` | the tag's identity, as `tag` (11.10 6., 11.13) |
+
+Other modules have none (their items are only ever edited, their ids kept): ZIGMon treats a thing without one as before.
+
+ZIGMon (the release after 5.95.2, `esp_detect`), on each `describe`: a thing that went (from what was described before, or from what it
+keeps as gone) and one that came under another id are **one thing renamed** when their `uid`s are equal - or, with no
+`uid` on either side (an older firmware, or a description kept from before it), when the module, the type and an
+address it reports (`mac`, `tag`, 1-Wire `rom`) are equal; and only when exactly one fits each way. A sub-entity
+without a `uid` goes with its parent (the same part of the id under the renamed parent). A renamed thing **keeps its
+device id** (`esp:<gw>:<the first entity id>`, kept in the gateway's row as `dev_eids`): its history, deck keys (kept by
+the Stream Deck app and ZIGMon Notifier on the PCs), rules, scenes, button bindings, rooms and people go on, a command
+goes to the new entity id, its state and what was chosen for it in Detect follow, and an event says
+"<old> renamed to <new> on ESP32 gateway <gw> (was <old id>)". A new thing that comes under an id a renamed thing's
+device keeps gets a device id of its own (`<id>..2`). A rename that keeps the id shows the new name too: a name given
+in ZIGMon gives way to it (not when the module's version changed in the same describe - a firmware renaming its own
+thing), and scripts and messages that wrote the old name write the new one. Detect's answer adds `renamed`
+(`[{id, from, name, was}]`) and `kept_gone`; what ZIGMon could not tell is one thing is re-attached by hand in Detect
+("No longer on ... - It is now ...", action `reattach`): the gone one's device stays, the duplicate's readings and every
+setting naming it move onto it. A gateway that does not send `uid` loses nothing: the address match, or the hand.
+
 ## 6. The Yeelock module (BLE, NimBLE-Arduino 1.4.x)
 
 The device is found by its advertised name `EL_<SN>`. Its address is cached and rescanned on
