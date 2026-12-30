@@ -505,7 +505,20 @@ static void testBtNeeded() {
   CHECK(btTryAfterSettings(BTTRY_RUNNING, false) == BTTRY_RUNNING);
 }
 
+// (1.4.0) the scan's "Audio devices only": by the Class of Device's major class, not the Rendering bit (printers)
+static void testCod() {
+  CHECK(codMajor(0x240404) == 0x04 && codAudio(0x240404));        // a loudspeaker (Audio/Video, wearable headset 0x0404)
+  CHECK(codAudio(0x200414));                                       // Audio/Video, loudspeaker
+  CHECK(!codAudio(0x5A020C));                                      // a smartphone (Phone major, Audio service bit set)
+  CHECK(!codAudio(0x3C010C));                                      // a laptop
+  CHECK(!codAudio(0x040680));                                      // a printer: the Rendering bit alone is not audio
+  CHECK(!codAudio(0x000000) && !strcmp(codMajorName(0x000000), "other"));
+  CHECK(codAudio(0x201F00) && !codAudio(0x001F00));                // uncategorised: only with the Audio service
+  CHECK(!strcmp(codMajorName(0x5A020C), "phone") && !strcmp(codMajorName(0x240404), "audio"));
+}
+
 int main() {
+  testCod();
   testBtNeeded();
   testLiveVolume();
   testGain();

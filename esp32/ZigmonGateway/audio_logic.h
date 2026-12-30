@@ -176,6 +176,29 @@ enum Role : uint8_t { R_OFF = 0, R_SPEAKER = 1, R_HEADPHONES = 2, R_BOTH = 3 };
 // and on an M5Stack Core2 only when the sound goes to the Bluetooth speaker, a recording comes from the Bluetooth link
 // or the role is headphones - its built-in speaker and microphone need none. A Core2 started it always, at its start,
 // and with Wi-Fi and HTTPS after it ran out of internal RAM (abort, a restart loop).
+// (1.4.0) A found device's Class of Device: its major class (bits 8-12) and whether it is an audio device - the
+// Audio/Video major class (0x04: speakers, headphones, TVs, car kits), or a wearable / uncategorised one that says it
+// offers the Audio service (bit 21). Phones, computers, printers (the Rendering bit) and "other" are not.
+inline uint8_t codMajor(uint32_t cod) { return (uint8_t)((cod >> 8) & 0x1F); }
+inline bool codAudio(uint32_t cod) {
+  uint8_t m = codMajor(cod);
+  if (m == 0x04) return true;
+  return (m == 0x07 || m == 0x1F) && (cod & 0x200000u) != 0;
+}
+inline const char* codMajorName(uint32_t cod) {
+  switch (codMajor(cod)) {
+    case 0x01: return "computer";
+    case 0x02: return "phone";
+    case 0x03: return "network";
+    case 0x04: return "audio";
+    case 0x05: return "peripheral";
+    case 0x06: return "imaging";
+    case 0x07: return "wearable";
+    case 0x08: return "toy";
+    case 0x09: return "health";
+    default: return "other";
+  }
+}
 inline bool btNeeded(uint8_t role, bool core2, bool outBuiltin, bool inBuiltin) {
   if (role == R_OFF) return false;
   if (!core2) return true;

@@ -402,6 +402,60 @@ static void testCpu() {
   CHECK(cpuMhzFor(true, true, 0, true) == 240);      // a firmware update comes in
 }
 
+// (screen 1.6.0) the battery's entities: told when something changed, not at every reading (the log showed both every 10 s)
+static void testBattEmit() {
+  printf("the battery's events\n");
+  BattSent s;
+  BattEmit e = battEmit(s, false, true, 4100, 90, 1000);
+  CHECK(e.battery && e.charging);                       // the first reading: told
+  e = battEmit(s, false, true, 4100, 90, 11000);
+  CHECK(!e.battery && !e.charging);                     // nothing changed
+  e = battEmit(s, false, true, 4140, 91, 21000);
+  CHECK(!e.battery && !e.charging);                     // the level moved, but within a minute of the last
+  e = battEmit(s, false, true, 4140, 91, 61000);
+  CHECK(e.battery && !e.charging);                      // a minute later: the level told, charging not
+  e = battEmit(s, false, true, 4141, 90, 71000);
+  CHECK(!e.battery && !e.charging);                     // a 99/100 flicker within the minute: quiet
+  e = battEmit(s, true, true, 4141, 90, 72000);
+  CHECK(e.battery && e.charging);                       // charging started: at once
+  e = battEmit(s, true, true, 4200, 90, 200000);
+  CHECK(!e.battery && !e.charging);                     // 59 mV more, the same level: not before 5 minutes
+  e = battEmit(s, true, true, 4200, 90, 372000);
+  CHECK(e.battery && !e.charging);                      // 5 minutes after: the voltage told
+  e = battEmit(s, true, true, 4210, 90, 900000);
+  CHECK(!e.battery && !e.charging);                     // under 50 mV: never
+  e = battEmit(s, true, false, 4210, 90, 901000);
+  CHECK(e.battery && e.charging);                       // USB pulled: at once
+  e = battEmit(s, true, false, 0, -1, 902000);
+  CHECK(e.battery && e.charging);                       // the battery gone
+  // 50 s of 10 s readings with a level flickering 99/100 and the voltage +-30 mV: quiet after the first
+  BattSent w;
+  battEmit(w, false, true, 4150, 100, 0);
+  int nb = 0, nc = 0;
+  for (int i = 1; i <= 5; i++) {
+    BattEmit x = battEmit(w, false, true, (uint16_t)(i & 1 ? 4120 : 4180), i & 1 ? 99 : 100, (uint32_t)i * 10000);
+    nb += x.battery; nc += x.charging;
+  }
+  CHECK(nb == 0 && nc == 0);
+}
+
+// (audio 1.4.0) the Audio page's one choice on a Core2 and the settings it stands for
+static void testAudioMode() {
+  printf("the audio mode\n");
+  AudioMode m;
+  CHECK(audioModeSettings("builtin", &m) && !strcmp(m.role, "speaker") && !strcmp(m.output, "builtin") && !strcmp(m.recordFrom, "builtin"));
+  CHECK(audioModeSettings("bluetooth", &m) && !strcmp(m.role, "speaker") && !strcmp(m.output, "bluetooth") && !strcmp(m.recordFrom, "builtin"));
+  CHECK(audioModeSettings("tv", &m) && !strcmp(m.role, "headphones") && !strcmp(m.recordFrom, "bluetooth"));
+  CHECK(audioModeSettings("off", &m) && !strcmp(m.role, "off"));
+  CHECK(!audioModeSettings("speaker", &m) && !audioModeSettings(nullptr, &m) && !audioModeSettings("", &m));
+  for (const char* k : {"builtin", "bluetooth", "tv", "off"}) {   // there and back
+    CHECK(audioModeSettings(k, &m));
+    CHECK(!strcmp(audioModeOf(m.role, !strcmp(m.output, "builtin"), !strcmp(m.recordFrom, "builtin")), k));
+  }
+  CHECK(!strcmp(audioModeOf("both", true, true), "builtin") && !strcmp(audioModeOf("both", false, true), "bluetooth"));
+  CHECK(audioModeBt("bluetooth") && audioModeBt("tv") && !audioModeBt("builtin") && !audioModeBt("off") && !audioModeBt(nullptr));
+}
+
 int main() {
   printf("== the M5Stack Core2 (core2_logic.h)\n");
   testCpu();
@@ -414,6 +468,8 @@ int main() {
   testHoldAndMic();
   testPower();
   testBacklight();
+  testBattEmit();
+  testAudioMode();
   printf("%d passed, %d failed\n", g_pass, g_fail);
   return g_fail ? 1 : 0;
 }

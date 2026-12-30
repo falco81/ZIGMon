@@ -2291,3 +2291,85 @@ input.bad { border-color: var(--crit); }
 .au-sd-rec { display: inline-flex; align-items: center; gap: 6px; }
 .au-sd-rec input { min-height: 36px; }
 .au-sd-prog { margin-top: 10px; }
+
+/* ---- (audio 1.4.0) the Core2's mode row, the restart banner, the whole last problem, the scan's names, Bluetooth off - */
+.au-err-t { white-space: normal; overflow-wrap: anywhere; line-height: 1.45; }
+.au-hero .banner > div { min-width: 0; flex: 1; overflow-wrap: anywhere; }
+.au-hero .banner button { margin-top: 8px; display: inline-flex; }
+.au-scanbar.names i { width: 100% !important; background: repeating-linear-gradient(90deg, rgba(163, 113, 247, .75) 0 14px, rgba(88, 166, 255, .35) 14px 28px);
+  background-size: 56px 100%; animation: auLive 1.2s linear infinite; }
+.au-scan-phase { margin: -6px 0 10px; font-variant-numeric: tabular-nums; }
+.au-hidden-n { margin-top: 8px; }
+.au-bt-off { margin-top: 4px; }
+.au-modes button { flex: 1 1 96px; }
+.au-in-ic { display: inline-flex; }
+.au-in-ic svg { width: 18px; height: 18px; color: var(--dim); }
+
+/* ---- (sdcard 1.1.0) the System page's microSD card: how full, its partitions, Format's progress, the file manager - */
+.sd-card { --c-fat: #3fb950; --c-used: linear-gradient(90deg, #58a6ff, #a371f7); }
+.sd-use { margin-bottom: 18px; }
+.sd-use:empty { display: none; }
+.sd-use-h { display: flex; align-items: baseline; gap: 6px; margin-bottom: 8px; font-variant-numeric: tabular-nums; }
+.sd-use-v { font-size: 22px; font-weight: 650; letter-spacing: -.01em; }
+.sd-use-p { margin-left: auto; font-weight: 600; font-size: 15px; }
+.sd-use-bar { height: 14px; border-radius: 8px; background: var(--bg); border: 1px solid var(--line); overflow: hidden; padding: 2px; }
+.sd-use-bar i { display: block; height: 100%; border-radius: 6px; background: var(--c-used); box-shadow: 0 0 10px rgba(88, 166, 255, .45); transition: width .6s ease; }
+.sd-use-bar.low i { background: linear-gradient(90deg, #d29922, #f85149); }
+.sd-legend { margin: 10px 0 0; }
+.sd-k-used { background: linear-gradient(90deg, #58a6ff, #a371f7); }
+.sd-k-free { background: var(--line); }
+.sd-mapw:empty { display: none; }
+.sd-mapw { margin-bottom: 16px; }
+.sd-mapw .sub-h { margin-bottom: 10px; }
+.sd-map { height: 26px; }
+.sd-card .k-fat { background: var(--c-fat); }
+.sd-card .k-gpt { background: #a371f7; }
+.sd-card .k-other { background: #39c5cf; }
+.sd-card .k-gap { background: var(--line); }
+.sd-parts { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; font-size: 13px; }
+.sd-part { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-variant-numeric: tabular-nums; }
+.sd-part .right { margin-left: auto; }
+.sd-part .badge { height: 20px; font-size: 11px; padding: 0 7px; }
+.sd-fmt { margin: 14px 0 6px; padding: 14px 16px; border-radius: 12px; border: 1px solid rgba(210, 153, 34, .4); background: rgba(210, 153, 34, .07); }
+.sd-fmt-h { display: flex; align-items: baseline; gap: 10px; margin-bottom: 10px; }
+.sd-fmt-h .right { margin-left: auto; font-size: 13px; color: var(--dim); }
+.sd-fmt-bar { height: 10px; border-radius: 6px; background: var(--bg); border: 1px solid var(--line); overflow: hidden; }
+.sd-fmt-bar i { display: block; height: 100%; background: linear-gradient(90deg, #d29922, #3fb950); transition: width .4s ease; }
+.sd-fmt-bar.bad i { background: var(--crit); }
+.sd-steps { list-style: none; display: flex; flex-wrap: wrap; gap: 6px 18px; margin: 12px 0 0; padding: 0; font-size: 13px; color: var(--dim); }
+.sd-steps li { display: inline-flex; align-items: center; gap: 6px; }
+.sd-steps li svg { width: 14px; height: 14px; color: var(--ok); }
+.sd-steps li.done { color: var(--text); }
+.sd-steps li.now { color: var(--text); font-weight: 600; }
+.sd-steps .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--line2); display: inline-block; }
+.sd-steps .spin { width: 12px; height: 12px; }
+.sd-fm.drop { outline: 2px dashed var(--info); outline-offset: 4px; }
+.sd-crumbs { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; margin-bottom: 12px; font-size: 14px; }
+.sd-crumb { background: none; border: 0; height: 30px; padding: 0 8px; border-radius: 8px; color: var(--info); display: inline-flex; align-items: center; gap: 6px; max-width: 100%; overflow-wrap: anywhere; }
+.sd-crumb:hover { background: var(--panel2); }
+.sd-crumb.on { color: var(--text); font-weight: 600; }
+.sd-crumb svg { width: 16px; height: 16px; }
+.sd-sep { color: var(--dim); }
+.sd-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 12px; }
+.sd-bar .ws-search { flex: 1 1 240px; }
+.sd-sortw { display: inline-flex; gap: 4px; align-items: center; }
+.sd-sort { width: auto; min-width: 96px; }
+.sd-dir svg { transition: transform .2s; }
+.sd-dir.desc svg { transform: rotate(180deg); }
+.sd-sum { font-weight: 500; }
+.sd-prog { margin: 4px 0 6px; }
+.sd-progt { margin-bottom: 10px; font-variant-numeric: tabular-nums; }
+.sd-files .sd-row { display: flex; align-items: center; gap: 12px; padding: 8px 12px; min-height: 54px; }
+.sd-open { display: flex; align-items: center; justify-content: flex-start; gap: 12px; flex: 1; min-width: 0; background: none !important; border: 0; padding: 0; text-align: left; color: inherit; height: auto; font: inherit; box-shadow: none; }
+button.sd-open { cursor: pointer; }
+button.sd-open:hover .sd-n b { color: var(--info); }
+.sd-open .ent-icon { width: 36px; height: 36px; flex: none; }
+.sd-n { min-width: 0; }
+.sd-n b { display: block; font-weight: 600; overflow-wrap: anywhere; }
+.sd-n .s { display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: 12.5px; color: var(--dim); font-variant-numeric: tabular-nums; }
+.sd-act { margin-left: auto; flex: none; }
+.sd-drop-help { margin-top: 10px; }
+@media (max-width: 640px) {
+  .sd-files .sd-row { flex-wrap: wrap; }
+  .sd-act { margin-left: 48px; }
+}

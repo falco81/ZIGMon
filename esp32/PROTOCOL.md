@@ -2824,7 +2824,7 @@ is off by default (11.1) and has the same id and API on every board; `caps` says
   microphone (role `headphones` or `both`).
 - `POST capture/stop {id?}` → `{ok}`.
 - Bluetooth: `POST bt/scan` → starts a 10 s inquiry; `GET bt/scan` → `{running, at, found:[{mac,name,rssi,cod,audio,paired}]}`
-  (12 at most; `audio`: an audio/video Class of Device or the rendering/audio service bits); `POST bt/pair {mac}` → 202:
+  (12 at most, 24 from 1.4.0; `audio`: an audio/video Class of Device or the rendering/audio service bits - 24.4.2); `POST bt/pair {mac}` → 202:
   the speaker becomes `bt_target` (the role `speaker`) and the gateway connects (pairing happens then);
   `POST bt/forget {mac}` → its bond deleted (and `bt_target` cleared when it was it); `GET bt/paired` →
   `{paired:[{mac,name,target,connected}]}`. On an I2S board they answer 404.
@@ -2851,6 +2851,25 @@ an exFAT card reports `why` and can be formatted (FAT32) from the gateway's own 
 - Setting `record_to`: `zigmon` (default) | `sd` | `both`. `POST capture` answers `to` (`zigmon`|`sd`|`both`) and
   `file`; with `to: "sd"` no chunk comes to ZIGMon (live listening always goes to ZIGMon). A card with less than 1 MB
   free stops the recording on it and says so (`last_error`).
+
+### 24.4.2 The M5Stack Core2's one choice, Bluetooth's state, the microphone test, the scan (audio 1.4.0, additive)
+
+- Setting `mode` (the Core2 only; read back by settings and `status`): `builtin` (role `speaker`, `output` and
+  `record_from` `builtin`) | `bluetooth` (`speaker`, `output: bluetooth`, `record_from: builtin`) | `tv` (`headphones`,
+  `record_from: bluetooth`) | `off`. Writing it writes the three; the three can still be written as before.
+- `GET status` gains `bt_wanted` (the settings need Bluetooth), `bt_running`, `bt_restart` (wanted, but Bluedroid's
+  memory went to the heap at this start because nothing wanted Bluetooth then: only a restart brings it),
+  `bt_blocked` (the safety net of 1.3.0 keeps it off); on the Core2 `mode`, `caps.mic_test` and, while it runs,
+  `mic_test: "recording"|"playback"`. A `last_error` about Bluetooth not starting is cleared once Bluetooth is no
+  longer wanted; `last_error` holds up to 239 characters (it was cut at 95).
+- The web UI only (Core2): `POST mic_test {seconds?: 1-10, default 5}` records the built-in microphone (its level in
+  `level_db` as for `monitor`) into PSRAM, then plays it back through the player (`playing.id: "mictest"`) to the
+  output. 409 when recordings come from the Bluetooth link or nothing plays.
+- `GET bt/scan` gains `phase` (`inquiry` 10.24 s, then `names`: the names not heard in the inquiry read one by one,
+  6 s at most each, then `done`), `inquiry_ms`, `elapsed_ms`, `names_left`, each device's `major` (`audio`, `phone`,
+  `computer`, ... `other`); `running` stays true until the names are read. `audio` is now the Audio/Video major class
+  (or a wearable / uncategorised device with the Audio service bit) - no longer the Rendering bit; 24 devices at most.
+  `status.scanning` covers both phases. No reconnect to the paired speaker is tried while a scan runs.
 
 ### 24.5 The gateway's calls to ZIGMon: their signature
 

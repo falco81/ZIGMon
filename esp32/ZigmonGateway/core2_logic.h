@@ -272,6 +272,48 @@ inline void tempText(int16_t c10, char* out, size_t cap) {
   int a = c10 < 0 ? -c10 : c10;
   snprintf(out, cap, "%s%d.%d \xC2\xB0" "C", c10 < 0 ? "-" : "", a / 10, a % 10);
 }
+// (screen 1.6.0) When the battery's entities are told (screen.battery, screen.charging): the power chip is read every
+// 10 s and its level and voltage wander (a fuel gauge's 99/100, the voltage with the load), which emitted both every
+// reading. screen.charging: only when charging, USB power or the battery's presence changed. screen.battery: at once
+// with those; a level that moved by 1 % or more at most once a minute; the voltage / current alone (its attributes)
+// at most every 5 minutes, when it moved 50 mV or more.
+constexpr uint32_t BATT_LEVEL_MIN_MS = 60000, BATT_ATTRS_MIN_MS = 300000;
+struct BattSent {
+  bool any = false;          // something was told
+  bool charging = false, vbus = false, present = false;
+  int pct = -1;
+  uint16_t mv = 0;
+  uint32_t atMs = 0;         // when screen.battery was last told
+};
+struct BattEmit {
+  bool battery, charging;
+};
+inline BattEmit battEmit(BattSent& s, bool charging, bool vbus, uint16_t mv, int pct, uint32_t nowMs) {
+  bool present = battPresent(mv);
+  BattEmit e{false, false};
+  if (!s.any || charging != s.charging || vbus != s.vbus || present != s.present) {
+    e.battery = e.charging = true;
+  } else {
+    uint32_t since = nowMs - s.atMs;
+    int dp = pct > s.pct ? pct - s.pct : s.pct - pct;
+    uint16_t dmv = mv > s.mv ? (uint16_t)(mv - s.mv) : (uint16_t)(s.mv - mv);
+    if (dp >= 1 && since >= BATT_LEVEL_MIN_MS) e.battery = true;
+    else if (dmv >= 50 && since >= BATT_ATTRS_MIN_MS) e.battery = true;
+  }
+  if (e.charging) {
+    s.charging = charging;
+    s.vbus = vbus;
+    s.present = present;
+  }
+  if (e.battery) {
+    s.any = true;
+    s.pct = pct;
+    s.mv = mv;
+    s.atMs = nowMs;
+  }
+  return e;
+}
+
 // the last minutes: one sample every POWER_EVERY_S, POWER_SAMPLES kept (the page's chart, the web page's)
 constexpr uint32_t POWER_EVERY_S = 10;
 constexpr int POWER_SAMPLES = 60;   // 10 minutes
@@ -728,6 +770,34 @@ inline const char* recordProblem(RecordFrom from, bool roleOff, bool roleListens
   if (!btOk) return "Bluetooth is not running";
   return nullptr;
 }
+// (audio 1.4.0) The Audio page's one choice on a Core2, over the settings it stands for (role, output, record_from):
+//   builtin    the built-in speaker plays, the built-in microphone records          (no Bluetooth)
+//   bluetooth  a paired Bluetooth speaker plays, the built-in microphone records    (Bluetooth)
+//   tv         headphones: a TV or a phone sends its sound here, recorded from it   (Bluetooth)
+//   off        nothing plays or records
+struct AudioMode {
+  const char* role;
+  const char* output;
+  const char* recordFrom;
+};
+inline const char* audioModeOf(const char* role, bool outBuiltin, bool inBuiltin) {
+  (void)inBuiltin;
+  if (!role || !strcmp(role, "off")) return "off";
+  if (!strcmp(role, "headphones")) return "tv";
+  return outBuiltin ? "builtin" : "bluetooth";
+}
+// false for a name that is none of them
+inline bool audioModeSettings(const char* mode, AudioMode* m) {
+  if (!mode) return false;
+  if (!strcmp(mode, "builtin")) *m = {"speaker", "builtin", "builtin"};
+  else if (!strcmp(mode, "bluetooth")) *m = {"speaker", "bluetooth", "builtin"};
+  else if (!strcmp(mode, "tv")) *m = {"headphones", "builtin", "bluetooth"};
+  else if (!strcmp(mode, "off")) *m = {"off", "builtin", "builtin"};
+  else return false;
+  return true;
+}
+inline bool audioModeBt(const char* mode) { return mode && (!strcmp(mode, "bluetooth") || !strcmp(mode, "tv")); }
+
 // The PDM samples to 16-bit PCM for ZIGMon: the DC taken off (a one-pole high-pass at ~2.5 Hz at 16 kHz), then
 // MIC_GAIN, clipped.
 struct MicFilter {

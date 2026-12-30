@@ -110,8 +110,9 @@ const char* const MOD = "audio";
 const uint32_t TASK_STACK = 10240;         // TLS (mbedTLS's handshake) runs on it
 const size_t RING_PLAY = 8192;             // samples at 22 050 Hz: 370 ms between the stream and the A2DP source
 const size_t RING_CAP = 8192;              // samples at 16 kHz: 512 ms between the source and the uploads
-const size_t SCAN_MAX = 12;
+const size_t SCAN_MAX = 24;   // (1.4.0) 12 filled up with phones and laptops first
 const size_t NAMES_MAX = 6;
+const uint32_t NAME_WAIT_MS = 6000;       // (1.4.0) a name read after the scan: given up on after this
 const uint32_t CONNECT_WAIT_MS = 15000;    // a play waits this long for the speaker
 const uint32_t IDLE_SUSPEND_MS = 8000;     // the A2DP stream is suspended after this long without sound
 const uint32_t RECONNECT_MIN_S = 20, RECONNECT_MAX_S = 120;
@@ -222,6 +223,13 @@ Ring g_cap;                   // 16 kHz mono: the A2DP sink callback / the micro
 volatile uint16_t g_gain = 32767;   // the software gain of the A2DP source (Q15)
 volatile bool g_capWanted = false;  // the source feeds g_cap
 volatile bool g_capFromMic = false; // (1.14.0) the Core2's built-in microphone feeds it: the Bluetooth sink does not
+#if GW_IS_CORE2
+// (1.4.0) the page's microphone test: "Record 5 s and play it back" - the samples (16 kHz mono) in PSRAM, then played
+// ("mem:") to the output once the microphone let go of the I2S port
+constexpr uint32_t LOOP_MAX_S = 10;
+int16_t* g_loop = nullptr;
+volatile uint32_t g_loopN = 0, g_loopCap = 0;
+#endif
 Up2 g_up;                     // only the A2DP source callback uses it
 Down g_down;                  // only the A2DP sink callback / the mic task uses it
 Meter g_meter;                // the level (g_mx)
@@ -530,7 +538,7 @@ class Audio : public Module {
  public:
   const char* id() const override { return MOD; }
   const char* name() const override { return "Audio"; }
-  const char* version() const override { return "1.3.0"; }
+  const char* version() const override { return "1.4.0"; }
   const char* icon() const override { return "speaker"; }
   const char* description() const override {
 #if GW_IS_LINUX
@@ -599,6 +607,7 @@ class Audio : public Module {
     pl_.clear();
 #if GW_WITH_SDCARD
     download::addSource(&kSdSource);   // (1.3.0) a file from the card, downloaded from the page
+    sdcard::setInUse(cardInUseThunk);  // (1.4.0) the System page's file manager leaves what plays or records alone
 #endif
     LOGI(MOD, "%s; role %s, volume %u%%", GW_IS_LINUX ? "ALSA + BlueZ" : caps_.btClassic ? "Bluetooth Classic" : "I2S", roleName(set_.role),
          (unsigned)set_.volume);
@@ -716,7 +725,7 @@ class Audio : public Module {
     Lk l;
     State st = stateNow();
     if (st == S_ERROR) {
-      snprintf(t, sizeof t, "%s", err_[0] ? err_ : "error");
+      copyStr(t, sizeof t, err_[0] ? err_ : "error");   // (1.4.0) the overview keeps its first 95
       out["level"] = "crit";
     } else if (caps_.btClassic) {
       const char* who = peerName_[0] ? peerName_ : set_.role == R_SPEAKER ? "no speaker" : "no TV";
@@ -844,6 +853,7 @@ class Audio : public Module {
 #if GW_IS_CORE2
     v["output"] = builtin_ ? "builtin" : "bluetooth";
     v["record_from"] = core2::recordFromName(micBuiltin_ ? core2::REC_BUILTIN : core2::REC_BLUETOOTH);
+    v["mode"] = core2::audioModeOf(roleName(set_.role), builtin_, micBuiltin_);   // (1.4.0)
 #endif
 #if GW_WITH_SDCARD
     v["record_to"] = sdlogic::recToName((sdlogic::RecTo)recTo_);
@@ -873,6 +883,17 @@ class Audio : public Module {
 
   bool settingsSet(JsonObjectConst in, String& err) override {
 #if GW_IS_CORE2
+    if (!in["mode"].isNull()) {   // (1.4.0) the page's one choice: the role, the output and the recording's source
+      core2::AudioMode m;
+      if (!core2::audioModeSettings(in["mode"] | "", &m)) { err = "mode: builtin, bluetooth, tv or off"; return false; }
+      JsonDocument d(jsonAlloc());
+      for (JsonPairConst kv : in)
+        if (strcmp(kv.key().c_str(), "mode")) d[kv.key().c_str()] = kv.value();
+      d["role"] = m.role;
+      d["output"] = m.output;
+      d["record_from"] = m.recordFrom;
+      return settingsSet(d.as<JsonObjectConst>(), err);
+    }
     if (!in["output"].isNull()) {
       const char* o = in["output"] | "";
       if (strcmp(o, "builtin") && strcmp(o, "bluetooth")) { err = "output: builtin or bluetooth"; return false; }
@@ -1074,8 +1095,9 @@ class Audio : public Module {
   uint8_t effectiveVolume(const Item* it) const;
   State stateNow() const;
   void entState(int i, JsonObject o);
-  void lastError(const char* e) {
+  void lastError(const char* e, bool bt = false) {
     Lk l;
+    errBt_ = bt;
     copyStr(err_, sizeof err_, e);
     errAt_ = nowUnix();
     dirty_ = true;
@@ -1174,7 +1196,15 @@ class Audio : public Module {
 #if GW_WITH_SDCARD
   uint8_t recTo_ = sdlogic::RT_ZIGMON;   // (1.3.0) where ZIGMon's recordings go (sdlogic::RecTo)
   int sdCall(const char* n, bool post, JsonObjectConst in, JsonObject out, String& err, bool web);
+  static bool cardInUseThunk(const char* path);
  public:
+  // (1.4.0) a card file (or a folder holding one) the player or a recording has open now
+  bool cardInUse(const char* path) {
+    Lk l;
+    const Item* cur = pl_.current();
+    if (cur && !strncmp(cur->url, "sd:", 3) && sdlogic::fmInside(path, cur->url + 3)) return true;
+    return capOn_ && cap_.card && sdlogic::fmInside(path, cap_.cardPath);
+  }
   template <class D>
   bool playCard(const Item& it, uint32_t gen, D& deliver, char* why, size_t cap);
  private:
@@ -1183,6 +1213,8 @@ class Audio : public Module {
   int sirenReq(JsonObjectConst in, JsonObject out, String& err);
   const char* playProblem() const;   // nullptr when a sound may play now (g_mx held), else why
 #if GW_IS_CORE2
+  volatile bool loopReady_ = false;   // (1.4.0) the microphone test recorded: played back from the loop
+  int loopPlay(String& err);
   TaskHandle_t c2mic_ = nullptr;
   volatile bool c2micWant_ = false;   // a recording wants the built-in microphone: the built-in speaker gives way
   bool c2micStart();
@@ -1199,7 +1231,7 @@ class Audio : public Module {
   Capture cap_ = {};
   bool capOn_ = false, capStop_ = false;
   uint32_t capSent_ = 0, capChunks_ = 0;
-  char err_[96] = "";
+  char err_[240] = "";   // (1.4.0) 96 cut the longer reasons ("... restar")
   uint32_t errAt_ = 0;
   bool dirty_ = false, emitAll_ = false, volDirty_ = false, levelDirty_ = false;
   bool roleChange_ = false, pinsChange_ = false, nameChange_ = false, namesDirty_ = false;
@@ -1212,6 +1244,7 @@ class Audio : public Module {
   // Bluetooth
   bool btOk_ = false;
   bool btWant_ = false, btTried_ = false;   // (1.15.9) Bluetooth Classic wanted by the settings; its start tried once
+  bool errBt_ = false;   // (1.4.0) err_ is Bluetooth's (it did not start): cleared once Bluetooth is no longer wanted
   // (1.3.0) the safety net (NVS "bt_try", audio::BtTry) and what Bluetooth took (logged once it is up / connected)
   bool btBlocked_ = false, btConnLogged_ = false;
 #if GW_WITH_BT_CLASSIC
@@ -1251,6 +1284,13 @@ class Audio : public Module {
   uint32_t sinkRate_ = 44100;
   bool scanning_ = false;
   uint32_t scanAt_ = 0;
+  // (1.4.0) after the inquiry the names not heard in it are read one by one (naming_; nameIdx_ asked at nameAskMs_)
+  bool naming_ = false;
+  size_t nameIdx_ = 0;
+  uint32_t scanStartMs_ = 0, nameAskMs_ = 0;
+#if GW_WITH_BT_CLASSIC
+  void nameNext(size_t from);   // g_mx held
+#endif
   Found found_[SCAN_MAX];
   size_t nFound_ = 0;
   Named names_[NAMES_MAX] = {};
@@ -1401,6 +1441,18 @@ void Audio::statusOut(JsonObject o) {
 #if GW_IS_CORE2
   o["output"] = builtin_ ? "builtin" : "bluetooth";   // (1.14.0) where a sound goes
   o["record_from"] = core2::recordFromName(micBuiltin_ ? core2::REC_BUILTIN : core2::REC_BLUETOOTH);
+  o["mode"] = core2::audioModeOf(roleName(set_.role), builtin_, micBuiltin_);   // (1.4.0) the page's one choice
+  c["mic_test"] = true;                                                          // (1.4.0) record 5 s, play it back
+  if (loopReady_ || (capOn_ && !strcmp(cap_.id, "mictest"))) o["mic_test"] = loopReady_ ? "playback" : "recording";
+#endif
+#if GW_WITH_BT_CLASSIC
+  {   // (1.4.0) Bluetooth: wanted by the settings, running, or waiting for a restart (its memory given back at the start)
+    bool want = btNeeded(set_.role, GW_IS_CORE2 != 0, builtin_, micBuiltin_);
+    o["bt_wanted"] = want;
+    o["bt_running"] = btOk_;
+    o["bt_restart"] = want && !btOk_ && btMemReleased(BT_MODE_CLASSIC_BT);
+    o["bt_blocked"] = want && !btOk_ && btBlocked_;
+  }
 #endif
   c["psram"] = havePsram();
   c["tls_stream"] = havePsram() || freeInternal() >= TLS_STREAM_MIN;   // an https:// play or capture fits now
@@ -1492,7 +1544,7 @@ void Audio::statusOut(JsonObject o) {
     macText(set_.btTarget, m);
     o["bt_target"] = macSet(set_.btTarget) ? m : "";
     o["bt_target_name"] = macSet(set_.btTarget) ? nameOf(set_.btTarget) : "";
-    o["scanning"] = scanning_;
+    o["scanning"] = scanning_ || naming_;   // (1.4.0) the names after the inquiry are part of the scan
   }
 #if defined(ESP_PLATFORM)
   o["heap_internal"] = (uint32_t)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
@@ -1552,6 +1604,32 @@ int Audio::call(const char* nm, bool post, JsonObjectConst in, JsonObject out, S
   }
   if (!strcmp(n, "capture")) return captureReq(in, out, err, false);
   if (!strcmp(n, "monitor")) return captureReq(in, out, err, true);   // the web page's capture test: the level only
+#if GW_IS_CORE2
+  if (!strcmp(n, "mic_test")) {   // (1.4.0) the built-in microphone for a few seconds, then played back to the output
+    long secs = 5;
+    if (!in["seconds"].isNull() && (!jsonLong(in["seconds"], &secs) || secs < 1 || secs > (long)LOOP_MAX_S)) {
+      err = "seconds: 1 to 10";
+      return 400;
+    }
+    {
+      Lk l;
+      if (!micBuiltin_) { err = "recordings come from the Bluetooth link: choose the built-in microphone"; return 409; }
+      if (!roleWantsOut(set_.role)) { err = "nothing plays now: choose the built-in speaker or a Bluetooth speaker"; return 409; }
+      if (!builtin_ && !btOk_) { err = "Bluetooth is not running: the playback has nowhere to go"; return 409; }
+    }
+    if (!g_loop) g_loop = (int16_t*)bigAlloc(LOOP_MAX_S * CAPTURE_RATE * 2);
+    if (!g_loop) { err = "no memory for the test (320 KB of PSRAM)"; return 503; }
+    g_loopN = 0;
+    g_loopCap = (uint32_t)secs * CAPTURE_RATE;
+    loopReady_ = false;
+    JsonDocument d(jsonAlloc());
+    d["id"] = "mictest";
+    d["seconds"] = secs;
+    int st = captureReq(d.as<JsonObjectConst>(), out, err, true);
+    if (st == 200) out["playback"] = true;
+    return st;
+  }
+#endif
   if (!strcmp(n, "capture_stop")) {
     captureStop(in["id"] | "");
     out["ok"] = true;
@@ -1563,11 +1641,14 @@ int Audio::call(const char* nm, bool post, JsonObjectConst in, JsonObject out, S
       Lk l;
       if (!btOk_) { err = "Bluetooth is not running"; return 409; }
       if (!scanning_) {
+        naming_ = false;   // (1.4.0) a new scan: the names of the last one let go
         nFound_ = 0;
-        esp_err_t e = esp_bt_gap_start_discovery(ESP_BT_INQ_MODE_GENERAL_INQUIRY, 8, 0);   // 8 x 1.28 s = 10.24 s
+        // 8 x 1.28 s = 10.24 s, as many answers as come (0 = unlimited)
+        esp_err_t e = esp_bt_gap_start_discovery(ESP_BT_INQ_MODE_GENERAL_INQUIRY, 8, 0);
         if (e != ESP_OK) { err = "the scan did not start"; return 409; }
         scanning_ = true;
         scanAt_ = nowUnix();
+        scanStartMs_ = millis();
       }
     }
     // the bonded ones, to mark them
@@ -1576,8 +1657,17 @@ int Audio::call(const char* nm, bool post, JsonObjectConst in, JsonObject out, S
     if (nb > 8) nb = 8;
     if (nb < 0 || esp_bt_gap_get_bond_device_list(&nb, bonded) != ESP_OK) nb = 0;
     Lk l;
-    out["running"] = scanning_;
+    out["running"] = scanning_ || naming_;
     out["at"] = scanAt_;
+    // (1.4.0) where the scan is: the inquiry (10.24 s), then the names read one by one, then done
+    out["phase"] = scanning_ ? "inquiry" : naming_ ? "names" : "done";
+    out["inquiry_ms"] = 10240;
+    out["elapsed_ms"] = scanStartMs_ && (scanning_ || naming_) ? millis() - scanStartMs_ : 0;
+    {
+      uint32_t left = 0;
+      for (size_t i = 0; i < nFound_; i++) left += !found_[i].name[0];
+      out["names_left"] = left;
+    }
     JsonArray a = out["found"].to<JsonArray>();
     char m[18];
     for (size_t i = 0; i < nFound_; i++) {
@@ -1587,8 +1677,9 @@ int Audio::call(const char* nm, bool post, JsonObjectConst in, JsonObject out, S
       f["name"] = found_[i].name;
       f["rssi"] = found_[i].rssi;
       f["cod"] = found_[i].cod;
-      // a speaker, headphones or another audio sink: Audio/Video major class, or the Rendering / Audio service bits
-      f["audio"] = ((found_[i].cod >> 8) & 0x1F) == 4 || (found_[i].cod & (0x40000u | 0x200000u)) != 0;
+      // (1.4.0) a speaker, headphones or another audio sink: the Audio/Video major class (audio::codAudio)
+      f["audio"] = codAudio(found_[i].cod);
+      f["major"] = codMajorName(found_[i].cod);
       bool pd = false;
       for (int k = 0; k < nb; k++) pd = pd || !memcmp(bonded[k], found_[i].mac, 6);
       f["paired"] = pd;
@@ -1999,6 +2090,35 @@ const char* Audio::playProblem() const {
   return nullptr;
 }
 
+#if GW_IS_CORE2
+// (1.4.0) The microphone test's recording (g_loop, 16 kHz mono) through the player: "mem:" is never from a request
+int Audio::loopPlay(String& err) {
+  Item it;
+  memset(&it, 0, sizeof it);
+  copyStr(it.id, sizeof it.id, "mictest");
+  copyStr(it.title, sizeof it.title, "Microphone test");
+  copyStr(it.url, sizeof it.url, "mem:");
+  it.priority = 1;
+  it.volume = -1;
+  it.loop = 1;
+  it.lenMs = (uint32_t)((uint64_t)g_loopN * 1000u / CAPTURE_RATE);
+  {
+    Lk l;
+    if (const char* pp = playProblem()) { err = pp; return 409; }
+    uint8_t at = 0;
+    PlayResult r = pl_.play(it, set_.ducking != 0, millis(), &at);
+    if (r != P_STARTED && r != P_QUEUED) { err = "the queue is full"; return 409; }
+    if (r == P_STARTED) {
+      g_play.flush();
+      applyVolume();
+    }
+    dirty_ = true;
+  }
+  if (!ensurePlayTask()) { err = "no memory for the play task"; return 503; }
+  return 0;
+}
+#endif
+
 // (1.14.0) The siren the M5Stack Core2's screen holds: {"on": true} starts it (priority 3, the highest volume
 // allowed, until let go and 10 min at most), {"on": false} stops it.
 int Audio::sirenReq(JsonObjectConst in, JsonObject out, String& err) {
@@ -2168,6 +2288,8 @@ void Audio::captureStop(const char* id) {
 }
 
 #if GW_WITH_SDCARD
+bool Audio::cardInUseThunk(const char* path) { return g_self && g_self->cardInUse(path); }
+
 // ---- (1.3.0) the microSD card's calls ---------------------------------------------------------------------------
 //   GET  sd (the page) / sd_files (ZIGMon): the card's state and its files
 //   POST sd_play {path, volume?, priority?}   the file through the player (the module's output)
@@ -2693,6 +2815,22 @@ void Audio::playTask() {
           Lk l;
           if (pl_.generation() == gen) pl_.progress((uint32_t)k * 2);
         }
+#if GW_IS_CORE2
+      } else if (!strcmp(it.url, "mem:")) {
+        // (1.4.0) the microphone test's recording, 16 kHz -> PLAY_RATE
+        static int16_t lb[512 * PLAY_RATE / CAPTURE_RATE + 16];
+        Down rs;
+        rs.reset(CAPTURE_RATE, PLAY_RATE);
+        uint32_t pos = 0, total = g_loopN;
+        while (pos < total && o.alive() && g_loop) {
+          uint32_t n = total - pos > 512 ? 512 : total - pos;
+          size_t k = rs.runMono(g_loop + pos, n, lb, sizeof lb / sizeof lb[0]);
+          pos += n;
+          if (k && !deliver(lb, k)) break;
+          Lk l;
+          if (pl_.generation() == gen) pl_.progress((uint32_t)k * 2);
+        }
+#endif
 #if GW_WITH_SDCARD
       } else if (!strncmp(it.url, "sd:", 3)) {
         // (1.3.0) a file on the microSD card: WAV or MP3, mono'd and resampled to PLAY_RATE (audio::Down), from where
@@ -2868,6 +3006,9 @@ void Audio::capTask() {
   int16_t tmp[256];
   Meter meter;
   uint32_t lastLevel = millis();
+#if GW_IS_CORE2
+  const bool loopRec = !c.upload && !c.card && !strcmp(c.id, "mictest");
+#endif
   bool stopByZigmon = false;
 #if GW_WITH_SDCARD
   // (1.3.0) onto the card: WAV 16 kHz mono 16 bit, gathered 16 KB at a time, its header patched at the end
@@ -2972,6 +3113,13 @@ void Audio::capTask() {
       continue;
     }
     meter.feed(tmp, n);
+#if GW_IS_CORE2
+    if (loopRec && g_loop && g_loopN < g_loopCap) {   // (1.4.0) the microphone test: kept for the playback
+      uint32_t room = g_loopCap - g_loopN, k = n < room ? (uint32_t)n : room;
+      memcpy(g_loop + g_loopN, tmp, k * 2);
+      g_loopN = g_loopN + k;
+    }
+#endif
     if (millis() - lastLevel >= 250) {
       Lk l;
       g_meter.peakDb10 = meter.take();
@@ -3043,6 +3191,9 @@ void Audio::capTask() {
     capOn_ = false;
     capTask_ = nullptr;
     dirty_ = true;
+#if GW_IS_CORE2
+    if (loopRec && ok && g_loopN >= CAPTURE_RATE / 10) loopReady_ = true;   // played back once the microphone let go
+#endif
     if (!ok) {
       copyStr(err_, sizeof err_, why);
       errAt_ = nowUnix();
@@ -3062,6 +3213,13 @@ void Audio::btMaybeStart() {
   bool want = btNeeded(set_.role, GW_IS_CORE2 != 0, builtin_, micBuiltin_);   // the settings may have changed
   if (want && !btWant_) btTried_ = false;                                     // newly wanted: tried again
   btWant_ = want;
+  if (!want && errBt_) {   // (1.4.0) why Bluetooth did not start no longer applies: not shown as the last problem
+    Lk l;
+    err_[0] = 0;
+    errAt_ = 0;
+    errBt_ = false;
+    dirty_ = true;
+  }
   if (btOk_ && btUpAt_ && btTrySettled(btUpAt_, millis())) {   // (1.3.0) 90 s up, alive: the net cleared
     btUpAt_ = 0;
     btTrySet(BTTRY_IDLE);
@@ -3073,14 +3231,14 @@ void Audio::btMaybeStart() {
     const char* t = "Bluetooth Classic stopped the gateway last time (out of internal RAM): it stays off until you choose "
                     "it again (the Bluetooth speaker or the Bluetooth link in the settings)";
     LOGW(MOD, "%s", t);
-    lastError(t);
+    lastError(t, true);
     return;
   }
   if (btMemReleased(BT_MODE_CLASSIC_BT)) {   // (1.15.10) its memory given back at the start (no Bluetooth wanted then)
-    const char* t = "Bluetooth's memory was given to the gateway at its start (no Bluetooth was wanted then): restart "
-                    "the gateway to use Bluetooth";
+    const char* t = "Bluetooth needs a restart: its memory was given to the gateway at the start (nothing wanted "
+                    "Bluetooth then) - restart the gateway to use it";
     LOGW(MOD, "%s", t);
-    lastError(t);
+    lastError(t, true);
     return;
   }
   size_t fr = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
@@ -3093,7 +3251,7 @@ void Audio::btMaybeStart() {
              "piece of %u KB) - the built-in speaker and microphone work without it", (unsigned)(fr / 1024),
              (unsigned)(lb / 1024), (unsigned)(need / 1024), (unsigned)(blk / 1024));
     LOGW(MOD, "%s", t);
-    lastError(t);
+    lastError(t, true);
     return;
   }
   // (1.3.0) what Bluetooth takes, measured: before, after it came up, after the first A2DP connection
@@ -3101,7 +3259,7 @@ void Audio::btMaybeStart() {
   btTrySet(BTTRY_RUNNING);   // cleared 90 s after it came up with the gateway alive
   if (!btUp()) {
     btTrySet(BTTRY_IDLE);    // it failed without taking the gateway down: no reason to keep it off
-    lastError("Bluetooth did not start (see the log)");
+    lastError("Bluetooth did not start (see the log)", true);
     return;
   }
   btUpAt_ = millis() | 1;
@@ -3118,6 +3276,13 @@ void Audio::loop() {
   if (!started_) return;
   btMaybeStart();
   const uint32_t now = millis();
+#if GW_IS_CORE2
+  if (loopReady_ && !c2mic_ && !capTask_) {   // (1.4.0) the microphone test: its recording played back
+    loopReady_ = false;
+    String e;
+    if (loopPlay(e)) lastError((String("the microphone test's playback: ") + e).c_str());
+  }
+#endif
 #if GW_WITH_SDCARD
   if (g_up2.f && now - upAt_ > 60000) {   // (1.3.0) an upload the page left: its piece of the card freed
     LOGW(MOD, "the upload of %s stopped coming: dropped", g_up2.name);
@@ -3173,7 +3338,12 @@ void Audio::loop() {
     uint8_t avrc = 0xFF;
     {
       Lk l;
-      if (set_.role == R_SPEAKER && macSet(set_.btTarget) && !linkUp_ && !linking_ && !scanning_ &&
+      if (naming_ && now - nameAskMs_ > NAME_WAIT_MS) {   // (1.4.0) a device that never answered: the next one
+        if (nameIdx_ < nFound_ && !found_[nameIdx_].name[0]) copyStr(found_[nameIdx_].name, sizeof found_[nameIdx_].name, "(no name)");
+        nameNext(nameIdx_ + 1);
+        dirty_ = true;
+      }
+      if (set_.role == R_SPEAKER && macSet(set_.btTarget) && !linkUp_ && !linking_ && !scanning_ && !naming_ &&
           (int32_t)(now - nextConnectMs_) >= 0) {
         wantConnect = true;
       }
@@ -3535,9 +3705,25 @@ void Audio::pairedOut(JsonArray a) {
         o["rssi"] = found_[k].rssi;
         o["in_range"] = true;
         o["cod"] = found_[k].cod;
-        o["audio"] = ((found_[k].cod >> 8) & 0x1F) == 4 || (found_[k].cod & (0x40000u | 0x200000u)) != 0;
+        o["audio"] = codAudio(found_[k].cod);
       }
   }
+}
+
+// (1.4.0) The next name to read after the inquiry, from `from` on: one at a time (the controller pages each device);
+// a device that does not answer within NAME_WAIT_MS is "(no name)" (loop()). g_mx held.
+void Audio::nameNext(size_t from) {
+  for (size_t i = from; i < nFound_; i++) {
+    if (found_[i].name[0]) continue;
+    if (esp_bt_gap_read_remote_name(found_[i].mac) == ESP_OK) {
+      naming_ = true;
+      nameIdx_ = i;
+      nameAskMs_ = millis() | 1;
+      return;
+    }
+    copyStr(found_[i].name, sizeof found_[i].name, "(no name)");
+  }
+  naming_ = false;
 }
 
 void Audio::onGap(esp_bt_gap_cb_event_t ev, esp_bt_gap_cb_param_t* p) {
@@ -3581,33 +3767,30 @@ void Audio::onGap(esp_bt_gap_cb_event_t ev, esp_bt_gap_cb_param_t* p) {
     }
     case ESP_BT_GAP_DISC_STATE_CHANGED_EVT: {
       Lk l;
+      bool was = scanning_;
       scanning_ = p->disc_st_chg.state == ESP_BT_GAP_DISCOVERY_STARTED;
-      if (!scanning_) {
-        // names not heard in the scan: asked one by one (the answers come as READ_REMOTE_NAME)
-        for (size_t i = 0; i < nFound_; i++)
-          if (!found_[i].name[0]) {
-            esp_bt_gap_read_remote_name(found_[i].mac);
-            break;
-          }
-      }
+      // names not heard in the scan: asked one by one (the answers come as READ_REMOTE_NAME)
+      if (!scanning_ && was) nameNext(0);
       dirty_ = true;
       break;
     }
     case ESP_BT_GAP_READ_REMOTE_NAME_EVT: {
       Lk l;
-      bool next = false;
-      for (size_t i = 0; i < nFound_; i++) {
+      size_t at = SIZE_MAX;
+      for (size_t i = 0; i < nFound_; i++)
         if (!memcmp(found_[i].mac, p->read_rmt_name.bda, 6)) {
-          if (p->read_rmt_name.stat == ESP_BT_STATUS_SUCCESS) copyStr(found_[i].name, sizeof found_[i].name, (const char*)p->read_rmt_name.rmt_name);
-          else copyStr(found_[i].name, sizeof found_[i].name, "(no name)");
-          next = true;
-          continue;
+          at = i;
+          if (p->read_rmt_name.stat == ESP_BT_STATUS_SUCCESS && p->read_rmt_name.rmt_name[0]) {
+            copyStr(found_[i].name, sizeof found_[i].name, (const char*)p->read_rmt_name.rmt_name);
+            for (char* c = found_[i].name; *c; c++)
+              if ((unsigned char)*c < 0x20 || *c == '"' || *c == '\\') *c = '?';
+          } else {
+            copyStr(found_[i].name, sizeof found_[i].name, "(no name)");
+          }
         }
-        if (next && !found_[i].name[0] && !scanning_) {
-          esp_bt_gap_read_remote_name(found_[i].mac);
-          break;
-        }
-      }
+      // (1.4.0) the next one, also when this answer was not the one asked (a page's own read)
+      if (naming_ && !scanning_) nameNext(at == SIZE_MAX ? nameIdx_ : at + 1);
+      dirty_ = true;
       break;
     }
     case ESP_BT_GAP_AUTH_CMPL_EVT: {

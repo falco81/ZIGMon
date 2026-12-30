@@ -34,7 +34,7 @@
 namespace gw {
 namespace sdcard {
 
-enum User : uint8_t { U_AUDIO = 1, U_DECK = 2, U_SCREEN = 4 };
+enum User : uint8_t { U_AUDIO = 1, U_DECK = 2, U_SCREEN = 4, U_FILES = 8 };
 
 // A user wants the card mounted (or not any more): the card's task acts on it within a moment. The first call starts
 // that task.
@@ -80,6 +80,19 @@ void ioFailed();
 // mounted or the queue is full, drop(arg) runs instead (on the caller's task, at once when the queue is full).
 typedef void (*Job)(void* arg);
 bool post(Job fn, void* arg, Job drop);
+
+// (1.1.0) The file manager (the System page, ZIGMon): the card wanted for 2 minutes after the last call - mounted also
+// while the audio module is off, let go again when nobody looks. Waits up to waitMs for it to mount; true when mounted.
+bool lease(uint32_t waitMs);
+// (1.1.0) The card's partitions (its first sector), its volume label and serial, the cluster size, the format's
+// progress: {"table": "mbr"|"superfloppy"|"gpt"|"none", "sectors", "parts": [{type, name, boot, start, sectors}],
+// "label", "serial", "cluster", "format": {phase, words, pct, elapsed_ms, error}}
+void info(JsonObject o);
+// (1.1.0) A file the audio module has open (plays or records it): not deleted or renamed under it
+void setInUse(bool (*fn)(const char* path));
+bool inUse(const char* path);
+// (1.1.0) The full path ("/sd/...") of a clean card path (sdlogic::fmClean)
+void fullAny(const char* path, char* out, size_t cap);
 
 // Formats the whole card as FAT32 (every file on it is lost) and mounts it again. Only when nothing holds it: 409 with
 // err while a file is open (a sound plays, a recording runs). 0 when done.

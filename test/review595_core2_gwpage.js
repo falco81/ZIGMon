@@ -303,26 +303,15 @@ const look = () => ({
           await p.click('.au-sd button[data-act="sd-record"]');
           await wait(800);
           ok(aposts.slice(n).some((x) => /sd_record$/.test(x[0]) && x[1].seconds === 20), W + 'Record to the card, 20 s: ' + JSON.stringify(aposts.slice(n)));
-          // Format: the button stays off until FORMAT is typed exactly
-          n = aposts.length;
-          await p.click('.au-sd button[data-act="sd-format"]');
-          await p.waitForSelector('#sheet input[data-key="sd_confirm"]', {timeout: 5000});
-          const dis = async () => p.evaluate(() => document.querySelector('#sheet button[data-act="sd-format-go"]').disabled);
-          ok(await dis(), W + 'Format off before anything is typed');
-          await p.fill('#sheet input[data-key="sd_confirm"]', 'format');
-          ok(await dis(), W + 'Format still off for "format"');
-          const said = await p.evaluate(() => document.querySelector('#sheet').innerText);
-          ok(/Every file on the card is erased/.test(said) && /FAT32/.test(said), W + 'the sheet says what it does: ' + said.slice(0, 200));
-          await p.fill('#sheet input[data-key="sd_confirm"]', 'FORMAT');
-          ok(!(await dis()), W + 'Format on once FORMAT is typed');
-          await p.click('#sheet button[data-act="sd-format-go"]');
-          await p.waitForFunction(() => /formatting/.test(((document.querySelector('.au-sd h2 .badge') || {}).textContent) || ''), null, {timeout: 5000});
-          ok(aposts.slice(n).filter((x) => /sd_format$/.test(x[0])).length === 1 && aposts.slice(n).find((x) => /sd_format$/.test(x[0]))[1].confirm === 'FORMAT', W + 'sd_format posted once with FORMAT');
-          await p.waitForFunction(() => /mounted/.test(((document.querySelector('.au-sd h2 .badge') || {}).textContent) || '') && !document.querySelector('.au-sd .au-sd-file') &&
-            /No sounds on the card yet/.test((document.querySelector('.au-sd') || {}).innerText || ''), null, {timeout: 10000}).catch(() => {});
-          a = await sdLook();
-          ok(/No sounds on the card yet/.test(a.text), W + 'formatted: empty, mounted again: ' + JSON.stringify(a.text.slice(0, 300)));
           await p.screenshot({path: cfg.shots + '/core2-' + vw[2] + '-microsd.png', fullPage: true});
+          // (sdcard 1.1.0) Format and every other folder are on the System page now: the card's button opens it at /rec
+          ok(!(await p.$('.au-sd button[data-act="sd-format"]')), W + 'no Format on the Audio page any more');
+          await p.click('.au-sd button[data-act="sd-system"]');
+          await p.waitForSelector('.sd-fm .sd-crumb.on', {timeout: 10000});
+          await wait(800);
+          const sys = await p.evaluate(() => ({hash: location.hash, crumb: (document.querySelector('.sd-fm .sd-crumb.on') || {}).textContent || '',
+            fmt: !!document.querySelector('.sd-card button[data-act="sd-format"]')}));
+          ok(sys.hash === '#/system' && sys.crumb === 'rec' && sys.fmt, W + 'the System page at /rec, Format there: ' + JSON.stringify(sys));
         } else {
           await p.screenshot({path: cfg.shots + '/core2-' + vw[2] + '-microsd.png', fullPage: true});
         }
