@@ -250,7 +250,7 @@
    "tuyalock_proto.cpp",
    "tuyalock_proto.h"
   ],
-  "sha": "a658b2c5c3ebbf69",
+  "sha": "a0e482d3796638a5",
   "version": "1.3.0"
  },
  "wifisniff": {
