@@ -859,12 +859,131 @@ class FakeGateway(object):
                           'mtime': 1798600000, 'kind': 'wav'},
                          {'path': '/rec/rec-20261230-174502.wav', 'name': 'rec-20261230-174502.wav', 'dir': 'rec', 'size': 960044,
                           'ms': 30000, 'mtime': 1798651502, 'kind': 'wav'}] if audio == 'core2' else []
+        # (esp32 sdcard 1.1.0, PROTOCOL.md 29) the card as the file manager sees it: every folder, real bytes; the calls kept
+        self.sd_fs, self.sd_calls, self.sd_fmt_at, self.sd_parts = self.sd_seed() if audio == 'core2' else {}, [], 0.0, {}
         if audio == 'pi':                # (5.93.2) the Raspberry Pi: BlueZ, a Bluetooth speaker as its output
             self.audio_peer = {'mac': 'AA:BB:CC:11:22:33', 'name': 'Fake Pi speaker', 'rssi': None, 'connected': True}
             self.audio_state.update({'output': 'bluetooth', 'record_from': 'bluetooth', 'bt_target': 'AA:BB:CC:11:22:33'})
         if audio:
             self.states.update({e['id']: {'available': True, 'value': v, 'busy': False, 'attrs': {}, 'last': None}
                                 for e, v in zip(AUDIO_ENTITIES, ['idle', 60, False, False, None])})
+
+    @staticmethod
+    def sd_wav(seconds=1.0, rate=16000):
+        import math
+        n = int(seconds * rate)
+        pcm = b''.join(int(8000 * math.sin(2 * math.pi * 440 * i / rate)).to_bytes(2, 'little', signed=True) for i in range(n))
+        head = b'RIFF' + (36 + len(pcm)).to_bytes(4, 'little') + b'WAVEfmt ' + (16).to_bytes(4, 'little') + \
+            (1).to_bytes(2, 'little') + (1).to_bytes(2, 'little') + rate.to_bytes(4, 'little') + (rate * 2).to_bytes(4, 'little') + \
+            (2).to_bytes(2, 'little') + (16).to_bytes(2, 'little') + b'data' + len(pcm).to_bytes(4, 'little')
+        return head + pcm
+
+    def sd_seed(self):
+        t = 1798600000
+        fs = {p: {'dir': True, 'mtime': t} for p in ('/', '/sounds', '/rec', '/zigmon', '/photos')}
+        fs['/sounds/doorbell.wav'] = {'dir': False, 'mtime': t, 'data': self.sd_wav(0.5)}
+        fs['/rec/rec-20261230-174502.wav'] = {'dir': False, 'mtime': 1798651502, 'data': self.sd_wav(1.5)}
+        fs['/zigmon/deck.bin'] = {'dir': False, 'mtime': t, 'data': bytes(range(256)) * 4}
+        fs['/notes.txt'] = {'dir': False, 'mtime': t, 'data': b'made up notes\n'}
+        return fs
+
+    def sdcard_handle(self, method, what, url, raw, body):
+        """(esp32 sdcard 1.1.0, PROTOCOL.md 29) /zigmon/v1/sdcard[/list|/mkdir|/rename|/delete|/format|/read|/upload]."""
+        sub = what[len('sdcard'):]
+        fs = self.sd_fs
+        with self.lock:
+            self.sd_calls.append([method, sub, dict(body) if sub != '/upload' else {'n': len(raw), 'q': url.query}])
+            if sub == '' and method == 'GET':
+                fmt = self.sd_fmt_at and time.time() - self.sd_fmt_at < 1.5
+                used = sum(len(v['data']) for v in fs.values() if not v['dir'])
+                card = {'slot': True, 'present': True, 'mounted': not fmt, 'rev': len(self.sd_calls), 'fs_ok': 'FAT32'}
+                if fmt:
+                    card['busy'] = 'formatting'
+                else:
+                    card.update(type='SDHC/SDXC', fs='FAT32', size=15931539456, total=15923150848, free=15923150848 - used)
+                lay = {'table': 'mbr', 'sectors': 31116288, 'parts': [{'type': 12, 'name': 'FAT32', 'boot': False, 'start': 8192, 'sectors': 31108096}],
+                       'label': 'CORE2', 'serial': '1A2B-3C4D', 'cluster': 32768}
+                if self.sd_fmt_at:
+                    lay['format'] = {'phase': 'fat', 'words': 'Writing the file allocation table', 'pct': 40, 'elapsed_ms': 500} if fmt else \
+                        {'phase': 'done', 'words': 'Done', 'pct': 100, 'elapsed_ms': 1500, 'error': ''}
+                return 200, {'ok': True, 'card': card, 'layout': lay, 'upload_max': 16384, 'read_max': 12288}
+            if method != 'POST':
+                return 405, {'ok': False, 'error': 'POST'}
+            if sub == '/format':
+                if body.get('confirm') != 'FORMAT':
+                    return 400, {'ok': False, 'error': 'confirm: type FORMAT'}
+                self.sd_fmt_at = time.time()
+                self.sd_fs = {p: {'dir': True, 'mtime': int(time.time())} for p in ('/', '/sounds', '/rec')}
+                return 200, {'ok': True, 'busy': 'formatting'}
+            if sub == '/upload':
+                q = parse_qs(url.query)
+                path = (q.get('path') or [''])[0]
+                off, total = int((q.get('offset') or ['0'])[0]), int((q.get('total') or ['0'])[0])
+                if not path.startswith('/') or '..' in path.split('/') or len(raw) > 16384:
+                    return 400, {'ok': False, 'error': 'path, a piece of 16 KB at most'}
+                part = self.sd_parts.get(path)
+                if off == 0:
+                    if path in fs and (q.get('replace') or ['0'])[0] != '1':
+                        return 409, {'ok': False, 'error': 'a file of that name is there already'}
+                    part = self.sd_parts[path] = b''
+                if part is None or len(part) != off:
+                    return 409, {'ok': False, 'error': 'a piece out of order', 'have': 0 if part is None else len(part)}
+                part += raw
+                self.sd_parts[path] = part
+                if len(part) == total:
+                    fs[path] = {'dir': False, 'mtime': int(time.time()), 'data': part}
+                    del self.sd_parts[path]
+                    return 200, {'ok': True, 'got': total, 'done': True, 'path': path}
+                return 200, {'ok': True, 'got': len(part)}
+            path = body.get('path') or ''
+            if not isinstance(path, str) or not path.startswith('/') or '..' in path.split('/'):
+                return 400, {'ok': False, 'error': 'path'}
+            if sub == '/list':
+                if path not in fs or not fs[path]['dir']:
+                    return 404, {'ok': False, 'error': 'no such folder on the card'}
+                ents = []
+                for k, v in fs.items():
+                    if k != '/' and (k.rsplit('/', 1)[0] or '/') == path:
+                        e = {'name': k.rsplit('/', 1)[1], 'dir': v['dir'], 'mtime': v['mtime']}
+                        if not v['dir']:
+                            e['size'] = len(v['data'])
+                        ents.append(e)
+                return 200, {'ok': True, 'path': path, 'entries': ents, 'more': False}
+            if sub == '/read':
+                f = fs.get(path)
+                if not f or f['dir']:
+                    return 404, {'ok': False, 'error': 'no such file on the card'}
+                off, ln = int(body.get('offset') or 0), min(int(body.get('length') or 12288), 12288)
+                piece = f['data'][off:off + ln]
+                return 200, {'ok': True, 'size': len(f['data']), 'offset': off, 'length': len(piece),
+                             'data': base64.b64encode(piece).decode(), 'eof': off + len(piece) >= len(f['data'])}
+            if sub == '/mkdir':
+                if path in fs:
+                    return 409, {'ok': False, 'error': 'that folder is there already'}
+                fs[path] = {'dir': True, 'mtime': int(time.time())}
+                return 200, {'ok': True, 'path': path}
+            if sub == '/rename':
+                to = body.get('to') or ''
+                if path not in fs:
+                    return 404, {'ok': False, 'error': 'not on the card'}
+                if to in fs:
+                    return 409, {'ok': False, 'error': 'something of that name is there already'}
+                for k in sorted(k for k in list(fs) if k == path or k.startswith(path + '/')):
+                    fs[to + k[len(path):]] = fs.pop(k)
+                return 200, {'ok': True, 'path': to}
+            if sub == '/delete':
+                if path not in fs:
+                    return 404, {'ok': False, 'error': 'not on the card'}
+                under = [k for k in fs if k.startswith(path + '/')]
+                if under and not body.get('recursive'):
+                    return 409, {'ok': False, 'error': 'the folder is not empty'}
+                n = sum(1 for k in under + [path] if not fs[k]['dir'])
+                for k in under + [path]:
+                    fs.pop(k, None)
+                self.sd_files = [f for f in self.sd_files if f['path'] != path]   # the audio module's list too
+                self.sd_rev += 1
+                return 200, {'ok': True, 'files': n, 'partial': False}
+        return 404, {'ok': False, 'error': 'not found'}
 
     def audio_caps(self):
         bt = self.audio == 'bt'
@@ -894,6 +1013,15 @@ class FakeGateway(object):
         """status, play, stop, volume, capture, capture/stop, bt/scan, bt/pair, bt/forget, bt/paired."""
         if what == 'status' and method == 'GET':
             return 200, self.audio_status()
+        if what == 'sd_delete' and method == 'POST' and self.audio == 'core2':   # (esp32 audio 1.3.0)
+            with self.lock:
+                p = body.get('path')
+                if not any(f['path'] == p for f in self.sd_files):
+                    return 404, {'ok': False, 'error': 'not on the card'}
+                self.sd_files = [f for f in self.sd_files if f['path'] != p]
+                self.sd_fs.pop(p, None)
+                self.sd_rev += 1
+                return 200, {'ok': True}
         if what == 'sd_files' and method == 'GET' and self.audio == 'core2':
             with self.lock:
                 self.sd_lists += 1
@@ -1046,7 +1174,7 @@ class FakeGateway(object):
             self.nonces.append((nonce, now))
             self.seen_nonces.append(nonce)
         try:
-            body = json.loads(raw) if raw and what != 'firmware/chunk' else {}   # a chunk is raw bytes
+            body = json.loads(raw) if raw and what not in ('firmware/chunk', 'sdcard/upload') else {}   # a chunk is raw bytes
         except ValueError:
             return self.answer(h, 400, {'ok': False, 'error': 'bad json'}, nonce)
         if not isinstance(body, dict):
@@ -1081,6 +1209,9 @@ class FakeGateway(object):
             if vkey(self.fw) < (1, 0, 3):
                 return self.answer(h, 404, {'ok': False, 'error': 'unknown'}, nonce)
             return self.section10(h, method, what, url, raw, body, nonce)
+        if (what == 'sdcard' or what.startswith('sdcard/')) and self.audio == 'core2':   # (esp32 sdcard 1.1.0, PROTOCOL.md 29)
+            st, out = self.sdcard_handle(method, what, url, raw, body)
+            return self.answer(h, st, out, nonce)
         if what.startswith('m/deck/') and self.board in ('m5stack-core2', 'rpi-zero2w'):   # (5.93.5) a Pi's HAT has the deck too
             call = what[len('m/deck/'):]
             with self.lock:

@@ -3168,3 +3168,48 @@ of omitting them silently: GET `/api/v1/system` and GET `/api/v1/modules` carry 
 the hello (`/zigmon/v1/hello`) carries the same list when it is not empty. Ids are module ids (`wifisniff`, `ir`, `rf433`,
 `blehid`, `lightremote`, `efr32radio`, `screen`, `deck` on the Pico 2 W); `why` is a sentence for people. Readers that do not
 know the key skip it; the list never names a module the gateway does register.
+
+## 29. The microSD card's file manager (an M5Stack Core2, sdcard 1.1.0, additive)
+
+The card in a Core2's slot (24.4.1) as a whole: every folder, not only `/sounds` and `/rec`. The same calls on the
+gateway's own page (`/api/sdcard...`, session + CSRF; its System page) and for ZIGMon (`/zigmon/v1/sdcard...`, signed as
+every call, its answers signed). They run outside the gateway lock; the card is mounted for 2 minutes after the last call,
+also with the audio module off (then let go: no current drawn by a card nobody uses). A board without a slot answers 404
+`this board has no microSD slot`; a firmware before it answers 404 `not found` (ZIGMon says: update it).
+
+**Paths.** `"/folder/name"`, canonical: one `/` between names, each 1-99 bytes (UTF-8 kept), none of `\ : * ? " < > |` or
+a control character, not `.` or `..`, not ending with a space or a dot (FAT would merge two names); 199 bytes at most.
+Anything else is 400 before the card is touched. `"/"` is the root (listed, never renamed, deleted or written).
+
+- `GET  /sdcard` -> `{card: (24.4.1's status), layout: {table: "mbr"|"superfloppy"|"gpt"|"none", sectors, parts: [{type,
+  name, boot, start, sectors}], label, serial ("XXXX-XXXX"), cluster (bytes), format?: {phase, words, pct, elapsed_ms,
+  written, fat, error?}}, upload_max: 16384, read_max: 12288}`. `parts` is read from the card's first sector (also when
+  it does not mount: an exFAT card shows its partition). `format.phase`: `unmount`, `start`, `fat` (the file allocation
+  table: `pct` 6-90 by the sectors f_mkfs wrote, counted by a write hook, against the table's size from the card's
+  size), `root`, `remount`, then `done` or `failed` (`error`).
+- `POST /sdcard/list {path}` -> `{path, entries: [{name, dir, size (files), mtime, odd? (a name made elsewhere that
+  this manager would refuse: shown, not renamed)}], files, dirs, bytes, more}` - 1000 entries at most (`more`).
+- `POST /sdcard/mkdir {path}` (its folder must exist; 409 when the name is taken).
+- `POST /sdcard/rename {path, to}`: a new name or another folder (409 when `to` exists, 400 into itself, 404 when `to`'s
+  folder is missing); a file the audio module plays or records is not renamed (409).
+- `POST /sdcard/delete {path, recursive?}`: a file, an empty folder, or with `recursive: true` a folder with everything in
+  it - in turns of 20 s at most (`partial: true`: call again); `{files, dirs, partial}`.
+- `POST /sdcard/format {confirm: "FORMAT"}` -> `{busy: "formatting"}`: the whole card as FAT32 (409 while a file is open);
+  poll `GET /sdcard` for its progress.
+- `POST /sdcard/upload?path=<url-encoded>&offset=N&total=T[&replace=1]` with the raw bytes of one piece (16 KB at most;
+  ZIGMon's signature covers the path with its query and the bytes). The pieces go to `<path>.part`, renamed to `path` when
+  `offset + bytes == total` (`{got, done: true, path}`), so a broken upload never leaves half a file under its name. A
+  piece whose offset is not where the `.part` file ends is 409 `{have}`: go on from there. 409 when the file exists and
+  `replace` is not set, 507 when the card has no room for `total`.
+- `POST /sdcard/read {path, offset, length (<= 12288)}` -> `{size, offset, length, mtime, data (base64), eof}` (ZIGMon's
+  download, piece by piece).
+- The page only: `POST /api/sdcard/pick {path}` then `POST /api/dl {"what":"sdcard"}` streams the file (core_download, the
+  one-time link of 60 s).
+
+**ZIGMon.** `POST /api/esp` (an administrator's): `sd_info`, `sd_list {path}`, `sd_mkdir {path}`, `sd_rename {path, to}`,
+`sd_delete {path, recursive}`, `sd_format {confirm}`, `sd_upload {path, offset, total, replace, data (base64, 16 KB)}` -
+the gateway's answers (no whole view). `GET /api/esp/sdfile?id=<gateway>&path=<path>[&dl=1]` streams a file to the browser
+as the gateway gives it (12 KB reads; the web page's `?api=esp-sdfile`). The Audio tab lists the recordings in `/rec` with
+its own (`On the card`): played and downloaded through `esp-sdfile`, deleted (`POST /api/audio {"action":"sd_delete",
+gw, path}`), or copied into ZIGMon (`{"action":"sd_copy", gw, path}`: a 16 kHz mono WAV read into ZIGMon's recordings,
+trigger `card`, its time from its name `rec-YYYYMMDD-HHMMSS.wav`, UTC).

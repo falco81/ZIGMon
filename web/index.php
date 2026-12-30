@@ -758,6 +758,63 @@ if (isset($_GET['api'])) {
                      'GET', null, 15.0);
         exit;
     }
+    if ($what === 'esp-sdfile' && $_SERVER['REQUEST_METHOD'] === 'GET') {
+        // (esp32 sdcard 1.1.0, PROTOCOL.md 29) a file on a gateway's microSD card - to hear in the page or (dl=1) to keep:
+        // the sign-in in its cookie, never from another site; streamed through as the daemon reads it from the gateway
+        if (zigmon_foreign_request()) {
+            http_response_code(403);
+            header('Content-Type: application/json; charset=utf-8');
+            echo json_encode(['ok' => false, 'error' => 'refused: this request was sent by another site']);
+            exit;
+        }
+        $gw = strtolower((string) ($_GET['id'] ?? ''));
+        $path = (string) ($_GET['path'] ?? '');
+        if (!preg_match('/^[0-9a-f]{12}$/', $gw) || $path === '' || strlen($path) > 200 || $path[0] !== '/' || preg_match('/[\x00-\x1f\x7f]/', $path)) {
+            http_response_code(400);
+            header('Content-Type: application/json; charset=utf-8');
+            echo json_encode(['ok' => false, 'error' => 'bad request']);
+            exit;
+        }
+        $dl = ($_GET['dl'] ?? '') === '1';
+        $url = 'http://' . ZIGMON_HOST . ':' . ZIGMON_PORT . '/api/esp/sdfile?id=' . $gw . '&path=' . rawurlencode($path) . ($dl ? '&dl=1' : '');
+        $fh = @fopen($url, 'rb', false, zigmon_download_context(600, zigmon_session()));
+        if ($fh === false) {
+            http_response_code(503);
+            header('Content-Type: application/json; charset=utf-8');
+            echo json_encode(['ok' => false, 'error' => 'the daemon is not responding']);
+            exit;
+        }
+        $status = 0;
+        $pass = [];
+        $type = 'application/octet-stream';
+        foreach (($http_response_header ?? []) as $h) {
+            if (preg_match('#^HTTP/\S+\s+(\d+)#', $h, $m)) { $status = (int) $m[1]; $pass = []; }
+            if (preg_match('/^(Content-Length:\s*\d{1,12}|Content-Disposition:\s*(inline|attachment); filename="[A-Za-z0-9._-]{1,80}")\s*$/i', $h, $m)) {
+                $pass[] = $m[1];
+            }
+            if (preg_match('#^Content-Type:\s*(audio/wav|audio/mpeg|application/octet-stream)\s*$#i', $h, $m)) { $type = $m[1]; }
+        }
+        header('Cache-Control: no-store');
+        if ($status !== 200) {
+            $body = (string) stream_get_contents($fh, 65536);
+            fclose($fh);
+            http_response_code($status ?: 502);
+            header('Content-Type: application/json; charset=utf-8');
+            echo json_decode($body, true) !== null ? $body : json_encode(['ok' => false, 'error' => 'refused']);
+            exit;
+        }
+        header('Content-Type: ' . $type);
+        header('X-Content-Type-Options: nosniff');
+        foreach ($pass as $h) {
+            header($h);
+        }
+        while (ob_get_level() > 0) {
+            ob_end_clean();
+        }
+        fpassthru($fh);
+        fclose($fh);
+        exit;
+    }
     if (($what === 'audio-sound' || $what === 'audio-recording') && $_SERVER['REQUEST_METHOD'] === 'GET') {
         // (5.90) a sound of the library or a recording as WAV - to hear in the page, or (dl=1) to keep: the sign-in
         // in its cookie, never from another site; streamed through, never held whole here
@@ -7527,6 +7584,53 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .esp-fb-sw{flex:0 0 auto}
   .esp-fb-empty > div{display:flex;flex-direction:column;gap:3px;min-width:0} .esp-fb-empty b{color:var(--tx);font-size:14px}
   .esp-fb-empty span{line-height:1.5}
+  /* (esp32 sdcard 1.1.0) a Core2's microSD card in its sheet: how full, the partitions, Format's progress, the file manager */
+  .esp-sd{display:flex;flex-direction:column;gap:16px}
+  .esp-sd-ov{display:flex;flex-direction:column;gap:12px;padding:16px;border:1px solid var(--line);border-radius:14px;background:var(--panel2)}
+  .esp-sd-h{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;font-variant-numeric:tabular-nums}
+  .esp-sd-used{font-size:20px;font-weight:650;letter-spacing:-.01em}
+  .esp-sd-pct{margin-left:auto;font-weight:650}
+  .esp-sd-bar{height:14px;border-radius:8px;background:var(--bg);border:1px solid var(--line);overflow:hidden;padding:2px}
+  .esp-sd-bar i{display:block;height:100%;border-radius:6px;background:linear-gradient(90deg,#58a6ff,#a371f7);box-shadow:0 0 10px rgba(88,166,255,.4);transition:width .6s ease}
+  .esp-sd-bar.low i{background:linear-gradient(90deg,#d29922,#f85149)}
+  .esp-sd-map{display:flex;gap:2px;height:26px;border-radius:9px;overflow:hidden;background:var(--bg);border:1px solid var(--line);padding:3px}
+  .esp-sd-map i{display:flex;align-items:center;justify-content:center;min-width:5px;border-radius:5px;overflow:hidden;font-style:normal;font-size:11.5px;font-weight:650;color:#0d1117}
+  .esp-sd-map i.fat{background:#3fb950} .esp-sd-map i.other{background:#39c5cf} .esp-sd-map i.gap{background:var(--line);color:var(--tx-dim)}
+  .esp-sd-parts{display:flex;flex-direction:column;gap:6px;font-size:13px}
+  .esp-sd-part{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-variant-numeric:tabular-nums}
+  .esp-sd-part .dot{width:10px;height:10px;border-radius:3px;display:inline-block} .esp-sd-part .dot.fat{background:#3fb950} .esp-sd-part .dot.other{background:#39c5cf}
+  .esp-sd-part .r{margin-left:auto;color:var(--tx-dim)}
+  .esp-sd-fmt{padding:12px 14px;border-radius:12px;border:1px solid rgba(210,153,34,.4);background:var(--warn-bg)}
+  .esp-sd-fmt.bad{border-color:rgba(248,81,73,.45)}
+  .esp-sd-fmt-h{display:flex;gap:10px;align-items:baseline;margin-bottom:8px} .esp-sd-fmt-h .esp-mono{margin-left:auto;color:var(--tx-dim);font-size:12.5px}
+  .esp-sd-fbar{height:10px;border-radius:6px;background:var(--bg);border:1px solid var(--line);overflow:hidden}
+  .esp-sd-fbar i{display:block;height:100%;background:linear-gradient(90deg,#d29922,#3fb950);transition:width .4s ease}
+  .esp-sd-steps{list-style:none;display:flex;flex-wrap:wrap;gap:4px 16px;margin:10px 0 0;padding:0;font-size:12.5px;color:var(--tx-dim)}
+  .esp-sd-steps li::before{content:'';display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--line);margin-right:6px}
+  .esp-sd-steps li.done{color:var(--tx)} .esp-sd-steps li.done::before{background:#3fb950}
+  .esp-sd-steps li.now{color:var(--tx);font-weight:650} .esp-sd-steps li.now::before{background:#d29922;box-shadow:0 0 0 3px rgba(210,153,34,.25)}
+  .esp-sd-acts{display:flex;gap:8px;justify-content:flex-end}
+  .esp-sd-fm{display:flex;flex-direction:column;gap:10px;padding:16px;border:1px solid var(--line);border-radius:14px;background:var(--panel2)}
+  .esp-sd-fm.drop{outline:2px dashed var(--info);outline-offset:3px}
+  .esp-sd-crumbs{display:flex;flex-wrap:wrap;align-items:center;gap:2px;font-size:14px}
+  .esp-sd-crumb{display:inline-flex;align-items:center;gap:6px;background:none;border:0;color:var(--info);padding:4px 8px;border-radius:8px;cursor:pointer;font:inherit;overflow-wrap:anywhere}
+  .esp-sd-crumb:hover{background:var(--panel)} .esp-sd-crumb.on{color:var(--tx);font-weight:650} .esp-sd-crumbs .sep{color:var(--tx-dim)}
+  .esp-sd-bar2{display:flex;flex-wrap:wrap;gap:8px;align-items:center} .esp-sd-bar2 > :first-child{flex:1 1 220px}
+  .esp-sd-sort{width:auto} .esp-sd-dir{min-width:36px}
+  .esp-sd-up{display:flex;flex-direction:column;gap:6px;font-size:12.5px}
+  .esp-sd-sum{font-size:12.5px;color:var(--tx-dim)}
+  .esp-sd-rows{display:flex;flex-direction:column;border:1px solid var(--line);border-radius:12px;overflow:hidden}
+  .esp-sd-row{display:flex;align-items:center;gap:10px;padding:8px 12px;border-top:1px solid var(--line);background:var(--panel);min-height:50px;text-align:left;color:inherit;font:inherit}
+  .esp-sd-row:first-child{border-top:0}
+  button.esp-sd-row{border-left:0;border-right:0;border-bottom:0;cursor:pointer;width:100%} button.esp-sd-row:first-child{border-top:0}
+  .esp-sd-upr b{margin-right:8px}
+  .esp-sd-open{display:flex;align-items:center;gap:10px;flex:1;min-width:0;background:none;border:0;padding:0;color:inherit;font:inherit;text-align:left}
+  button.esp-sd-open{cursor:pointer} button.esp-sd-open:hover b{color:var(--info)}
+  .esp-sd-ic{width:34px;height:34px;border-radius:10px;display:grid;place-items:center;flex:none;background:var(--panel2);border:1px solid var(--line);color:var(--tx-dim)}
+  .esp-sd-ic.dir{color:#e3b341;background:rgba(227,179,65,.1);border-color:rgba(227,179,65,.35)}
+  .esp-sd-tx{display:flex;flex-direction:column;min-width:0} .esp-sd-tx b{overflow-wrap:anywhere} .esp-sd-tx .dim{font-size:12px;font-variant-numeric:tabular-nums}
+  .esp-sd-ra{display:flex;gap:4px;margin-left:auto;flex:none} .esp-sd-ra .btn{min-width:34px;padding:0 8px;display:inline-flex;align-items:center;justify-content:center}
+  .esp-sd-del{color:var(--crit)}
   .esp-fb-note{padding:10px 14px;border-radius:12px;border:1px solid var(--line);background:var(--panel2);font-size:13px;color:var(--tx-dim);line-height:1.5}
   .esp-fb-note.warn{border-color:rgba(210,153,34,.4);background:var(--warn-bg)} .esp-fb-note.warn b{color:var(--warn)}
   /* (5.92) the deck of an M5Stack Core2 (the gateway's sheet) */
@@ -9624,6 +9728,10 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .aud-dh{font:700 11px var(--aud-mono);letter-spacing:.1em;color:var(--info);text-transform:uppercase;padding:14px 8px 6px}
   .aud-tr{padding:8px;border-top:1px solid #222935}
   .aud-tr.on{background:rgba(88,166,255,.08)}
+  /* (esp32 sdcard 1.1.0) a recording a gateway keeps on its microSD card: the same row, marked, its waveform unknown */
+  .aud-tr.card{background:linear-gradient(90deg,rgba(240,136,62,.06),transparent 40%)}
+  .aud-tr.card .wave canvas{opacity:.45}
+  .aud-ib.aud-copy.busy{opacity:.6;cursor:progress}
   .aud-tr .t{font-family:var(--aud-mono);font-weight:700}
   .aud-tr .src{color:var(--tx-dim);display:flex;align-items:center;gap:5px;min-width:0;overflow-wrap:anywhere}
   .aud-tr .src svg{width:12px;height:12px;flex:none}
@@ -50994,6 +51102,7 @@ var ESP_RMODE_TAG = {running: 'runs', assumed: 'assumed running', needs_image: '
   no_answer: 'not answering', starting: 'starting', off: 'module off'};
 var ESP_GW_SECS = [['overview', 'Overview', 'chip'], ['firmware', 'Firmware', 'layers'], ['radio', 'Radio', 'radio'],
   ['modules', 'Modules', 'mods'], ['fallback', 'Fallback', 'fallback'], ['deck', 'Deck', 'deckgrid'], ['pscreens', 'Display', 'deckgrid'],
+  ['sdcard', 'microSD card', 'sd'],   // (esp32 sdcard 1.1.0) a Core2's card: its use, Format, the file manager
   ['address', 'Address & key', 'key'], ['advanced', 'Advanced', 'gear']];
 ESP.view = {q: '', f: 'all', board: '', radio: '', dense: null};
 try { ESP.view.dense = localStorage.getItem('zigmon.espDense') || null; } catch (e) { /* a private window: tiles or the list by their number */ }
@@ -51646,7 +51755,8 @@ function espSheetDraw(fresh) {
   var mods = espGwMods(g), onN = mods.filter(function (m) { return m.enabled !== false; }).length;
   ESP_GW_SECS.forEach(function (sx) {
     if (sx[0] === 'deck' && !espDeckBoard(g)) return;   // (5.92) only a screen of its own shows a deck (5.93: and a Pi)
-    if (sx[0] === 'pscreens' && !espPsBoard(g)) return;   // (5.93) the Raspberry Pi's Pirate Audio display, (esp32 26.3) a Core2's
+    if (sx[0] === 'pscreens' && !espPsBoard(g)) return;
+    if (sx[0] === 'sdcard' && !espSdBoard(g)) return;   // (esp32 sdcard 1.1.0) a board with a card slot   // (5.93) the Raspberry Pi's Pirate Audio display, (esp32 26.3) a Core2's
     var b = el('button', 'esp-sh-nb');
     b.type = 'button'; b.dataset.sec = sx[0];
     b.innerHTML = espSvg(sx[2], 17);
@@ -51674,6 +51784,7 @@ function espSheetDraw(fresh) {
   add('fallback', function (sec) { espShFallback(sec, g); });   // (esp32 PROTOCOL.md 20)
   if (espDeckBoard(g)) add('deck', function (sec) { espShDeck(sec, g); });   // (5.92, esp32 PROTOCOL.md 25)
   if (espPsBoard(g)) add('pscreens', function (sec) { espShScreens(sec, g); });   // (5.93, esp32 PROTOCOL.md 26)
+  if (espSdBoard(g)) add('sdcard', function (sec) { espShSd(sec, g); });   // (esp32 sdcard 1.1.0, PROTOCOL.md 29)
   add('address', function (sec) { espShAddress(sec, g); });
   add('advanced', function (sec) { espShAdvanced(sec, g); });
   main.appendChild(body);
@@ -52055,6 +52166,371 @@ var ESP_DECK_QS = {
   rows: function () { return ESP_DECK_QS.all; },
   text: function (it) { return it.name + ' ' + (it.room || '') + ' ' + (it.kind || ''); }};
 // (5.93) the boards with a deck: the M5Stack Core2's touch screen and the Raspberry Pi's (the Pirate Audio HAT's deck page)
+/* ---- (esp32 sdcard 1.1.0, PROTOCOL.md 29) a Core2's microSD card in its sheet: how full it is and its partitions, Format with
+   its progress, and the file manager - any folder: breadcrumbs, the one search box (qsAttach), sort, new folder, upload in
+   16 KB pieces through ZIGMon, download streamed through ZIGMon (?api=esp-sdfile), rename / move, delete. Its state lives
+   here (ESP_SD), so a redraw of the sheet draws it again as it was (an upload goes on). */
+ESP_SVG.sd = '<path d="M8 3h8l4 4v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7zM9 3v4M12 3v4M15 3v4"/>';
+ESP_SVG.folder = '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>';
+ESP_SVG.sdup = '<path d="M12 19V5M5 12l7-7 7 7"/>';
+ESP_SVG.sdfile = '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8zM14 3v5h5"/>';
+var ESP_SD = {gw: null, path: '/', info: null, entries: [], sort: 'name', desc: false, q: '', up: null, err: '', loading: false, fmtSeen: false};
+var ESP_SD_PIECE = 16384;
+function espSdBoard(g) { return g.board === 'm5stack-core2'; }
+function espSdKind(f) { if (f.dir) return 'folder'; var m = /\.([A-Za-z0-9]{1,8})$/.exec(f.name); return m ? m[1].toLowerCase() : 'file'; }
+function espSdSize(n) { return n >= 1073741824 ? (n / 1073741824).toFixed(n >= 10737418240 ? 1 : 2) + ' GB' : sizeText(n || 0); }
+function espSdJoin(dir, n) { return (dir === '/' ? '' : dir) + '/' + n; }
+function espSdParent(p) { return p.lastIndexOf('/') > 0 ? p.slice(0, p.lastIndexOf('/')) : '/'; }
+function espSdNameOk(n) {
+  if (!n || n === '.' || n === '..' || /[\\/:*?"<>|\x00-\x1f\x7f]/.test(n) || /[ .]$/.test(n)) return false;
+  return new TextEncoder().encode(n).length < 100;
+}
+var ESP_SD_NAME_HELP = 'Up to 99 bytes; not \\ / : * ? " < > |, not ending with a space or a dot.';
+var ESP_SD_QS = {
+  fields: [
+    {k: 'name', label: 'Name', ex: 'doorbell.wav, rec-2026', get: function (f) { return f.name; }},
+    {k: 'kind', label: 'Kind', also: ['type'], ex: 'folder, wav, mp3', get: function (f) { return espSdKind(f); }},
+    {k: 'size', label: 'Size', ex: '86 KB, 3.0 MB', get: function (f) { return f.dir ? '' : sizeText(f.size || 0); }, suggest: false}],
+  rows: function () { return ESP_SD.entries || []; },
+  text: function (f) { return f.name; }};
+function espSdHost() { return document.querySelector('#esp-sheet .esp-sd'); }
+function espShSd(sec, g) {
+  espShHead(sec, 'microSD card', 'The card in the Core2\u2019s slot: how full it is, its partitions, every folder on it. Files go '
+    + 'through ZIGMon both ways (uploaded in 16 KB pieces, downloaded as the gateway reads them). It holds the Audio page\u2019s sounds '
+    + '(/sounds) and recordings (/rec) and the cache of the deck and the screens (/zigmon). FAT32 only.');
+  var host = el('div', 'esp-sd');
+  sec.appendChild(host);
+  if (ESP_SD.gw !== g.id) {
+    ESP_SD = {gw: g.id, path: '/', info: null, entries: [], sort: 'name', desc: false, q: '', up: null, err: '', loading: false, fmtSeen: false};
+    espSdInfo(g);
+  }
+  espSdDraw(g);
+}
+function espSdInfo(g) {
+  return espAsk({action: 'sd_info', id: g.id}, null).then(function (d) {
+    if (ESP_SD.gw !== g.id) return;
+    var was = ESP_SD.info, c = d.card || {}, f = (d.layout || {}).format;
+    var fmt = c.busy === 'formatting' || !!(f && !/^(done|failed|idle)$/.test(f.phase));
+    if (fmt) ESP_SD.fmtSeen = true;
+    ESP_SD.info = d; ESP_SD.err = '';
+    if (fmt) { clearTimeout(ESP_SD.fmtT); ESP_SD.fmtT = setTimeout(function () { if (espSdHost()) espSdInfo(g); }, 700); }
+    var wasFmt = ESP_SD.fmtWas; ESP_SD.fmtWas = fmt;
+    if (wasFmt && !fmt) { toast(f && f.phase === 'failed' ? 'The format failed: ' + (f.error || '') : 'The card is formatted (FAT32)', !(f && f.phase === 'failed')); ESP_SD.path = '/'; }
+    if (c.mounted && (!was || !(was.card || {}).mounted || (was.card || {}).rev !== c.rev || (wasFmt && !fmt))) return espSdList(g);
+    if (!c.mounted) ESP_SD.entries = [];
+    espSdDraw(g);
+  }, function (e) { if (ESP_SD.gw === g.id) { ESP_SD.err = (e && e.message) || String(e); espSdDraw(g); } });
+}
+function espSdList(g) {
+  ESP_SD.loading = true;
+  return espAsk({action: 'sd_list', id: g.id, path: ESP_SD.path}, null).then(function (d) {
+    ESP_SD.loading = false;
+    if (ESP_SD.gw !== g.id) return;
+    ESP_SD.entries = d.entries || []; ESP_SD.more = !!d.more; ESP_SD.err = '';
+    espSdDraw(g);
+  }, function (e) {
+    ESP_SD.loading = false;
+    if (e && e.status === 404 && ESP_SD.path !== '/') { ESP_SD.path = espSdParent(ESP_SD.path); return espSdList(g); }
+    ESP_SD.err = (e && e.message) || String(e); espSdDraw(g);
+  });
+}
+function espSdGo(g, p) { ESP_SD.path = p; ESP_SD.q = ''; espSdList(g); }
+function espSdDraw(g) {
+  var host = espSdHost();
+  if (!host) return;
+  host.textContent = '';
+  var d = ESP_SD.info, c = (d && d.card) || {}, l = (d && d.layout) || {}, f = l.format;
+  var fmt = c.busy === 'formatting' || !!(f && !/^(done|failed|idle)$/.test(f.phase));
+  if (ESP_SD.err) host.appendChild(el('div', 'esp-fb-note warn', ESP_SD.err));
+  if (!d) { if (!ESP_SD.err) host.appendChild(el('div', 'dim', 'Asking the gateway\u2026')); return; }
+  // the overview: the state, how full, the partitions
+  var ov = el('div', 'esp-sd-ov');
+  var head = el('div', 'esp-sd-h');
+  var pill = el('span', 'esp-status ' + (fmt ? 'wait' : c.mounted ? 'on' : c.present ? 'off' : 'dis'));
+  pill.appendChild(el('i')); pill.appendChild(el('span', '', fmt ? 'Formatting\u2026' : c.mounted ? 'Mounted' : c.present ? 'Not usable' : 'No card'));
+  head.appendChild(pill);
+  if (c.mounted && c.total) {
+    var used = Math.max(0, c.total - c.free), pct = used / c.total * 100;
+    head.appendChild(el('b', 'esp-sd-used', espSdSize(used)));
+    head.appendChild(el('span', 'dim', ' used of ' + espSdSize(c.total) + ' \u00b7 ' + espSdSize(c.free) + ' free'));
+    head.appendChild(el('span', 'esp-sd-pct', (pct < 1 && used ? '< 1' : Math.round(pct)) + ' %'));
+    ov.appendChild(head);
+    var bar = el('div', 'esp-sd-bar' + (pct > 90 ? ' low' : ''));
+    bar.setAttribute('role', 'meter'); bar.setAttribute('aria-label', 'Used'); bar.setAttribute('aria-valuenow', String(Math.round(pct)));
+    var fill = el('i'); fill.style.width = Math.max(used ? 0.6 : 0, pct).toFixed(2) + '%'; bar.appendChild(fill);
+    ov.appendChild(bar);
+  } else {
+    ov.appendChild(head);
+    if (!fmt && c.why) ov.appendChild(el('div', 'esp-fb-note', c.why));
+  }
+  var parts = (l.parts || []).slice().sort(function (a, b) { return a.start - b.start; }), total = l.sectors || 0;
+  if (total && parts.length) {
+    var map = el('div', 'esp-sd-map'), at = 0;
+    map.setAttribute('role', 'img'); map.setAttribute('aria-label', 'The card\u2019s partitions');
+    var seg = function (cls, label, n) {
+      var i = el('i', cls); i.style.flexGrow = String(n); i.title = label + ': ' + espSdSize(n * 512);
+      if (n / total > 0.08) i.appendChild(el('span', '', label));
+      map.appendChild(i);
+    };
+    parts.forEach(function (p) {
+      if (p.start > at) seg('gap', at === 0 ? 'reserved' : 'unallocated', p.start - at);
+      seg(/FAT/.test(p.name) ? 'fat' : 'other', p.name, p.sectors);
+      at = Math.max(at, p.start + p.sectors);
+    });
+    if (total > at) seg('gap', 'unallocated', total - at);
+    ov.appendChild(map);
+    var pl = el('div', 'esp-sd-parts');
+    parts.forEach(function (p, i) {
+      var r = el('div', 'esp-sd-part');
+      r.appendChild(el('i', 'dot ' + (/FAT/.test(p.name) ? 'fat' : 'other')));
+      r.appendChild(el('b', '', (l.table === 'superfloppy' ? 'Volume' : 'Partition ' + (i + 1)) + ' \u00b7 ' + p.name));
+      r.appendChild(el('span', 'esp-mono dim', 'type 0x' + ('0' + p.type.toString(16)).slice(-2) + (p.boot ? ' \u00b7 boot' : '')));
+      r.appendChild(el('span', 'r', espSdSize(p.sectors * 512) + ' from sector ' + p.start));
+      pl.appendChild(r);
+    });
+    ov.appendChild(pl);
+  }
+  ov.appendChild(espShFacts([
+    ['Card', c.mounted ? c.type : ''], ['Card size', c.size ? espSdSize(c.size) : total ? espSdSize(total * 512) : ''],
+    ['File system', c.mounted ? c.fs : ''], ['Volume label', c.mounted ? (l.label || '(none)') : ''],
+    ['Serial number', c.mounted ? l.serial : ''], ['Cluster size', c.mounted && l.cluster ? (l.cluster >= 1024 ? l.cluster / 1024 + ' KB' : l.cluster + ' bytes') : ''],
+    ['Partition table', total ? ({mbr: 'MBR', superfloppy: 'none (one volume)', gpt: 'GPT (not read)', none: 'none found'})[l.table] || '' : '']]));
+  // Format and its progress
+  if (f && (fmt || ESP_SD.fmtSeen)) {
+    var fb = el('div', 'esp-sd-fmt' + (f.phase === 'failed' ? ' bad' : ''));
+    var fh = el('div', 'esp-sd-fmt-h');
+    fh.appendChild(el('b', '', fmt ? 'Formatting: ' + (f.words || '') : f.phase === 'failed' ? 'The format failed' : 'Formatted (FAT32)'));
+    fh.appendChild(el('span', 'esp-mono', (f.pct || 0) + ' % \u00b7 ' + ((f.elapsed_ms || 0) / 1000).toFixed(1) + ' s'));
+    fb.appendChild(fh);
+    var pb = el('div', 'esp-sd-fbar'), pi = el('i'); pi.style.width = (f.pct || 0) + '%'; pb.appendChild(pi);
+    pb.setAttribute('role', 'progressbar'); pb.setAttribute('aria-valuenow', String(f.pct || 0));
+    fb.appendChild(pb);
+    var steps = el('ol', 'esp-sd-steps'), ks = [['unmount', 'Unmount'], ['start', 'Start the card'], ['fat', 'File allocation table'], ['root', 'Root folder'], ['remount', 'Mount']];
+    var now = ks.map(function (x) { return x[0]; }).indexOf(f.phase);
+    ks.forEach(function (x, i) { steps.appendChild(el('li', f.phase === 'done' || (now >= 0 && i < now) ? 'done' : x[0] === f.phase ? 'now' : '', x[1])); });
+    fb.appendChild(steps);
+    if (f.error) fb.appendChild(el('div', 'esp-fb-note warn', f.error));
+    ov.appendChild(fb);
+  }
+  var fa = el('div', 'esp-sd-acts');
+  var fbtn = espBtn('Format\u2026', 'trash', 'danger esp-sd-format');
+  fbtn.disabled = fmt || !(c.present || c.mounted) || !g.online;
+  fbtn.onclick = function () { espSdFormat(g); };
+  fa.appendChild(fbtn);
+  ov.appendChild(fa);
+  host.appendChild(ov);
+  // the file manager
+  var fm = el('div', 'esp-sd-fm');
+  var crumbs = el('nav', 'esp-sd-crumbs'); crumbs.setAttribute('aria-label', 'Folder');
+  var parts2 = ESP_SD.path.split('/').filter(Boolean);
+  var crumb = function (label, to, on) {
+    var b = el('button', 'esp-sd-crumb' + (on ? ' on' : '')); b.type = 'button'; b.dataset.path = to;
+    if (to === '/') b.innerHTML = espSvg('sd', 14);
+    b.appendChild(el('span', '', label));
+    b.onclick = function () { espSdGo(g, to); };
+    crumbs.appendChild(b);
+  };
+  crumb('microSD', '/', !parts2.length);
+  parts2.forEach(function (p, i) { crumbs.appendChild(el('span', 'sep', '/')); crumb(p, '/' + parts2.slice(0, i + 1).join('/'), i === parts2.length - 1); });
+  fm.appendChild(crumbs);
+  var bar2 = el('div', 'esp-sd-bar2');
+  var q = el('input'); q.type = 'text'; q.placeholder = 'Filter the files \u2014 kind:wav name:rec'; q.value = ESP_SD.q;
+  q.setAttribute('aria-label', 'Filter the files on the card'); q.dataset.key = 'sd-q';
+  q.oninput = function () { ESP_SD.q = q.value; espSdRows(g); };
+  bar2.appendChild(qsAttach(q, ESP_SD_QS));
+  var sort = el('select', 'esp-sd-sort'); sort.setAttribute('aria-label', 'Sort by');
+  [['name', 'Name'], ['mtime', 'Date'], ['size', 'Size'], ['kind', 'Kind']].forEach(function (o) { var op = el('option', '', o[1]); op.value = o[0]; if (o[0] === ESP_SD.sort) op.selected = true; sort.appendChild(op); });
+  sort.onchange = function () { ESP_SD.sort = sort.value; espSdRows(g); };
+  bar2.appendChild(sort);
+  var dirb = el('button', 'btn ghost esp-sd-dir' + (ESP_SD.desc ? ' desc' : '')); dirb.type = 'button'; dirb.textContent = ESP_SD.desc ? '\u2193' : '\u2191';
+  dirb.title = ESP_SD.desc ? 'Descending' : 'Ascending'; dirb.setAttribute('aria-label', 'Sort order');
+  dirb.onclick = function () { ESP_SD.desc = !ESP_SD.desc; espSdDraw(g); };
+  bar2.appendChild(dirb);
+  var nb = espBtn('New folder', 'plus', 'esp-sd-mkdir'); nb.disabled = !c.mounted || !!ESP_SD.up;
+  nb.onclick = function () { espSdName(g, 'New folder in ' + ESP_SD.path, '', 'Make the folder', function (n, b) {
+    return espAsk({action: 'sd_mkdir', id: g.id, path: espSdJoin(ESP_SD.path, n)}, b).then(function () { toast('Folder ' + n + ' made', true); return espSdList(g); });
+  }); };
+  bar2.appendChild(nb);
+  var inp = el('input'); inp.type = 'file'; inp.multiple = true; inp.hidden = true; inp.className = 'esp-sd-file';
+  inp.onchange = function () { var fs = Array.prototype.slice.call(inp.files); inp.value = ''; espSdUpload(g, fs); };
+  var ub = espBtn('Upload', 'upload', 'primary esp-sd-upload'); ub.disabled = !c.mounted || !!ESP_SD.up;
+  ub.onclick = function () { inp.click(); };
+  bar2.appendChild(ub); bar2.appendChild(inp);
+  fm.appendChild(bar2);
+  if (ESP_SD.up) {
+    var u = ESP_SD.up, upb = el('div', 'esp-sd-up');
+    upb.appendChild(el('div', 'esp-mono', 'Uploading ' + u.name + (u.n > 1 ? ' (' + (u.i + 1) + ' of ' + u.n + ')' : '') + ': ' + sizeText(u.sent) + ' of ' + sizeText(u.total)
+      + (u.rate ? ' \u00b7 ' + sizeText(u.rate) + '/s' : '')));
+    var ubar = el('div', 'esp-sd-fbar'), ui = el('i'); ui.style.width = (u.total ? Math.min(100, u.sent / u.total * 100) : 100).toFixed(1) + '%'; ubar.appendChild(ui);
+    upb.appendChild(ubar);
+    fm.appendChild(upb);
+  }
+  var sum = el('div', 'esp-sd-sum'); sum.id = 'esp-sd-sum'; fm.appendChild(sum);
+  var rows = el('div', 'esp-sd-rows'); fm.appendChild(rows);
+  fm.ondragover = function (e) { if (e.dataTransfer && Array.prototype.indexOf.call(e.dataTransfer.types, 'Files') >= 0) { e.preventDefault(); fm.classList.add('drop'); } };
+  fm.ondragleave = function (e) { if (!fm.contains(e.relatedTarget)) fm.classList.remove('drop'); };
+  fm.ondrop = function (e) { e.preventDefault(); fm.classList.remove('drop'); var fs = Array.prototype.slice.call(e.dataTransfer.files || []); if (fs.length) espSdUpload(g, fs); };
+  host.appendChild(fm);
+  espSdRows(g);
+}
+function espSdRows(g) {
+  var host = espSdHost();
+  var rows = host && host.querySelector('.esp-sd-rows');
+  if (!rows) return;
+  rows.textContent = '';
+  var c = ((ESP_SD.info || {}).card) || {};
+  var m = qsCompile(ESP_SD.q, ESP_SD_QS), all = ESP_SD.entries || [];
+  var list = (m ? all.filter(m) : all.slice());
+  var key = {name: function (f) { return f.name.toLowerCase(); }, mtime: function (f) { return f.mtime || 0; }, size: function (f) { return f.dir ? -1 : f.size || 0; }, kind: espSdKind}[ESP_SD.sort];
+  list.sort(function (a, b) { var ka = key(a), kb = key(b); return (b.dir - a.dir) || ((ka < kb ? -1 : ka > kb ? 1 : 0) * (ESP_SD.desc ? -1 : 1)) || a.name.localeCompare(b.name); });
+  var files = all.filter(function (f) { return !f.dir; }), dirs = all.length - files.length;
+  var sum = host.querySelector('.esp-sd-sum');
+  if (sum) sum.textContent = (dirs ? dirs + ' folder' + (dirs === 1 ? '' : 's') + ', ' : '') + files.length + ' file' + (files.length === 1 ? '' : 's')
+    + ' \u00b7 ' + sizeText(files.reduce(function (s, f) { return s + (f.size || 0); }, 0)) + (list.length !== all.length ? ' \u00b7 ' + list.length + ' shown' : '') + (ESP_SD.more ? ' \u00b7 the first 1000' : '');
+  if (ESP_SD.path !== '/') {
+    var up = el('button', 'esp-sd-row esp-sd-upr'); up.type = 'button'; up.dataset.name = '..';
+    up.innerHTML = espSvg('sdup', 16);
+    up.appendChild(el('b', '', 'Up')); up.appendChild(el('span', 'dim', espSdParent(ESP_SD.path)));
+    up.onclick = function () { espSdGo(g, espSdParent(ESP_SD.path)); };
+    rows.appendChild(up);
+  }
+  if (!list.length) {
+    rows.appendChild(el('div', 'esp-fb-note', !c.mounted ? 'No card mounted.' : all.length ? 'Nothing matches the filter.' : ESP_SD.loading ? 'Reading the folder\u2026' : 'This folder is empty: upload files or make a folder.'));
+    return;
+  }
+  list.forEach(function (f) {
+    var p = espSdJoin(ESP_SD.path, f.name);
+    var r = el('div', 'esp-sd-row' + (f.dir ? ' dir' : '')); r.dataset.name = f.name;
+    var open = el(f.dir ? 'button' : 'div', 'esp-sd-open');
+    if (f.dir) { open.type = 'button'; open.title = 'Open ' + f.name; open.onclick = function () { espSdGo(g, p); }; }
+    var ic = el('span', 'esp-sd-ic' + (f.dir ? ' dir' : '')); ic.innerHTML = espSvg(f.dir ? 'folder' : 'sdfile', 18); open.appendChild(ic);
+    var tx = el('span', 'esp-sd-tx');
+    tx.appendChild(el('b', '', f.name));
+    tx.appendChild(el('span', 'dim', [f.dir ? 'folder' : espSdKind(f).toUpperCase(), f.dir ? '' : sizeText(f.size || 0),
+      f.mtime > 315532800 ? stamp(f.mtime) : ''].filter(Boolean).join(' \u00b7 ')));
+    open.appendChild(tx);
+    r.appendChild(open);
+    var acts = el('span', 'esp-sd-ra');
+    if (!f.dir) {
+      var dl = el('a', 'btn ghost esp-sd-dl'); dl.href = '?api=esp-sdfile&id=' + encodeURIComponent(g.id) + '&path=' + encodeURIComponent(p) + '&dl=1';
+      dl.setAttribute('download', f.name); dl.title = 'Download'; dl.setAttribute('aria-label', 'Download ' + f.name); dl.innerHTML = espSvg('download', 15);
+      acts.appendChild(dl);
+    }
+    var rn = el('button', 'btn ghost esp-sd-ren'); rn.type = 'button'; rn.title = 'Rename or move'; rn.setAttribute('aria-label', 'Rename ' + f.name);
+    rn.innerHTML = espSvg('text', 15); rn.disabled = !!f.odd;
+    rn.onclick = function () { espSdRename(g, f, p); };
+    acts.appendChild(rn);
+    var dz = el('button', 'btn ghost esp-sd-del'); dz.type = 'button'; dz.title = 'Delete'; dz.setAttribute('aria-label', 'Delete ' + f.name);
+    dz.innerHTML = espSvg('trash', 15);
+    dz.onclick = function () {
+      zconfirm('Delete ' + f.name + '?', f.dir ? 'The folder and everything in it are removed from the card for good.' : 'It is removed from the card for good.', 'Delete', function () {
+        espAsk({action: 'sd_delete', id: g.id, path: p, recursive: !!f.dir}, dz).then(function (x) {
+          toast(f.name + ' deleted' + (f.dir && x.files ? ' (' + x.files + ' file' + (x.files === 1 ? '' : 's') + ')' : ''), true); espSdList(g);
+        }, function (e) { toast((e && e.message) || String(e), false); });
+      }, true);
+    };
+    acts.appendChild(dz);
+    r.appendChild(acts);
+    rows.appendChild(r);
+  });
+}
+function espSdName(g, title, value, ok, act) {
+  var inp = zText(value, 'a name');
+  inp.dataset.key = 'sd-name';
+  var gen;
+  zmodal(title, function (body) { body.appendChild(zField('Name', inp, ESP_SD_NAME_HELP)); },
+    [{words: 'Cancel', close: true}, {words: ok, cls: 'primary', go: function (b) {
+      var n = inp.value.trim();
+      if (!espSdNameOk(n)) { zmodalSaid(new Error('That name is not taken: ' + ESP_SD_NAME_HELP), gen); return; }
+      act(n, b).then(function () { closeZModal(); }, function (e) { zmodalSaid(e, gen); });
+    }}], 'narrow');
+  gen = ZM.gen;
+}
+function espSdRename(g, f, p) {
+  var nm = zText(f.name, 'a name'), dir = zText(ESP_SD.path, '/folder');
+  nm.dataset.key = 'sd-name'; dir.dataset.key = 'sd-folder';
+  var gen;
+  zmodal((f.dir ? 'Rename the folder ' : 'Rename ') + f.name, function (body) {
+    body.appendChild(zField('Name', nm, ESP_SD_NAME_HELP));
+    body.appendChild(zField('In the folder', dir, 'Change it to move ' + (f.dir ? 'the folder' : 'the file') + ' (the folder must be on the card).'));
+  }, [{words: 'Cancel', close: true}, {words: 'Save', cls: 'primary', go: function (b) {
+    var n = nm.value.trim(), dv = dir.value.trim().replace(/\/+$/, '') || '/';
+    if (!espSdNameOk(n) || dv[0] !== '/') { zmodalSaid(new Error('A name: ' + ESP_SD_NAME_HELP + ' A folder: starting with /.'), gen); return; }
+    var to = espSdJoin(dv, n);
+    if (to === p) { closeZModal(); return; }
+    espAsk({action: 'sd_rename', id: g.id, path: p, to: to}, b).then(function () {
+      closeZModal(); toast(espSdParent(to) === ESP_SD.path ? 'Renamed to ' + n : 'Moved to ' + to, true); espSdList(g);
+    }, function (e) { zmodalSaid(e, gen); });
+  }}], 'narrow');
+  gen = ZM.gen;
+}
+function espSdFormat(g) {
+  var inp = zText('', 'FORMAT');
+  inp.dataset.key = 'sd-confirm';
+  var gen;
+  zmodal('Format ' + g.name + '\u2019s microSD card?', function (body) {
+    body.appendChild(el('p', '', 'Every file on the card is erased: the sounds, the recordings, the cache of the deck and the screens and anything else. '
+      + 'The whole card becomes one FAT32 volume (the one the gateway reads). A sound that plays or a recording that runs must stop first.'));
+    body.appendChild(zField('Type FORMAT to go on', inp, ''));
+  }, [{words: 'Cancel', close: true}, {words: 'Format the card', cls: 'danger esp-sd-format-go', go: function (b) {
+    if (inp.value !== 'FORMAT') { zmodalSaid(new Error('Type FORMAT (in capitals) to format the card.'), gen); return; }
+    espAsk({action: 'sd_format', id: g.id, confirm: 'FORMAT'}, b).then(function () {
+      closeZModal(); toast('Formatting the card (FAT32)\u2026', true); ESP_SD.fmtSeen = true; ESP_SD.fmtWas = true; espSdInfo(g);
+    }, function (e) { zmodalSaid(e, gen); });
+  }}], 'narrow');
+  gen = ZM.gen;
+}
+function espSdB64(u8) {
+  var s = '';
+  for (var i = 0; i < u8.length; i += 8192) s += String.fromCharCode.apply(null, u8.subarray(i, i + 8192));
+  return btoa(s);
+}
+function espSdUpload(g, files) {
+  if (ESP_SD.up) return;
+  var total = files.reduce(function (a, f) { return a + f.size; }, 0), t0 = Date.now(), okN = 0, sentAll = 0;
+  var next = function (i) {
+    if (i >= files.length) {
+      ESP_SD.up = null;
+      if (okN) toast(okN === 1 ? files[0].name + ' is on the card' : okN + ' files are on the card', true);
+      return espSdList(g);
+    }
+    var file = files[i];
+    if (!espSdNameOk(file.name)) { toast(file.name + ': a name the card does not take', false); sentAll += file.size; return next(i + 1); }
+    var p = espSdJoin(ESP_SD.path, file.name);
+    var there = (ESP_SD.entries || []).filter(function (e) { return e.name.toLowerCase() === file.name.toLowerCase(); })[0];
+    var go = function (replace) {
+      var off = 0;
+      var piece = function () {
+        return file.slice(off, Math.min(file.size, off + ESP_SD_PIECE)).arrayBuffer().then(function (ab) {
+          var u8 = new Uint8Array(ab);
+          return post('esp-admin', {action: 'sd_upload', id: g.id, path: p, offset: off, total: file.size, replace: replace, data: espSdB64(u8)}).then(function (x) {
+            if (x && x.ok === false && typeof x.have === 'number') { sentAll -= off - x.have; off = x.have; return piece(); }   // from where the card has it
+            off += u8.length; sentAll += u8.length;
+            var secs = (Date.now() - t0) / 1000;
+            ESP_SD.up = {name: file.name, i: i, n: files.length, sent: sentAll, total: total, rate: secs > 1 ? sentAll / secs : 0};
+            espSdDraw(g);
+            if (x.done || off >= file.size) { okN++; return next(i + 1); }
+            return piece();
+          });
+        });
+      };
+      ESP_SD.up = {name: file.name, i: i, n: files.length, sent: sentAll, total: total};
+      espSdDraw(g);
+      return piece();
+    };
+    if (there && there.dir) { toast(file.name + ': a folder of that name is there', false); sentAll += file.size; return next(i + 1); }
+    if (there) {   // asked first; a no (or the question closed) skips this file
+      return zask('Replace ' + file.name + '?', 'A file of that name is in this folder already.', 'Replace', true).then(function (yes) {
+        if (yes) return go(true);
+        sentAll += file.size;
+        return next(i + 1);
+      });
+    }
+    return go(false);
+  };
+  ESP_SD.up = {name: files[0] ? files[0].name : '', i: 0, n: files.length, sent: 0, total: total};
+  next(0).then(null, function (e) { ESP_SD.up = null; toast('The upload stopped: ' + ((e && e.message) || e), false); espSdList(g); });
+}
 function espDeckBoard(g) { return g.board === 'm5stack-core2' || g.board === 'rpi-zero2w'; }
 // (esp32 PROTOCOL.md 26.3) a display that draws ZIGMon's screens: the Pi's Pirate Audio HAT, the Core2's touch screen
 function espPsBoard(g) { return g.board === 'rpi-zero2w' || g.board === 'm5stack-core2'; }
@@ -59818,7 +60294,9 @@ var AUD_SVG = {
   pir: '<circle cx="12" cy="12" r="2" fill="currentColor"/><path d="M8.5 8.5a5 5 0 0 0 0 7M15.5 8.5a5 5 0 0 1 0 7M5.6 5.6a9 9 0 0 0 0 12.8M18.4 5.6a9 9 0 0 1 0 12.8"/>',
   bolt: '<path d="M13 2 4 14h7l-1 8 9-12h-7z"/>',
   more: '<circle cx="5" cy="12" r="1.5" fill="currentColor"/><circle cx="12" cy="12" r="1.5" fill="currentColor"/><circle cx="19" cy="12" r="1.5" fill="currentColor"/>',
-  wave: '<path d="M2 12h2M6 8v8M10 4v16M14 7v10M18 10v4M22 12h-2"/>'
+  wave: '<path d="M2 12h2M6 8v8M10 4v16M14 7v10M18 10v4M22 12h-2"/>',
+  sd: '<path d="M8 3h8l4 4v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7zM9 3v4M12 3v4M15 3v4"/>',   // (esp32 sdcard 1.1.0) a microSD card
+  copy: '<rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/>'
 };
 function audSvg(n, s) {
   return '<svg width="' + (s || 16) + '" height="' + (s || 16) + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" '
@@ -59917,6 +60395,9 @@ function audTakeStatus(r) {
   // (esp32 audio 1.3.0) the gateways' microSD sounds changed: their pads again
   var sig = JSON.stringify(audSdSounds().map(function (x) { return [x.id, x.gws]; }));
   if (sig !== AUD.sdSig) { AUD.sdSig = sig; if (AUD.data && $('aud-lib')) audPaintPads(); }
+  // (esp32 sdcard 1.1.0) the recordings on their cards changed: the tape log again
+  var rsig = JSON.stringify(audCardRecs().map(function (x) { return [x.id, x.len_ms, x.bytes]; }));
+  if (rsig !== AUD.cardSig) { AUD.cardSig = rsig; if (AUD.data && $('aud-rows')) audPaintTape(); }
 }
 /* (esp32 audio 1.3.0) the sounds on the gateways' own microSD cards (an M5Stack Core2): a pad each ("sd:/sounds/x.wav"),
    played by the gateways whose card has it - nothing streamed */
@@ -61057,20 +61538,42 @@ function audDayRel(ts) {
   return k === audDayKey(now) ? 'today' : k === audDayKey(now - 86400) ? 'yesterday' : '';
 }
 function audTrig(r) {
+  if (r.card) return {w: 'card', cls: 'org', icon: 'sd', text: 'On the card \u00b7 ' + r.gw_name};   // (esp32 sdcard 1.1.0)
+  if (r.trigger === 'card') return {w: 'copied', cls: 'info', icon: 'copy', text: 'Copied from the card' + (r.by ? ' \u00b7 ' + r.by : '')};
   if (r.trigger === 'rule') return {w: 'rule', cls: 'crit', icon: 'pir', text: 'Rule: ' + (r.rule || '?')};
   if (r.trigger === 'live') return {w: 'live', cls: 'pur', icon: 'ear', text: 'Live listen'};
   if (r.trigger === 'action') return {w: 'action', cls: 'org', icon: 'bolt', text: r.rule || r.by || 'An action'};
   return {w: 'manual', cls: 'info', icon: 'hand', text: 'Manual' + (r.by ? ' \u00b7 ' + r.by : '')};
 }
+/* (esp32 sdcard 1.1.0) the recordings the gateways keep on their own microSD cards (/rec, as the status lists them), as rows
+   of the same tape log - marked "On the card", played and downloaded through ZIGMon, copied into ZIGMon, deleted there */
+function audCardRecs() {
+  var out = [];
+  AUD.gws.forEach(function (g) {
+    ((g.sd && g.sd.mounted && g.sd.files) || []).forEach(function (f) {
+      if (f.dir !== 'rec') return;
+      var m = /^rec-(\d{4})(\d\d)(\d\d)-(\d\d)(\d\d)(\d\d)\.wav$/i.exec(f.name);
+      var at = m ? Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]) / 1000 : (f.mtime || 0);
+      out.push({id: 'card-' + g.id + '-' + f.path, card: true, gw: g.id, gw_name: g.name, path: f.path, name: f.name,
+                at: at, len_ms: f.ms || 0, bytes: f.size || 0, peaks: null, trigger: 'card'});
+    });
+  });
+  return out;
+}
+function audAllRecs() {
+  return ((AUD.data && AUD.data.recordings) || []).concat(audCardRecs()).sort(function (a, b) { return (b.at || 0) - (a.at || 0); });
+}
+function audCardUrl(r, dl) { return '?api=esp-sdfile&id=' + encodeURIComponent(r.gw) + '&path=' + encodeURIComponent(r.path) + (dl ? '&dl=1' : ''); }
 var AUD_QS = {
   fields: [
     {k: 'gateway', label: 'Gateway', ex: 'Garage, Lounge', get: function (r) { return r.gw_name; }},
-    {k: 'trigger', label: 'Trigger', ex: 'rule, manual, live', get: function (r) { return audTrig(r).w; }},
+    {k: 'trigger', label: 'Trigger', ex: 'rule, manual, live, card', get: function (r) { return audTrig(r).w; }},
+    {k: 'where', label: 'Kept', also: ['kept'], ex: 'zigmon, card', get: function (r) { return r.card ? 'card' : 'zigmon'; }},
     {k: 'rule', label: 'Rule', ex: 'PIR hall', get: function (r) { return r.rule || ''; }},
     {k: 'date', label: 'Date', ex: 'today, yesterday, 2026-12-24', get: function (r) { return [audDayRel(r.at), audDayKey(r.at)].filter(Boolean); }},
     {k: 'length', label: 'Length', ex: '0:30, 2:10', get: function (r) { return audMs(r.len_ms); }}],
-  rows: function () { return (AUD.data && AUD.data.recordings) || []; },
-  text: function (r) { return [r.gw_name, audTrig(r).text, r.rule, r.by, audDayKey(r.at), audDayRel(r.at)].join(' '); }};
+  rows: function () { return audAllRecs(); },
+  text: function (r) { return [r.gw_name, audTrig(r).text, r.rule, r.by, r.name, audDayKey(r.at), audDayRel(r.at)].join(' '); }};
 function audPaintTape() {
   var host = $('aud-tape');
   if (!host || !AUD.data) return;
@@ -61119,14 +61622,15 @@ function audPaintTape() {
   var opts = [[7, '7 DAYS'], [14, '14 DAYS'], [30, '30 DAYS'], [60, '60 DAYS'], [90, '90 DAYS'], [365, '1 YEAR'], [0, 'NEVER']];
   if (!opts.some(function (o) { return String(o[0]) === want; })) opts.push([AUD.data.days, AUD.data.days + ' DAYS']);
   fillSelect(days, opts.map(function (o) { return [String(o[0]), o[1]]; }), want);
-  var total = recs.reduce(function (a, r) { return a + (r.bytes || 0); }, 0);
-  $('aud-tape-note').textContent = recs.length + ' \u00b7 ' + sizeText(total) + ' \u00b7 this server only';
+  var total = recs.reduce(function (a, r) { return a + (r.bytes || 0); }, 0), cards = audCardRecs();
+  $('aud-tape-note').textContent = recs.length + ' \u00b7 ' + sizeText(total) + ' \u00b7 this server'
+    + (cards.length ? ' \u00b7 ' + cards.length + ' on the gateways\u2019 cards' : '');
   audPaintRows();
 }
 function audPaintRows() {
   var list = $('aud-rows');
   if (!list) return;
-  var recs = (AUD.data && AUD.data.recordings) || [];
+  var recs = audAllRecs();
   var q = $('aud-q'), m = q ? qsCompile(q.value, AUD_QS) : null;
   var shown = m ? recs.filter(m) : recs;
   $('aud-found').textContent = m ? shown.length + ' found' : recs.length + ' recording' + (recs.length === 1 ? '' : 's');
@@ -61146,8 +61650,9 @@ function audPaintRows() {
       list.appendChild(el('div', 'aud-dh', '\u2500\u2500 ' + (rel ? rel + ' \u00b7 ' : '') + words + ' \u00b7 ' + cnt[k]));
     }
     var on = AUD.rec && AUD.rec.id === r.id;
-    var row = el('div', 'aud-tr' + (on ? ' on' : ''));
+    var row = el('div', 'aud-tr' + (on ? ' on' : '') + (r.card ? ' card' : ''));
     row.dataset.rec = r.id;
+    if (r.card) row.dataset.path = r.path;
     var d2 = new Date(r.at * 1000);
     row.appendChild(el('span', 't', ('0' + d2.getHours()).slice(-2) + ':' + ('0' + d2.getMinutes()).slice(-2)));
     var tg = audTrig(r), tc = el('span', 'trg');
@@ -61170,8 +61675,18 @@ function audPaintRows() {
     pb.setAttribute('aria-label', (on && !AUD.rec.audio.paused ? 'Pause' : 'Play') + ' the recording of ' + r.gw_name + ' at ' + row.firstChild.textContent);
     pb.onclick = function () { audRecPlay(r, null); };
     acts.appendChild(pb);
+    if (r.card) {   // (esp32 sdcard 1.1.0) into ZIGMon's recordings: then an ordinary recording here
+      var cp = el('button', 'aud-ib aud-copy'); cp.type = 'button'; cp.innerHTML = audSvg('copy', 13);
+      cp.title = 'Copy to ZIGMon'; cp.setAttribute('aria-label', 'Copy ' + r.name + ' from ' + r.gw_name + ' to ZIGMon');
+      cp.onclick = function () {
+        cp.disabled = true; cp.classList.add('busy');
+        audDo({action: 'sd_copy', gw: r.gw, path: r.path}, r.name + ' is copied to ZIGMon').then(function () { audLoad(); },
+          function () {}).then(function () { cp.disabled = false; cp.classList.remove('busy'); });
+      };
+      acts.appendChild(cp);
+    }
     var dl = el('a', 'aud-ib');
-    dl.href = '?api=audio-recording&id=' + encodeURIComponent(r.id) + '&dl=1';
+    dl.href = r.card ? audCardUrl(r, true) : '?api=audio-recording&id=' + encodeURIComponent(r.id) + '&dl=1';
     dl.setAttribute('download', '');
     dl.innerHTML = audSvg('dl', 13);
     dl.title = 'Download the WAV'; dl.setAttribute('aria-label', 'Download the recording as WAV');
@@ -61179,10 +61694,12 @@ function audPaintRows() {
     var del = el('button', 'aud-ib danger'); del.type = 'button'; del.innerHTML = audSvg('del', 13);
     del.title = 'Delete'; del.setAttribute('aria-label', 'Delete the recording');
     del.onclick = function () {
-      zconfirm('Delete this recording?', r.gw_name + ', ' + d2.toLocaleString('en-GB') + ', ' + audMs(r.len_ms) + '. It is deleted from this server for good.',
+      zconfirm('Delete this recording?', r.gw_name + ', ' + d2.toLocaleString('en-GB') + ', ' + audMs(r.len_ms) + (r.card
+        ? '. It is deleted from the gateway\u2019s microSD card for good (' + r.path + ').' : '. It is deleted from this server for good.'),
                'Delete it', function () {
         if (AUD.rec && AUD.rec.id === r.id) audRecStop();
-        audDo({action: 'rec_delete', id: r.id}, 'the recording is deleted').then(function () { audLoad(); });
+        audDo(r.card ? {action: 'sd_delete', gw: r.gw, path: r.path} : {action: 'rec_delete', id: r.id}, 'the recording is deleted')
+          .then(function () { if (r.card) audPoll(); audLoad(); });
       });
     };
     acts.appendChild(del);
@@ -61207,11 +61724,11 @@ function audRecPlay(r, at) {
     return;
   }
   audRecStop();
-  var a = new Audio('?api=audio-recording&id=' + encodeURIComponent(r.id));
+  var a = new Audio(r.card ? audCardUrl(r, false) : '?api=audio-recording&id=' + encodeURIComponent(r.id));
   AUD.rec = {id: r.id, audio: a};
   a.addEventListener('loadedmetadata', function () { if (at !== null && a.duration) a.currentTime = at * a.duration; });
   a.addEventListener('timeupdate', function () {
-    var row = document.querySelector('#aud-rows .aud-tr[data-rec="' + r.id + '"]');
+    var row = Array.prototype.filter.call(document.querySelectorAll('#aud-rows .aud-tr'), function (x) { return x.dataset.rec === r.id; })[0];
     if (row && row._draw && a.duration) row._draw(a.currentTime / a.duration);
   });
   a.addEventListener('ended', function () { audRecStop(); });

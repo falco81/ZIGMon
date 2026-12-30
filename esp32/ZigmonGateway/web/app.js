@@ -2960,6 +2960,7 @@ function qsTake(i) {
     const box = h('input', { type: 'search', placeholder: 'Filter: name, kind, size, date', 'aria-label': 'Filter the files on the card', autocomplete: 'off', spellcheck: 'false' });
     ui.q = box;
     ui.qs = SD_QS(() => st.entries);
+    ui.match = () => qsCompile(box.value, ui.qs);   // the rows the box asks for (null: all)
     box.addEventListener('input', () => draw());
     ui.sortSel = h('select.sd-sort', { 'aria-label': 'Sort by' }, [['name', 'Name'], ['mtime', 'Date'], ['size', 'Size'], ['kind', 'Kind']].map(([v, t]) => h('option', { value: v }, t)));
     ui.sortSel.addEventListener('change', () => { st.sort = ui.sortSel.value; draw(); });
@@ -3078,7 +3079,7 @@ function qsTake(i) {
         ui.crumbs.appendChild(h('span.sd-sep', '/'));
         ui.crumbs.appendChild(h('button.sd-crumb' + (i === parts.length - 1 ? '.on' : ''), { type: 'button', 'data-path': to, onclick: () => go(to) }, p));
       });
-      const m = qsCompile(ui.q.value, ui.qs);
+      const m = ui.match();
       const rows = (m ? st.entries.filter(m) : st.entries.slice());
       const key = { name: (f) => f.name.toLowerCase(), mtime: (f) => f.mtime || 0, size: (f) => f.dir ? -1 : f.size || 0, kind: (f) => sdKind(f) };
       const k = key[st.sort];
@@ -7013,6 +7014,7 @@ function qsTake(i) {
     const box = h('input', { type: 'search', placeholder: 'Filter: name, folder, kind', 'aria-label': 'Filter the files on the card', autocomplete: 'off', spellcheck: 'false' });
     ui.sdQ = box;
     ui.sdQs = AU_SD_QS(() => ctx.au.sd.files);
+    ui.sdMatch = () => qsCompile(box.value, ui.sdQs);   // the rows the box asks for (null: all)
     box.addEventListener('input', () => auSdDrawList(ctx));
     ui.sdCount = h('span.au-sec-n');
     ui.sdList = h('div.list.au-sd-files');
@@ -7056,7 +7058,7 @@ function qsTake(i) {
   function auSdDrawList(ctx) {
     const ui = ctx.au.ui, files = ctx.au.sd.files;
     if (!ui || !ui.sdList) return;
-    const m = qsCompile(ui.sdQ.value, ui.sdQs);
+    const m = ui.sdMatch();
     const shown = (m ? files.filter(m) : files.slice()).sort((a, b) => (a.dir === b.dir ? 0 : a.dir === 'sounds' ? -1 : 1) || (b.mtime || 0) - (a.mtime || 0) || a.name.localeCompare(b.name));
     setText(ui.sdCount, files.length ? (shown.length === files.length ? String(files.length) : shown.length + ' / ' + files.length) : '');
     clear(ui.sdList);
