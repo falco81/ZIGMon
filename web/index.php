@@ -28309,7 +28309,8 @@ function optionGroup(value, label) {
   // lights, the way one would look for them - not in a heading of their own
   if (v.indexOf('script:') === 0) return 'Little scripts';   // its own heading, not among the sockets
   if (v === '{ip}') return 'An address the press carries';
-  if (v === 'tell') return 'Ask it something';
+  if (v === 'tell' || v.indexOf('tell:') === 0) return 'Ask it something';   // (5.96.4) "tell me: ..." too, not among the sockets
+  if (v.indexOf('audio:') === 0) return 'Audio';                                 // (5.96.4) every audio output, a gateway's, one gone
   if (v === '*') return 'Sockets';
   if (v === '*lights') return 'Lights';
   var head = String(label || '');
