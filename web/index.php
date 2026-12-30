@@ -58164,7 +58164,10 @@ function flCmd(line, until, ms) {
 }
 /* A command run to its next prompt: the answer, without the echo and the prompt. */
 function flRun(line, ms) {
-  return flCmd(line, /zgw> /, ms || 10000).then(function (t) {
+  // (5.96.2) done at the prompt after its own echo: the previous command's prompt, late (a Pico's console), ended this
+  // one before its answer and the step failed with no words ("Wi-Fi ... Error" while it connected)
+  var head = String(line).trim().split(/\s+/).slice(0, 2).join(' ').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return flCmd(line, new RegExp(head + '[\\s\\S]*?\\nzgw> '), ms || 10000).then(function (t) {
     var echo = false;                                       // its echo is the first line typed back; an answer may read the same
     return t.replace(/\r/g, '').split('\n').filter(function (l) {
       if (!echo && l.trim() === line.trim()) { echo = true; return false; }
