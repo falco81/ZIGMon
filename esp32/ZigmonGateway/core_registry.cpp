@@ -154,7 +154,19 @@ int setEnabled(Module* m, bool on, const char* by, bool* reboot, String& err) {
     err = String(m->name()) + " is being switched right now: try again in a moment";
     return 409;
   }
-  if (health::safeMode()) { err = "safe mode: the modules are not running; restart normally first"; return 409; }
+  if (health::safeMode()) {
+    // (1.15.9) safe mode: a module may be switched OFF (kept so - it then stays off when the gateway restarts normally,
+    // the way out of a module that crashes it at its start); switching one ON waits for the normal start
+    if (on) { err = "safe mode: the modules are not running; switch on after a normal restart"; return 409; }
+    if (m->ownsSwitch()) {
+      err = String(m->name()) + " keeps its switch with its settings: restart normally first";
+      return 409;
+    }
+    if (!wantEnabled(m)) return 0;
+    saveEnabled(m, false);
+    LOGW("modules", "%s switched off by %s in safe mode: it stays off after a normal restart", m->id(), by ? by : "?");
+    return 0;
+  }
   char why[220];
   if (on && !m->enabled() && m->parent()) {   // (1.5.0) a submodule runs on its parent
     Module* p = find(m->parent());

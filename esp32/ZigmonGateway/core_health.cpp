@@ -1,6 +1,8 @@
 // ZIGMon ESP32 Gateway - health and recovery (see core_health.h).
 #include "core_health.h"
 
+#include "esp_timer.h"
+
 #include <Preferences.h>
 #include <time.h>
 
@@ -128,7 +130,10 @@ void leaveSafeMode(const char* by) {
 
 void loop() {
   uint32_t up = monoS();
-  if (!g_stableDone && up >= STABLE_S) {
+  // (1.15.9) how long THIS start has run - not monoS(), which on a Raspberry Pi is the Pi's own uptime (a service that
+  // crashed at its start counted as stable at once, so its safe mode never came)
+  const uint32_t ranS = (uint32_t)(esp_timer_get_time() / 1000000LL);
+  if (!g_stableDone && ranS >= STABLE_S) {
     g_stableDone = true;
     if (!g_safe) putBoot(onStable(BootRecord{g_early, true}));   // safe mode stays until it is left
   }

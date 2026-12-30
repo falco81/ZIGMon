@@ -35,6 +35,7 @@
 #include "freertos/task.h"
 
 #include "audio_logic.h"
+#include "core_signal.h"
 #include "core_board.h"
 #include "core_config.h"
 #include "core_crypto.h"
@@ -424,10 +425,9 @@ class Audio : public Module {
 #if GW_WITH_BT_CLASSIC
     // Bluedroid's memory was handed back at boot (btClassicInUse() below read the switch as off): a restart brings it
     if (btMemReleased(BT_MODE_CLASSIC_BT)) return false;
-    if (!btUp()) {
-      lastError("Bluetooth did not start (see the log)");
-      return true;   // on, in "error": the page says why
-    }
+    // (1.15.9) not here at the start: in loop(), once the network and HTTPS run and only when the settings need it
+    btWant_ = btNeeded(set_.role, GW_IS_CORE2 != 0, builtin_, micBuiltin_);
+    btTried_ = false;
 #endif
 #if !GW_IS_LINUX
     claimPins();
@@ -946,6 +946,8 @@ class Audio : public Module {
   uint32_t jobN_ = 0;
   // Bluetooth
   bool btOk_ = false;
+  bool btWant_ = false, btTried_ = false;   // (1.15.9) Bluetooth Classic wanted by the settings; its start tried once
+  void btMaybeStart();
   bool srcInit_ = false, sinkInit_ = false;
   bool linkUp_ = false, linking_ = false, mediaUp_ = false, mediaAsk_ = false, absVol_ = false, avrcUp_ = false;
   uint8_t peer_[6] = {0};
@@ -986,7 +988,7 @@ class Audio : public Module {
 // ---- the state ------------------------------------------------------------------------------------------------------
 State Audio::stateNow() const {
   if (!started_ && enabled()) return S_IDLE;
-  if (caps_.btClassic && !btOk_ && started_) return S_ERROR;
+  if (caps_.btClassic && btWant_ && !btOk_ && started_ && btTried_) return S_ERROR;
   if (capOn_ && cap_.upload) return S_CAPTURING;
   if (pl_.playing()) return (caps_.btClassic && !mediaUp_) ? S_CONNECTING : S_PLAYING;
   if (capOn_) return S_CAPTURING;
@@ -2263,8 +2265,34 @@ void Audio::capTask() {
 }
 
 // ---- loop: the entities, the reconnects, the role, the pins -----------------------------------------------------------
+// (1.15.9) Bluetooth Classic started when the settings want it, after the network and HTTPS have taken their internal
+// RAM, and only when there is room left for it - else the audio runs without it and says why (it used to start at
+// the module's start and, on a Core2, the network then ran out of RAM: abort, a restart loop)
+void Audio::btMaybeStart() {
+#if GW_WITH_BT_CLASSIC
+  bool want = btNeeded(set_.role, GW_IS_CORE2 != 0, builtin_, micBuiltin_);   // the settings may have changed
+  if (want && !btWant_) btTried_ = false;                                     // newly wanted: tried again
+  btWant_ = want;
+  if (!btWant_ || btOk_ || btTried_ || !signal::httpsUp() || millis() < 8000) return;
+  btTried_ = true;
+  size_t fr = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+  size_t lb = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+  if (!btRoom(fr, lb)) {
+    char t[200];
+    snprintf(t, sizeof t, "not enough internal RAM for Bluetooth Classic: %u KB free (largest %u KB), it takes about 70 KB "
+             "and 20 KB must stay free - the built-in speaker and microphone work without it", (unsigned)(fr / 1024),
+             (unsigned)(lb / 1024));
+    LOGW(MOD, "%s", t);
+    lastError(t);
+    return;
+  }
+  if (!btUp()) lastError("Bluetooth did not start (see the log)");
+#endif
+}
+
 void Audio::loop() {
   if (!started_) return;
+  btMaybeStart();
   const uint32_t now = millis();
   bool emit[N_ENT] = {false};
   bool saveN = false;

@@ -461,7 +461,23 @@ static void testSiren() {
   CHECK(lo > 55 && lo < 85 && hi > 135 && hi < 165);
 }
 
+// (1.15.9) Bluetooth Classic only when the settings need it, and only with room for it: a Core2 started it always, and
+// then ran out of internal RAM with Wi-Fi and HTTPS (abort, a restart loop)
+static void testBtNeeded() {
+  CHECK(!btNeeded(R_OFF, true, false, false) && !btNeeded(R_OFF, false, false, false));   // off: never
+  CHECK(btNeeded(R_SPEAKER, false, true, true));                                           // not a Core2: its role
+  CHECK(!btNeeded(R_SPEAKER, true, true, true));                                           // Core2, built-in speaker + mic
+  CHECK(btNeeded(R_SPEAKER, true, false, true));                                           // ... the Bluetooth speaker
+  CHECK(btNeeded(R_SPEAKER, true, true, false));                                           // ... recording from the link
+  CHECK(btNeeded(R_HEADPHONES, true, true, true));                                         // headphones: a TV sends
+  CHECK(!btNeeded(R_BOTH, true, true, true) && btNeeded(R_BOTH, true, false, true));
+  CHECK(!btRoom(81 * 1024, 79 * 1024));                                                    // the Core2 after HTTPS
+  CHECK(!btRoom(150 * 1024, 20 * 1024));                                                   // no large enough block
+  CHECK(btRoom(120 * 1024, 64 * 1024));
+}
+
 int main() {
+  testBtNeeded();
   testLiveVolume();
   testGain();
   testUp2();

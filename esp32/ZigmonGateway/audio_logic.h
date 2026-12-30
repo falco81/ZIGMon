@@ -171,6 +171,24 @@ class Player {
 
 // ---- the settings -------------------------------------------------------------------------------------------------
 enum Role : uint8_t { R_OFF = 0, R_SPEAKER = 1, R_HEADPHONES = 2, R_BOTH = 3 };
+
+// (1.15.9) Whether Bluetooth Classic (Bluedroid, ~70 KB of internal RAM) is to start at all: never for the role "off",
+// and on an M5Stack Core2 only when the sound goes to the Bluetooth speaker, a recording comes from the Bluetooth link
+// or the role is headphones - its built-in speaker and microphone need none. A Core2 started it always, at its start,
+// and with Wi-Fi and HTTPS after it ran out of internal RAM (abort, a restart loop).
+inline bool btNeeded(uint8_t role, bool core2, bool outBuiltin, bool inBuiltin) {
+  if (role == R_OFF) return false;
+  if (!core2) return true;
+  if (role == R_HEADPHONES) return true;
+  bool plays = role == R_SPEAKER || role == R_BOTH;
+  return (plays && !outBuiltin) || !inBuiltin;
+}
+// ... and whether there is room for it now (after the network and HTTPS took theirs): it takes about 70 KB of internal
+// RAM in pieces of up to ~32 KB, and 20 KB must stay free for the rest of the gateway
+const size_t BT_CLASSIC_NEED = 90 * 1024, BT_CLASSIC_BLOCK = 32 * 1024;
+inline bool btRoom(size_t freeInternal, size_t largestBlock) {
+  return freeInternal >= BT_CLASSIC_NEED && largestBlock >= BT_CLASSIC_BLOCK;
+}
 const char* roleName(uint8_t r);           // "off" | "speaker" | "headphones" | "both"
 int parseRole(const char* s);              // -1 if unknown ("microphone" is taken as "headphones")
 

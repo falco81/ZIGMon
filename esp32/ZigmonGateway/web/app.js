@@ -1433,7 +1433,7 @@ function qsTake(i) {
     const leave = h('button.primary', { type: 'button' }, icon('power'), 'Restart normally');
     leave.addEventListener('click', () => withBusy(leave, async () => { await api('/recovery/leave-safe', {}); awaitReboot('The gateway restarts normally, with its modules.', 'Safe mode', '#/'); }));
     const b = banner('crit', 'shield', h('b', 'Safe mode. '), 'The gateway started with the network and this page only - no module runs - because ' + (x.safe_reason || 'it crashed early three times in a row') +
-      '. Look at the log (System), switch off or restore what crashed it, then restart normally.', h('div', { style: 'margin-top:10px' }, leave));
+      '. Look at the log (System) and its crash (Console: coredump); switch off the module that crashed it with its switch (it stays off), then restart normally.', h('div', { style: 'margin-top:10px' }, leave));
     b.style.marginBottom = 'var(--gap)';
     return b;
   }
