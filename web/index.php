@@ -7894,6 +7894,11 @@ $who_js  = json_encode($who, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AM
   .esp-mod-h .esp-mod-all{width:auto;margin:0 2px 0 0;flex:0 0 auto;accent-color:var(--ok);transform:scale(1.15);cursor:pointer}
   .esp-mod-cnt{margin-left:auto;font-size:11.5px;font-weight:600;color:var(--ok);font-variant-numeric:tabular-nums;white-space:nowrap}
   .esp-tag.new{background:color-mix(in srgb,var(--info,#3b82f6) 18%,transparent);color:var(--info,#3b82f6);border-color:color-mix(in srgb,var(--info,#3b82f6) 40%,transparent);font-weight:600}
+  /* (rename) a thing renamed on its gateway: the same device; one kept as gone, re-attached by hand */
+  .esp-tag.renamed{background:color-mix(in srgb,var(--ok,#16a34a) 14%,transparent);color:var(--ok,#16a34a);border-color:color-mix(in srgb,var(--ok,#16a34a) 40%,transparent)}
+  .esp-gone-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:6px 0;border-top:1px solid var(--line)}
+  .esp-gone-row .esp-ent-n{flex:1 1 180px}
+  .esp-gone-row select{max-width:240px}
   .esp-mod-cnt.none{color:var(--tx-mut)}
   .esp-ent > .esp-ic{color:var(--info)}
   .esp-ent.unused{opacity:.5}
@@ -58896,6 +58901,14 @@ function espDetect(g, inWizard) {
         var what = tp[0] + (e.actions && e.actions.length ? ' · ' + e.actions.join(', ') : ' · read only');
         en.appendChild(el('span', '', what));
         lab.appendChild(en);
+        var rn = (r.renamed || []).filter(function (x) { return x.id === e.id; })[0];
+        if (rn && (rn.from || rn.was !== e.name)) {
+          // (rename) the same thing under a new name or id: its device, history, deck keys and rules kept
+          var rt = el('span', 'esp-tag renamed', 'renamed from ' + (rn.was || rn.from));
+          rt.title = 'The same ' + (tp[0] || 'thing').toLowerCase() + ' as before' + (rn.from ? ' (it was ' + rn.from + ')' : '')
+            + ': its history, deck keys, rules, scenes and buttons stay with it';
+          lab.appendChild(rt);
+        }
         if ((r.pending || []).indexOf(e.id) >= 0) {
           var nw = el('span', 'esp-tag new', 'new');     // (5.82.3) came after the choice: off until ticked
           nw.title = 'It came after you chose what to use: nothing of it is recorded until you tick it and Use these';
@@ -58912,6 +58925,49 @@ function espDetect(g, inWizard) {
       sync();
       holder.appendChild(mod);
     });
+    // (rename) what the gateway no longer describes, kept with its history: one renamed there that ZIGMon could not
+    // tell is the same (an older firmware, nothing it reports alike) is re-attached here to what it is now
+    var kept = (r.kept_gone || []).filter(function (k) { return !k.module_off; });
+    if (kept.length) {
+      var gm = el('div', 'esp-mod');
+      var gh = el('div', 'esp-mod-h');
+      gh.appendChild(el('b', '', 'No longer on ' + g.name));
+      gh.appendChild(el('span', 'esp-mod-sub', 'kept with their history: renamed on the gateway? Choose what each is now'));
+      gm.appendChild(gh);
+      kept.forEach(function (k) {
+        var line = el('div', 'esp-gone-row');
+        var tp = ESP_TYPE[k.type] || ESP_TYPE.unknown;
+        line.appendChild(espIcon(tp[1], 18));
+        var kn = el('span', 'esp-ent-n');
+        kn.appendChild(el('b', '', k.name));
+        kn.appendChild(el('span', '', tp[0] + ' · ' + k.id));
+        line.appendChild(kn);
+        var same = [];
+        mods.forEach(function (m) {
+          if (m.id !== k.module) return;
+          (m.entities || []).forEach(function (e) { if (e.type === k.type) same.push([e.id, e.name + ' (' + e.id + ')']); });
+        });
+        if (same.length) {
+          var sel = zSelect([['', 'It is now…']].concat(same), '');
+          sel.setAttribute('aria-label', 'What ' + k.name + ' is now');
+          var go = el('button', 'btn cmd', 'Re-attach');
+          go.type = 'button';
+          go.disabled = true;
+          go.title = 'The thing chosen becomes this one: its history, deck keys, rules, scenes and buttons';
+          sel.onchange = function () { go.disabled = !sel.value; };
+          go.onclick = function () {
+            espAsk({action: 'reattach', id: g.id, entity: k.id, to: sel.value}, go).then(function (x) {
+              toast((x && x.message) || 'Re-attached', true);
+              run(null);
+            }, function (e) { toast(String(e.message || e), false); });
+          };
+          line.appendChild(sel);
+          line.appendChild(go);
+        }
+        gm.appendChild(line);
+      });
+      holder.appendChild(gm);
+    }
   };
   var run = function (b) {
     holder.innerHTML = '';
