@@ -936,6 +936,12 @@ def screen_api(p, body):
         return 200, dict(SCR_POWER)
     if p == '/m/screen/x/pin_status' and body is None:
         return 200, scr_pin_status()
+    if p == '/m/screen/x/pin_set' and body is not None:   # (1.16.1) set from the page: 4-8 digits, the lock on
+        if not re.fullmatch(r'[0-9]{4,8}', str(body.get('pin') or '')):
+            return 400, {'ok': False, 'error': 'pin: 4 to 8 digits'}
+        SCR_PIN.update(set=True, fails=0)
+        SCR_SET['pin_lock'] = True
+        return 200, dict(scr_pin_status(), ok=True)
     if p == '/m/screen/x/pin_remove' and body is not None:
         SCR_PIN.update(set=False, fails=0, removed=SCR_PIN['removed'] + 1)
         SCR_SET['pin_lock'] = False

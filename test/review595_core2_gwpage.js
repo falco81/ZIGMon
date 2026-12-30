@@ -189,15 +189,32 @@ const look = () => ({
         await p.waitForFunction(() => /not set/.test(((document.querySelector('.c2-lock') || {}).innerText) || ''), null, {timeout: 5000});
         s = await p.evaluate(look);
         ok(removes.length === 1, W + 'Remove PIN posted once: ' + removes.length);
-        ok(s.lock && s.lock.badge === 'off' && s.lock.sw === false && s.lock.swOff === true && s.lock.rmOff === true,
-          W + 'removed: off, the switch and Remove PIN unavailable: ' + JSON.stringify(s.lock));
-        ok(s.lock && /Set a PIN on the display first/.test(s.lock.text), W + 'says where a PIN is set: ' + JSON.stringify(s.lock));
+        ok(s.lock && s.lock.badge === 'off' && s.lock.sw === false && s.lock.swOff === false && s.lock.rmOff === true,
+          W + 'removed: off, the switch still usable, Remove PIN unavailable: ' + JSON.stringify(s.lock));
+        ok(s.lock && /Switch it on to set a PIN/.test(s.lock.text), W + 'says how a PIN is set: ' + JSON.stringify(s.lock));
+        // (1.16.1) the switch with no PIN: a dialog asks it twice; a mismatch is refused, the same twice sets it and the lock on
+        const pinSets = [];
+        p.on('request', (r) => { if (r.method() === 'POST' && /\/api\/m\/screen\/x\/pin_set$/.test(r.url())) pinSets.push(JSON.parse(r.postData() || '{}')); });
+        await p.click('.pa-set .c2-lock label.switch');
+        await p.waitForSelector('#sheet input[data-key="pin1"]', {timeout: 5000});
+        await p.fill('#sheet input[data-key="pin1"]', '4821');
+        await p.fill('#sheet input[data-key="pin2"]', '4822');
+        await p.click('#sheet button[data-act="pin_save"]');
+        await wait(400);
+        ok(pinSets.length === 0 && /do not match/.test(await p.evaluate(() => document.querySelector('#sheet').innerText)), W + 'two different PINs: refused, nothing sent');
+        await p.fill('#sheet input[data-key="pin2"]', '4821');
+        await p.click('#sheet button[data-act="pin_save"]');
+        await p.waitForFunction(() => /\bset\b/.test(((document.querySelector('.c2-lock') || {}).innerText) || '') && !/not set/.test(((document.querySelector('.c2-lock') || {}).innerText) || ''), null, {timeout: 5000});
+        s = await p.evaluate(look);
+        ok(pinSets.length === 1 && pinSets[0].pin === '4821', W + 'the PIN sent once: ' + pinSets.length);
+        ok(s.lock && s.lock.sw === true && s.lock.rmOff === false, W + 'the PIN set: the lock on, Remove PIN offered: ' + JSON.stringify(s.lock));
+        ok(!(await p.evaluate(() => (document.querySelector('#sheet input[data-key="pin1"]') || {}).value)), W + 'the dialog gone, no PIN left in a field');
         await p.screenshot({path: cfg.shots + '/core2-' + vw[2] + '-lock.png', fullPage: true});
       } else {
         await p.waitForSelector('.pa-set .c2-lock', {timeout: 10000});
         await wait(500);
         s = await p.evaluate(look);
-        ok(s.lock && /not set/.test(s.lock.text) && s.lock.swOff === true && !s.wide, W + 'the lock card on a phone, after the removal: ' + JSON.stringify(s.lock));
+        ok(s.lock && /only its salted hash/.test(s.lock.text) && s.lock.swOff === false && !s.wide, W + 'the lock card on a phone, the PIN set from the page: ' + JSON.stringify(s.lock));
       }
       // (screen 1.5.0) the IMU's switch: shown (the Core2 has one), off by default, saved when switched on
       if (vw[2] === 'desktop') {

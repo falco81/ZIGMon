@@ -51292,6 +51292,8 @@ function espGwWebOpen(g, plain, ev) {
   };
   post('esp-admin', {action: 'sso', id: g.id}).then(function (r) {
     var url = r && typeof r.url === 'string' && r.url.indexOf(plain) === 0 ? r.url : plain;
+    // (5.96.1) after the gateway restarts, its page comes back here to be signed in again
+    if (/#sso=/.test(url)) url += '&back=' + encodeURIComponent(location.origin + location.pathname + '#esp-sso=' + g.id);
     go(url, r && r.signed_in ? '' : (r && r.why) || 'the sign-in could not be asked for');
   }, function (e) {
     go(plain, (e && e.message) || 'the sign-in could not be asked for');
@@ -58092,7 +58094,9 @@ function flOpenConsole() {
             if (i < all.length - 1) { flLog(mine.part.replace(/\x1b\[[0-9;]*[A-Za-z]/g, '')); mine.part = ''; }
           });
           (mine.waiters || []).slice().forEach(function (w) { w.check(); });
-          pump();
+          // (5.96.1) the next read after a turn of the event loop: a port that answers at once, again and again (a Pico
+          // coming back after its flash: empty reads), chained reads without end and froze the browser
+          setTimeout(pump, r.value && r.value.length ? 0 : 50);
         }, function () {});
       };
       pump();
@@ -58136,7 +58140,8 @@ function flWaitFor(re, ms, from) {
   var start = from === undefined ? 0 : Math.max(0, from);
   return new Promise(function (res, rej) {
     var w = {check: function () {
-      var t = mine.con.slice(start);
+      // (5.96.1) its last 16 kB at most: the whole console each time, chunk by chunk, was slow enough to stall the page
+      var t = mine.con.slice(Math.max(start, mine.con.length - 16384));
       if (re.test(t)) { done(); res(t); }
     }};
     var timer = setTimeout(function () { done(); rej(new Error('no answer from its console')); }, ms);
@@ -59441,6 +59446,20 @@ function espDetect(g, inWizard) {
           line.appendChild(sel);
           line.appendChild(go);
         }
+        // (5.96.1) one that no longer exists: deleted for good, with its history
+        var del = el('button', 'btn cmd danger', 'Delete');
+        del.type = 'button';
+        del.setAttribute('data-act', 'gone-delete');
+        del.title = 'It no longer exists: its device and its history go';
+        del.onclick = function () {
+          zconfirm('Delete ' + k.name, k.name + ' (' + k.id + ') no longer exists on ' + g.name + ': its device and all its history are deleted. Rules, scenes and buttons that used it lose it.', 'Delete', function () {
+            espAsk({action: 'forget_entity', id: g.id, entity: k.id, history: true}, del).then(function (x) {
+              toast((x && x.message) || 'Deleted', true);
+              run(null);
+            }, function (e) { toast(String(e.message || e), false); });
+          }, true);
+        };
+        line.appendChild(del);
         gm.appendChild(line);
       });
       holder.appendChild(gm);
@@ -63500,6 +63519,23 @@ try {
 /* (5.63) #alerts/<id>: the overview, with that standing alert first in the band and marked */
 var alertAsked = alertFocusFromHash();
 if (alertAsked) { try { history.replaceState(null, '', '#overview'); } catch (e) {} setTimeout(alertFocusShow, 300); }
+// (5.96.1) #esp-sso=<gateway>[&to=<route>]: a gateway's page that was signed in from here comes back after its restart
+// (its session lived in its RAM): signed in again, straight back to the page it showed
+(function () {
+  var m = (location.hash || '').match(/^#esp-sso=([0-9a-f]{12})(?:&to=([^&]*))?$/);
+  if (!m) return;
+  try { history.replaceState(null, '', '#overview'); } catch (e) {}
+  var to = '';
+  try { to = decodeURIComponent(m[2] || ''); } catch (e) { to = ''; }
+  if (!/^\/[A-Za-z0-9_\/-]{0,80}$/.test(to) || to.indexOf('//') >= 0) to = '';
+  post('esp-admin', {action: 'sso', id: m[1]}).then(function (r) {
+    var url = r && typeof r.url === 'string' ? r.url : '';
+    if (!/^https:\/\/[^\s#]+\/#sso=/.test(url)) { toast('The gateway\'s page could not be signed in again: ' + ((r && r.why) || 'open it from its card'), false); return; }
+    url += '&back=' + encodeURIComponent(location.origin + location.pathname + '#esp-sso=' + m[1]);
+    if (to) url += '&to=' + encodeURIComponent(to);
+    location.replace(url);
+  }, function (e) { toast('The gateway\'s page could not be signed in again: ' + ((e && e.message) || 'no answer'), false); });
+})();
 var wanted = (location.hash || '#overview').substring(1);
 // (5.62.1) #control/dev-devices/gw-<id>[/<section>]: a gateway's sheet, opened once the gateways are here
 (function () {

@@ -301,6 +301,16 @@ static void testWeb() {
   l.sleep();
   CHECK(l.ui == UI_OPEN);
   CHECK(!l.webSetOn(true) && !l.on);
+  // (1.16.1) the administrator sets a PIN from the web page: not a PIN refused; one sets it and the lock on, the tries
+  // forgotten, and that PIN unlocks after the next sleep
+  CHECK(!l.webSetPin("12a4", 4) && !l.have && !l.webSetPin("123", 3) && !l.webSetPin("123456789", 9));
+  l.changed = 0;
+  CHECK(l.webSetPin("4821", 4) && l.have && l.on && l.fails == 0 && l.changed == (CH_ON | CH_PIN | CH_FAILS));
+  CHECK(!allZero(l.hash, HASH_LEN));
+  l.sleep();
+  CHECK(l.ui == UI_LOCKED);
+  l.tapLocked();
+  CHECK(type(l, "4821", 0) == R_UNLOCKED && l.ui == UI_OPEN);
 }
 
 static void testLayout() {

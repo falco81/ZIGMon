@@ -130,6 +130,8 @@ const ok = (cond, what) => { out.checked++; if (!cond) out.bad.push(what); retur
       if (ok(g, W + 'the lock that went: under No longer on: ' + JSON.stringify(seen.gone))) {
         ok(g.opts.indexOf('yeelock.shed') >= 0, W + 'what it may be now: ' + g.opts);
         ok(!seen.gone.some(x => /Front drawer/.test(x.text)), W + 'the renamed one is not gone');
+        ok(await p.evaluate(() => Array.from(document.querySelectorAll('.esp-gone-row')).every(x => x.querySelector('button[data-act="gone-delete"]'))),
+           W + '(5.96.1) each one gone can be deleted for good');
       }
       if (cfg.shots) await p.screenshot({path: cfg.shots + '/esp-rename-detect-' + vw[2] + '.png', fullPage: false});
       await p.evaluate(() => {

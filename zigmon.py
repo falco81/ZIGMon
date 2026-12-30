@@ -31,7 +31,7 @@ command line for testing:
 """
 
 # Bumped by hand with every change to this file.
-__version__ = '5.96.0'
+__version__ = '5.96.1'
 # (5.44) the level of the system parts this version needs install.sh to have
 # put in - the same number as SYSTEM_LEVEL in install.sh, which writes it to
 # /etc/zigmon-system.json. Raised by a release whose system parts must be put
@@ -13725,7 +13725,9 @@ class EspGateways(object):
                         ESP_ACTION_WORDS.add(a)
 
     ESP_KEEP_WAIT_S = 0.3        # (5.95.4) a call waits this long for the gateway's kept connection, else opens its own
-    ESP_KEEP_IDLE_S = 60.0       # ... and one idle longer than this is made new (a gateway purges idle sessions)
+    ESP_KEEP_IDLE_S = 3.0        # (5.96.1) kept only through a burst of calls, then closed: a gateway has few sessions
+                                 # (3 on an ESP32) and the long poll holds one; kept for a minute it left the browser
+                                 # one, whose parallel requests then failed ("the gateway does not answer")
 
     def _esp_call(self, row, method, path, obj=None, timeout=None, raw=None, keep=None):
         """One signed call. (5.95.4) Every call without a connection of its own goes on the gateway's one kept connection
@@ -13738,7 +13740,7 @@ class EspGateways(object):
             pair = rt.get('keep_ctl')
             if pair is None:
                 with self._esp_lock:
-                    pair = rt.setdefault('keep_ctl', (EspKeep(), threading.Lock(), [0.0]))
+                    pair = rt.setdefault('keep_ctl', (EspKeep(), threading.Lock(), [0.0], [None]))
             if pair[1].acquire(timeout=self.ESP_KEEP_WAIT_S):
                 held = pair
                 keep = pair[0]
@@ -13751,6 +13753,30 @@ class EspGateways(object):
             if held is not None:
                 held[2][0] = time.monotonic()
                 held[1].release()
+                self._esp_keep_close_later(held)
+
+    def _esp_keep_close_later(self, pair):
+        """(5.96.1) The kept connection closed once it has been idle ESP_KEEP_IDLE_S (one timer per gateway)."""
+        if len(pair) > 3 and pair[3][0] is not None:
+            return
+        def later():
+            if len(pair) > 3:
+                pair[3][0] = None
+            idle = time.monotonic() - pair[2][0]
+            if idle < self.ESP_KEEP_IDLE_S:
+                self._esp_keep_close_later(pair)
+                return
+            if pair[1].acquire(blocking=False):
+                try:
+                    if time.monotonic() - pair[2][0] >= self.ESP_KEEP_IDLE_S:
+                        pair[0].close()
+                finally:
+                    pair[1].release()
+        t = threading.Timer(max(0.2, self.ESP_KEEP_IDLE_S - (time.monotonic() - pair[2][0]) + 0.05), later)
+        t.daemon = True
+        if len(pair) > 3:
+            pair[3][0] = t
+        t.start()
 
     def _esp_name_of(self, row, ent):
         dev = self.store.device(self.esp_device_id(row['id'], ent['id'])) or {}
@@ -15395,8 +15421,9 @@ class EspGateways(object):
             if (self.live.get(dev_id) or {}).get('availability') != 'offline':
                 self.set_availability(dev_id, 'offline', dev.get('alias') or dev.get('name') or g.get('name') or eid)
 
-    def esp_forget_entity(self, gwid, eid, by=''):
-        """(5.59.4) Remove one entity that is gone from its gateway: its device goes (its history stays)."""
+    def esp_forget_entity(self, gwid, eid, by='', history=False):
+        """(5.59.4) Remove one entity that is gone from its gateway: its device goes (its history stays). (5.96.1) With
+        history: its readings and events go too - gone for good."""
         with self._esp_lock:
             rows = self.esp_rows()
             row = next((r for r in rows if r['id'] == gwid), None)
@@ -15412,11 +15439,14 @@ class EspGateways(object):
                 row['dev_eids'].pop(eid, None)      # (rename) its kept device id goes with it
             self._esp_put(rows)
             self.esp_rows()
-        if self.store.device(dev_id):
+        if history:
+            self.store.forget_devices([dev_id])
+        elif self.store.device(dev_id):
             self.store.mark_removed(dev_id)
         self.live.pop(dev_id, None)
-        self.store.add_event('device', 'ESP32 gateway %s: %s removed - it is gone from the gateway (%s)' % (
-            row.get('name') or gwid, g.get('name') or eid, by or 'the dashboard'), 'info', self.esp_device_id(gwid))
+        self.store.add_event('device', 'ESP32 gateway %s: %s removed%s - it is gone from the gateway (%s)' % (
+            row.get('name') or gwid, g.get('name') or eid, ' with its history' if history else '', by or 'the dashboard'),
+            'info', self.esp_device_id(gwid))
         self.bump()
         return {'ok': True, 'message': '%s removed' % (g.get('name') or eid)}
 
@@ -18603,7 +18633,7 @@ class EspGateways(object):
         if act == 'use':
             return self.esp_use(gwid, body.get('use'), by)
         if act == 'forget_entity':
-            return self.esp_forget_entity(gwid, str(body.get('entity') or ''), by)
+            return self.esp_forget_entity(gwid, str(body.get('entity') or ''), by, history=body.get('history') is True)
         if act == 'reattach':
             # (rename) a thing kept as gone is the one the gateway has under another id now
             return self.esp_reattach(gwid, str(body.get('entity') or ''), str(body.get('to') or ''), by)

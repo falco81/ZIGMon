@@ -196,7 +196,12 @@ bool touch(int* x, int* y) {
 }
 
 void backlight(uint8_t level) {
-  if (g_ready) g_gfx.setBrightness(level);
+  if (!g_ready) return;
+  // (1.16.1) the power chip written directly (core2::backlightOps): the full range, from just lit to the brightest
+  core2::RegOp ops[core2::MAX_OPS];
+  size_t n = core2::backlightOps(g_pmic, level, ops);
+  if (n) apply(ops, n);
+  else g_gfx.setBrightness(level);
 }
 
 bool panelSleep(bool on) {

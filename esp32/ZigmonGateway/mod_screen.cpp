@@ -438,6 +438,27 @@ class Screen : public Module {
       pinStatus(out);
       return 200;
     }
+    // (1.16.1) an administrator sets the PIN here too (typed twice on the page): the lock could not be switched on
+    // from the web page without one set on the display first, and the switch did nothing when clicked
+    if (!strcmp(nm, "pin_set")) {
+      if (!post) { err = "POST"; return 405; }
+      char pin[16] = {0};
+      const char* in0 = in["pin"] | "";
+      size_t n = strnlen(in0, sizeof pin - 1);
+      memcpy(pin, in0, n);
+      bool ok;
+      {
+        std::lock_guard<std::mutex> g(pmx_);
+        ok = lock_.webSetPin(pin, n);
+        if (ok) { persist(); dirty_ = true; }
+        pinStatus(out);
+      }
+      secureZero(pin, sizeof pin);
+      if (!ok) { err = "pin: 4 to 8 digits"; return 400; }
+      LOGI(MOD, "screen PIN lock set by web UI");
+      out["ok"] = true;
+      return 200;
+    }
     if (!strcmp(nm, "pin_remove")) {
       if (!post) { err = "POST"; return 405; }
       std::lock_guard<std::mutex> g(pmx_);

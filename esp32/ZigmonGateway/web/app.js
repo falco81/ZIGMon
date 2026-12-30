@@ -1366,15 +1366,23 @@ function qsTake(i) {
   function ssoTake() {
     const hs = location.hash || '';
     if (!/^#sso=/.test(hs)) return null;
-    let tok = '', to = '/';
+    let tok = '', to = '/', back = '';
     try {
       const q = new URLSearchParams(hs.slice(1));
       tok = q.get('sso') || '';
       to = q.get('to') || '/';
+      back = q.get('back') || '';
     } catch (e) { tok = ''; }
+    // (1.16.1) where ZIGMon signs in again (its own page, "#esp-sso=<gateway>"): kept for after a restart, only that shape
+    if (!/^https?:\/\/[^\s#]{1,200}#esp-sso=[0-9a-f]{12}$/.test(back)) back = '';
     if (!/^\/[A-Za-z0-9_\/-]{0,80}$/.test(to) || to.indexOf('//') >= 0) to = '/';
     try { history.replaceState(null, '', location.pathname + location.search + '#' + to); } catch (e) { location.hash = '#' + to; }
-    return { tok, to };
+    return { tok, to, back };
+  }
+  // (1.16.1) signed in from ZIGMon before a restart: after it, ZIGMon is asked to sign in again (the session lived in the
+  // gateway's RAM) instead of the password page
+  function ssoBack() {
+    try { return sessionStorage.getItem('zgw_sso_back') || ''; } catch (e) { return ''; }
   }
   async function ssoBoot() {
     const x = ssoTake();
@@ -1382,7 +1390,10 @@ function qsTake(i) {
       const expired = 'The sign-in from ZIGMon expired; log in with the password';
       if (!/^[A-Za-z0-9_-]{43}$/.test(x.tok)) S.ssoNote = expired;
       else {
-        try { S.csrf = (await api('/sso', { token: x.tok })).csrf; } catch (e) {
+        try {
+          S.csrf = (await api('/sso', { token: x.tok })).csrf;
+          try { if (x.back) sessionStorage.setItem('zgw_sso_back', x.back); else sessionStorage.removeItem('zgw_sso_back'); } catch (e2) {}
+        } catch (e) {
           S.ssoNote = e.status === 429 ? 'Too many sign-in attempts: wait, then log in with the password' : expired;
         }
       }
@@ -3529,7 +3540,11 @@ function qsTake(i) {
       try { const r = await fetch('/api/session?t=' + Date.now(), { cache: 'no-store', credentials: 'same-origin', signal: ac ? ac.signal : undefined }); up = r.status > 0; } catch (e) { up = false; }
       clearTimeout(to);
       if (!up) wentAway = true;
-      if (up && (wentAway || Date.now() - started > 20000)) { location.hash = back || '#/firmware'; location.reload(); return; }
+      if (up && (wentAway || Date.now() - started > 20000)) {
+        const sso = ssoBack();
+        if (sso) { location.replace(sso + '&to=' + encodeURIComponent(String(back || '#/firmware').replace(/^#/, ''))); return; }
+        location.hash = back || '#/firmware'; location.reload(); return;
+      }
       if (Date.now() - started > 180000) { add(card, banner('warn', 'alert', 'The gateway has not come back in 3 minutes. Check its power and the serial console (fw).')); return; }
       setTimeout(tick, 2000);
     };
@@ -8240,9 +8255,33 @@ function qsTake(i) {
       clear(box);
       add(box, h('h2', icon('lock'), 'Screen lock', h('span.right', st ? badge(st.engaged ? (st.locked ? 'locked now' : 'on') : 'off', st.engaged ? (st.locked ? 'warn' : 'ok') : 'plain') : null)));
       if (!st) { add(box, h('div.dim', 'Its state is not known')); return; }
-      const sw = h('input', { type: 'checkbox', checked: !!st.pin_lock, disabled: !st.pin_set && !st.pin_lock, 'data-key': 'pin_lock' });
+      // (1.16.1) the PIN set here too (typed twice): with none set, the switch asks for one instead of doing nothing
+      const setPin = (thenOn) => new Promise((resolve) => {
+        openSheet((p, close) => {
+          const a = h('input.c2-pin', { type: 'password', inputmode: 'numeric', autocomplete: 'new-password', maxlength: 8, placeholder: '4-8 digits', 'data-key': 'pin1' });
+          const b = h('input.c2-pin', { type: 'password', inputmode: 'numeric', autocomplete: 'new-password', maxlength: 8, placeholder: 'the same again', 'data-key': 'pin2' });
+          const msg = h('div.help');
+          const ok = h('button.primary', { 'data-act': 'pin_save' }, 'Set PIN');
+          const done = (v) => { a.value = ''; b.value = ''; close(); resolve(v); };
+          ok.addEventListener('click', () => withBusy(ok, async () => {
+            if (!/^[0-9]{4,8}$/.test(a.value)) { msg.textContent = 'The PIN is 4 to 8 digits.'; return; }
+            if (a.value !== b.value) { msg.textContent = 'The two do not match.'; b.value = ''; b.focus(); return; }
+            await api('/m/screen/x/pin_set', { pin: a.value });
+            P.v.pin_lock = true;
+            toast(thenOn ? 'The screen lock is on: it locks when the display sleeps' : 'The screen PIN is set', 'ok');
+            done(true);
+          }));
+          add(p, [h('h2', st.pin_set ? 'Change the screen PIN' : 'Set a screen PIN'),
+            h('p.lead', 'Typed on the display to unlock it once it has slept. Only a salted hash of it is kept on the gateway; this page does not keep it.'),
+            h('label.field', h('span', 'PIN'), a), h('label.field', h('span', 'Again'), b), msg,
+            h('div.actions', h('button', { onclick: () => done(false) }, 'Cancel'), ok)]);
+          setTimeout(() => a.focus(), 50);
+        });
+      });
+      const sw = h('input', { type: 'checkbox', checked: !!st.pin_lock, 'data-key': 'pin_lock' });
       sw.addEventListener('change', async () => {
         const want = sw.checked;
+        if (want && !st.pin_set) { await setPin(true); draw(); return; }
         try {
           await api('/m/screen/settings', { pin_lock: want });
           P.v.pin_lock = want;
@@ -8257,13 +8296,14 @@ function qsTake(i) {
       const rows = [['PIN', st.pin_set ? h('span', badge('set', 'ok'), ' only its salted hash is kept') : badge('not set', 'plain')],
         ['Wrong tries in a row', String(st.wrong_tries || 0)]];
       if (st.wait_s) rows.push(['Keypad waits', st.wait_s + ' s more']);
+      const setBtn = h('button', { 'data-act': 'pin_set', onclick: async () => { await setPin(false); draw(); } }, icon('lock'), st.pin_set ? 'Change PIN' : 'Set PIN');
       add(box, [
         h('div.pa-row.pa-sil', h('label.switch', sw), h('div', h('b', 'Lock with a PIN'),
           h('div.help', st.pin_set ? 'Once the display dims or goes dark, it locks: a tap wakes it, the next asks the PIN. Off keeps the PIN for later.'
-            : 'Set a PIN on the display first: its Gateway page \u2192 Screen lock (or a long press on the Home clock).'))),
+            : 'Switch it on to set a PIN (here, or on the display: its Gateway page \u2192 Screen lock).'))),
         kv(rows),
-        h('div.help', 'The PIN is set and changed on the display only; this page never sees it. A forgotten PIN: remove it here.'),
-        h('div.card-foot', rm)]);
+        h('div.help', 'Set or change the PIN here or on the display; only its salted hash is kept, never shown. A forgotten PIN: remove it here.'),
+        h('div.card-foot', setBtn, rm)]);
     };
     draw();
     return box;
