@@ -61,7 +61,7 @@ cp -r "$sketch" "$OUT/src/ZigmonGateway"
 rm -rf "$OUT/src/ZigmonGateway/web"   # the page's sources (web_assets.cpp has it embedded)
 DEFS="-DGW_BOARD=GW_BOARD_PICO2W ${EXTRA_DEFS:-}"
 nice -n "${NICE:-19}" "$CLI" --config-file "$CFG" compile --fqbn "$FQBN" -j "$JOBS" --warnings default \
-  --libraries "$libs" --build-property "compiler.cpp.extra_flags=$DEFS" \
+  --libraries "$libs" --build-property "compiler.cpp.extra_flags=$DEFS" --build-property "compiler.c.elf.extra_flags=-Wl,--wrap=panic,--wrap=abort" \
   --build-path "$OUT/build" --output-dir "$OUT/out" "$OUT/src/ZigmonGateway" 2>&1 | tee "$OUT/compile.log" | \
   grep -E "error|Sketch uses|Global variables" | head -n "${MAXERR:-200}"
 [ "${PIPESTATUS[0]}" = 0 ] || { echo "the compile failed ($OUT/compile.log)"; exit 1; }

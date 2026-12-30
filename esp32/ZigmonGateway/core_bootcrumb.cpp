@@ -97,6 +97,7 @@ void begin() {
   char task[16];
   if (gwPicoLastCrash(&ck, &pc, &lr, task, sizeof task) && k == SK_CRASH) {
     if (ck == GW_PICO_CRASH_STACK) snprintf(g_crash, sizeof g_crash, "a stack overflow in the task \"%s\"", task);
+    else if (ck == GW_PICO_CRASH_PANIC) snprintf(g_crash, sizeof g_crash, "a panic \"%s\" called from 0x%08lx", task, (unsigned long)lr);
     else snprintf(g_crash, sizeof g_crash, "a hard fault at pc 0x%08lx, lr 0x%08lx", (unsigned long)pc, (unsigned long)lr);
   }
   g_c = g_d.now;

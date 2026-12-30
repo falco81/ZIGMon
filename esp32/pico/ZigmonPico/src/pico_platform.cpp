@@ -564,6 +564,32 @@ extern "C" void vApplicationStackOverflowHook(TaskHandle_t, char* name) {
   crashReset();
 }
 
+// (1.16.3) the SDK's and the core's panic() (an RTOS assert, "Fatal error", lwIP's own): its words and who called it
+// kept for the next start, then a reset - it stopped the gateway with interrupts off until the watchdog, saying
+// nothing. The firmware build links it in place of panic (-Wl,--wrap=panic, esp32/pico/build.sh).
+extern "C" [[noreturn]] void __wrap_panic(const char* fmt, ...) {
+  g_crash.magic = CRASH_MAGIC;
+  g_crash.kind = GW_PICO_CRASH_PANIC;
+  g_crash.pc = 0;
+  g_crash.lr = (uint32_t)__builtin_return_address(0);
+  size_t i = 0;
+  for (; fmt && fmt[i] && i + 1 < sizeof g_crash.task; i++) g_crash.task[i] = fmt[i];
+  g_crash.task[i] = 0;
+  g_crash.check = crashCheck(g_crash);
+  crashReset();
+}
+
+// (1.16.3) abort() too (a failed `new`, std::terminate): kept as a panic "abort" with its caller (-Wl,--wrap=abort)
+extern "C" [[noreturn]] void __wrap_abort(void) {
+  g_crash.magic = CRASH_MAGIC;
+  g_crash.kind = GW_PICO_CRASH_PANIC;
+  g_crash.pc = 0;
+  g_crash.lr = (uint32_t)__builtin_return_address(0);
+  memcpy(g_crash.task, "abort", 6);
+  g_crash.check = crashCheck(g_crash);
+  crashReset();
+}
+
 // a failed pvPortMalloc: xTaskCreate and the queue calls return their error, as on the ESP32
 extern "C" void vApplicationMallocFailedHook(void) { g_rtosAllocFails++; }
 uint32_t gwPicoRtosAllocFails() { return g_rtosAllocFails; }
@@ -571,7 +597,7 @@ uint32_t gwPicoRtosAllocFails() { return g_rtosAllocFails; }
 bool gwPicoLastCrash(uint32_t* kind, uint32_t* pc, uint32_t* lr, char* task, size_t taskLen) {
   CrashRec c = g_crash;
   g_crash.magic = 0;
-  if (c.magic != CRASH_MAGIC || c.check != crashCheck(c) || (c.kind != GW_PICO_CRASH_FAULT && c.kind != GW_PICO_CRASH_STACK))
+  if (c.magic != CRASH_MAGIC || c.check != crashCheck(c) || (c.kind != GW_PICO_CRASH_FAULT && c.kind != GW_PICO_CRASH_STACK && c.kind != GW_PICO_CRASH_PANIC))
     return false;
   if (kind) *kind = c.kind;
   if (pc) *pc = c.pc;
