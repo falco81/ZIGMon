@@ -248,6 +248,23 @@ thing), and scripts and messages that wrote the old name write the new one. Dete
 ("No longer on ... - It is now ...", action `reattach`): the gone one's device stays, the duplicate's readings and every
 setting naming it move onto it. A gateway that does not send `uid` loses nothing: the address match, or the hand.
 
+### 5.4 A thing switched off on the gateway itself (additive; Yeelock 1.2.0, Tuya locks 1.3.0)
+
+A lock has its own on/off switch on the gateway's page (its card, Edit's *On* field, `/api/m/<module>/x/enable`
+`{id, enabled}`, the CLI's `<module> item <id> on|off`; kept in the module's NVS as `o<n>`, a lock from before is on).
+Off: the gateway never connects to it (no command, no check, no battery reading, no scan caching its address; a
+connection kept open for it is closed), and it is **not described**: no ENTITY in `describe`, no STATE, a `command`
+to it answers `404` (`unknown entity (this lock is switched off on the gateway)`). Instead its module's entry in
+`describe` carries **`"off"`**: the entity ids of its things switched off (only the ids; the key is left out when
+there are none). Switching off emits `"removed"`, on again `"added"` (an item added switched off emits nothing).
+
+ZIGMon (the release after 5.96.0): a thing in `off` that it had in use is kept as gone with `switched_off` - off on
+purpose, as a module switched off (5.60): its device offline without an availability event (so no alert), no "gone"
+warning or card, not among the devices that need attention; Detect lists it under "No longer on <gateway>" marked
+switched off (no re-attach offered), and what was chosen for it is kept. Never the old half of a rename (5.3). Back in
+`describe`, it is the same device (the same id, history, deck keys, rules, scenes), used as before, online without an
+"online" alert, and not said as new. An older ZIGMon ignores `off` and treats the lock as gone.
+
 ## 6. The Yeelock module (BLE, NimBLE-Arduino 1.4.x)
 
 The device is found by its advertised name `EL_<SN>`. Its address is cached and rescanned on
@@ -2593,6 +2610,17 @@ works): `{"call": "cloud", "tab": "Tuya cloud", "fields": [region, access_id, ac
   in_range, rssi?}`, locks first. `sn` names the row of that fetch, never the device id.
 - `cloud_import` POST `{sns: [...]}` adds or updates the chosen locks (`{added, warning?}`; 409 when the list
   expired or changed); `cloud_clear` POST wipes the fetched keys. Fetched keys live in RAM for 600 s at most.
+
+**Yeelock imports (Yeelock 1.2.0).** The Yeelock collection lists `imports` too, the same tabs:
+`{"call": "cloud", "tab": "Yeelock account", "fields": [zone, username, password]}` (unchanged: `POST
+https://api.yeeloc.com/oauth/access_token`, an OAuth2 password grant, form-encoded, then `GET
+https://api.yeeloc.com/lock` with the Bearer token) and `{"call": "keys", "tab": "Key file", "kind": "file",
+"format": "yeelock"}`. `/m/yeelock/x/keys` POST `{devices: [{name?, sn, sign_key}]}` (at most 20; the page reads
+`zigmon-yeelock-keys.json` - `tools/yeelock_key_dump.py`, or the cloud's own `[{lock_name, lock_sn, ble_sign_key}]` -
+and sends only these) takes a key file's locks: strict - one record with a bad serial number or key, or a serial
+number twice, refuses the file (`400`, "lock N in the file: ...", never the key). The results are the cloud fetch's
+(`{sn, name, key (masked), has_key, known, known_as?, in_range}`), picked with `cloud_import` `{sns}` by serial
+number: a new one is added, one already there gets the key. They live in RAM for 600 s at most.
 
 ## 23. The Bluetooth sniffer (module `blesniff`, firmware 1.11.0, ZIGMon 5.87.0, additive)
 

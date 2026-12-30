@@ -1121,7 +1121,8 @@ function qsTake(i) {
     const id = 'f_' + f.key + '_' + Math.random().toString(36).slice(2, 7);
     let input;
     if (f.type === 'bool') {
-      input = h('input', { type: 'checkbox', id, checked: !!value });
+      // (lock switch) a new item takes the field's default ("enabled": on)
+      input = h('input', { type: 'checkbox', id, checked: value === undefined || value === null ? !!f.default : !!value });
       // readForm finds a field by its data-key: without it every switch of every form was left out of the save
       input.dataset.key = f.key;
       input.dataset.type = f.type;
@@ -1657,6 +1658,36 @@ function qsTake(i) {
     if (!out.length) throw new Error('No device with an id and a local_key in it');
     return out;
   }
+  // (lock switch) A Yeelock key file: zigmon-yeelock-keys.json as tools/yeelock_key_dump.py writes it - a list of
+  // {name, sn, sign_key} (or {locks: [...]}), or the Yeelock cloud's own lock list (lock_name, lock_sn, ble_sign_key).
+  // Strict: a record that is not a lock refuses the file, and says which (never its key). Only name, sn and sign_key go on.
+  function yeelockKeyFile(t) {
+    t = String(t || '').trim();
+    if (!t) throw new Error('Choose the file, or paste it');
+    let j;
+    try { j = JSON.parse(t); } catch (e) { throw new Error('That is not JSON: choose zigmon-yeelock-keys.json'); }
+    const list = Array.isArray(j) ? j : j && typeof j === 'object' && Array.isArray(j.locks) ? j.locks : null;
+    if (!list) throw new Error('Not a Yeelock key file: a list of locks (name, sn, sign_key) was expected');
+    if (!list.length) throw new Error('No lock in the file');
+    if (list.length > 20) throw new Error('Too many locks in the file (at most 20)');
+    const out = [], seen = new Set();
+    list.forEach((v, i) => {
+      const at = 'Lock ' + (i + 1) + ' in the file: ';
+      if (!v || typeof v !== 'object' || Array.isArray(v)) throw new Error(at + 'not an object');
+      const pick = (a, b) => (v[a] !== undefined ? v[a] : v[b]);
+      const name = pick('name', 'lock_name'), sn = pick('sn', 'lock_sn'), key = pick('sign_key', 'ble_sign_key');
+      if (name !== undefined && name !== null && typeof name !== 'string') throw new Error(at + 'its name is not text');
+      if (typeof sn !== 'string' || !/^(EL_)?[A-Za-z0-9]{4,20}$/.test(sn.trim())) throw new Error(at + 'serial number (sn): 4 to 20 letters and digits');
+      const hex = typeof key === 'string' ? key.replace(/[\s:-]/g, '') : '';
+      if (!/^[0-9A-Fa-f]{16,64}$/.test(hex) || hex.length % 2) throw new Error(at + 'sign key (sign_key): hex of 8 to 32 bytes');
+      const s = sn.trim().replace(/^EL_/, '');
+      if (seen.has(s.toUpperCase())) throw new Error(at + 'serial number ' + s + ' is in the file twice');
+      seen.add(s.toUpperCase());
+      out.push({ name: String(name || '').replace(/[\x00-\x1f\x7f]/g, '').trim().slice(0, 40), sn: s, sign_key: hex.toLowerCase() });
+    });
+    return out;
+  }
+  const KEY_FILES = { tuya: tuyaKeyFile, yeelock: yeelockKeyFile };
   function keyShort(k) { const m = /\(\.\.(\w+)\)/.exec(k || ''); return m ? '..' + m[1] : k; }
   function cap(s) { s = String(s || ''); return s.charAt(0).toUpperCase() + s.slice(1); }
 
@@ -11390,9 +11421,37 @@ function qsTake(i) {
       return;
     }
     for (const it of d.items) {
+      if (it.enabled === false && col.switch) { ctx.cards.appendChild(offItemCard(ctx, it)); continue; }
       const e = d.entities.find((x) => x.id === it.entity) || { id: it.entity, name: it.name, type: 'unknown', actions: [], confirm: [] };
       ctx.cards.appendChild(entityCard(ctx, e, it));
     }
+  }
+  // (lock switch) An item's own on/off switch (the collection's `switch`): on its card, styled as every switch here.
+  function itemSwitch(ctx, item) {
+    const on = item.enabled !== false;
+    const t = h('input.toggle.item-switch', { type: 'checkbox', checked: on, 'aria-label': item.name + ' on/off' });
+    t.addEventListener('change', async () => {
+      const want = t.checked;
+      t.disabled = true;
+      t.classList.add('busy');
+      try {
+        await api('/m/' + ctx.id + '/x/' + ctx.col.switch.call, { id: item.id, enabled: want });
+        toast(item.name + (want ? ' is on' : ' is off: the gateway leaves it alone and ZIGMon does not see it'), 'ok');
+        render();
+      } catch (e) { fail(e); t.checked = !want; t.disabled = false; } finally { t.classList.remove('busy'); }
+    });
+    return h('label.item-sw', { title: item.name + ': ' + (on ? 'on' : 'off') + ' - ' + (ctx.col.switch.hint || '') }, t);
+  }
+  // (lock switch) A lock switched off: greyed, "Off", no actions - its switch, Edit and Delete only.
+  function offItemCard(ctx, item) {
+    return h('div.card.ent.item-off',
+      h('div.ent-head', h('div.ent-icon.none', icon(ctx.d.module.icon || 'lock')),
+        h('div', { style: 'min-width:0' }, h('div.ent-name', item.name), h('div.ent-sub', lockSub(item))),
+        h('div.spacer'), badge('Off', 'plain')),
+      h('div.help.item-off-note', 'Switched off: the gateway does not connect to it and ZIGMon does not see it. Its settings and keys are kept.'),
+      h('div.ent-foot', itemSwitch(ctx, item), h('div.spacer'),
+        h('button.small.ghost', { onclick: () => itemSheet(ctx, item, 'hand') }, icon('edit'), 'Edit'),
+        h('button.small.ghost', { onclick: () => deleteItem(ctx, item) }, icon('trash'), 'Delete')));
   }
 
   function entityCard(ctx, e, item) {
@@ -11415,6 +11474,8 @@ function qsTake(i) {
       if (a.key === 'battery' || a.key === 'rssi') continue;
       if (attrs[a.key] !== undefined) add(meta, h('span', a.label + ': ' + attrs[a.key] + (a.unit || '')));
     }
+    // (lock switch) the item's own on/off switch, at the end of its line
+    if (item && ctx.col && ctx.col.switch) add(meta, itemSwitch(ctx, item));
 
     const ctl = entityControl(ctx, e, st);   // (1.0.2) select, number, switch: a control of their own
     const acts = h('div.acts');
@@ -11599,7 +11660,7 @@ function qsTake(i) {
           withBusy(save, async () => {
             await api('/m/' + id + '/items' + (editing ? '/' + encodeURIComponent(item.id) : ''), data);
             close();
-            toast(editing ? 'Saved; checking the lock...' : 'Added; checking the lock...', 'ok');
+            toast(data.enabled === false ? (editing ? 'Saved; it is switched off' : 'Added, switched off') : editing ? 'Saved; checking the lock...' : 'Added; checking the lock...', 'ok');
             render();
           });
         });
@@ -11688,7 +11749,7 @@ function qsTake(i) {
           h('div.actions', h('button', { type: 'button', onclick: close }, 'Cancel'), go)]);
         go.addEventListener('click', () => withBusy(go, async () => {
           let devices;
-          try { devices = tuyaKeyFile(text.value); } finally { text.value = ''; file.value = ''; show(''); }   // never kept in the page
+          try { devices = (KEY_FILES[im.format] || tuyaKeyFile)(text.value); } finally { text.value = ''; file.value = ''; show(''); }   // never kept in the page
           const r = await api('/m/' + id + '/x/' + im.call, { devices });
           if (r.error) throw new Error(r.error);
           pick(el, r.results || []);

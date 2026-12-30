@@ -135,3 +135,17 @@ While snort.org has told this address to wait it does not ask at all (add
 from one address, and past that it answers "too many requests" to everything
 for a day. If the lock-out keeps coming back while zigmon keeps to its four a
 minute, something else behind the same public address is asking snort.org too.
+
+## tuya_key_dump.py, yeelock_key_dump.py
+
+The locks' keys from your own cloud account, on a computer, into a JSON file the gateway's lock pages read under
+*Add lock > Key file*. Each script installs what it lacks (pip), asks for the account interactively (the password
+not shown; nothing of it is stored or written), prints the keys and writes the file into the current directory:
+
+    python tools/tuya_key_dump.py        # Smart Life / Tuya Smart account -> zigmon-tuya-keys.json
+    python tools/yeelock_key_dump.py     # Yeelock account -> zigmon-yeelock-keys.json
+
+The Yeelock one logs in to `api.yeeloc.com` exactly as the gateway's own *Yeelock account* import does (an OAuth2
+password grant with the Yeelock app's public client id, then `GET /lock`) and writes `[{name, sn, sign_key}]`.
+Both files hold secret keys: whoever has one can open the lock. Keep them like a key and delete them once the locks
+are added. `test/yeelock_key_dump_unit.py` checks the Yeelock one without the network.

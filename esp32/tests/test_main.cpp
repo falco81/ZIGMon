@@ -25,6 +25,7 @@
 #include "../ZigmonGateway/core_util.h"
 #include "../ZigmonGateway/ble_power.h"
 #include "../ZigmonGateway/led_logic.h"
+#include "../ZigmonGateway/lock_item.h"
 #include "../ZigmonGateway/yeelock_codes.h"
 #include "../ZigmonGateway/yeelock_fast.h"
 #include "../ZigmonGateway/yeelock_proto.h"
@@ -339,6 +340,37 @@ static void testYeelock() {
 }
 
 // ---- Yeelock notifications and the cloud request ---------------------------------------------
+// (lock switch) a lock's own on/off switch: which entity event a save gives; a Yeelock key file's record
+static void testLockItem() {
+  using lockitem::savedEvent;
+  CHECK(savedEvent(false, false, false) && strcmp(savedEvent(false, false, false), "added") == 0);
+  CHECK(savedEvent(false, false, true) == nullptr);   // added switched off: ZIGMon never hears of it
+  CHECK(strcmp(savedEvent(true, false, false), "state") == 0);
+  CHECK(strcmp(savedEvent(true, false, true), "removed") == 0);
+  CHECK(strcmp(savedEvent(true, true, false), "added") == 0);
+  CHECK(savedEvent(true, true, true) == nullptr);      // edited while off: nothing to tell
+  char nm[41], sn[21], why[64];
+  uint8_t key[yeelock::KEY_MAX], kl = 9;
+  CHECK(lockitem::yeelockKey("Front drawer", "EL_FAKE0001", "00112233445566778899aabbccddeeff", nm, sizeof nm, sn, sizeof sn,
+                             key, &kl, why, sizeof why));
+  CHECK_STR(nm, "Front drawer");
+  CHECK_STR(sn, "FAKE0001");
+  CHECK(kl == 16 && key[0] == 0x00 && key[15] == 0xff);
+  CHECK(lockitem::yeelockKey(nullptr, "FAKE0002", "00:11:22:33:44:55:66:77", nm, sizeof nm, sn, sizeof sn, key, &kl, why, sizeof why));
+  CHECK(nm[0] == 0 && kl == 8);
+  CHECK(!lockitem::yeelockKey("x", "EL_", "0011223344556677", nm, sizeof nm, sn, sizeof sn, key, &kl, why, sizeof why));
+  CHECK(strstr(why, "serial number") != nullptr && kl == 0);
+  CHECK(!lockitem::yeelockKey("x", "FAKE 0003", "0011223344556677", nm, sizeof nm, sn, sizeof sn, key, &kl, why, sizeof why));
+  CHECK(!lockitem::yeelockKey("x", "FAKE0003", "00112233445566", nm, sizeof nm, sn, sizeof sn, key, &kl, why, sizeof why));
+  CHECK(strstr(why, "sign key") != nullptr && strstr(why, "001122") == nullptr);   // never the key in the reason
+  CHECK(!lockitem::yeelockKey("x", "FAKE0003", "zz112233445566778899", nm, sizeof nm, sn, sizeof sn, key, &kl, why, sizeof why));
+  CHECK(!lockitem::yeelockKey("x", "FAKE0003", "", nm, sizeof nm, sn, sizeof sn, key, &kl, why, sizeof why));
+  CHECK(!lockitem::yeelockKey("a\x01b", "FAKE0003", "0011223344556677", nm, sizeof nm, sn, sizeof sn, key, &kl, why, sizeof why));
+  CHECK(!lockitem::yeelockKey(std::string(41, 'n').c_str(), "FAKE0003", "0011223344556677", nm, sizeof nm, sn, sizeof sn, key, &kl,
+                              why, sizeof why));
+  CHECK(!lockitem::yeelockKey("x", "FAKE0003", std::string(101, 'a').c_str(), nm, sizeof nm, sn, sizeof sn, key, &kl, why, sizeof why));
+}
+
 static void testYeelockCodes() {
   printf("Yeelock notification decoder and cloud form encoding\n");
   using yeelock::Notif;
@@ -2132,6 +2164,7 @@ int main() {
   testPairing();
   testYeelock();
   testYeelockCodes();
+  testLockItem();
   testPbkdf2();
   testReplayRing();
   testEventRing();

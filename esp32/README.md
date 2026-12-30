@@ -205,7 +205,7 @@ for a `select`, a slider for a `number`, a toggle for a `switch`.
 Each lock needs its **serial number** (S/N: on its label, and in its BLE name `EL_<SN>`) and its
 **`ble_sign_key`**, a secret the Yeelock app gets from the Yeelock cloud when the lock is added
 to your account. Whoever has the key and is in BLE range can open the lock, so treat it like a
-physical key. On the **Yeelock** page, *Add lock* offers three ways:
+physical key. On the **Yeelock** page, *Add lock* offers four ways:
 
 - **Account: import from my Yeelock account.** Enter the phone's country code (e.g. `420`,
   without `+`), the phone number (without the country code) and the Yeelock password. The
@@ -220,6 +220,14 @@ physical key. On the **Yeelock** page, *Add lock* offers three ways:
   and those found in your account. Pick one to fill the S/N, then paste the key.
 - **By hand:** name, S/N and the key in hex (8-32 bytes; spaces or `:` are fine). CLI:
   `yeelock add "Front drawer" <SN> <signkeyhex>`.
+- **Key file** (Yeelock 1.2.0): `zigmon-yeelock-keys.json`, made on a computer by
+  `python tools/yeelock_key_dump.py` (it asks for the dialling code, the phone number and the password, logs in to
+  `api.yeeloc.com` exactly as the gateway's import does and writes each lock's name, S/N and sign key; it installs
+  what it needs by itself). The tab is the Tuya locks' one: drop the file on its drop zone, click it, or paste the
+  text; the page reads it in the browser and sends only each lock's name, S/N and key. A record that is not a lock
+  (a bad S/N or key) refuses the file and says which. The locks are listed to tick; one already added is not ticked
+  (tick it to replace its key). The Yeelock cloud's own lock list (`lock_name`, `lock_sn`, `ble_sign_key`) is read
+  too. The file holds the keys: keep it like a key and delete it once the locks are added.
 
 The manual way never contacts any cloud. If you prefer to fetch the key on a PC, the tool this
 firmware's protocol knowledge comes from does it:
@@ -238,6 +246,14 @@ and Unlock ask for confirmation. Settings: scan time, connect timeout, battery c
 
 The clock must be set for Yeelock commands: NTP sets it when there is internet; otherwise ZIGMon
 sets it with its first signed request, or *Use this browser's time* on the Overview page.
+
+**A lock's own switch** (Yeelock 1.2.0, Tuya locks 1.3.0): each lock card has a switch (and *Edit* an *On* field).
+Off, the gateway leaves the lock alone - no command, no check, no battery reading, no scan for it, a connection kept
+open for it is closed - and ZIGMon does not see it: it is not described, has no state, and a command to it is
+answered 404. Its card stays, greyed, with *Off*, *Edit* and *Delete*; its settings and keys are kept (NVS), across
+restarts. ZIGMon keeps the lock's device, marked switched off - no alert, no "gone" warning; Detect lists it under
+*No longer on* as switched off - and switched on again it is the same device, with its history, deck keys, rules and
+scenes. CLI: `yeelock item <id> on|off`, `tuyalock item <id> on|off`.
 
 ### Tuya locks (`tuyalock`, firmware 1.4.0, imports 1.4.1)
 
@@ -1680,9 +1696,13 @@ The contract a module keeps:
   FIELD is `{key,label,type,required,min,max,unit,pattern,help,placeholder,options}` and `type`
   is `text`, `number`, `bool`, `select`, `secret` (write-only, shown masked, empty keeps the
   stored value), `password` (sent once, never shown) or `slug`. A `collection` (`key`, `title`,
-  `item`, `max`, `fields`, optional `discover`, `check`, `import`) makes the web UI draw item
-  cards with add / edit / delete, a scan tab, a check button and an import flow, backed by
-  `itemsGet/itemSave/itemDelete/discoverStart/discoverGet/webCall`.
+  `item`, `max`, `fields`, optional `discover`, `check`, `import` / `imports`, `switch`) makes the web UI draw
+  item cards with add / edit / delete, a scan tab, a check button and an import flow, backed by
+  `itemsGet/itemSave/itemDelete/discoverStart/discoverGet/webCall`. `imports` are the Add sheet's tabs; one with
+  `"kind": "file"` is the key-file drop zone (`"format"`: `tuya`, the default, or `yeelock` - which parser of
+  app.js reads the file). `switch` (`{call, key, hint}`) puts an on/off switch on each item's card: it posts
+  `{id, enabled}` to `/x/<call>`, an item with `"enabled": false` is drawn greyed with only its switch, Edit and
+  Delete; `describeOff()` names such items' entity ids for ZIGMon (PROTOCOL.md 5.4).
 - **Secrets:** never log or print them; mask with `maskSecret()`; declare CLI arguments that
   carry one in `cliSecrets()` so the CLI echoes them as `*`; wipe buffers with `secureZero()`.
 - **NVS:** your namespace is `m_<id>` (`nvsNamespace()`); factory reset clears it.

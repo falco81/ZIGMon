@@ -42,6 +42,7 @@
 #include "tuyalock_proto.h"
 #include "tuyalock_cloud.h"
 #include "core_worker.h"
+#include "lock_item_json.h"
 
 namespace gw {
 namespace {
@@ -114,6 +115,7 @@ struct Lock {
   bool secV2On;        // (1.5.8) its protocol-4 advertisement says Security V2 is on (a key the cloud import lacks)
   bool v2Seen;         // (1.6.4) secV2On comes from an advertisement heard since the start (not kept over a restart)
   char version[48];    // "device 1.2, protocol 3.1, Security V2"
+  bool off;            // (1.3.0) switched off on its card: never reached, not described to ZIGMon (NVS "o<n>")
 };
 
 // (1.5.7) addrType of an address that came from the Tuya cloud or by hand: its type is not known yet, so a job
@@ -206,7 +208,7 @@ class TuyaLock : public Module {
  public:
   const char* id() const override { return MOD_ID; }
   const char* name() const override { return "Tuya locks"; }
-  const char* version() const override { return "1.2.3"; }
+  const char* version() const override { return "1.3.0"; }
   const char* icon() const override { return "lock"; }
   const char* description() const override {
     return "Tuya BLE furniture and cabinet locks (Smart Life): open, unlock, lock, battery - locally, without the cloud.";
@@ -232,7 +234,7 @@ class TuyaLock : public Module {
   // ---- entities ------------------------------------------------------------------------------
   void describe(JsonArray out) override {
     for (auto& l : locks_) {
-      if (!l.used) continue;
+      if (!l.used || l.off) continue;   // (1.3.0) a lock switched off is not described at all
       JsonObject e = out.add<JsonObject>();
       e["id"] = entityId(l);
       e["module"] = MOD_ID;
@@ -260,14 +262,20 @@ class TuyaLock : public Module {
     }
   }
 
+  // (1.3.0, PROTOCOL.md 5.4) the locks switched off here: their entity ids only
+  void describeOff(JsonArray out) override {
+    for (auto& l : locks_)
+      if (l.used && l.off) out.add(entityId(l));
+  }
+
   void state(JsonObject out) override {
     for (auto& l : locks_)
-      if (l.used) fillState(l, out[entityId(l)].to<JsonObject>());
+      if (l.used && !l.off) fillState(l, out[entityId(l)].to<JsonObject>());
   }
 
   bool stateOf(const char* eid, JsonObject out) override {
     Lock* l = byEntity(eid);
-    if (!l) return false;
+    if (!l || l->off) return false;
     fillState(*l, out);
     return true;
   }
@@ -275,6 +283,7 @@ class TuyaLock : public Module {
   CommandResult command(const char* eid, const char* action, JsonObjectConst) override {
     Lock* l = byEntity(eid);
     if (!l) return CommandResult::fail(404, "unknown entity");
+    if (l->off) return CommandResult::fail(404, "unknown entity (this lock is switched off on the gateway)");
     int act = parseAction(action);
     if (act < 0) return CommandResult::fail(400, "unknown action (open, unlock, lock, refresh)");
     if (!l->key[0] || !l->dev[0]) return CommandResult::fail(409, "this lock has no local_key or device id");
@@ -292,18 +301,21 @@ class TuyaLock : public Module {
   }
 
   void overview(JsonObject out) override {
-    size_t n = 0, low = 0, off = 0, bad = 0;
+    size_t n = 0, low = 0, off = 0, bad = 0, sw = 0;
     for (auto& l : locks_) {
       if (!l.used) continue;
+      if (l.off) { sw++; continue; }   // (1.3.0) switched off: counted apart, never a warning
       n++;
       if (l.battery >= 0 && l.battery < 20) low++;
       if (!l.available) off++;
       if (l.problem == P_WRONG_KEY) bad++;
     }
-    char t[64];
-    if (!n) snprintf(t, sizeof t, "No locks yet");
-    else snprintf(t, sizeof t, "%u lock%s%s", (unsigned)n, n == 1 ? "" : "s",
-                  bad ? ", wrong local_key" : off ? ", some unreachable" : low ? ", battery low" : "");
+    char t[80];
+    if (!n && !sw) snprintf(t, sizeof t, "No locks yet");
+    else if (!n) snprintf(t, sizeof t, "%u lock%s, all switched off", (unsigned)sw, sw == 1 ? "" : "s");
+    else snprintf(t, sizeof t, "%u lock%s%s%s", (unsigned)n, n == 1 ? "" : "s",
+                  bad ? ", wrong local_key" : off ? ", some unreachable" : low ? ", battery low" : "",
+                  sw ? (sw == 1 ? ", 1 off" : ", some off") : "");
     out["text"] = t;
     out["level"] = !n ? "info" : (off || bad) ? "crit" : low ? "warn" : "ok";
     out["count"] = n;
@@ -383,6 +395,7 @@ class TuyaLock : public Module {
     rv["key"] = "state_reverse"; rv["label"] = "Custom: state reversed"; rv["type"] = "bool";
     rv["help"] = "The state datapoint is true when the lock is unlocked (as lock_motor_state).";
     num(it, "battery_dp", "Battery DP", 0, 255, "residual_electricity, usually 8; 0 = none.");
+    lockitem::enabledField(it);   // (1.3.0) the lock's own on/off switch
 
     JsonObject dsc = c["discover"].to<JsonObject>();
     dsc["label"] = "Scan for locks";
@@ -392,6 +405,7 @@ class TuyaLock : public Module {
     ck["call"] = "check";
     ck["label"] = "Check";
     ck["hint"] = "Connects, logs in with the keys and reads the battery and the datapoints: never unlocks.";
+    lockitem::switchSchema(c);   // (1.3.0) the switch on each lock's card
 
     // (1.4.1) The ways to get a lock's keys besides typing them: the Tuya cloud project, or a key file.
     JsonArray ims = c["imports"].to<JsonArray>();
@@ -513,6 +527,7 @@ class TuyaLock : public Module {
       if (l.preset == P_AUTO && l.decided) o["decided"] = presetName(l.decided);
       if (l.heard[0]) o["heard"] = l.heard;
       if (l.version[0]) o["version"] = l.version;
+      o["enabled"] = !l.off;   // (1.3.0)
     }
   }
 
@@ -523,6 +538,8 @@ class TuyaLock : public Module {
     const char* key = jstr(in, "local_key", 32, &okK);
     const char* dev = jstr(in, "device_id", 32, &okD);
     const char* wantId = jstr(in, "id", 20, &okI);
+    JsonVariantConst en = in["enabled"];   // (1.3.0) optional: its on/off switch
+    if (!en.isNull() && !en.is<bool>()) { err = "enabled: true or false"; return false; }
     bool okM;
     const char* macIn = jstr(in, "mac", 17, &okM);
     char mac[18] = {0};
@@ -616,19 +633,35 @@ class TuyaLock : public Module {
     l->preset = (uint8_t)preset;
     l->custom = c;
     if (keyChanged) l->problem = P_NONE;
+    const bool wasOff = itemId && l->off;
+    if (!en.isNull()) l->off = !en.as<bool>();
     save();
     savedId = l->id;
     // (1.6.1) what it has, never the keys themselves: a lock with Security V2 switched on needs the second one
     LOGI(MOD_ID, "lock %s %s (uuid %s; local_key %s, Security V2 key %s, unlock check %s)", l->id,
          itemId ? "updated" : "added", l->uuid, l->key[0] ? "set" : "none", l->sec[0] ? "set" : "none",
          l->haveCheck ? "set" : "none");
-    events::emitEntity(entityId(*l).c_str(), itemId ? "state" : "added");
+    // (1.3.0) switched off: ZIGMon is told it went, and nothing more; switched on again: it is back
+    const char* what = lockitem::savedEvent(itemId != nullptr, wasOff, l->off);
+    if (what) events::emitEntity(entityId(*l).c_str(), what);
+    if (l->off) return true;
     if (!itemId || keyChanged) startCheck(*l, nullptr);
     return true;
   }
 
+  // (1.3.0) A lock's own switch: off - the gateway never connects to it (no command, no battery check, no scan for it)
+  // and ZIGMon is told it went ("removed"; describe lists its id under "off"); on - it is back ("added").
+  bool setOn(Lock& l, bool on) {
+    if (l.off == !on) return false;
+    l.off = !on;
+    save();
+    LOGI(MOD_ID, "lock %s switched %s", l.id, on ? "on" : "off");
+    events::emitEntity(entityId(l).c_str(), on ? "added" : "removed");
+    return true;
+  }
+
   bool startCheck(Lock& l, String* jobOut) {
-    if (!ble::available() || !l.key[0] || !l.dev[0]) return false;
+    if (l.off || !ble::available() || !l.key[0] || !l.dev[0]) return false;
     char job[12];
     String eid = entityId(l);
     jobs::create(eid.c_str(), "check", job);
@@ -677,10 +710,20 @@ class TuyaLock : public Module {
     if (strcmp(name, "check") == 0 && post) {
       Lock* l = byId(jstr(in, "id", 23));
       if (!l) { err = "no such lock"; return 404; }
+      if (l->off) { err = "this lock is switched off: switch it on first"; return 409; }
       String job;
       if (!startCheck(*l, &job)) { err = "not possible now (no keys, no BLE, or busy)"; return 409; }
       out["job"] = job;
       return 202;
+    }
+    if (strcmp(name, "enable") == 0 && post) {   // (1.3.0) {id, enabled}
+      Lock* l = byId(jstr(in, "id", 23));
+      if (!l) { err = "no such lock"; return 404; }
+      if (!in["enabled"].is<bool>()) { err = "enabled: true or false"; return 400; }
+      setOn(*l, in["enabled"].as<bool>());
+      out["id"] = l->id;
+      out["enabled"] = !l->off;
+      return 200;
     }
     if (strcmp(name, "cloud") == 0) {
       if (post) {
@@ -732,6 +775,7 @@ class TuyaLock : public Module {
     p.println("tuyalock scan                                       look for nearby Tuya devices (their uuids)");
     p.println("tuyalock do <id> open|unlock|lock|battery           run an action now");
     p.println("tuyalock check <id>                                 test reach + keys (reads, never unlocks)");
+    p.println("tuyalock item <id> on|off                           switch a lock on or off (off: never reached, not in ZIGMon)");
   }
 
   bool cliCommand(Print& p, int argc, char** argv) override;
@@ -992,6 +1036,9 @@ class TuyaLock : public Module {
       }
       l.available = true;
       secureZero(&r, sizeof r);
+      // (1.3.0) its switch: "o<n>" is there only while it is off (a lock from before is on)
+      char okk[4] = {'o', (char)('0' + i), 0};
+      l.off = p.isKey(okk) && p.getUChar(okk, 0) == 1;
       char ck[4] = {'c', (char)('0' + i), 0};
       size_t xl = p.getBytesLength(ck);
       if (xl == sizeof(Extra) || xl == EXTRA_V1) {
@@ -1041,6 +1088,9 @@ class TuyaLock : public Module {
       char bk[4] = {'b', (char)('0' + n), 0};
       if (l.battery >= 0) { if (p.getChar(bk, -2) != l.battery) p.putChar(bk, (int8_t)l.battery); }
       else if (p.isKey(bk)) p.remove(bk);
+      char okk[4] = {'o', (char)('0' + n), 0};
+      if (l.off) p.putUChar(okk, 1);
+      else if (p.isKey(okk)) p.remove(okk);
       char ck[4] = {'c', (char)('0' + n), 0};
       if (l.u71 || l.haveCheck || l.sec[0]) {
         Extra x;
@@ -1064,6 +1114,8 @@ class TuyaLock : public Module {
       if (p.isKey(ck)) p.remove(ck);
       char bk[4] = {'b', (char)('0' + i), 0};
       if (p.isKey(bk)) p.remove(bk);
+      char okk[4] = {'o', (char)('0' + i), 0};
+      if (p.isKey(okk)) p.remove(okk);
     }
     p.end();
   }
@@ -1138,7 +1190,7 @@ void TuyaLock::loop() {
   if (!set_.batteryH || ble::busy() || ble::queued()) return;
   uint32_t every = (uint32_t)set_.batteryH * 3600UL * 1000UL;
   for (auto& l : locks_) {
-    if (!l.used || !l.key[0] || !l.dev[0] || l.pending || l.problem == P_WRONG_KEY) continue;
+    if (!l.used || l.off || !l.key[0] || !l.dev[0] || l.pending || l.problem == P_WRONG_KEY) continue;
     bool due = l.lastBatteryMs == 0 ? millis() > 180000 : millis() - l.lastBatteryMs > every;
     if (!due) continue;
     l.lastBatteryMs = millis();
@@ -1230,7 +1282,7 @@ void TuyaLock::scanDone(const Found* f, size_t n) {
     Lock* l = f[i].uuid[0] ? byUuid(f[i].uuid) : nullptr;
     for (auto& x : locks_)   // (1.5.7) or by the address the cloud gave
       if (!l && x.used && x.addr[0] && strcasecmp(x.addr, f[i].addr) == 0) l = &x;
-    if (l) {
+    if (l && !l->off) {   // (1.3.0) one switched off: nothing of it is kept up to date
       copyStr(l->addr, sizeof l->addr, f[i].addr);
       l->addrType = f[i].addrType;
       l->rssi = f[i].rssi;
@@ -1350,6 +1402,11 @@ void TuyaLock::runAction(const char* lockId, Act act, const char* job) {
     Lock* l = byId(lockId);
     if (!l) {
       if (*job) jobs::finish(job, false, "the lock was deleted");
+      return;
+    }
+    if (l->off) {   // (1.3.0) switched off while the job waited: no connect
+      if (l->pending) l->pending--;
+      if (*job) jobs::finish(job, false, "the lock is switched off");
       return;
     }
     copyStr(lc.name, sizeof lc.name, l->name);
@@ -1928,7 +1985,7 @@ bool TuyaLock::cliCommand(Print& p, int argc, char** argv) {
       else copyStr(bat, sizeof bat, "?");
       p.printf("  %-16s %-22s uuid %-20s key %-10s %s battery %-4s %s\n", l.id, l.name, l.uuid,
                l.key[0] ? maskSecret(l.key, m, sizeof m) : "not set", presetName(l.preset), bat,
-               l.value == V_LOCKED ? "locked" : l.value == V_UNLOCKED ? "unlocked" : "");
+               l.off ? "OFF" : l.value == V_LOCKED ? "locked" : l.value == V_UNLOCKED ? "unlocked" : "");
       if (l.heard[0]) p.printf("  %-16s reports: %s%s%s\n", "", l.heard, l.version[0] ? "; " : "", l.version);
       if (l.haveLast)
         p.printf("  %-16s last: %s %s - %s\n", "", kActNames[l.lastAct], l.lastOk ? "ok" : "FAILED", l.lastMsg);
@@ -1950,6 +2007,15 @@ bool TuyaLock::cliCommand(Print& p, int argc, char** argv) {
     d.clear();
     if (ok) p.printf("added: %s (entity tuyalock.%s); checking it now\n", id.c_str(), id.c_str());
     else p.println(err);
+    return true;
+  }
+  if (strcmp(sub, "item") == 0) {   // (1.3.0) tuyalock item <id> on|off
+    bool on = argc == 4 && strcmp(argv[3], "on") == 0, off = argc == 4 && strcmp(argv[3], "off") == 0;
+    if (!on && !off) { p.println("usage: tuyalock item <id> on|off"); return true; }
+    Lock* l = byId(argv[2]);
+    if (!l) { p.println("no such lock (tuyalock list)"); return true; }
+    bool changed = setOn(*l, on);
+    p.printf("%s is %s%s\n", l->id, on ? "on" : "off (not reached, not described to ZIGMon)", changed ? "" : " (it was already)");
     return true;
   }
   if (strcmp(sub, "del") == 0) {

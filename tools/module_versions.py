@@ -30,6 +30,9 @@ EXTRA = {
     'tiradio': ['ti_*.*'],
     'led': ['led_*.*'],
     'screen': ['core2_pinlock.h'],
+    # (lock switch) the lock modules' shared item logic: a change bumps both
+    'yeelock': ['lock_item*'],
+    'tuyalock': ['lock_item*'],
 }
 
 

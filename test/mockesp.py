@@ -366,6 +366,7 @@ class FakeGateway(object):
             'yeelock.cabinet': {'available': True, 'value': 'unknown', 'busy': False, 'attrs': {'battery': 41},
                                 'last': None},
             'climate.box': {'available': True, 'value': 21.5, 'busy': False, 'attrs': {}, 'last': None}}
+        self.locks_off = {}              # (PROTOCOL.md 5.4) entity id -> (its entity, its state) while switched off: lock_switch()
         # the Status LED: its settings "in NVS" (what survives a reboot) and as they run now
         self.led = led
         self.nvs = {'pin': 48, 'mode': 'off', 'brightness': 32, 'color': 'white'}
@@ -510,6 +511,27 @@ class FakeGateway(object):
             if add:
                 self.entities.append(add[0])
                 self.states[add[0]['id']] = add[1]
+            self.cond.notify_all()
+
+    def lock_switch(self, eid, on):
+        """(esp32 PROTOCOL.md 5.4) A lock switched off (or on) on the gateway's own page, as the firmware does it: off -
+        not described any more, only its id under its module's "off", no state, a command to it 404, a "removed" event;
+        on - described again as it was, an "added" event."""
+        with self.cond:
+            if on and eid in self.locks_off:
+                ent, st = self.locks_off.pop(eid)
+                self.entities.append(ent)
+                self.states[eid] = st
+            elif not on and eid not in self.locks_off:
+                ent = next(e for e in self.entities if e['id'] == eid)
+                self.entities.remove(ent)
+                self.locks_off[eid] = (ent, self.states.pop(eid))
+            else:
+                return
+            self.seq += 1
+            self.events.append({'seq': self.seq, 'entity': eid, 'what': 'added' if on else 'removed',
+                                'state': json.loads(json.dumps(self.states[eid])) if on else None})
+            self.events = self.events[-100:]
             self.cond.notify_all()
 
     def push(self, entity, what='', **changes):
@@ -1121,6 +1143,10 @@ class FakeGateway(object):
                 m = mods.setdefault(e['module'], {'id': e['module'], 'name': {'yeelock': 'Yeelock locks', 'led': 'Status LED'}.get(
                     e['module'], e['module'].capitalize()), 'version': '1.0.0', 'entities': []})
                 m['entities'].append(e)
+            for eid in self.locks_off:     # (PROTOCOL.md 5.4) the locks switched off here: only their ids
+                mid = eid.split('.')[0]
+                mods.setdefault(mid, {'id': mid, 'name': {'yeelock': 'Yeelock locks'}.get(mid, mid.capitalize()), 'version': '1.0.0',
+                                      'entities': []}).setdefault('off', []).append(eid)
             self._irrf_describe(mods)
             if self.audio:
                 mods['audio'] = {'id': 'audio', 'name': 'Audio', 'version': '1.0.0', 'enabled': True,

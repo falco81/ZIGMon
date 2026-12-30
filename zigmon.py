@@ -13855,7 +13855,7 @@ class EspGateways(object):
                         # (5.59.4) what it no longer describes: kept, offline, until removed here
                         'gone': [{'id': eid, 'name': g.get('name') or eid, 'type': g.get('type') or 'unknown',
                                   'module': g.get('module'), 'at': g.get('at'), 'device': self.esp_device_id(r['id'], eid),
-                                  'module_off': bool(g.get('module_off'))}
+                                  'module_off': bool(g.get('module_off')), 'switched_off': bool(g.get('switched_off'))}
                                  for eid, g in sorted((r.get('gone') or {}).items())]})
         return {'ok': True, 'gateways': out, 'most': self.ESP_MOST, 'types': list(ESP_TYPES),
                 'firmware': self.esp_fw_view(), 'tags': self.esp_tag_list(),
@@ -13898,12 +13898,15 @@ class EspGateways(object):
                                          'used': len([e for e in used if e.get('module') == m.get('id')])} for m in mods],
                         # (5.70.1) what its own module was switched off for is kept quietly - switched off on
                         # purpose is no warning; only what it lost by itself is
-                        'gone': len([g for g in (r.get('gone') or {}).values() if not (g or {}).get('module_off')]),
-                        'kept_off': len([g for g in (r.get('gone') or {}).values() if (g or {}).get('module_off')])})
+                        'gone': len([g for g in (r.get('gone') or {}).values()
+                                     if not ((g or {}).get('module_off') or (g or {}).get('switched_off'))]),
+                        'kept_off': len([g for g in (r.get('gone') or {}).values()
+                                         if (g or {}).get('module_off') or (g or {}).get('switched_off')])})
             for eid, g in sorted((r.get('gone') or {}).items()):
                 # (5.77.5) switched off on purpose: kept (its history, back when the module is on) but no card of
-                # its own on the dashboard - the gateway's window lists it, with Remove
-                if (g or {}).get('module_off'):
+                # its own on the dashboard - the gateway's window lists it, with Remove; (PROTOCOL.md 5.4) the same for
+                # a thing switched off on the gateway itself
+                if (g or {}).get('module_off') or (g or {}).get('switched_off'):
                     continue
                 dev = self.store.device(self.esp_device_id(r['id'], eid)) or {}
                 if not dev or dev.get('removed'):
@@ -14664,12 +14667,18 @@ class EspGateways(object):
         _s, d = self._esp_call(row, 'GET', '/describe')
         modules = []
         seen = set()
+        # (esp32 PROTOCOL.md 5.4) the things switched off on the gateway itself (a lock's own switch): only their ids,
+        # under their module's "off" - kept as gone, off on purpose: no alert, the same device when they are on again
+        off_ids = set()
         for m in (d.get('modules') or [])[:32]:   # (5.76) firmware 1.5.0 has 23 with the EFR32 radio's submodules
             if not isinstance(m, dict):
                 continue
             mid = str(m.get('id') or '')
             if not ESP_ENTITY_RE.match(mid):
                 continue
+            if m.get('enabled') is not False and isinstance(m.get('off'), list):
+                off_ids.update(x for x in m['off'][:64] if isinstance(x, str) and ESP_ENTITY_RE.match(x)
+                               and x.startswith(mid + '.'))
             ents = []
             for raw in (m.get('entities') or [])[:64] if m.get('enabled') is not False else []:
                 e = esp_clean_entity(mid, raw)
@@ -14701,11 +14710,17 @@ class EspGateways(object):
             # (5.59.4) what it does not describe any more is kept, marked gone - its device offline,
             # its history kept - until somebody removes it; what comes back is simply there again
             gone_kept = dict(row.get('gone') or {})
+            off_ids -= seen
+            # (PROTOCOL.md 5.4) switched on again on the gateway: back as it was, quietly (it was off on purpose)
+            back_on = {eid for eid, g in gone_kept.items() if isinstance(g, dict) and g.get('switched_off') and eid in seen}
             used_before = {e['id'] for e in self.esp_used(row)}
             off_mods = {m['id'] for m in modules if not m['enabled']}
             # (rename) a thing renamed on the gateway under a new entity id: the same thing (its uid, or the address it
-            # reports), its device, history and everything that names it kept - not a new one beside one gone
-            renames = self._esp_find_renames(before, gone_kept, [e for m in modules for e in m['entities']], seen)
+            # reports), its device, history and everything that names it kept - not a new one beside one gone. One
+            # switched off on the gateway is still there: never the old half of a rename.
+            renames = self._esp_find_renames({k: v for k, v in before.items() if k not in off_ids},
+                                             {k: v for k, v in gone_kept.items() if k not in off_ids},
+                                             [e for m in modules for e in m['entities']], seen)
             for old_eid, new_eid in renames:
                 was = before.get(old_eid) or dict(gone_kept.get(old_eid) or {}, id=old_eid)
                 if old_eid in used_before:
@@ -14725,6 +14740,8 @@ class EspGateways(object):
             for eid, g in gone_kept.items():
                 # (5.60) gone because its module is switched off, not because it was taken away
                 g['module_off'] = g.get('module') in off_mods
+                # (PROTOCOL.md 5.4) gone because it was switched off on the gateway itself
+                g['switched_off'] = eid in off_ids
             for eid in list(gone_kept):
                 if eid in seen:
                     gone_kept.pop(eid, None)
@@ -14761,8 +14778,10 @@ class EspGateways(object):
             row['renamed_log'] = rlog
             chosen = bool(use)          # (5.82.3) somebody chose what to use (Detect -> Use these)
             for eid in list(use):
-                # (5.60) what was chosen for a thing of a module switched off is kept for when it is on again
-                if eid not in seen and (before.get(eid) or gone_kept.get(eid) or {}).get('module') not in off_mods:
+                # (5.60) what was chosen for a thing of a module switched off is kept for when it is on again; (5.4) and
+                # for one switched off on the gateway
+                if eid not in seen and eid not in off_ids \
+                        and (before.get(eid) or gone_kept.get(eid) or {}).get('module') not in off_mods:
                     use.pop(eid, None)
             # (5.82.3) a thing it carries that was not there when what to use was chosen (a module switched on
             # later - its LEDs to set silent mode -, a lock added on its page): not used until it is ticked in
@@ -14793,10 +14812,18 @@ class EspGateways(object):
         self._esp_learn_words([row])
         self._esp_sync_devices(row)
         self._esp_fold_moved()      # (5.77.5) a thing moved here from another gateway: one device, its history
-        new = [e for e in self.esp_entities(row) if e['id'] not in before]
+        # (PROTOCOL.md 5.4) one switched on again on the gateway is not new: it is back, as itself
+        new = [e for e in self.esp_entities(row) if e['id'] not in before and e['id'] not in back_on]
         gone = [e for eid, e in before.items() if eid not in seen]
         self._esp_said_renames(row, before, renamed_from, vers_before, by)
         self._esp_mark_gone(row)
+        for eid in sorted(back_on):
+            # (PROTOCOL.md 5.4) switched on again on the gateway: no "online" alert - it was never lost
+            dev_id = self.esp_device_id(gwid, eid)
+            entry = self.live.get(dev_id)
+            if entry is not None and entry.get('availability') == 'offline':
+                entry['availability'] = 'online'
+                self.store.store_snapshot(dev_id, entry.get('ts') or int(time.time()), {}, 'online')
         if before:
             # a module it did not have before: said on its own line, with how many devices it brings
             for m in modules:
@@ -14808,14 +14835,20 @@ class EspGateways(object):
             bits = ['%d module(s), %d entit%s' % (len(modules), len(seen), 'y' if len(seen) == 1 else 'ies')]
             if new and before:
                 bits.append('new: ' + ', '.join(e['name'] for e in new[:6]))
+            sw_gone = [e for e in gone if e.get('id') in off_ids and e.get('module') not in off_mods]
+            if sw_gone:
+                bits.append('switched off on the gateway: %s (kept)' % ', '.join(e.get('name') or e['id'] for e in sw_gone[:6]))
+            if back_on and before:
+                bits.append('switched on again: %s' % ', '.join(sorted(
+                    next((e['name'] for m in modules for e in m['entities'] if e['id'] == x), x) for x in back_on)[:6]))
             off_gone = [e for e in gone if e.get('module') in off_mods]
             if off_gone:
                 bits.append('switched off: %s (%d device%s kept, marked gone)' % (
                     ', '.join(sorted({m['name'] or m['id'] for m in modules if m['id'] in {e.get('module') for e in off_gone}})),
                     len(off_gone), '' if len(off_gone) == 1 else 's'))
-            gone = [e for e in gone if e not in off_gone] + off_gone
-            if [e for e in gone if e not in off_gone]:
-                bits.append('gone: ' + ', '.join(e['name'] for e in gone[:6] if e not in off_gone))
+            gone = [e for e in gone if e not in off_gone and e not in sw_gone] + sw_gone + off_gone
+            if [e for e in gone if e not in off_gone and e not in sw_gone]:
+                bits.append('gone: ' + ', '.join(e['name'] for e in gone[:6] if e not in off_gone and e not in sw_gone))
             self.store.add_event('device', 'ESP32 gateway %s: %s%s' % (row.get('name'), '; '.join(bits),
                                                                     (' (%s)' % esp_words(by, 60)) if by else ''),
                                  'info', self.esp_device_id(gwid))
@@ -14831,7 +14864,7 @@ class EspGateways(object):
                 # (rename) [{id, from, name, was, at}]: the same thing under a new id or name (lately); what is kept gone
                 'renamed': self._esp_renamed_view(row),
                 'kept_gone': [{'id': k, 'name': v.get('name') or k, 'module': v.get('module'), 'type': v.get('type'),
-                               'module_off': bool(v.get('module_off'))}
+                               'module_off': bool(v.get('module_off')), 'switched_off': bool(v.get('switched_off'))}
                               for k, v in sorted((row.get('gone') or {}).items()) if isinstance(v, dict)]}
 
     def esp_use(self, gwid, use, by=''):
@@ -15107,7 +15140,8 @@ class EspGateways(object):
             return False
         g = (row.get('gone') or {}).get(got[1])
         if isinstance(g, dict):
-            return bool(g.get('module_off') or g.get('module') in self.ESP_RADIO_LISTENERS)
+            # (PROTOCOL.md 5.4) or the thing itself is switched off on its gateway
+            return bool(g.get('module_off') or g.get('switched_off') or g.get('module') in self.ESP_RADIO_LISTENERS)
         return any(m.get('id') in self.ESP_RADIO_LISTENERS and any(e.get('id') == got[1] for e in m.get('entities') or [])
                    for m in (row.get('described') or {}).get('modules') or [])
 
@@ -15407,7 +15441,7 @@ class EspGateways(object):
         out = set()
         for r in self.esp_rows():
             for eid, g in (r.get('gone') or {}).items():
-                if isinstance(g, dict) and g.get('module_off'):
+                if isinstance(g, dict) and (g.get('module_off') or g.get('switched_off')):
                     out.add(self.esp_device_id(r['id'], eid))
         return out
 
@@ -15417,6 +15451,14 @@ class EspGateways(object):
             dev_id = self.esp_device_id(row['id'], eid)
             dev = self.store.device(dev_id)
             if dev is None or dev.get('removed'):
+                continue
+            if isinstance(g, dict) and g.get('switched_off'):
+                # (PROTOCOL.md 5.4) switched off on the gateway on purpose: offline, said nowhere (no availability
+                # event, so no alert) - the gateway's window and Detect list it as switched off
+                entry = self.live.setdefault(dev_id, {'payload': {}, 'ts': None, 'availability': None})
+                if entry.get('availability') != 'offline':
+                    entry['availability'] = 'offline'
+                    self.store.store_snapshot(dev_id, entry.get('ts') or int(time.time()), {}, 'offline')
                 continue
             if (self.live.get(dev_id) or {}).get('availability') != 'offline':
                 self.set_availability(dev_id, 'offline', dev.get('alias') or dev.get('name') or g.get('name') or eid)

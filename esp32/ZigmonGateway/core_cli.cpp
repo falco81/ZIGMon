@@ -541,6 +541,9 @@ static void cmdModules() {
       }
       O().println("]");
     }
+    // (PROTOCOL.md 5.4) its items switched off on the gateway: not described, only named here
+    JsonArray off = m["off"].as<JsonArray>();
+    for (JsonVariant x : off) O().printf("  %-28s switched off (not described to ZIGMon)\n", x.as<const char*>());
   }
 }
 

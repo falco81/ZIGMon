@@ -93,6 +93,9 @@ class Module {
   virtual void state(JsonObject entities) = 0;                // "<entity id>": STATE, each
   virtual bool stateOf(const char* entityId, JsonObject out) = 0;
   virtual CommandResult command(const char* entityId, const char* action, JsonObjectConst args) = 0;
+  // (PROTOCOL.md 5.4) The entity ids of its items switched off on the gateway (a lock's own on/off switch): not
+  // described, no state, no command - only their ids, so ZIGMon knows they are off on purpose, not lost.
+  virtual void describeOff(JsonArray entityIds) {}
 
   // A one-line summary for the web UI's overview card: {"text": "...", "level": "ok|warn|crit"}.
   virtual void overview(JsonObject out) {}
