@@ -59,13 +59,16 @@ AJ="${ARDUINOJSON:-$CACHE/user/libraries/ArduinoJson}"
 cp -r "$AJ" "$libs/ArduinoJson"
 cp -r "$sketch" "$OUT/src/ZigmonGateway"
 rm -rf "$OUT/src/ZigmonGateway/web"   # the page's sources (web_assets.cpp has it embedded)
-DEFS="-DGW_BOARD=GW_BOARD_PICO2W ${EXTRA_DEFS:-}"
+# lwIP's timers: its default (13) counts none for mDNS, SNTP - with several modules on they ran out and lwIP stopped
+# the gateway (panic "lwip" from sys_check_timeouts). C and C++ alike: the pool's size is compiled into lwIP
+LWDEFS="-DMEMP_NUM_SYS_TIMEOUT=32"
+DEFS="$LWDEFS -DGW_BOARD=GW_BOARD_PICO2W ${EXTRA_DEFS:-}"
 nice -n "${NICE:-19}" "$CLI" --config-file "$CFG" compile --fqbn "$FQBN" -j "$JOBS" --warnings default \
-  --libraries "$libs" --build-property "compiler.cpp.extra_flags=$DEFS" --build-property "compiler.c.elf.extra_flags=-Wl,--wrap=panic,--wrap=abort" \
+  --libraries "$libs" --build-property "compiler.cpp.extra_flags=$DEFS" --build-property "compiler.c.extra_flags=$LWDEFS" --build-property "compiler.c.elf.extra_flags=-Wl,--wrap=panic,--wrap=abort" \
   --build-path "$OUT/build" --output-dir "$OUT/out" "$OUT/src/ZigmonGateway" 2>&1 | tee "$OUT/compile.log" | \
   grep -E "error|Sketch uses|Global variables" | head -n "${MAXERR:-200}"
 [ "${PIPESTATUS[0]}" = 0 ] || { echo "the compile failed ($OUT/compile.log)"; exit 1; }
-V="$(sed -n 's/^#define GW_FW_VERSION *"\([0-9.]*\)".*/\1/p' "$sketch/gw_config.h" | head -n 1)"
+V="$(sed -n 's/^#define GW_FW_VERSION *"\([0-9.]*\)[^"]*".*/\1/p' "$sketch/gw_config.h" | head -n 1)"
 tools="$here/../../tools"
 uf2="$OUT/ZigmonGateway-$V-rp2350-pico2w.uf2"
 ota="$OUT/ZigmonGateway-$V-rp2350-pico2w.bin"

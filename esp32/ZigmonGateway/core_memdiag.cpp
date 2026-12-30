@@ -18,6 +18,10 @@
 #  define configMAX_TASK_NAME_LEN 16
 #endif
 
+#if GW_IS_PICO
+extern volatile uint32_t g_gwPicoHttpsStackLow;   // httpd.cpp
+#endif
+
 namespace gw {
 namespace mem {
 
@@ -446,6 +450,10 @@ void print(Print& p) {
     p.printf(" %s %lu KB%s%s", memwatch::costName(i), (unsigned long)(g_costs.of(i) / 1024), g_costs.measured(i) ? "" : " (est.)",
              i + 1 < memwatch::C_COUNT ? "," : "\n");
   if (g_warn[0]) p.printf("  WARNING   %s\n", g_warn);
+#if GW_IS_PICO
+  if (::g_gwPicoHttpsStackLow != 0xffffffffu)
+    p.printf("  httpsc    %lu B of an HTTPS connection's stack never used\n", (unsigned long)::g_gwPicoHttpsStackLow);
+#endif
   TaskLine t[MAX_LINES];
   size_t n = collect(t, MAX_LINES);
   if (n) {

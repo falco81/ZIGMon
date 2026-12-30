@@ -32,6 +32,28 @@
 
 namespace {
 
+// A2DPSource's sample buffer is private and allocated once, in begin(), for as long as Bluetooth runs. An explicit
+// instantiation may name private members: the buffer starts at the smallest size and grows when audio is switched on.
+template <int16_t* A2DPSource::*Buf, auto Size, auto Rd, auto Wr>
+struct PcmAccess {
+  friend bool pcmGrow(A2DPSource* s, size_t samples) {
+    BluetoothLock b;   // the stream's timer and write() use the buffer under it
+    if ((size_t)(s->*Size) >= samples) return true;
+    int16_t* n = (int16_t*)malloc(samples * sizeof(int16_t));
+    if (!n) return false;
+    int16_t* old = s->*Buf;
+    s->*Buf = n;
+    s->*Size = samples;
+    s->*Rd = 0;
+    s->*Wr = 0;
+    free(old);
+    return true;
+  }
+};
+bool pcmGrow(A2DPSource* s, size_t samples);
+template struct PcmAccess<&A2DPSource::_pcmBuffer, &A2DPSource::_pcmBufferSize, &A2DPSource::_pcmReader, &A2DPSource::_pcmWriter>;
+constexpr size_t PCM_IDLE = 1024, PCM_AUDIO = 8192;   // samples of 2 bytes: 2 KB and 16 KB
+
 A2DPSource* g_src = nullptr;
 volatile bool g_up = false;
 esp_bt_gap_cb_t g_gapCb = nullptr;
@@ -265,15 +287,37 @@ void hci(uint8_t type, uint16_t, uint8_t* packet, uint16_t) {
   }
 }
 
+// What only the audio module needs - its events' queue and task, the samples' task and buffer (about 25 KB): from its
+// first start, not from Bluetooth's (the sniffer, the sensors and the locks use LE only).
+bool audioParts() {
+  static zstd::mutex once;
+  static bool tasks = false;
+  std::lock_guard<zstd::mutex> g(once);
+  if (!g_src || !pcmGrow(g_src, PCM_AUDIO)) return false;
+  if (tasks) return true;
+  if (!g_evq) g_evq = xQueueCreate(12, sizeof(Ev));
+  if (!g_evq) return false;
+  static bool haveDispatch = false;
+  if (!haveDispatch) {
+    zstd::thread d(dispatch, 4096, "btcb", 3);
+    if (!d.joinable()) return false;
+    d.detach();
+    haveDispatch = true;
+  }
+  zstd::thread p(pump, 3072, "a2dpsrc", 3);
+  if (!p.joinable()) return false;
+  p.detach();
+  tasks = true;
+  return true;
+}
+
 }  // namespace
 
 // ---- the start (from zbt::begin: one Bluetooth stack for Classic and LE) -------------------------------------------
 void gwPicoBtClassicInit() {
-  g_evq = xQueueCreate(12, sizeof(Ev));
-  zstd::thread(dispatch, 4096, "btcb", 3).detach();
   g_src = new A2DPSource();
   g_src->setFrequency(44100);
-  g_src->setBufferSize(8192);
+  g_src->setBufferSize(PCM_IDLE);   // audioParts() makes it PCM_AUDIO
   g_src->setName("ZIGMon Gateway");
   g_src->onConnect(onConnect, nullptr);
   {
@@ -290,7 +334,6 @@ void gwPicoBtClassicInit() {
     gap_ssp_set_io_capability(SSP_IO_CAPABILITY_NO_INPUT_NO_OUTPUT);
     gap_ssp_set_auto_accept(1);
   }
-  zstd::thread(pump, 3072, "a2dpsrc", 3).detach();
   g_up = true;
 }
 
@@ -309,7 +352,11 @@ esp_err_t esp_bluedroid_init(void) { return zbt::begin() ? ESP_OK : ESP_FAIL; }
 esp_err_t esp_bluedroid_enable(void) { return zbt::begin() ? ESP_OK : ESP_FAIL; }
 
 // ---- GAP ------------------------------------------------------------------------------------------------------------
-esp_err_t esp_bt_gap_register_callback(esp_bt_gap_cb_t cb) { g_gapCb = cb; return ESP_OK; }
+esp_err_t esp_bt_gap_register_callback(esp_bt_gap_cb_t cb) {
+  if (cb && !audioParts()) return ESP_ERR_NO_MEM;
+  g_gapCb = cb;
+  return ESP_OK;
+}
 esp_err_t esp_bt_gap_set_scan_mode(esp_bt_connection_mode_t c, esp_bt_discovery_mode_t d) {
   BluetoothLock b;
   gap_connectable_control(c == ESP_BT_CONNECTABLE ? 1 : 0);
@@ -413,7 +460,7 @@ esp_err_t esp_bt_gap_set_device_name(const char* name) {
 esp_err_t esp_a2d_register_callback(esp_a2d_cb_t cb) { g_a2dCb = cb; return ESP_OK; }
 esp_err_t esp_a2d_source_register_data_callback(esp_a2d_source_data_cb_t cb) { g_dataCb = cb; return ESP_OK; }
 esp_err_t esp_a2d_sink_register_data_callback(esp_a2d_sink_data_cb_t) { return ESP_ERR_NOT_SUPPORTED; }
-esp_err_t esp_a2d_source_init(void) { g_srcOn = g_src != nullptr; return g_srcOn ? ESP_OK : ESP_FAIL; }
+esp_err_t esp_a2d_source_init(void) { g_srcOn = audioParts(); return g_srcOn ? ESP_OK : ESP_FAIL; }
 esp_err_t esp_a2d_source_deinit(void) {
   if (g_linked && g_src) g_src->disconnect();
   g_srcOn = false;

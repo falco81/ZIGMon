@@ -44,5 +44,11 @@ check('tcp_recved(pcb' not in src and re.search(r'live\(s\);\s*\n\s*if \(t && t-
 check(re.search(r'state != TIME_WAIT\) tcp_shutdown', src) is not None, 'shutdown(): not on a connection in TIME-WAIT')
 check(re.search(r'else if \(p->state != TIME_WAIT\) \{', src) is not None, 'close(): a connection in TIME-WAIT left to lwIP')
 check(re.search(r'tcp_pcb\* p = s->pcb;\s*\n\s*int e = s->err;', src) is None, 'send(): no s->pcb read outside the lwIP task')
+# (from the same run on the board) lwIP's timer pool grown (mDNS, SNTP: several modules ran it dry), the memory saved
+build = (HERE / 'esp32' / 'pico' / 'build.sh').read_text()
+check('-DMEMP_NUM_SYS_TIMEOUT=32' in build and 'compiler.c.extra_flags=$LWDEFS' in build, 'lwIP timers: 32, for C and C++')
+check('#define MBEDTLS_AES_ROM_TABLES' in (HERE / 'esp32' / 'pico' / 'ZigmonPico' / 'src' / 'zgw_pico_mbedtls.h').read_text(), 'AES tables in flash')
+bd = (HERE / 'esp32' / 'pico' / 'ZigmonPico' / 'src' / 'pico_bluedroid.cpp').read_text()
+check('setBufferSize(PCM_IDLE)' in bd and 'bool audioParts()' in bd, 'Bluetooth audio: its buffer and tasks only once audio starts')
 print('review5964 Pico sockets: ' + ('all good' if not bad else '%d failed' % len(bad)))
 sys.exit(1 if bad else 0)

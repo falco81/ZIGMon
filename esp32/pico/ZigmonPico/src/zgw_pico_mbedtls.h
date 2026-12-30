@@ -8,6 +8,7 @@
 #undef MBEDTLS_PSA_CRYPTO_STORAGE_C
 #define MBEDTLS_NO_PLATFORM_ENTROPY
 #define MBEDTLS_ENTROPY_HARDWARE_ALT
+#define MBEDTLS_AES_ROM_TABLES           // the AES tables in flash: 8 KB of RAM
 #define MBEDTLS_PLATFORM_MEMORY          // the allocator hook (core_memdiag)
 #undef MBEDTLS_SELF_TEST
 #define MBEDTLS_SSL_IN_CONTENT_LEN 16384

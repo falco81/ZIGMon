@@ -16,6 +16,7 @@
 
 #include <strings.h>
 
+#include "zgw_pico.h"
 #include "zgw_sockets.h"
 
 #include <algorithm>
@@ -200,7 +201,17 @@ void sendHeaders(ReqCtx* x, long len) {
   x->headersSent = true;
 }
 
+}  // namespace
+volatile uint32_t g_gwPicoHttpsStackLow = 0xffffffffu;   // the least an HTTPS connection's task left of its stack (`mem`)
+namespace {
 void handleConn(std::shared_ptr<Conn> c) {
+  struct StackLow {
+    bool tls;
+    ~StackLow() {
+      uint32_t w = (uint32_t)zgwStackHighWater(nullptr);   // bytes
+      if (tls && w < g_gwPicoHttpsStackLow) g_gwPicoHttpsStackLow = w;
+    }
+  } stackLow{c->tls};
   HServer* s = c->srv;
   int timeoutMs = (s->cfg.recv_wait_timeout ? s->cfg.recv_wait_timeout : 5) * 1000;
   if (c->tls) {
@@ -321,7 +332,7 @@ void acceptLoop(HServer* s) {
     // (Pico) a connection takes its thread's stack and, with TLS, about 30 KB more (context, outgoing records, the
     // handshake's numbers): without that room it is refused here (the browser asks again) - out of memory, the gateway
     // stopped a while after a page opened several connections at once
-    const uint32_t stack = (s->cfg.stack_size ? (uint32_t)s->cfg.stack_size : 4096u) + 6144u;
+    const uint32_t stack = (s->cfg.stack_size ? (uint32_t)s->cfg.stack_size : 4096u) + (s->secure ? 2048u : 6144u);   // HTTPS: 8 KB of 16 were never used
     const size_t need = stack + (s->secure ? 32768u : 4096u) + 24576u;   // and a reserve for the rest of the gateway
     if (heap_caps_get_free_size(MALLOC_CAP_INTERNAL) < need || heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) < stack + 4096u) {
       close(fd);

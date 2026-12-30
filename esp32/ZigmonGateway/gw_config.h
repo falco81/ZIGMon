@@ -294,7 +294,7 @@
 // (1.3.0, RAM) the warning thresholds and the reserve a start must leave are in core_memwatch.h
 #define GW_MALLOC_PSRAM_ABOVE    256      // (1.3.0, RAM) malloc() above this many bytes: PSRAM first (from the end of setup())
 #define GW_LOOP_STACK            10240    // (1.3.0) the Arduino loop task's stack (the core's 8 KB had 1 KB left)
-#define GW_PICO_MAIN_STACK       16384    // (Pico) setup()'s and loop()'s own task: arduino-pico's CORE0 task has 4 KB
+#define GW_PICO_MAIN_STACK       12288    // (Pico) setup()'s and loop()'s own task: arduino-pico's CORE0 task has 4 KB
 // (1.12.1) With no PSRAM a TLS session (~36 KB: two 16.7 KB record buffers) leaves room for no other:
 // below these, a connection is closed after its answer instead of kept alive, so the next client's handshake fits
 #define GW_LEAN_KEEP_FREE        45000    // bytes of internal RAM free
