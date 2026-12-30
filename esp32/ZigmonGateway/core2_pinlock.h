@@ -283,6 +283,19 @@ class Lock {
     changed |= CH_ON | CH_PIN | CH_FAILS;
     sleep();   // the keypad or the lock's page closed, unlocked
   }
+  // (1.16.1) the web page's administrator sets (or replaces) the PIN: 4-8 digits, hashed under a new salt, the lock on;
+  // the digits are not kept. False when they are not a PIN.
+  bool webSetPin(const char* digits, size_t n) {
+    if (!validPin(digits, n)) return false;
+    crypto::randomBytes(salt, sizeof salt);
+    hashPin(salt, digits, n, hash);
+    have = true;
+    on = true;
+    fails = 0;
+    waitArmed_ = false;
+    changed |= CH_ON | CH_PIN | CH_FAILS;
+    return true;
+  }
   // the web page's switch: off always; on only with a PIN stored (false = refused)
   bool webSetOn(bool v) {
     if (v && !have) return false;

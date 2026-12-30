@@ -58965,6 +58965,20 @@ function espDetect(g, inWizard) {
           line.appendChild(sel);
           line.appendChild(go);
         }
+        // (5.96.1) one that no longer exists: deleted for good, with its history
+        var del = el('button', 'btn cmd danger', 'Delete');
+        del.type = 'button';
+        del.setAttribute('data-act', 'gone-delete');
+        del.title = 'It no longer exists: its device and its history go';
+        del.onclick = function () {
+          zconfirm('Delete ' + k.name, k.name + ' (' + k.id + ') no longer exists on ' + g.name + ': its device and all its history are deleted. Rules, scenes and buttons that used it lose it.', 'Delete', function () {
+            espAsk({action: 'forget_entity', id: g.id, entity: k.id, history: true}, del).then(function (x) {
+              toast((x && x.message) || 'Deleted', true);
+              run(null);
+            }, function (e) { toast(String(e.message || e), false); });
+          }, true);
+        };
+        line.appendChild(del);
         gm.appendChild(line);
       });
       holder.appendChild(gm);

@@ -82,6 +82,33 @@ inline size_t hapticPattern(Haptic h, uint16_t* seg) {
   return 1;
 }
 
+// (1.16.1) The backlight, 0 = off, 1..255 = dimmest..brightest, written to the power chip directly. M5GFX's own
+// mapping starts at 2.5 V - the LEDs already well lit there, so "1 %" was far from dark (the Pi's same complaint) -
+// and the AXP2101's ends at 3.3 V in 100 mV steps. Here the supply goes from just above the LEDs' threshold up to
+// 3.3 V: AXP192 DCDC3 2.3-3.3 V in 25 mV steps (0x27: 0.7 V + n x 25 mV, n 64..104; enable 0x12 bit 1),
+// AXP2101 BLDO1 2.2-3.3 V in 100 mV steps (0x96: 0.5 V + n x 100 mV, n 17..28; enable 0x90 bit 4).
+constexpr uint8_t BL192_MIN = 64, BL192_MAX = 104, BL2101_MIN = 17, BL2101_MAX = 28;
+inline uint8_t backlightStep(Pmic p, uint8_t level) {
+  uint8_t lo = p == PMIC_AXP192 ? BL192_MIN : BL2101_MIN, hi = p == PMIC_AXP192 ? BL192_MAX : BL2101_MAX;
+  if (level <= 1) return lo;
+  return (uint8_t)(lo + ((uint32_t)(level - 1) * (uint32_t)(hi - lo) + 127u) / 254u);
+}
+inline size_t backlightOps(Pmic p, uint8_t level, RegOp* out) {
+  if (p == PMIC_AXP192) {
+    if (!level) { out[0] = {0x12, 0x00, (uint8_t)~0x02}; return 1; }
+    out[0] = {0x27, backlightStep(p, level), 0x80};
+    out[1] = {0x12, 0x02, 0xFF};
+    return 2;
+  }
+  if (p == PMIC_AXP2101) {
+    if (!level) { out[0] = {0x90, 0x00, (uint8_t)~0x10}; return 1; }
+    out[0] = {0x96, backlightStep(p, level), 0x00};
+    out[1] = {0x90, 0x10, 0xFF};
+    return 2;
+  }
+  return 0;
+}
+
 // The green LED: AXP192 GPIO1 as PWM (0x92 = 0x02, duty in 0x9A, 255 = dark: the LED is on the low side),
 // AXP2101 CHGLED (0x69: 0x05 = dark, 0x35 = lit, no brightness in between).
 inline size_t ledOps(Pmic p, uint8_t brightness, RegOp* out) {

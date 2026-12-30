@@ -167,6 +167,7 @@ class Calls(object):
     ESP_TIMEOUT_S = 5.0
     ESP_KEEP_WAIT_S = 0.05
     ESP_KEEP_IDLE_S = 60.0
+    _esp_keep_close_later = zigmon.EspGateways._esp_keep_close_later
 
     def __init__(self):
         self._esp_lock = threading.Lock()
@@ -200,6 +201,22 @@ try:
     check(seen[3] is seen[0] and seen[4] is None, 'a call while it is busy: a connection of its own')
     call(c, {'id': 'g2', 'address': '192.0.2.10:443', 'fingerprint': 'bb', 'key': '00'}, 'GET', '/d')
     check(seen[5] is not None and seen[5] is not seen[0], 'another gateway: its own kept connection')
+    # (5.96.1) kept only through a burst: closed once idle, so the gateway's few sessions are free for a browser
+    c2 = Calls()
+    c2.ESP_KEEP_IDLE_S = 0.3
+    closed = []
+
+    class Conn(object):
+        def close(self):
+            closed.append(1)
+    call(c2, row, 'GET', '/a')
+    k = seen[-1]
+    k.conn = Conn()
+    call(c2, row, 'GET', '/b')
+    time.sleep(0.15)
+    check(not closed, 'kept between the calls of a burst')
+    time.sleep(0.6)
+    check(closed == [1] and k.conn is None, 'closed once idle: %r' % closed)
 finally:
     zigmon.esp_signed = real
 

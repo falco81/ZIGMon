@@ -402,7 +402,34 @@ static void testCpu() {
   CHECK(cpuMhzFor(true, true, 0, true) == 240);      // a firmware update comes in
 }
 
+// (1.16.1) the backlight over its full range, written to the power chip: 0 = rail off; 1 = just above the LEDs'
+// threshold (M5GFX started at 2.5 V, well lit); 255 = 3.3 V; more steps on the AXP192 than M5GFX's 32
+static void testBacklightRange() {
+  RegOp ops[MAX_OPS];
+  size_t n = backlightOps(PMIC_AXP192, 0, ops);
+  CHECK(n == 1 && ops[0].reg == 0x12 && ops[0].set == 0 && ops[0].keep == (uint8_t)~0x02);
+  n = backlightOps(PMIC_AXP192, 1, ops);
+  CHECK(n == 2 && ops[0].reg == 0x27 && ops[0].set == 64 && ops[0].keep == 0x80 && ops[1].reg == 0x12 && ops[1].set == 0x02);
+  CHECK(700 + 25 * backlightStep(PMIC_AXP192, 1) == 2300);           // 2.3 V: below M5GFX's 2.5 V
+  CHECK(700 + 25 * backlightStep(PMIC_AXP192, 255) == 3300);         // 3.3 V
+  CHECK(500 + 100 * backlightStep(PMIC_AXP2101, 1) == 2200);
+  CHECK(500 + 100 * backlightStep(PMIC_AXP2101, 255) == 3300);
+  n = backlightOps(PMIC_AXP2101, 128, ops);
+  CHECK(n == 2 && ops[0].reg == 0x96 && ops[0].set > 17 && ops[0].set < 28 && ops[1].reg == 0x90 && ops[1].set == 0x10);
+  CHECK(backlightOps(PMIC_AXP2101, 0, ops) == 1 && ops[0].reg == 0x90 && ops[0].keep == (uint8_t)~0x10);
+  int distinct = 0, last = -1;
+  for (int l = 1; l <= 255; l++) {
+    int v = backlightStep(PMIC_AXP192, (uint8_t)l);
+    CHECK(v >= last);
+    if (v != last) distinct++;
+    last = v;
+  }
+  CHECK(distinct == 41);
+  CHECK(backlightOps(PMIC_NONE, 100, ops) == 0);
+}
+
 int main() {
+  testBacklightRange();
   printf("== the M5Stack Core2 (core2_logic.h)\n");
   testCpu();
   testScreenList();

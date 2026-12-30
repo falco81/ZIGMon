@@ -307,6 +307,28 @@ try:
 except ValueError:
     check(True, 'not kept as gone: refused')
 
+print('(5.96.1) one that no longer exists: deleted for good, with its history (Detect\'s Delete)')
+rows = d.esp_rows()
+for x in rows:
+    if x['id'] == GW2:
+        x.setdefault('gone', {})['yeelock.oldshed'] = {'name': 'Old shed', 'type': 'lock', 'module': 'yeelock', 'at': 1}
+d._esp_put(rows)
+OLD = d.esp_device_id(GW2, 'yeelock.oldshed')
+d.store.upsert_device({'id': OLD, 'name': 'Old shed', 'source': 'esp', 'kind': 'Lock', 'exposes': {}})
+d.store.add_event('device', 'old shed history', 'info', OLD)
+d.store.flush()
+out = d.esp_admin_post({'action': 'forget_entity', 'id': GW2, 'entity': 'yeelock.oldshed', 'history': True}, 'jana')
+d.store.flush()
+check(out.get('ok') and 'yeelock.oldshed' not in (d.esp_row(GW2).get('gone') or {}), 'no longer kept as gone: %r' % out)
+check(not d.store.device(OLD), 'its device deleted')
+left = [x[0] for x in d.store.db.execute('SELECT detail FROM events WHERE device=?', (OLD,)).fetchall()]
+check(not any('old shed history' in m for m in left), 'its history deleted: %r' % left)
+try:
+    d.esp_admin_post({'action': 'forget_entity', 'id': GW2, 'entity': 'yeelock.back', 'history': True}, 'jana')
+    check(False, 'one the gateway still has: refused')
+except ValueError:
+    check(True, 'one the gateway still has: refused')
+
 print('a lock moved to another gateway: its rules and buttons follow it too (5.77.5)')
 rows = d.esp_rows()
 for x in rows:
