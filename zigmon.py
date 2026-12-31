@@ -67145,6 +67145,11 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                 row = conf[key]
                 secret = row.get('kind') == 'secret'
                 value = ('set' if row.get('value') else 'not set') if secret else row.get('value')
+                if key in self.STATUS_HIDDEN and value and self.hides_private():
+                    # the ntfy topic is the key to every notification: the status gives a viewer
+                    # "(kept)" for it (status_for_viewer), and this road - the object view,
+                    # {Settings.notify_ntfy} in a preview - handed it to anybody whole
+                    value = '(sign in)'
                 if secret and reveal and row.get('value'):
                     # an administrator's view (reveal is theirs alone): which
                     # one is set, by its last two characters, as the page shows
@@ -73585,8 +73590,15 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
         if held and held[0] is body:
             return held[1]
         out = body
-        for key in self.STATUS_HIDDEN:
-            value = str(CONFIG.get(key) or '')
+        kept = [str(CONFIG.get(key) or '') for key in self.STATUS_HIDDEN]
+        # the presence topic saved on the dashboard lives in the Wi-Fi settings, not in CONFIG: the
+        # status's wifi_config carried it whole to every viewer - and whoever reads that topic reads
+        # the phones' reports, their tokens with them (presence_ntfy_loop)
+        try:
+            kept.append(str(self.wifi_config().get('presence_ntfy') or ''))
+        except Exception:                                    # noqa: BLE001 - a mask, never the answer's end
+            pass
+        for value in sorted(kept, key=len, reverse=True):     # the longer first: one may begin with the other
             if len(value) < 4:
                 continue
             # whole, and as an administrator's page is shown it (its token kept)
