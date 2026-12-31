@@ -503,6 +503,7 @@ try:
     plain = d.notifier_post({'action': 'create', 'name': 'Office PC', 'devices': []}, 'owner')['key']
     full = d.notifier_post({'action': 'create', 'name': 'Desk PC', 'devices': [], 'audio': {'play': True, 'siren': True, 'listen': True}},
                            'owner')['key']
+    playonly = d.notifier_post({'action': 'create', 'name': 'Play PC', 'devices': [], 'audio': {'play': True}}, 'owner')['key']
     try:
         d.notifier_post({'action': 'create', 'name': 'Bad', 'devices': [], 'audio': {'shout': True}}, 'owner')
         check(False, 'an unknown audio permission taken')
@@ -522,6 +523,10 @@ try:
     code, out = ntf('audio', full)
     check(code == 200 and any(s['id'] == 'b-ping' for s in out.get('sounds') or []) and {g['id'] for g in out.get('gateways') or []} == {GW1, GW2}
           and not any('address' in g or 'key' in g for g in out['gateways']), 'the list for the app: %s %r' % (code, out))
+    # (5.96.5) "play" alone never sounds the siren: not its sound at priority 1, not anything until stopped
+    for ask in ({'sound': 'b-siren-wail', 'priority': 1}, {'sound': 'b-alarm', 'priority': 1, 'repeat': 'loop'}):
+        code, out = ntf('audio/do', playonly, dict(ask, action='play', gateways=[GW1]))
+        check(code == 403 and out.get('allowed') is False, 'play alone refused the siren %r: %s %r' % (ask, code, out))
     n1 = len(hall.audio_plays)
     code, out = ntf('audio/do', full, {'action': 'play', 'sound': 'b-doorbell', 'gateways': [GW1], 'priority': 2})
     check(code == 200 and len(hall.audio_plays) == n1 + 1 and hall.audio_plays[-1]['title'] == 'Doorbell chime', 'the app played: %s %r' % (code, out))
@@ -572,5 +577,5 @@ finally:
             pass
     api.stop() if hasattr(api, 'stop') else None
 
-print('%d failed' % len(bad) if bad else 'all passed')
+print('%d failed: %r' % (len(bad), bad) if bad else 'all passed')
 sys.exit(1 if bad else 0)

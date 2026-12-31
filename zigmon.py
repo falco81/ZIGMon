@@ -29977,8 +29977,10 @@ class AudioMixin(object):
         try:
             if act == 'play':
                 prio = body.get('priority', 1)
-                if prio == 3 and not self.notifier_audio_flags(key)['siren']:
-                    return 403, {'ok': False, 'allowed': False, 'error': 'priority 3 is the siren\u2019s - not granted to this desktop app'}
+                # (5.96.5) the siren's own sound, or one played until stopped, is the siren whatever its priority
+                sirenish = prio == 3 or str(body.get('sound') or '') == AUDIO_SIREN or (body.get('repeat') or 'once') == 'loop'
+                if sirenish and not self.notifier_audio_flags(key)['siren']:
+                    return 403, {'ok': False, 'allowed': False, 'error': 'the siren (its sound, priority 3 or until stopped) - not granted to this desktop app'}
                 out = self.audio_play(body.get('sound'), gws, body.get('volume'), prio, body.get('repeat') or 'once', origin=origin)
             elif act == 'stop':
                 out = self.audio_stop(None if gws == '*' else gws, origin=origin)
