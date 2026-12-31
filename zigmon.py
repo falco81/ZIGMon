@@ -18576,14 +18576,17 @@ class EspGateways(object):
             raise self._esp_sd_err(e)
         raise ValueError('action: sd_info, sd_list, sd_mkdir, sd_rename, sd_delete, sd_format or sd_upload')
 
-    def esp_sd_read(self, row, path, sink, most=None):
+    def esp_sd_read(self, row, path, sink, most=None, upto=None):
         """A file on the gateway's card, piece by piece into sink(bytes) (the browser's download, a copy into ZIGMon):
-        its size; sink sees each piece as it comes."""
+        its size; sink sees each piece as it comes. upto: at most that many bytes (a download's Content-Length, said
+        before the first read: a recording still being written grew meanwhile and more went than was said)."""
         p = self.esp_sd_path(path, root=False)
         if p is None:
             raise ValueError('path: a file on the card')
         off, size = 0, None
         while True:
+            if upto is not None and off >= upto:
+                break
             try:
                 _s, d = self._esp_call(row, 'POST', '/sdcard/read', {'path': p, 'offset': off, 'length': self.ESP_SD_READ}, timeout=20.0)
             except EspError as e:
@@ -18593,6 +18596,8 @@ class EspGateways(object):
                 if most is not None and size > most:
                     raise ValueError('it is %d bytes: more than the %d MB taken' % (size, most >> 20))
             piece = base64.b64decode(str(d.get('data') or ''))
+            if upto is not None:
+                piece = piece[:max(0, upto - off)]
             if piece:
                 sink(piece, size)
             off += len(piece)
@@ -76857,7 +76862,16 @@ class ApiHandler(BaseHTTPRequestHandler):
             self.send_header('Cache-Control', 'no-store')
             self.send_header('X-Content-Type-Options', 'nosniff')
             self.end_headers()
-            d.esp_sd_read(row, p, lambda b, _n: self.wfile.write(b))
+            said, sent = int(meta.get('size') or 0), [0]
+
+            def out(b, _n):
+                self.wfile.write(b)
+                sent[0] += len(b)
+            # no more than Content-Length said (a recording still written on the card grows meanwhile); one that
+            # shrank leaves the answer short: the connection is closed, so the browser does not wait for the rest
+            d.esp_sd_read(row, p, out, upto=said)
+            if sent[0] < said:
+                self.close_connection = True
         except (BrokenPipeError, ConnectionResetError, OSError, EspError, ValueError) as e:
             log('esp: the download of %s from %s stopped: %s' % (p, row.get('name') or gwid, getattr(e, 'words', None) or e), 'debug')
             self.close_connection = True
