@@ -17387,7 +17387,16 @@ function loadHistory() {
       keys.sort(function (a, b) { return rank(a) - rank(b) || (a < b ? -1 : 1); });
     }
     if (!keys.length) { host.innerHTML = '<div class="card center full">Nothing numeric recorded for this device yet</div>'; $('h-note').textContent = ''; return; }
-    return api('history&device=' + encodeURIComponent(id) + '&keys=' + keys.join(',') + '&range=' + STATE.hRange + '&points=700').then(function (r) {
+    // asked twelve keys at a time, which is what the daemon answers in one go (HISTORY_KEYS): a socket or a
+    // gateway with more readings than that had a chart drawn for every key, and every one past the twelfth said
+    // "No data" for readings that were there.
+    var asks = [];
+    for (var c = 0; c < keys.length; c += 12) {
+      asks.push(api('history&device=' + encodeURIComponent(id) + '&keys=' + keys.slice(c, c + 12).map(encodeURIComponent).join(',')
+        + '&range=' + STATE.hRange + '&points=700'));
+    }
+    return Promise.all(asks).then(function (parts) {
+      var r = {rows: [].concat.apply([], parts.map(function (p) { return (p && p.rows) || []; }))};
       if (!stillWanted()) return;
       host.innerHTML = '';
       var spanS = spanSeconds(STATE.hRange);
