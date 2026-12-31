@@ -60,6 +60,16 @@ class LoginThrottle {
   uint32_t fails_, lockedUntil_, lockS_;
 };
 
+// ---- the admin password asked again by a logged-in session -------------------------------------------------------------------
+// Before a secret leaves or a dangerous change is made (a plain backup, a flash download, the factory reset, SSH and root on
+// the Pi, a new password) the page asks for the password again. That check honours the login throttle and a wrong password
+// counts as a failed login: before, it did neither, so whoever held a session (a stolen cookie, a browser left logged in)
+// could try passwords there at full speed, never locked out.
+enum class Recheck : uint8_t { Ok, Bad, Locked };
+typedef bool (*PasswordCheck)(const char* pw);
+// *waitS: the seconds of the lockout (0 when none).
+Recheck recheckPassword(LoginThrottle& t, uint32_t now, PasswordCheck check, const char* pw, uint32_t* waitS);
+
 // ---- (1.15.5, PROTOCOL.md 27) single sign-on from ZIGMon: one-time tokens, in RAM only ------------
 // ZIGMon asks for a token over its signed API (POST /zigmon/v1/sso) and opens the web page with it in the URL's
 // fragment; the page trades it for a session (POST /api/sso). A token is 32 random bytes as base64url (43 characters,

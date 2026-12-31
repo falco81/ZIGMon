@@ -93,12 +93,13 @@ void backupRoute(const char* sub, bool post, JsonObjectConst in, const char* who
         if (!isHex(in["key"] | "", 64)) { https::error(r, 400, "key: 64 hex characters"); return; }
       } else {
         if (strcmp(in["confirm"] | "", "plaintext") != 0) { https::error(r, 400, "type plaintext to confirm"); return; }
-        bool okPw;
+        Recheck rc;
         {
           Guard g;
-          okPw = auth::checkPassword(in["password"] | "");
+          rc = auth::recheck(in["password"] | "");
         }
-        if (!okPw) { https::error(r, 403, "the admin password is wrong"); return; }
+        if (rc == Recheck::Locked) { https::error(r, 429, "too many wrong passwords: wait a while"); return; }
+        if (rc != Recheck::Ok) { https::error(r, 403, "the admin password is wrong"); return; }
       }
       String out;
       int st = backup::exportJson(true, "", out, err, true);

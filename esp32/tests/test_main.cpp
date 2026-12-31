@@ -745,6 +745,19 @@ static void testAuth() {
   CHECK(l.waitLeft(now) == 3600);
   l.succeeded();
   CHECK(l.waitLeft(now) == 0 && l.fails() == 0);
+
+  // The password asked again by a logged-in session: throttled as a login, a wrong one counted (it was neither)
+  struct Pw { static bool check(const char* p) { return p && strcmp(p, "right-one") == 0; } };
+  LoginThrottle rt;
+  uint32_t w = 99;
+  CHECK(recheckPassword(rt, 5000, Pw::check, "right-one", &w) == Recheck::Ok && w == 0 && rt.fails() == 0);
+  for (int i = 0; i < 4; i++) CHECK(recheckPassword(rt, 5000, Pw::check, "guess", &w) == Recheck::Bad && w == 0);
+  CHECK(recheckPassword(rt, 5000, Pw::check, "guess", &w) == Recheck::Bad && w == 60);   // the fifth locks
+  CHECK(rt.waitLeft(5000) == 60);
+  // locked: even the right password waits (no guesses during the lock), and the login sees the same lock
+  CHECK(recheckPassword(rt, 5010, Pw::check, "right-one", &w) == Recheck::Locked && w == 50);
+  CHECK(recheckPassword(rt, 5060, Pw::check, "right-one", &w) == Recheck::Ok && rt.fails() == 5);
+  CHECK(recheckPassword(rt, 5060, Pw::check, nullptr, &w) == Recheck::Bad && w == 120);
 }
 
 // ---- (1.15.5, PROTOCOL.md 27) single sign-on from ZIGMon: the one-time tokens ---------------------------

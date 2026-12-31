@@ -70,6 +70,16 @@ void LoginThrottle::failed(uint32_t now) {
   lockedUntil_ = now + lockS_;
 }
 
+Recheck recheckPassword(LoginThrottle& t, uint32_t now, PasswordCheck check, const char* pw, uint32_t* waitS) {
+  uint32_t w = t.waitLeft(now);
+  if (waitS) *waitS = w;
+  if (w) return Recheck::Locked;
+  if (check && check(pw)) return Recheck::Ok;   // a right one does not clear earlier failures: only a login does
+  t.failed(now);
+  if (waitS) *waitS = t.waitLeft(now);
+  return Recheck::Bad;
+}
+
 // ---- (1.15.5) SsoTokens ---------------------------------------------------------------------------
 
 void SsoTokens::clear() {

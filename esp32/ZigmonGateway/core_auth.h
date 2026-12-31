@@ -4,6 +4,8 @@
 
 #include <Arduino.h>
 
+#include "core_authlogic.h"
+
 namespace gw {
 namespace auth {
 
@@ -19,6 +21,9 @@ void openFirstRun();   // CLI `webinit`
 // Validates (length 8..64, printable) and stores PBKDF2(password); logs every session out.
 bool setPassword(const char* pw, String& err);
 bool checkPassword(const char* pw);   // constant-time compare of the derived key
+// The password asked again by a logged-in session (core_authlogic.h, recheckPassword): throttled like a login, a wrong
+// one counts as a failed login. Recheck::Locked: wait *waitS seconds.
+Recheck recheck(const char* pw, uint32_t* waitS = nullptr);
 
 enum class Login : uint8_t { Ok, Bad, Locked, NoPassword };
 // On Ok writes the session cookie token and CSRF token (32 hex each).

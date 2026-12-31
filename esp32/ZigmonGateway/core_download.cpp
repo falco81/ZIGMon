@@ -154,8 +154,9 @@ int offer(int slot, JsonObjectConst in, JsonObject out, String& err) {
       if (strcmp(g_src[i]->what, w) == 0) src = g_src[i];
     if (!src) { err = "what: image, part, flash, log or coredump"; return 400; }
     needPw = src->password;
-    if (needPw && (auth::lockoutLeft() || !*pw || !auth::checkPassword(pw))) {
-      if (auth::lockoutLeft()) { err = "too many wrong passwords: wait a while"; return 429; }
+    Recheck rc = needPw ? auth::recheck(pw) : Recheck::Ok;
+    if (rc != Recheck::Ok) {
+      if (rc == Recheck::Locked) { err = "too many wrong passwords: wait a while"; return 429; }
       LOGW("download", "%s: wrong password", w);
       delay(1000);
       err = "the admin password is needed for this download";
@@ -167,8 +168,9 @@ int offer(int slot, JsonObjectConst in, JsonObject out, String& err) {
     t.src = src;
   }
   if (needPw) {
-    if (auth::lockoutLeft()) { err = "too many wrong passwords: wait a while"; return 429; }
-    if (!*pw || !auth::checkPassword(pw)) {
+    Recheck rc = auth::recheck(pw);
+    if (rc == Recheck::Locked) { err = "too many wrong passwords: wait a while"; return 429; }
+    if (rc != Recheck::Ok) {
       LOGW("download", "%s: wrong password", w);
       delay(1000);
       err = "the admin password is needed for this download (it holds the gateway's secrets)";
