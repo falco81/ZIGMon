@@ -414,6 +414,23 @@ else:
     code, out = sbk({'action': 'backup', 'box': 'esp:' + NEW_ID})
     until(job_done, 20)
     check(len(stored('esp:' + NEW_ID)) == n_new, 'a switched-off gateway backed up')
+    # (5.97.1) one that differs while switched off is no count in the menu: no notice for it
+    told = []
+    real_states, real_raise, real_clear = zigmon.sbk_states, d.notice_raise, d.notice_clear
+    def fake_states(dd):
+        st = real_states(dd)
+        st.setdefault('esp:' + NEW_ID, {})['differs'] = True
+        return st
+    zigmon.sbk_states = fake_states
+    d.notice_raise = lambda key, *a, **k: told.append(('raise', key, a))
+    d.notice_clear = lambda key, *a, **k: told.append(('clear', key))
+    try:
+        zigmon.sbk_notice(d)
+    finally:
+        zigmon.sbk_states, d.notice_raise, d.notice_clear = real_states, real_raise, real_clear
+    check(not any(t[0] == 'raise' and t[1] == 'shellybackup' and NEW_ID in json.dumps(t[2]) for t in told)
+          and not any(t[0] == 'raise' and t[1] == 'shellybackup' for t in told if len(told) == 1),
+          'a switched-off gateway that differs raised the backup notice: %r' % told)
     esp({'action': 'enable', 'id': NEW_ID})
     sbk({'action': 'check'})
     until(job_done, 20)

@@ -31,7 +31,7 @@ command line for testing:
 """
 
 # Bumped by hand with every change to this file.
-__version__ = '5.97.0'
+__version__ = '5.97.1'
 # (5.44) the level of the system parts this version needs install.sh to have
 # put in - the same number as SYSTEM_LEVEL in install.sh, which writes it to
 # /etc/zigmon-system.json. Raised by a release whose system parts must be put
@@ -89746,7 +89746,9 @@ def sbk_notice(d):
     states, rows = sbk_states(d), []
     for b in sbk_boxes(d).values():
         st = states.get(b['box']) or {}
-        if st.get('differs'):
+        # (5.97.1) a device switched off is not a thing to do: its row still says it differs,
+        # the menu's count and the notice leave it out
+        if st.get('differs') and not b.get('off'):
             rows.append((b['label'], st.get('fp') or ''))
     if not rows:
         d.notice_clear('shellybackup')
