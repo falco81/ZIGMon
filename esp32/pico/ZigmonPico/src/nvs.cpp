@@ -149,7 +149,7 @@ void scheduleSave() {
   g_commitAt = millis();
   if (g_writer) return;
   g_writer = true;
-  zstd::thread([] {
+  zstd::thread t([] {
     for (;;) {
       zstd::sleep_ms(250);
       if (millis() - g_commitAt < 1500) continue;
@@ -157,7 +157,15 @@ void scheduleSave() {
       if (g_dirty) save();
       if (!g_dirty) { g_writer = false; return; }
     }
-  }, 3072, "nvswrite").detach();
+  }, 3072, "nvswrite");
+  if (t.joinable()) {
+    t.detach();
+    return;
+  }
+  // no room for the writer's task (low memory): written now, and the next commit tries the task again - else g_writer
+  // stayed set for good and no setting reached the flash until a restart (a watchdog reset lost them all)
+  g_writer = false;
+  save();
 }
 }  // namespace
 

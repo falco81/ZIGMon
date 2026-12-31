@@ -930,8 +930,14 @@ def main():
             st = os.lstat('request.json', dir_fd=dfd)
             if not stat.S_ISREG(st.st_mode) or st.st_size > 32768:
                 return 0
-            fd = os.open('request.json', os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0), dir_fd=dfd)
+            # (bug hunt) O_NONBLOCK and the file checked again on the descriptor: the gateway owns the folder and could
+            # put a FIFO where the file was between the lstat and the open - root then waited on it for good
+            fd = os.open('request.json', os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0)
+                         | getattr(os, 'O_CLOEXEC', 0), dir_fd=dfd)
             with os.fdopen(fd, encoding='utf-8') as f:
+                st = os.fstat(f.fileno())
+                if not stat.S_ISREG(st.st_mode) or st.st_size > 32768:
+                    return 0
                 req = json.loads(f.read(32769))
         except (OSError, ValueError):
             return 0
