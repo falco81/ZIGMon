@@ -161,6 +161,14 @@ try:
     held = (d.heating_config()['rooms'].get('rA') or {}).get('hold_c')
     check(held == 18.5, 'three clicks of +0.5 from night (17): 18.5, not %r' % held)
 
+    d.heat_target('room:rB', 'set:comfort', 'a test')
+    d.heating_config = slow_cfg.__get__(d)
+    ts = [_th.Thread(target=d.heat_target, args=('room:rB', 'cycle:comfort.eco.night', 'a button')) for _ in range(2)]
+    [t.start() for t in ts]
+    [t.join() for t in ts]
+    d.heating_config = real_cfg.__get__(d)
+    mode = (d.heating_config()['rooms'].get('rB') or {}).get('mode')
+    check(mode == 'night', 'two presses of "in turn" from comfort: night, two steps on (%r)' % mode)
     print('"must hold 1 s, then wait 1 s" with a cooldown of 300, finished by the clock, still acts')
     d.save_rules([{'id': 'quiet', 'device': PIR1, 'key': 'occupancy', 'op': '==', 'value': 0, 'plug': LAMP,
                    'do': 'off', 'cooldown_s': 300, 'for_s': 1, 'after_s': 1}])
