@@ -177,6 +177,24 @@ finally:
 check(rc == 0 and len(posts) == 3, 'refused, tried again by itself, then the password asked again - signed in: rc %r, %d tries' % (rc, len(posts)))
 check(any('again' in a for a in asked), 'the password asked again: %r' % asked)
 
+# (5.96.5) the key file is private from its first byte, also over an older world-readable one
+import stat  # noqa: E402
+with tempfile.TemporaryDirectory() as td:
+    old_mask = os.umask(0o022)
+    try:
+        kp = os.path.join(td, 'locks.json')
+        open(kp, 'w').write('old')
+        os.chmod(kp, 0o644)
+        check(hasattr(yd, '_write_private'), 'the key file is written by _write_private')
+        if hasattr(yd, '_write_private'):
+            yd._write_private(kp, '{"k": 1}')
+            check(stat.S_IMODE(os.stat(kp).st_mode) == 0o600 and open(kp).read() == '{"k": 1}',
+                  'the key file 0600 and whole: %o' % stat.S_IMODE(os.stat(kp).st_mode))
+    finally:
+        os.umask(old_mask)
+src = (HERE / 'tools' / 'tuya_key_dump.py').read_text()
+check('_write_private(OUT,' in src and 'OUT.write_text(' not in src, 'the Tuya key file written the same private way')
+
 if bad:
     print('\n%d FAILED' % len(bad))
     sys.exit(1)

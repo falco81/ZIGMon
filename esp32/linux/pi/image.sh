@@ -79,4 +79,4 @@ cleanup
 trap - EXIT
 xz -T0 -6 -c "$img" > "$OUT"
 rm -rf "$work"
-sha256sum "$OUT" | tee "$OUT.sha256"
+(cd "$(dirname "$OUT")" && sha256sum "$(basename "$OUT")") | tee "$OUT.sha256"

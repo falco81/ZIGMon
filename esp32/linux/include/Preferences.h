@@ -5,6 +5,7 @@ class Preferences {
  public:
   bool begin(const char* name, bool readOnly = false, const char* partition_label = NULL);
   void end();
+  ~Preferences() { end(); }   // as the Arduino class: a handle left open never blocks the next begin()
   bool clear();
   bool remove(const char* key);
   size_t putChar(const char* key, int8_t value);

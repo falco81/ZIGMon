@@ -22,6 +22,7 @@ from __future__ import annotations
 import asyncio
 import importlib.util
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -32,6 +33,17 @@ REQUIRED = {
     "aiohttp": "aiohttp",
     "colorama": "colorama",
 }
+
+
+def _write_private(path, text):
+    """The key file made 0600 from its first byte (not written, then chmod-ed: the secrets were readable a moment)."""
+    fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, 'w', encoding='utf-8') as f:
+        f.write(text)
+    try:
+        os.chmod(str(path), 0o600)   # an older file kept its own mode
+    except OSError:
+        pass
 
 
 def ensure_modules() -> None:
@@ -300,7 +312,7 @@ async def run() -> int:
         print(f"{C_WARN}No lock with a sign key in this account. Is the lock paired in the Yeelock app?{R}")
         return 1
 
-    out_path.write_text(key_file(out))
+    _write_private(out_path, key_file(out))
     try:
         out_path.chmod(0o600)
     except OSError:
