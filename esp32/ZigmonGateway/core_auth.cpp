@@ -98,12 +98,21 @@ bool checkPassword(const char* pw) {
   if (!config::getPassword(salt, want, &rounds)) return false;
   if (rounds < 1000 || rounds > 1000000) rounds = GW_PBKDF2_ROUNDS;
   size_t n = strlen(pw);
-  if (n > GW_PASSWORD_MAX) n = GW_PASSWORD_MAX;  // the derivation still runs: same timing
+  const bool tooLong = n > GW_PASSWORD_MAX;     // never a match (the first 64 characters alone passed before)
+  if (tooLong) n = GW_PASSWORD_MAX;  // the derivation still runs: same timing
   crypto::pbkdf2Sha256((const uint8_t*)pw, n, salt, 16, rounds, got, 32);
-  bool ok = ctEqual(got, want, 32);
+  bool ok = ctEqual(got, want, 32) && !tooLong;
   secureZero(got, sizeof got);
   secureZero(want, sizeof want);
   return ok;
+}
+
+Recheck recheck(const char* pw, uint32_t* waitS) {
+  uint32_t w = 0;
+  Recheck r = recheckPassword(g_throttle, monoS(), checkPassword, pw, &w);
+  if (r == Recheck::Bad) LOGW("auth", "the admin password asked again was wrong (%lu in a row)", (unsigned long)g_throttle.fails());
+  if (waitS) *waitS = w;
+  return r;
 }
 
 Login login(const char* pw, char token[33], char csrfOut[33], uint32_t* waitS) {

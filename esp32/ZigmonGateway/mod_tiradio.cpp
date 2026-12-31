@@ -105,7 +105,7 @@ class TiRadio : public Module {
  public:
   const char* id() const override { return MOD; }
   const char* name() const override { return "Zigbee radio (CC2652P)"; }
-  const char* version() const override { return "1.0.0"; }
+  const char* version() const override { return "1.0.1"; }
   const char* icon() const override { return "radio"; }
   const char* description() const override {
     return "The SLZB-06U's TI CC2652P: a Z-Stack coordinator bridged to TCP 6638 (Zigbee2MQTT adapter zstack), a Z-Stack "

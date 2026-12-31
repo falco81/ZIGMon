@@ -75,7 +75,11 @@ bool consolePrepare(JsonObjectConst in, bool session, bool csrfOk, ConsoleRun& r
     fail(r, 428, p.password ? "type FACTORY RESET and the admin password to confirm" : "type the confirmation word first", secretFrom, &p);
     return false;
   }
-  if (p.password && !auth::checkPassword(jstr(in, "password", 128))) { fail(r, 403, "the password is wrong", secretFrom); return false; }
+  if (p.password) {
+    Recheck rc = auth::recheck(jstr(in, "password", 128));
+    if (rc == Recheck::Locked) { fail(r, 429, "too many wrong passwords: wait a while", secretFrom); return false; }
+    if (rc != Recheck::Ok) { fail(r, 403, "the password is wrong", secretFrom); return false; }
+  }
   run.line = line;
   run.kind = p.kind;
   run.secretFrom = secretFrom;

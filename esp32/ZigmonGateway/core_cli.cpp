@@ -278,6 +278,9 @@ static void cmdName(int argc, char** argv) {
     O().println("name: 1 to 40 printable characters, in quotes when it has spaces");
     return;
   }
+  // saveNet() writes the whole network record: during a trial it would make the settings being tried the saved ones, and
+  // a revert (RAM back to the previous ones, "NVS still holds these") would then leave them for the next start
+  if (net::pending()) { O().println("a network change is being tried: wait"); return; }
   copyStr(n.name, sizeof n.name, argv[1]);
   config::saveNet();
   LOGI("sys", "name set to \"%s\" on the serial console", n.name);

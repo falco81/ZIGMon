@@ -496,8 +496,10 @@ void dlOffer(Ctx& c) {
 }
 
 void systemPassword(Ctx& c) {
-  if (!auth::checkPassword(jstr(c.in, "current", 128))) {
-    https::error(*c.r, 403, "the current password is wrong");
+  Recheck rc = auth::recheck(jstr(c.in, "current", 128));
+  if (rc != Recheck::Ok) {
+    https::error(*c.r, rc == Recheck::Locked ? 429 : 403,
+                 rc == Recheck::Locked ? "too many wrong passwords: wait a while" : "the current password is wrong");
     return;
   }
   String err;
@@ -667,7 +669,9 @@ void systemSsh(Ctx& c) {
     verb = nullptr;
     for (const char* k : kActions) if (!strcmp(a, k)) verb = k;
     if (!verb) { https::error(*c.r, 400, "action: not one of the SSH and user changes"); return; }
-    if (!auth::checkPassword(jstr(c.in, "password", 128))) { https::error(*c.r, 403, "the admin password is wrong"); return; }
+    Recheck rc = auth::recheck(jstr(c.in, "password", 128));
+    if (rc == Recheck::Locked) { https::error(*c.r, 429, "too many wrong passwords: wait a while"); return; }
+    if (rc != Recheck::Ok) { https::error(*c.r, 403, "the admin password is wrong"); return; }
   }
   JsonDocument args(jsonAlloc()), data(jsonAlloc());
   if (c.post && c.in["args"].is<JsonObjectConst>()) args.set(c.in["args"]);
@@ -716,8 +720,9 @@ void systemFactoryReset(Ctx& c) {
     https::error(*c.r, 400, "type FACTORY RESET to confirm");
     return;
   }
-  if (!auth::checkPassword(jstr(c.in, "password", 128))) {
-    https::error(*c.r, 403, "the password is wrong");
+  Recheck rc = auth::recheck(jstr(c.in, "password", 128));
+  if (rc != Recheck::Ok) {
+    https::error(*c.r, rc == Recheck::Locked ? 429 : 403, rc == Recheck::Locked ? "too many wrong passwords: wait a while" : "the password is wrong");
     return;
   }
 #if GW_IS_LINUX

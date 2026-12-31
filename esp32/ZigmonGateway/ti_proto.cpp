@@ -219,7 +219,9 @@ bool hexToBin(const char* hex, size_t n, uint8_t* out, uint32_t flashBytes, uint
     uint32_t addr = ((uint32_t)rec[1] << 8) | rec[2];
     if (type == 0) {
       uint32_t at = base + addr;
-      if (at + len > flashBytes) { if (why) snprintf(why, cap, "line %u: outside the flash", line); return false; }
+      // (64-bit: an extended address of 0xFFFF with a record near 0xFFFF wrapped the 32-bit sum past the check, and the
+      // bytes went just before the buffer)
+      if ((uint64_t)at + len > flashBytes) { if (why) snprintf(why, cap, "line %u: outside the flash", line); return false; }
       memcpy(out + at, rec + 4, len);
       if (at + len > hi) hi = at + len;
     } else if (type == 1) {

@@ -234,8 +234,8 @@
    "ti_proto.h",
    "ti_zigmon_fw.h"
   ],
-  "sha": "0d6373f4ecca499f",
-  "version": "1.0.0"
+  "sha": "eae663471dd0c491",
+  "version": "1.0.1"
  },
  "tuyalock": {
   "files": [

@@ -312,7 +312,9 @@ int systemSet(JsonObjectConst vals, String& err) {
     int st = settings::netSet(h.as<JsonObjectConst>(), "ZIGMon", err);
     if (st) return st;
   }
-  if (name && *name) {
+  if (name && *name && strcmp(name, config::net().name) != 0) {
+    // (as System > Names) not while a network change is tried: saveNet() would save the settings being tried
+    if (net::pending()) { err = String("a network change is being tried: wait ") + net::pendingLeft() + " s"; return 409; }
     copyStr(config::net().name, sizeof config::net().name, name);
     config::saveNet();
   }
