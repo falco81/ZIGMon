@@ -29404,6 +29404,9 @@ function renderEnergy(st) {
 function loadEnergyDaily(name, quiet) {
   ENERGY.open = name;
   api('energy-daily&plug=' + encodeURIComponent(name)).then(function (r) {
+    // an answer for a socket clicked before the one open now is not drawn under it: two clicks in a row, and the
+    // slower first answer put the first socket's thirty days in place of the second's
+    if (ENERGY.open !== name) return;
     ENERGY.daily = r;
     paintEnergyDaily();
   }, function (e) { if (!quiet) toast(e.message || String(e), false); });
