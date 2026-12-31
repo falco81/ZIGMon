@@ -203,7 +203,11 @@ class Pirate : public Module {
       if (!d && b >= 0 && b < NBTN && swallow_[b]) { swallow_[b] = false; continue; }
       handle(e, now);
     }
-    handle(btns_.tick(now), now);
+    {
+      Ev t = btns_.tick(now);   // a press there: a tap's release dropped as a bounce, taken once the line settled
+      if (t.kind == EV_PRESS && t.btn < NBTN && swallow_[t.btn]) swallow_[t.btn] = false;
+      else handle(t, now);
+    }
     if (!pihwOpened() && now - retryAt_ > 30000) {   // the display not open: tried again every 30 s, logged when the reason changes
       retryAt_ = now;
       char why[200] = "";
