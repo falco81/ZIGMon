@@ -64651,6 +64651,9 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
             cooldown = float(r.get('cooldown_s') or 0)
             if holds and cooldown and time.time() - (runtime.get('fired') or 0) < cooldown:
                 why.append('the cooldown has %s left' % human_span(cooldown - (time.time() - (runtime.get('fired') or 0))))
+            limit = int(r.get('max_per_hour') or 0)
+            if holds and limit and len([t for t in runtime.get('fire_log') or [] if time.time() - t < 3600]) >= limit:
+                why.append('it has fired %d times in the last hour, its most' % limit)     # (hunt 2) max/h
             if holds and r.get('for_s'):
                 why.append('it must hold for %s first' % human_span(r['for_s']))
             if holds and r.get('after_s'):
@@ -64727,7 +64730,11 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                         f >= holds_since for f in fires[-3:])
                 else:
                     fire = not prev_holds
-            if fire and ts - last_fire >= int(r.get('cooldown_s') or 0):
+            # (hunt 2) the hourly cap as the daemon keeps it: a rule at "2 per hour" was shown
+            # firing at every edge of the week
+            limit = int(r.get('max_per_hour') or 0)
+            if fire and ts - last_fire >= int(r.get('cooldown_s') or 0) and not (
+                    limit and sum(1 for f in fires[-limit:] if ts - f < 3600) >= limit):
                 fires.append(ts)
                 last_fire = ts
             prev_holds = holds
@@ -72559,7 +72566,9 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
         # be heard, not only whichever tripped first while the other was
         # still occupied.
         if paired and r.get('combine') == 'or':
-            fresh = (holds_first and not rt.get('first')) or (holds_second and not rt.get('second'))
+            # ...and the whole becoming true is an edge as well: "A OR B, AND C" with A already
+            # holding fired only on A or B changing, never on C - the last to come true
+            fresh = was is not True or (holds_first and not rt.get('first')) or (holds_second and not rt.get('second'))
         else:
             fresh = was is not True
         rt['first'], rt['second'] = holds_first, holds_second
@@ -72598,6 +72607,9 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
             rt['for_fired'] = rt['since']
         if paired and second and not mine and holds_second:
             trip_key, trip_value, trip_op, trip_limit = r['key2'], other, r['op2'], r['value2']
+        elif third_src and not mine and not second and r.get('key3') and r.get('device3'):
+            # the third side's own words: "Door contact 0 == 0", not the first side's key under its name
+            trip_key, trip_value, trip_op, trip_limit = r['key3'], third, r['op3'], r['value3']
         else:
             trip_key, trip_value, trip_op, trip_limit = r['key'], reading, r['op'], r['value']
         origin = '%s %s %s %s %g' % (name, trip_key,

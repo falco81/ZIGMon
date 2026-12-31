@@ -1,0 +1,138 @@
+#!/usr/bin/env python3
+"""Bug hunt (round 2): the automation core - rules, schedules, waits.
+
+  * "A OR B, AND C": C becoming true while A already holds is the edge the rule fires on
+    (it waited for A or B to change again, and never fired when C was the last to come true);
+
+    python3 test/hunt2_automation.py < /dev/null
+
+Every name, number and address here is made up.
+"""
+import json
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent.parent
+W = Path(tempfile.mkdtemp(prefix='zigmon-hunt2-'))
+bad = []
+
+
+def check(ok, what):
+    if not ok:
+        bad.append(what)
+        print('  FAILED: ' + what)
+    else:
+        print('  ok: ' + what)
+    return ok
+
+
+sys.argv = ['zigmon']
+sys.path.insert(0, str(HERE))
+import zigmon                                               # noqa: E402
+
+LOG = []
+zigmon.log = lambda msg, level='info', *a, **k: LOG.append('%s %s' % (level, msg))
+zigmon.load_config()
+(W / 'state').mkdir()
+zigmon.CONFIG.update({
+    'db_file': str(W / 'z.db'), 'api_port': 20871, 'api_host': '127.0.0.1', 'token_file': str(W / 'token'),
+    'pin': '', 'sensors': [], 'plugs': [], 'mqtt_host': '', 'log_file': '', 'state_dir': str(W / 'state'),
+    'debug': 0, 'blacklist': 0, 'public_view': False, 'deck_dir': str(W / 'nodeck'),
+    'heating_enforce': 'never'})
+
+RAN = []
+d = zigmon.Daemon()
+d.notify = lambda message, *a, **k: None
+d.heating_apply = lambda *a, **k: None
+
+
+def power(name, on):
+    p = d.plugs[name]
+    p.flat = dict(p.flat or {}, **{'switch.output': bool(on), 'switch.apower': 9.0 if on else 0.0})
+    p.output = 1 if on else 0
+    p.generated = int(time.time())
+    p.error = None
+
+
+def _run_binding(p, do, origin, pulse_ms=None, stagger=0.0):
+    p.output_at = time.time()
+    RAN.append((getattr(p, 'name', p), do, origin))
+    if do in ('on', 'off', 'toggle'):
+        power(p.name, do == 'on' or (do == 'toggle' and not p.output))
+
+
+d._run_binding = _run_binding
+d._run_zigbee_switch = lambda dev, key, do, origin, pulse_ms=None: RAN.append((dev, do, origin))
+
+LAMP = 'Light-Hunt-Test'
+PIR1, PIR2, DOOR = '0x00158d00cc000001', '0x00158d00cc000002', '0x00158d00cc000003'
+d.store.set_meta('managed', json.dumps({'plugs': [
+    {'name': LAMP, 'host': '127.0.0.1:1', 'switch_id': 0, 'kind': 'plug', 'role': 'light', 'host_state': 'enabled'}],
+    'sensors': []}))
+d.reload_devices()
+power(LAMP, False)
+for ident, name, ex in ((PIR1, 'PIR-Hunt-1', 'occupancy'), (PIR2, 'PIR-Hunt-2', 'occupancy'),
+                        (DOOR, 'Door-Hunt', 'contact')):
+    d.store.upsert_device({'id': ident, 'name': name, 'source': 'zigbee', 'kind': 'EndDevice',
+                           'exposes': {ex: {'access': 1, 'type': 'binary'}}})
+    d.names[name] = ident
+
+
+def report(name, payload):
+    d.handle_zigbee(name, json.dumps(payload).encode())
+    d.fire_rules(d.names[name], name, payload)
+    time.sleep(0.15)
+
+
+try:
+    print('"PIR1 OR PIR2, AND the door open": the door opening last is the edge')
+    d.save_rules([{'id': 'or3', 'device': PIR1, 'key': 'occupancy', 'op': '==', 'value': 1, 'plug': LAMP,
+                   'do': 'on', 'cooldown_s': 0, 'device2': PIR2, 'key2': 'occupancy', 'op2': '==',
+                   'value2': 1, 'combine': 'or', 'device3': DOOR, 'key3': 'contact', 'op3': '==',
+                   'value3': 0, 'combine3': 'and'}])
+    report('Door-Hunt', {'contact': True})                # shut
+    report('PIR-Hunt-2', {'occupancy': False})
+    report('PIR-Hunt-1', {'occupancy': True})            # somebody there, the door shut: nothing
+    check(d.plugs[LAMP].output == 0, 'motion with the door shut: the lamp stays off')
+    report('Door-Hunt', {'contact': False})               # the door opens, PIR1 still occupied
+    check(d.plugs[LAMP].output == 1, 'the door opens while PIR1 still sees somebody: the lamp on (RAN %r)' % RAN)
+    check(RAN and 'Door-Hunt contact 0 == 0' in RAN[0][2], 'the origin names the door and its own key: %r' % RAN)
+    del RAN[:]
+    report('Door-Hunt', {'contact': False})               # the same again: no new edge
+    check(not RAN, 'the door still open: no second firing (RAN %r)' % RAN)
+    power(LAMP, False)
+    report('PIR-Hunt-2', {'occupancy': True})            # the other side of the OR, its own event
+    check(d.plugs[LAMP].output == 1, 'PIR2 sees somebody too: its own event, the lamp on')
+
+    print('the hourly cap in "When would it have fired" and "What would happen"')
+    THERM = '0x00158d00cc000004'
+    d.store.upsert_device({'id': THERM, 'name': 'Therm-Hunt', 'source': 'zigbee', 'kind': 'EndDevice',
+                           'exposes': {'temperature': {'access': 1, 'type': 'numeric'}}})
+    d.names['Therm-Hunt'] = THERM
+    base = int(time.time()) - 3 * 3600
+    with d.store.lock:
+        for i in range(12):                                   # 30 -> 20 -> 30 ... every 5 minutes
+            d.store.db.execute('INSERT OR IGNORE INTO samples (ts,device,key,value) VALUES (?,?,?,?)',
+                               (base + i * 300, THERM, 'temperature', 30.0 if i % 2 == 0 else 20.0))
+        d.store.db.commit()
+    hot = {'id': 'hot', 'device': THERM, 'key': 'temperature', 'op': '>', 'value': 25, 'plug': LAMP, 'do': 'on',
+           'cooldown_s': 0, 'max_per_hour': 2}
+    got = d.dryrun_rule(dict(hot))
+    check(got['count'] == 2, 'six edges within the hour, at most 2 per hour: 2 fires (%r)' % got)
+    got = d.dryrun_rule(dict(hot, max_per_hour=0))
+    check(got['count'] == 6, 'no cap: all six edges (%r)' % got)
+    d.save_rules([hot])
+    d.rule_runtime['hot'] = {'holds': False, 'fired': 0.0, 'reading': 20.0,
+                             'fire_log': [time.time() - 60, time.time() - 30]}
+    report('Therm-Hunt', {'temperature': 20.0})
+    w = d.what_would_happen(THERM, 'temperature', 28)
+    one = [x for x in w['rules'] if x['id'] == 'hot']
+    check(one and not one[0]['would_fire'] and 'hour' in one[0]['why'],
+          'two fires in the last hour, at most 2: "What would happen" says it is held (%r)' % one)
+finally:
+    d.store.flush(5)
+
+print('%d failed' % len(bad) if bad else 'all passed')
+sys.exit(1 if bad else 0)
