@@ -1,16 +1,16 @@
 {
  "product": "ZIGMon Gateway",
  "name": "ZigmonGateway",
- "version": "1.16.4",
+ "version": "1.16.5",
  "proto": 1,
  "builds": [
   {
-   "file": "ZigmonGateway-1.16.4-esp32s3.bin",
-   "size": 3318528,
-   "sha256": "0c2c057e680f949ed931adc5e07b05cb42c6593f037277f862ad7aa9c2a54144",
+   "file": "ZigmonGateway-1.16.5-esp32s3.bin",
+   "size": 3319056,
+   "sha256": "c6c554370b2a971a2b74e917c219ec4711b499e39e2838728165b827aa46b0c7",
    "chip": "esp32s3",
    "board": "generic",
-   "build": 1798676324,
+   "build": 1798682550,
    "fqbn": "esp32:esp32:esp32s3:FlashMode=qio,FlashSize=16M,PartitionScheme=custom,PSRAM=opi,CDCOnBoot=default",
    "ide": {
     "board": "ESP32S3 Dev Module",
@@ -24,19 +24,19 @@
     "core_debug_level": "None"
    },
    "factory": {
-    "file": "ZigmonGateway-1.16.4-esp32s3-factory.bin",
-    "size": 3384064,
-    "sha256": "8b59901796d0a11fc89f2de674e16724365a07dfc08a2e90547c6ebbcbd508a2",
+    "file": "ZigmonGateway-1.16.5-esp32s3-factory.bin",
+    "size": 3384592,
+    "sha256": "8b050c1af256cbc9a79a414dcec71b5224716c07e29fa164c2ca01668c8fa3bf",
     "offset": 0
    }
   },
   {
-   "file": "ZigmonGateway-1.16.4-esp32c5.bin",
-   "size": 3980832,
-   "sha256": "13819ce09a719c451b6c3cd79461107cbbeb9f78bbe49ba92786e946cb4a1565",
+   "file": "ZigmonGateway-1.16.5-esp32c5.bin",
+   "size": 3981504,
+   "sha256": "c6366f71521da3e4c2cc68e2f6ac5602c03b409dc332e1606cf2b351c8dcd4b2",
    "chip": "esp32c5",
    "board": "generic",
-   "build": 1798676581,
+   "build": 1798682772,
    "fqbn": "esp32:esp32:esp32c5:FlashMode=qio,FlashSize=16M,PartitionScheme=custom,PSRAM=enabled,CDCOnBoot=default",
    "ide": {
     "board": "ESP32C5 Dev Module",
@@ -50,21 +50,21 @@
     "core_debug_level": "None"
    },
    "factory": {
-    "file": "ZigmonGateway-1.16.4-esp32c5-factory.bin",
-    "size": 4046368,
-    "sha256": "03b6629d79cd07851a4af0d807787ee8c4206d45de775ed39709159c3ad73a95",
+    "file": "ZigmonGateway-1.16.5-esp32c5-factory.bin",
+    "size": 4047040,
+    "sha256": "1847f1870eb01dfd5e2e6908587b71942d4b906a4b968881af638ec6c3292316",
     "offset": 0
    }
   }
  ],
  "board_builds": [
   {
-   "file": "ZigmonGateway-1.16.4-esp32c5-ws-c5-wifi6-kit.bin",
-   "size": 3980816,
-   "sha256": "07a835b5397920df046b2973276f93fee06f0a50ac259871d1373541838c476a",
+   "file": "ZigmonGateway-1.16.5-esp32c5-ws-c5-wifi6-kit.bin",
+   "size": 3981488,
+   "sha256": "c4889b4a92fbf6ffc9a65f5e53dae9e46ea923ebf3e25faa1a3f5f268aedfb3a",
    "chip": "esp32c5",
    "board": "ws-c5-wifi6-kit",
-   "build": 1798676995,
+   "build": 1798683149,
    "fqbn": "esp32:esp32:esp32c5:FlashMode=qio,FlashSize=16M,PartitionScheme=custom,PSRAM=enabled,CDCOnBoot=default",
    "ide": {
     "board": "ESP32C5 Dev Module",
@@ -79,19 +79,19 @@
     "defines": "GW_BOARD=GW_BOARD_WS_C5KIT (or in gw_config.h)"
    },
    "factory": {
-    "file": "ZigmonGateway-1.16.4-esp32c5-ws-c5-wifi6-kit-factory.bin",
-    "size": 4046352,
-    "sha256": "3580a46dfff7b7e0ad6da32dc92911d193cab5732b663990f9119ead04f7017e",
+    "file": "ZigmonGateway-1.16.5-esp32c5-ws-c5-wifi6-kit-factory.bin",
+    "size": 4047024,
+    "sha256": "fe0c23c042b633d87aa88aa5f98b255f45526e278e696c0e3dcd957cfc99130e",
     "offset": 0
    }
   },
   {
-   "file": "ZigmonGateway-1.16.4-esp32s3-slzb-06mg26u.bin",
-   "size": 3664176,
-   "sha256": "a60dd9dbe0f01c3f5f13c659e546fb527763e1c617dfc9a00e4dc4b1f6b03169",
+   "file": "ZigmonGateway-1.16.5-esp32s3-slzb-06mg26u.bin",
+   "size": 3664672,
+   "sha256": "1861b414645b63032fe5345a5fc669d83f7e8b9aab30f207deab687011b4436b",
    "chip": "esp32s3",
    "board": "slzb-06mg26u",
-   "build": 1798677217,
+   "build": 1798683366,
    "fqbn": "esp32:esp32:esp32s3:FlashMode=dio,FlashSize=16M,PartitionScheme=custom,PSRAM=enabled,CDCOnBoot=cdc,USBMode=hwcdc",
    "ide": {
     "board": "ESP32S3 Dev Module",
@@ -106,19 +106,19 @@
     "defines": "GW_BOARD=GW_BOARD_SLZB06MG26U (or in gw_config.h)"
    },
    "factory": {
-    "file": "ZigmonGateway-1.16.4-esp32s3-slzb-06mg26u-factory.bin",
-    "size": 3729712,
-    "sha256": "58cd08fa91beba32eb819b6139063d6e13b209e86127cea3d0f1f86566490282",
+    "file": "ZigmonGateway-1.16.5-esp32s3-slzb-06mg26u-factory.bin",
+    "size": 3730208,
+    "sha256": "a815f92c4e38515adb2864a73917f68700f28f840eafd4ef2b62f636449401b9",
     "offset": 0
    }
   },
   {
-   "file": "ZigmonGateway-1.16.4-esp32s3-slzb-06u.bin",
-   "size": 3739936,
-   "sha256": "1d8d8084f0f7dcf7f92f75392b56654b3c052c891cca354275879ab68360205e",
+   "file": "ZigmonGateway-1.16.5-esp32s3-slzb-06u.bin",
+   "size": 3740528,
+   "sha256": "5c5d35efc58bb721c627ad1b21e1c4d76fc7cf6477ff4e62cda48869134faaf9",
    "chip": "esp32s3",
    "board": "slzb-06u",
-   "build": 1798677499,
+   "build": 1798683609,
    "fqbn": "esp32:esp32:esp32s3:FlashMode=dio,FlashSize=16M,PartitionScheme=custom,PSRAM=enabled,CDCOnBoot=cdc,USBMode=hwcdc",
    "ide": {
     "board": "ESP32S3 Dev Module",
@@ -133,21 +133,21 @@
     "defines": "GW_BOARD=GW_BOARD_SLZB06U (or in gw_config.h)"
    },
    "factory": {
-    "file": "ZigmonGateway-1.16.4-esp32s3-slzb-06u-factory.bin",
-    "size": 3805472,
-    "sha256": "6711f8817aef2ebf6207744124047921cab451ea7db77f573338b5a395c0457e",
+    "file": "ZigmonGateway-1.16.5-esp32s3-slzb-06u-factory.bin",
+    "size": 3806064,
+    "sha256": "eb96a29d8caca76d1fbe33fdee61481e9cc5be3422e1433bf48f25cf76bf20b9",
     "offset": 0
    }
   }
  ],
  "large_builds": [
   {
-   "file": "ZigmonGateway-1.16.4-esp32-m5stack-core2.bin",
-   "size": 4491360,
-   "sha256": "4dadd1e34fac8b2b0a9f4cfa9e97f9c1fd618e2f27776ef1a445690ae4a3cc24",
+   "file": "ZigmonGateway-1.16.5-esp32-m5stack-core2.bin",
+   "size": 4492528,
+   "sha256": "75da7969c125a87e5fb58c34b44fc9f430bbe5a42fa3b815f360142c245c048b",
    "chip": "esp32",
    "board": "m5stack-core2",
-   "build": 1798676782,
+   "build": 1798682941,
    "fqbn": "esp32:esp32:esp32:FlashMode=qio,FlashSize=16M,PartitionScheme=custom,PSRAM=enabled,CPUFreq=240",
    "ide": {
     "board": "ESP32 Dev Module",
@@ -162,29 +162,29 @@
     "sections_ld": "tools/esp32_iram_ld.py: the core's sections.ld with libc's optional groups in flash (README_ARDUINO.txt)"
    },
    "factory": {
-    "file": "ZigmonGateway-1.16.4-esp32-m5stack-core2-factory.bin",
-    "size": 4556896,
-    "sha256": "cac2a109e7b5aeb18e22d62ea02c6793adf8a7718952bb0b8e6b6a8a685f78d8",
+    "file": "ZigmonGateway-1.16.5-esp32-m5stack-core2-factory.bin",
+    "size": 4558064,
+    "sha256": "fec83406743785cb8edafb17d97410d3c2e234d9d59787e85657f0f7e43a36bd",
     "offset": 0
    }
   },
   {
-   "file": "ZigmonGateway-1.16.4-linux-rpi-zero2w.bin",
+   "file": "ZigmonGateway-1.16.5-linux-rpi-zero2w.bin",
    "size": 4658784,
-   "sha256": "747f9dee5d1b641ecffc348f53c1b3c59fe9112a6055e2449cb2c2db235e3af4",
+   "sha256": "bb9367ee8b91ad6d0d352ad95545fdf306533dad44cd8af16900deb528ea4675",
    "chip": "linux",
    "board": "rpi-zero2w",
-   "build": 1798677738,
+   "build": 1798683801,
    "fqbn": "linux-arm64",
    "ide": {}
   },
   {
-   "file": "ZigmonGateway-1.16.4-rp2350-pico2w.bin",
-   "size": 1462643,
-   "sha256": "a6bef6dca1c4e861d3508a0285c4aa5e73c700633c65c45f6227609d3c76e58b",
+   "file": "ZigmonGateway-1.16.5-rp2350-pico2w.bin",
+   "size": 1462902,
+   "sha256": "9c665d39de7d3802e445d085cf285e2e2cdbe73d6c820d037d277f45ec6c115e",
    "chip": "rp2350",
    "board": "rpi-pico2w",
-   "build": 1798677931,
+   "build": 1798683985,
    "fqbn": "rp2040:rp2040:rpipico2w:os=freertos,ipbtstack=ipv4btcble,flash=4194304_2097152",
    "ide": {
     "board": "Raspberry Pi Pico 2W",
@@ -199,9 +199,9 @@
     "library": "libraries/ZigmonPico (copy into your Arduino libraries folder)"
    },
    "uf2": {
-    "file": "ZigmonGateway-1.16.4-rp2350-pico2w.uf2",
+    "file": "ZigmonGateway-1.16.5-rp2350-pico2w.uf2",
     "size": 4116480,
-    "sha256": "791bfc4cfc6a087b38b5189888eb1af7d8fd8da152bed0b92690f2f917cd36ab"
+    "sha256": "63ac2cb3508f58141a0ca1f753703ceb679d1329941ac6eed426a1297b17c9cb"
    }
   }
  ],
@@ -348,9 +348,9 @@
   }
  ],
  "source_zip": {
-  "file": "ZigmonGateway-1.16.4.zip",
-  "size": 15961678,
-  "sha256": "71da8b184eb0c7228db01c3bb71478b9820380c9bd30760e0465275639d6b55e",
+  "file": "ZigmonGateway-1.16.5.zip",
+  "size": 15978810,
+  "sha256": "1cb0aca228181fe31954602237d63d0857c7e9ec6d046c6eb8938ac77efc66ef",
   "download_as": "ZigmonGateway.zip"
  },
  "built_with": {
@@ -366,6 +366,6 @@
    "rc-switch": "2.6.4"
   }
  },
- "sources_sha256": "39a8131b6535ed3d6042fd0ed809fca70fe2c1b993a2ab09a4db6484668e6a01",
- "built_at": 1798678091
+ "sources_sha256": "bd8a444379e96f59f04b6b0a9af2a5db9b0d78800a6582c64c976ee810190854",
+ "built_at": 1798684154
 }
