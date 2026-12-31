@@ -57,5 +57,11 @@ int main() {
   g_net = "BackNet";
   String s2 = WiFi.SSID();
   printf("off: '%s', back: %s (iw %d -> %d)\n", s.c_str(), s2.c_str(), before, g_iw);
-  return (s == "" && s2 == "BackNet") ? 0 : 1;
+  if (!(s == "" && s2 == "BackNet")) return 1;
+  // iw escapes what is not printable ASCII: a Czech name (UTF-8), a backslash, a space at the end come back as bytes
+  g_net = "Dom\\xc3\\xa1c\\xc3\\xad s\\xc3\\xad\\xc5\\xa5 a\\x5cb\\x20";
+  WiFi.disconnect(false, false, 0);
+  s = WiFi.SSID();
+  printf("escaped by iw: %s\n", s.c_str());
+  return s == "Dom\xc3\xa1" "c\xc3\xad s\xc3\xad\xc5\xa5 a\\b " ? 0 : 1;
 }
