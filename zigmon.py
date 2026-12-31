@@ -73563,7 +73563,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
             kept.append(str(self.wifi_config().get('presence_ntfy') or ''))
         except Exception:                                    # noqa: BLE001 - a mask, never the answer's end
             pass
-        for value in kept:
+        for value in sorted(kept, key=len, reverse=True):     # the longer first: one may begin with the other
             if len(value) < 4:
                 continue
             # whole, and as an administrator's page is shown it (its token kept)
