@@ -7136,10 +7136,16 @@ class Storage(object):
             if d['id'] == key:
                 return d['id']
         low = key.lower()
+        # a device still here before one that has left under the same name: a dead sensor replaced by a new one
+        # given its name left the old record (removed, name and all) first in the list, and the rules, the
+        # charts and the room settings naming it went to the one that is gone
+        gone = None
         for d in listed:
             if (d['name'] or '').lower() == low or (d['alias'] or '').lower() == low:
-                return d['id']
-        return None
+                if not d.get('removed'):
+                    return d['id']
+                gone = gone or d['id']
+        return gone
 
     def set_alias(self, device_id, alias):
         with self.lock:
@@ -30797,6 +30803,22 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
             return
         name = parts[0]
         sub = parts[1] if len(parts) > 1 else ''
+        if len(parts) > 1:
+            # A friendly name may hold a slash ("kitchen/lamp" - Zigbee2MQTT allows it and its own docs use it): the
+            # longest known name the topic starts with is the device. Split at the first slash, "kitchen/lamp" was
+            # device "kitchen" with a sub-topic "lamp" - never recorded, and its availability never heard.
+            for depth in range(len(parts), 0, -1):
+                if '/'.join(parts[:depth]) in self.names:
+                    name = '/'.join(parts[:depth])
+                    sub = parts[depth] if depth < len(parts) else ''
+                    break
+            else:
+                if raw and self._devices_in_hand() and parts[-1] not in ('set', 'get'):
+                    # the list that may name it is being taken in: it waits for it, as a report does
+                    self.__dict__.setdefault('_parked_reports', collections.deque(maxlen=200)).append((rest, raw))
+                    return
+                if len(parts) > 2 and parts[-1] in ('availability', 'set', 'get'):
+                    name, sub = '/'.join(parts[:-1]), parts[-1]
         if not raw:
             # an empty retained message: someone cleared this topic, possibly us
             self._empty_seen['%s/%s' % (CONFIG['base_topic'].rstrip('/'), rest)] = time.time()
