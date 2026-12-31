@@ -58144,7 +58144,8 @@ function flOpenConsole() {
           if (r.done || FL !== mine || mine.reader !== reader) return;
           var s = dec.decode(r.value, {stream: true});
           mine.con += s;
-          if (mine.con.length > 200000) mine.con = mine.con.slice(-100000);
+          // positions in it (a command's "from") count what was cut off its front: mine.conCut
+          if (mine.con.length > 200000) { mine.conCut = (mine.conCut || 0) + mine.con.length - 100000; mine.con = mine.con.slice(-100000); }
           s.replace(/\r/g, '').split('\n').forEach(function (l, i, all) {
             mine.part = (mine.part || '') + l;
             if (i < all.length - 1) { flLog(mine.part.replace(/\x1b\[[0-9;]*[A-Za-z]/g, '')); mine.part = ''; }
@@ -58179,11 +58180,11 @@ function flOpenConsole() {
 }
 /* Enter until it shows its prompt: a running gateway answers each one with "zgw> ". */
 function flHello(ms) {
-  var mine = FL, from = mine.con.length, t0 = Date.now();
+  var mine = FL, from = (mine.conCut || 0) + mine.con.length, t0 = Date.now();
   return new Promise(function (res, rej) {
     var tick = function () {
       if (FL !== mine) return;
-      if (/zgw> /.test(mine.con.slice(from))) { res(); return; }
+      if (/zgw> /.test(mine.con.slice(Math.max(0, from - (mine.conCut || 0))))) { res(); return; }
       if (Date.now() - t0 > ms) { rej(new Error('no prompt from its console in ' + Math.round(ms / 1000) + ' s')); return; }
       flSend('\r\n').catch(function () {});
       setTimeout(tick, 1500);
@@ -58196,8 +58197,10 @@ function flWaitFor(re, ms, from) {
   var start = from === undefined ? 0 : Math.max(0, from);
   return new Promise(function (res, rej) {
     var w = {check: function () {
-      // (5.96.1) its last 16 kB at most: the whole console each time, chunk by chunk, was slow enough to stall the page
-      var t = mine.con.slice(Math.max(start, mine.con.length - 16384));
+      // (5.96.1) its last 16 kB at most: the whole console each time, chunk by chunk, was slow enough to stall the page;
+      // start counts from the console's start (FL.conCut, what was cut off its front, included): a cut of its front (over 200 kB) left it past the end, and the
+      // command waited for nothing until it failed
+      var t = mine.con.slice(Math.max(start - (mine.conCut || 0), mine.con.length - 16384, 0));
       if (re.test(t)) { done(); res(t); }
     }};
     var timer = setTimeout(function () { done(); rej(new Error('no answer from its console')); }, ms);
@@ -58213,7 +58216,7 @@ function flSend(text) {
   return w.write(new TextEncoder().encode(text)).then(function () { w.releaseLock(); }, function (e) { w.releaseLock(); throw e; });
 }
 function flCmd(line, until, ms) {
-  var from = FL.con.length;
+  var from = (FL.conCut || 0) + FL.con.length;   // counted from the console's start: what a cut took off included
   return flSend(line + '\n').then(function () { return flWaitFor(until, ms || 10000, from); });
 }
 /* A command run to its next prompt: the answer, without the echo and the prompt. */

@@ -18576,14 +18576,17 @@ class EspGateways(object):
             raise self._esp_sd_err(e)
         raise ValueError('action: sd_info, sd_list, sd_mkdir, sd_rename, sd_delete, sd_format or sd_upload')
 
-    def esp_sd_read(self, row, path, sink, most=None):
+    def esp_sd_read(self, row, path, sink, most=None, upto=None):
         """A file on the gateway's card, piece by piece into sink(bytes) (the browser's download, a copy into ZIGMon):
-        its size; sink sees each piece as it comes."""
+        its size; sink sees each piece as it comes. upto: at most that many bytes (a download's Content-Length, said
+        before the first read: a recording still being written grew meanwhile and more went than was said)."""
         p = self.esp_sd_path(path, root=False)
         if p is None:
             raise ValueError('path: a file on the card')
         off, size = 0, None
         while True:
+            if upto is not None and off >= upto:
+                break
             try:
                 _s, d = self._esp_call(row, 'POST', '/sdcard/read', {'path': p, 'offset': off, 'length': self.ESP_SD_READ}, timeout=20.0)
             except EspError as e:
@@ -18593,6 +18596,8 @@ class EspGateways(object):
                 if most is not None and size > most:
                     raise ValueError('it is %d bytes: more than the %d MB taken' % (size, most >> 20))
             piece = base64.b64decode(str(d.get('data') or ''))
+            if upto is not None:
+                piece = piece[:max(0, upto - off)]
             if piece:
                 sink(piece, size)
             off += len(piece)
@@ -29234,6 +29239,30 @@ class AudioMixin(object):
             self._aud_cap_end(c)
         return {'stopped': [c['id'] for c in caps]}
 
+    def _aud_stop_record(self, gwid, origin=''):
+        """(5.96.3) The action stop-record on one gateway: its recording ends. While somebody listens to it live (the Audio
+        tab, the desktop app) only the recording is closed - kept as a recording of its own - and the listening goes on;
+        else its capture is stopped (on the gateway as well: one that records onto its microSD card has none here)."""
+        row = self._aud_row(gwid)
+        st = self._aud()
+        now = time.time()
+        with st['lock']:
+            caps = [c for c in st['caps'].values() if c['gw'] == row['id'] and not c['ended']]
+            heard = any(c.get('live') and now - (c.get('listen_at') or 0) < AUDIO_LISTEN_S for c in caps)
+            parts = []
+            if heard:
+                for c in caps:
+                    if c.get('record') and c.get('fh') is not None:
+                        # the recording so far goes on its own (a new id: the capture's own may record again later)
+                        parts.append(dict(c, id='r-' + secrets.token_hex(6)))
+                        c.update({'fh': None, 'path': None, 'record': False, 'rec_bytes': 0})
+        if not heard:
+            return self.audio_capture_stop(row['id'], origin=origin, quiet=True)
+        kept = [m for m in (self._aud_rec_close(p, keep=True) for p in parts) if m]
+        if parts:
+            log('audio: %s stops the recording on %s; the live listening goes on' % (origin or '?', row.get('name') or row['id']))
+        return {'stopped': [], 'recorded': [m['id'] for m in kept]}
+
     def _aud_cap_end(self, cap):
         st = self._aud()
         with st['lock']:
@@ -29757,16 +29786,20 @@ class AudioMixin(object):
         try:
             if clean == 'stop-sound':
                 self.audio_stop(None if gws == '*' else gws, origin=origin)
-            elif clean == 'stop-record':
-                # (5.96.3) "record until the PIR clears": one rule records (record:3600), the other ends it here
-                rows = self.audio_rows() if gws == '*' else [self._aud_row(g) for g in gws]
-                for r in rows:
-                    self.audio_capture_stop(r['id'], origin=origin, quiet=True)
-            elif clean.startswith('record:'):
-                rows = self.audio_rows() if gws == '*' else [self._aud_row(g) for g in gws]
-                for r in rows:
-                    self.audio_capture(r['id'], int(clean[7:]), live=False, record=True,
-                                       trigger='rule' if rule else 'action', rule=rule or origin, origin=origin)
+            elif clean == 'stop-record' or clean.startswith('record:'):
+                # (5.96.3) "record until the PIR clears": one rule records (record:3600), the other ends it here. Each
+                # gateway on its own: one offline (or without the audio module) no longer left the others unrecorded
+                for g in ([r['id'] for r in self.audio_rows()] if gws == '*' else gws):
+                    try:
+                        if clean == 'stop-record':
+                            self._aud_stop_record(g, origin)
+                        else:
+                            self.audio_capture(g, int(clean[7:]), live=False, record=True,
+                                               trigger='rule' if rule else 'action', rule=rule or origin, origin=origin)
+                    except (EspError, ValueError, OSError) as e:
+                        words = getattr(e, 'words', None) or str(e)
+                        log('%s: audio: %s' % (origin, words), 'warn')
+                        self.store.add_event('audio', '%s: %s' % (origin, words), 'warn')
             elif clean.startswith('sound:'):
                 p = audio_do_parts(clean)
                 self.audio_play(p['sound'], gws, p['volume'], p['priority'], p['repeat'], origin=origin)
@@ -76829,7 +76862,16 @@ class ApiHandler(BaseHTTPRequestHandler):
             self.send_header('Cache-Control', 'no-store')
             self.send_header('X-Content-Type-Options', 'nosniff')
             self.end_headers()
-            d.esp_sd_read(row, p, lambda b, _n: self.wfile.write(b))
+            said, sent = int(meta.get('size') or 0), [0]
+
+            def out(b, _n):
+                self.wfile.write(b)
+                sent[0] += len(b)
+            # no more than Content-Length said (a recording still written on the card grows meanwhile); one that
+            # shrank leaves the answer short: the connection is closed, so the browser does not wait for the rest
+            d.esp_sd_read(row, p, out, upto=said)
+            if sent[0] < said:
+                self.close_connection = True
         except (BrokenPipeError, ConnectionResetError, OSError, EspError, ValueError) as e:
             log('esp: the download of %s from %s stopped: %s' % (p, row.get('name') or gwid, getattr(e, 'words', None) or e), 'debug')
             self.close_connection = True
