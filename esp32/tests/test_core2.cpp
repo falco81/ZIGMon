@@ -152,6 +152,11 @@ static void testHoldAndMic() {
   CHECK(g.step(100) == 100 * MIC_GAIN);   // the gain on a fresh step (the mean still 0)
   MicFilter c;
   CHECK(c.step(30000) == 32767 && c.step(-30000) == -32768);       // clipped, not wrapped
+  // (1.16.3) a press on a deck tile: kept while the finger stays on it; slid off or swiped, it ends
+  CHECK(pressKept(2, 2, 100, 100, 104, 98));
+  CHECK(!pressKept(3, 2, 100, 100, 180, 100) && !pressKept(-1, 2, 100, 100, 100, 230));
+  CHECK(!pressKept(2, 2, 100, 100, 30, 105));   // a swipe that has not left the (wide) tile yet
+  CHECK(!pressKept(2, -1, 100, 100, 100, 100));
   MicFilter m;   // a microphone stuck at its lowest, then a full-scale step: the mean does not wrap round
   for (int i = 0; i < 40000; i++) m.step(-32768);
   int16_t last = 0;

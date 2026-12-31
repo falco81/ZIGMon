@@ -463,6 +463,11 @@ inline int swipe(int x0, int y0, int x1, int y1) {
   if (ax < 60 || ax < 2 * ay) return 0;
   return dx < 0 ? 1 : -1;
 }
+// (1.16.3) A press on a deck tile goes on only while the finger stays on that tile and does not swipe: slid off, or a
+// swipe begun on it, ends the press (a slow swipe from a tile ran its hold - an alarm - or its long press - a timer).
+inline bool pressKept(int tileNow, int pressed, int x0, int y0, int x, int y) {
+  return pressed >= 0 && tileNow == pressed && !swipe(x0, y0, x, y);
+}
 inline int nextPage(int page, int step, int pages) {
   if (pages <= 0) return 0;
   int p = (page + step) % pages;
