@@ -255,6 +255,21 @@ let b = null;
       ok(ed.o.indexOf('sound:b-siren-wail;p=3;r=loop') >= 0 && ed.o.indexOf('stop-sound') >= 0 && ed.o.indexOf('record:') >= 0 && ed.sel === 0
          && ed.num === 0 && ed.rec === '45' && /siren until stopped/.test(ed.lab) && /play “Notification ping” 2 times, P1, 50 %/.test(ed.lab2)
          && /record 30 s/.test(ed.lab3) && ed.tgt.length === 4 && /Every audio output/.test(ed.tgt[0]), V + 'the rule editor: ' + JSON.stringify(ed));
+      // (5.96.4) the seconds to record: one line, the number and its "s" side by side, the box inline
+      const rec = await p.evaluate(() => {
+        const host = document.createElement('div');
+        host.style.cssText = 'position:fixed;left:12px;top:60px;width:420px;display:flex;align-items:center;gap:6px';
+        const box = setValueBox(STATE.status, null, function () {});
+        host.appendChild(box);
+        document.body.appendChild(host);
+        box.refresh('audio:*', 'record:30');
+        const n = box.querySelector('input[type=number]'), s = box.querySelector('.aud-pick .muted');
+        const r = {boxed: box.classList.contains('boxed'), w: n ? n.getBoundingClientRect().width : 0,
+          same: n && s ? Math.abs(n.getBoundingClientRect().top + n.getBoundingClientRect().height / 2 - (s.getBoundingClientRect().top + s.getBoundingClientRect().height / 2)) < 6 : false};
+        host.remove();
+        return r;
+      });
+      ok(rec.boxed && rec.same && rec.w > 40 && rec.w < 110, V + 'the record seconds on one line beside the choice: ' + JSON.stringify(rec));
       // (5.93.3) the popover: pads, priority, how long, volume - the action keeps its old text form
       await p.evaluate(() => {
         const host = document.createElement('div');

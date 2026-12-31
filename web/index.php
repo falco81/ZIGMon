@@ -16875,7 +16875,7 @@ function setValueBox(st, get, put) {
     }
     if (audIsTarget(target) && audKeepsOwn(current)) {        // (5.90) which sound, its priority, how long, the volume
       box.classList.add('show');
-      if (!/^record:/.test(String(current))) box.classList.add('boxed');   // (5.93.3) one line that opens the popover
+      box.classList.add('boxed');   // (5.93.3) one line that opens the popover; (5.96.4) the seconds to record too, beside the choice
       input = null;
       box.appendChild(audPicker(st, target, current, put));
       return;
@@ -61895,7 +61895,9 @@ function audPicker(st, target, current, put) {
   var wrap = el('span', 'aud-pick');
   wrap.style.display = 'inline-flex'; wrap.style.flexWrap = 'wrap'; wrap.style.gap = '6px'; wrap.style.alignItems = 'center';
   if (/^record:/.test(String(current))) {
+    wrap.style.flexWrap = 'nowrap';   // (5.96.4) the number and its "s" on one line, beside the choice
     var n = el('input'); n.type = 'number'; n.min = 1; n.max = 3600; n.step = 5; n.className = 'wnum';
+    n.style.width = '76px';
     n.value = String(current).slice(7) || '30';
     n.title = 'How long it records, in seconds (the recording stays on the ZIGMon server)';
     n.setAttribute('aria-label', 'Seconds to record');
