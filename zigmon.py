@@ -56652,10 +56652,17 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
         # ...and what a neighbour did just before, if it was the same kind of
         # thing: one tool, two addresses. Only the ones before this address
         # started, so two neighbours cannot each count the other.
+        # (5.97) ...or in the very same second: a log writes whole seconds,
+        # and two neighbours that asked this server to CONNECT them to two
+        # IP-echo sites at 05:22:10 (logs of 21-31 December 2026) were each
+        # "not before" the other, so neither counted and both went free. The
+        # one weighed second counts the first now; the first counts the
+        # second only if it does something more, and then it is right to:
+        # in the same second, the two are the one tool.
         mine = min(x[0] for x in recent if x[1] in self.STRONG_KINDS)
         for t, other, k in (getattr(self, '_strong_near', {}).get(self.neighbourhood(ip)) or []):
             reach = self.STRONG_MEMORY if k in self.STREET_KINDS else self.NEAR_WITHIN
-            if other != str(ip) and k in doing and now - reach < t < mine:
+            if other != str(ip) and k in doing and now - reach < t <= mine:
                 earlier.append((t, k))
         earlier = sorted(earlier)[-2:]
         return len(earlier), sum(self.ANOMALY_WEIGHT.get(k, 1) for _t, k in earlier)
@@ -56670,7 +56677,17 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
     # (5.73) the break-ins asked for by name, and what they add to a window
     # that also holds something else (see weigh_recent)
     BREAK_IN_KINDS = ('proxy-secret-hunt', 'proxy-exploit', 'proxy-payload', 'proxy-open-proxy',
-                      'proxy-header-trick', 'proxy-forged-token', 'proxy-default-login')
+                      'proxy-header-trick', 'proxy-forged-token', 'proxy-default-login',
+                      # (5.97) ...and the multipart body nothing of the house
+                      # sends. In the logs of 21-31 December 2026 one tool
+                      # (its boundary carries the name the ASP.NET round's
+                      # agent does) posted the same 12 770-byte body to
+                      # the house's names from 53 addresses in 34 hours, once
+                      # or twice each, every one closed with a 444: each
+                      # weighed 8 + 4 and 45 of them were never kept out.
+                      # The body and the name it was sent to are two things
+                      # one request said, as for the break-ins above.
+                      'proxy-multipart')
     TWO_SIGNS = 3
     SWARM_KINDS = ('proxy-secret-hunt', 'proxy-exploit', 'proxy-payload')
 
@@ -58379,7 +58396,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
             kind = None
             asked = self.PROXY_ERROR_ASKED.search(line)
             if asked:
-                where = asked.group('path')[:120]
+                where = self._asked(asked.group('path'))     # (5.97) the whole of it
                 if self._after_secrets(where):
                     kind = 'proxy-secret-hunt'
                 elif self._known_way_in(where):
@@ -59118,6 +59135,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
             at = self._iso_moment(one.get('t'))
             method = str(one.get('m') or '')[:12]
             where = str(one.get('u') or '')[:120]
+            asked = self._asked(one.get('u'))       # (5.97) what the rules read: all of it
             status = self._full_status(one.get('s'))
             body = str(one.get('body') or '')
             found = []
@@ -59214,13 +59232,19 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                 # of the notification server is not always read for: written
                 # the way that log writes them, so the same request read from
                 # both counts once
-                if self._after_secrets(where):
+                # (5.97) ...read over the whole path now, which also reads
+                # whatever words a message carries in its query - so not for
+                # a request the server answered with a name it took, which is
+                # the house publishing, whatever its message says
+                if status == 200 and full_sent(one.get('auth')):
+                    pass
+                elif self._after_secrets(asked):
                     found.append(('proxy-secret-hunt', '%s %s' % (method, where)))
-                elif self._known_way_in(where) and not self._wordpress_ping(where, one.get('ua'), one.get('ip')):
+                elif self._known_way_in(asked) and not self._wordpress_ping(where, one.get('ua'), one.get('ip')):
                     found.append(('proxy-exploit', '%s %s' % (method, where)))
-                elif self._climbing(where):
+                elif self._climbing(asked):
                     found.append(('proxy-payload', '%s %s' % (method, where)))
-                elif status >= 400 and self._asking_what_it_is(where):
+                elif status >= 400 and self._asking_what_it_is(asked):
                     found.append(('proxy-fingerprint', '%s %s' % (method, where)))
                 # (5.45) This log is the notification server's name and
                 # nothing else, so whatever above was not closed with a 444
@@ -59229,6 +59253,14 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                 # each, and none of them was ever worth a block.
                 if status not in (400, 444) and found and found[-1][0] in self.SWARM_KINDS:
                     found.append(('proxy-aimed', found[-1][1]))
+                # (5.97) ...and a credential checker asking for one of the
+                # house's own topics by name: it has a name and a password
+                # that it found written down beside this server, and it is
+                # here with them. A Kingfisher did that once in the logs of
+                # 21-31 December 2026, weighed 8 and was let go; the
+                # TruffleHogs only went because they asked twice.
+                elif status not in (400, 444) and any(k == 'proxy-leak-check' for k, _d in found):
+                    found.append(('proxy-aimed', 'a credential checker at %s %s' % (method, where[:40])))
             elif where.startswith('/tap') or where.startswith('/api/tap'):
                 # the one road there is, and what it takes. Both names for it:
                 # the front server calls it /tap and hands it to the daemon as
@@ -59408,7 +59440,18 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
         # all of them at names or addresses nothing links to.
         'terncrawler', 'ipbase-scanner', 'genomecrawlerd', 'apcosysbot', 'internetdata.io',
         'rootevidence', 'research-scanner', 'sqlspider', 'flowiqlabsbot', 'webfixstudio',
-        'fasthttp')
+        'fasthttp',
+        # (5.97) ...and the logs of 21-31 December 2026: a credential hunter
+        # and a mailbox-key hunter that named themselves (fourteen and twenty
+        # key files asked for), the ASP.NET round's own tool, a router
+        # "security scan" from four addresses, a header prober from two, a
+        # grabber, and a "research" scanner that asked nine times by address
+        'credhunt', 'mailhound', 'nemesiis', 'routerhub-securityscan', 'header-probe', 'cgrab',
+        'morado-research')
+    # (5.97) A tool that names the published break-in it carries - "...-cve-
+    # 2026-4020-async", "...-cve-2026-142748-poc" were both in those logs.
+    # Nobody's browser has a CVE number in its name.
+    CVE_AGENT = re.compile(r'\bcve-\d{4}-\d{4,}', re.I)
 
     # How long somebody who pressed a link and was let in is treated as the
     # house rather than as a stranger. The owner's own watch, on the mobile
@@ -59530,7 +59573,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                      'googlebot', 'bingbot', 'applebot', 'duckduckbot', 'yandexbot', 'seznambot'):
             if good in low:
                 return False
-        return any(tool in low for tool in cls.SCANNER_AGENTS)
+        return any(tool in low for tool in cls.SCANNER_AGENTS) or bool(cls.CVE_AGENT.search(low[:300]))
 
     @classmethod
     def _leak_checker(cls, agent):
@@ -59672,13 +59715,14 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
             # same paths, and one request must not count twice.
             full_too = (int(CONFIG.get('proxy_full_watch') or 0)
                         and str(CONFIG.get('ntfy_full_log') or '').strip())
-            if not full_too and self._after_secrets(path):
+            asked = self._asked(path)          # (5.97) as the other road reads it
+            if not full_too and self._after_secrets(asked):
                 kind = 'proxy-secret-hunt'
-            elif not full_too and self._known_way_in(path):
+            elif not full_too and self._known_way_in(asked):
                 kind = 'proxy-exploit'
-            elif not full_too and self._climbing(path):
+            elif not full_too and self._climbing(asked):
                 kind = 'proxy-payload'
-            elif not full_too and status >= 400 and self._asking_what_it_is(path):
+            elif not full_too and status >= 400 and self._asking_what_it_is(asked):
                 kind = 'proxy-fingerprint'    # a name only one product answers to, not served here
             elif self._scanning_tool(self._line_agent(line)):
                 kind = 'proxy-scanner'        # a tool that says what it is
@@ -59707,6 +59751,9 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
     # every method there is, so a word that is none of them is seen as the
     # nonsense it is rather than passed over
     KNOWN_METHODS = ODD_METHODS + ('GET', 'HEAD', 'POST', 'OPTIONS', 'CONNECT')
+    # (5.97) A request line naming a whole address - "GET http://site/" - as a
+    # client writes one only to its proxy
+    ABSOLUTE_ASK = re.compile(r'^[A-Za-z][A-Za-z0-9+.-]{1,15}://')
 
     PLAIN_VISIT = ('/', '/favicon.ico', '/robots.txt', '/apple-touch-icon.png',
                    '/apple-touch-icon-precomposed.png', '/manifest.webmanifest',
@@ -59734,7 +59781,27 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                      'sleep(', 'benchmark(', 'waitfor delay', 'information_schema',
                      '${jndi:', '${env:', '$(curl', '$(wget', '`id`', ';id;', '|id',
                      'etc/passwd', 'etc/shadow', 'win.ini', 'wget http', 'curl http',
-                     'base64_decode', 'eval(', 'system(', 'passthru(', 'shell_exec(')
+                     'base64_decode', 'eval(', 'system(', 'passthru(', 'shell_exec(',
+                     # (5.97) ASP.NET code written into the path itself - a
+                     # cookieless-session "/(X(A))/" followed by a VB sub that
+                     # writes the machine's name back. In the front server's
+                     # logs of 21-31 December 2026, 86 addresses sent it 2 087
+                     # times; the words below are in its first 250 characters.
+                     'httpcontext.current', 'system.environment')
+
+    # (5.97) How much of a path is read for what it asks. It was the first 120
+    # characters, the same as is kept and shown - and the round above puts its
+    # climb ("/.../.../", "..\") three hundred characters in, so every one of
+    # its 2 087 requests read as an address being walked and 47 of the 86
+    # addresses were never kept out. What is kept and shown stays short; what
+    # is judged is the whole of it - to a ceiling, so a request line of
+    # somebody's own choosing cannot make the reading itself slow.
+    ASK_MOST = 4096
+
+    @classmethod
+    def _asked(cls, path):
+        """The path as the rules read it: the whole of it, to ASK_MOST."""
+        return str(path or '')[:cls.ASK_MOST]
 
     @staticmethod
     def _unescaped(path):
@@ -59835,7 +59902,13 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
         # (5.58) PHP's settings page by the names a round tries after
         # phpinfo.php (php_info, phpinf, sysinfo, env.php), and the recipe a
         # container was built from, which names what is inside it
-        r'|/(?:php_?inf\w*|sys_?info|env)\.php$|/dockerfile$', re.I)
+        r'|/(?:php_?inf\w*|sys_?info|env)\.php$|/dockerfile$'
+        # (5.97) the keys of somebody's AI coding agent, by the files each one
+        # keeps them in: one address asked for seven of these in a row in the
+        # logs of 21-31 December 2026 (Claude's, Codex's, Grok's, OpenCode's,
+        # OpenClaw's), and none of them was known here
+        r'|/\.(?:claude|codex|grok|gemini|openclaw|aider|cursor)/[\w.-]+\.(?:json|toml|ya?ml)$'
+        r'|/\.credentials\.json$|/\.local/share/opencode/|/\.streamlit/secrets\.toml$|^/auth\.json$', re.I)
 
     # Known ways in, by the shape of the request. Every one of these is a
     # published break-in against a particular product: asking is the attempt.
@@ -59890,7 +59963,22 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
         # CVE-2018-10561/10562 and still asked for), and a Citrix gateway's
         # login being posted to, by both of its names - a login tried at an
         # appliance this machine is not, which is nobody's mistake
-        r'|/gponform/|/(?:nf/auth|p/u)/doauthentication\.do', re.I)
+        r'|/gponform/|/(?:nf/auth|p/u)/doauthentication\.do'
+        # (5.97) What the logs of 21-31 December 2026 added. The Vite dev
+        # server's virtual modules, which hand out any file of the machine
+        # (Suricata names the round CVE-2026-140097, severity 1) - asked for
+        # by three addresses, one of them at ten directories in a row - and
+        # its /@fs/ road, which does the same. And the shells somebody else's
+        # break-in leaves behind, looked for by name as though this server had
+        # been broken into already: three addresses asked for five of these
+        # (classwithtostring, joomla-templates, baxa1, wp-content/admin and
+        # images/images/cache), at names this machine does not carry, and
+        # each was weighed as a page that is not there. The rest (alfa, wso,
+        # c99, r57, xleet, gel4y) are the best known of the same shells, so
+        # that the next round is not a page that is not there either.
+        r'|/@id/__vite-|/@fs/'
+        r'|/(?:classwithtostring|joomla-templates|alfa(?:-?rex)?\d*|wso\d*|c99|r57|xleet\w*|gel4y|baxa\d*)\.php$'
+        r'|^/wp-content/admin\.php$|/images/images/cache\.php$', re.I)
 
     # What a round asks for when it is not trying to get in yet, but working
     # out WHAT this machine is: the one file, login page or version endpoint
@@ -59952,13 +60040,21 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
         # ...and the description of an API, asked for so as to know what to
         # try: Swagger and OpenAPI by their usual file names
         r'|/swagger(?:-ui)?(?:/v\d)?/(?:index\.html|swagger\.json)$|/(?:openapi|swagger)\.(?:json|ya?ml)$'
-        r'|/v[23]/api-docs/?$', re.I)
+        r'|/v[23]/api-docs/?$'
+        # (5.97) the Vite dev server, asked whether it is one before its
+        # modules are asked for (see EXPLOIT_PATHS), and the IPTV middleware
+        # whose portal is posted to for its film list
+        r'|/@vite/client$|/stalker_portal/', re.I)
     # (5.58) The ones of those that are a whole path from its start, matched
     # there and only there: tried at every place in every path as part of the
     # list above, they cost a quarter again of what the whole list did.
     PRODUCT_NAMES = re.compile(
         r'/(?:redfish/v1(?:/|$)|reportserver(?:/|$)|webvpn\.html$|havoc/|dns-query(?:$|\?)|mcp/?$'
-        r'|api/swagger(?:\.json)?/?$|api-docs/?$)', re.I)
+        r'|api/swagger(?:\.json)?/?$|api-docs/?$'
+        # (5.97) Nextcloud's and ownCloud's: the page that says which version
+        # it is, and its login - one address asked for both, twice over two
+        # days, at the house's own name (logs of 21-31 December 2026)
+        r'|status\.php$|index\.php/login/?$)', re.I)
 
     @classmethod
     def _asking_what_it_is(cls, path):
@@ -61185,6 +61281,9 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
             path, method = found.group('path')[:120], found.group('method')
             if self.spared(ip):
                 continue
+            # (5.97) what the rules read: the whole path, not the 120
+            # characters kept and shown (see ASK_MOST)
+            asked = self._asked(found.group('path'))
             said_when = self._log_moment(found.group('when'))
             when_now = said_when or time.time()
             # Before what was asked for: how often. Fifty-eight requests for
@@ -61227,17 +61326,17 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
             # was eight tries at a VPN login in two minutes.
             if kind:
                 pass                           # (5.45) not HTTP at all, as above
-            elif self._after_secrets(path):
+            elif self._after_secrets(asked):
                 # ".env", ".git/config", a private key by name. Nothing links
                 # to these, so nothing finds them by following links: asking
                 # is the intent, whatever the answer was.
                 kind = 'proxy-secret-hunt'
-            elif self._known_way_in(path) and not self._wordpress_ping(path, agent, ip):
+            elif self._known_way_in(asked) and not self._wordpress_ping(path, agent, ip):
                 # a published break-in against some product, asked for by name
                 # - not WordPress.com's own servers knocking at the xmlrpc.php
                 # of a blog that used to live at this address (5.58)
                 kind = 'proxy-exploit'
-            elif self._climbing(path):
+            elif self._climbing(asked):
                 # A path that climbs out of where it is, or is written to get
                 # past a check that looks for that. Answered 400 by nginx and
                 # counted as an ordinary path that is not there, which is what
@@ -61246,6 +61345,16 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                 # place most requests are ever seen. Read before the 444, for
                 # the reason the two above are: asking is the intent.
                 kind = 'proxy-payload'
+            elif self.ABSOLUTE_ASK.match(path):
+                # (5.97) "GET http://<somebody else's site>/" - the other way
+                # of asking to be passed on, besides CONNECT: a browser writes
+                # the whole address only to a proxy it was told to use. Five
+                # addresses asked this server for an IP-echo site that way in
+                # the logs of 21-31 December 2026, each once and each naming
+                # itself as a proxy probe, and each was weighed as a scanner's
+                # visit (11 of 15) and let go. Read before the tool's name, as
+                # the break-ins are, so the name is said beside it.
+                kind = 'proxy-open-proxy'
             elif path.startswith('/.well-known/acme-challenge/'):
                 # (5.45) A certificate being proved: the CA's validators ask
                 # for this from wherever they are, and so does the house's
@@ -61255,7 +61364,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                 # addresses until the house was kept out of its own front
                 # server. Nothing is weighed here unless it climbs, above.
                 continue
-            elif status >= 400 and self._asking_what_it_is(path):
+            elif status >= 400 and self._asking_what_it_is(asked):
                 # Not a break-in: a name only one product answers to, asked
                 # for to find out what this machine is. Read before the 444,
                 # for the same reason the three above are - what was asked for
