@@ -29234,6 +29234,30 @@ class AudioMixin(object):
             self._aud_cap_end(c)
         return {'stopped': [c['id'] for c in caps]}
 
+    def _aud_stop_record(self, gwid, origin=''):
+        """(5.96.3) The action stop-record on one gateway: its recording ends. While somebody listens to it live (the Audio
+        tab, the desktop app) only the recording is closed - kept as a recording of its own - and the listening goes on;
+        else its capture is stopped (on the gateway as well: one that records onto its microSD card has none here)."""
+        row = self._aud_row(gwid)
+        st = self._aud()
+        now = time.time()
+        with st['lock']:
+            caps = [c for c in st['caps'].values() if c['gw'] == row['id'] and not c['ended']]
+            heard = any(c.get('live') and now - (c.get('listen_at') or 0) < AUDIO_LISTEN_S for c in caps)
+            parts = []
+            if heard:
+                for c in caps:
+                    if c.get('record') and c.get('fh') is not None:
+                        # the recording so far goes on its own (a new id: the capture's own may record again later)
+                        parts.append(dict(c, id='r-' + secrets.token_hex(6)))
+                        c.update({'fh': None, 'path': None, 'record': False, 'rec_bytes': 0})
+        if not heard:
+            return self.audio_capture_stop(row['id'], origin=origin, quiet=True)
+        kept = [m for m in (self._aud_rec_close(p, keep=True) for p in parts) if m]
+        if parts:
+            log('audio: %s stops the recording on %s; the live listening goes on' % (origin or '?', row.get('name') or row['id']))
+        return {'stopped': [], 'recorded': [m['id'] for m in kept]}
+
     def _aud_cap_end(self, cap):
         st = self._aud()
         with st['lock']:
@@ -29757,16 +29781,20 @@ class AudioMixin(object):
         try:
             if clean == 'stop-sound':
                 self.audio_stop(None if gws == '*' else gws, origin=origin)
-            elif clean == 'stop-record':
-                # (5.96.3) "record until the PIR clears": one rule records (record:3600), the other ends it here
-                rows = self.audio_rows() if gws == '*' else [self._aud_row(g) for g in gws]
-                for r in rows:
-                    self.audio_capture_stop(r['id'], origin=origin, quiet=True)
-            elif clean.startswith('record:'):
-                rows = self.audio_rows() if gws == '*' else [self._aud_row(g) for g in gws]
-                for r in rows:
-                    self.audio_capture(r['id'], int(clean[7:]), live=False, record=True,
-                                       trigger='rule' if rule else 'action', rule=rule or origin, origin=origin)
+            elif clean == 'stop-record' or clean.startswith('record:'):
+                # (5.96.3) "record until the PIR clears": one rule records (record:3600), the other ends it here. Each
+                # gateway on its own: one offline (or without the audio module) no longer left the others unrecorded
+                for g in ([r['id'] for r in self.audio_rows()] if gws == '*' else gws):
+                    try:
+                        if clean == 'stop-record':
+                            self._aud_stop_record(g, origin)
+                        else:
+                            self.audio_capture(g, int(clean[7:]), live=False, record=True,
+                                               trigger='rule' if rule else 'action', rule=rule or origin, origin=origin)
+                    except (EspError, ValueError, OSError) as e:
+                        words = getattr(e, 'words', None) or str(e)
+                        log('%s: audio: %s' % (origin, words), 'warn')
+                        self.store.add_event('audio', '%s: %s' % (origin, words), 'warn')
             elif clean.startswith('sound:'):
                 p = audio_do_parts(clean)
                 self.audio_play(p['sound'], gws, p['volume'], p['priority'], p['repeat'], origin=origin)
