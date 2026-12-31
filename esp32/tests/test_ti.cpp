@@ -249,6 +249,10 @@ static void testImages(int argc, char** argv) {
   CHECK(!ti::hexToBin(badsum.data(), badsum.size(), bin.data(), ti::CC2652_FLASH, &top, why, sizeof why) && strstr(why, "line 2"));
   const char* outside = ":02000004000AF0\n:040000001122334452\n:00000001FF\n";   // 0xA0000: beyond 352 KB
   CHECK(!ti::hexToBin(outside, strlen(outside), bin.data(), ti::CC2652_FLASH, &top, why, sizeof why) && strstr(why, "outside"));
+  // an extended address of 0xFFFF and a record at 0xFFF8: 0xFFFFFFF8 + 16 wraps to 8 in 32 bits - refused, nothing written
+  const char* wrap = ":02000004FFFFFC\n:10FFF80011111111111111111111111111111111E9\n:00000001FF\n";
+  CHECK(!ti::hexToBin(wrap, strlen(wrap), bin.data() + 16, ti::CC2652_FLASH - 16, &top, why, sizeof why) && strstr(why, "outside"));
+  CHECK(bin[8] == 0xFF && bin[15] == 0xFF);
   // real images given on the command line (esp32/dist's)
   for (int i = 1; i < argc; i++) {
     FILE* f = fopen(argv[i], "rb");
