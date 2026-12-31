@@ -12262,8 +12262,10 @@ def _esp_https_kept(keep, host, port, method, path, body, headers, pin, timeout)
         # (5.96.3) one the gateway closed while it was idle (its session given to a browser, its own idle limit) has its
         # end waiting to be read: a new one at once, rather than a request sent into it that a long call (a backup's
         # 120 s) waited out
-        try:
-            r, _w, _x = select.select([keep.conn.sock], [], [], 0)
+        try:   # poll(): select() refuses a socket number of 1024 or more
+            pl = select.poll()
+            pl.register(keep.conn.sock, select.POLLIN | select.POLLHUP | select.POLLERR)
+            r = pl.poll(0)
         except (OSError, ValueError):
             r = [True]
         if r:
