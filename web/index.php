@@ -52778,7 +52778,7 @@ function espDeckSwap(pages, p1, s1, p2, s2) {
 // (esp32 PROTOCOL.md 25.4) The Stream Deck plugin's own key drawing (web/deck-render.js, built from streamdeck/src/render):
 // the editor draws every tile, every look and every preview with it - the very code the plugin draws its keys with and
 // ZIGMon's helper draws the gateway's pixels with. Loaded when a deck is first shown.
-var DECK_RENDER_JS = 'deck-render.js?v=2d02cecf9228';
+var DECK_RENDER_JS = 'deck-render.js?v=62d9a79d3b62';
 var DECK_R = {p: null, R: null};
 function espDeckRender() {
   if (DECK_R.R) return Promise.resolve(DECK_R.R);

@@ -10347,6 +10347,10 @@ class ActionView {
         this.lastPressAt = t;
         return false;
     }
+    /** The press just taken did not count (a hold let go too soon, an unlock's first press): the next one is not ignored. */
+    untake() {
+        this.lastPressAt = Number.NEGATIVE_INFINITY;
+    }
     // ------------------------------------------------------------------ (1.3.4) a lock's command on its way
     /** Whether a press of this key waits drawn as working: a Control key on a lock. */
     waitsBusy(it) {
@@ -10571,7 +10575,9 @@ class ActionView {
             return;
         }
         this.press?.cancel();
-        this.press = new HoldPress(this.needsHold(it), {
+        // an unlock's own grant may ask for the hold where the lock's does not (ZIGMon asks both: Locks' and Unlock locks')
+        const hold = this.needsHold(it) || (isUnlock(cmd.action) && it.act?.[cmd.action]?.hold === true);
+        this.press = new HoldPress(hold, {
             progress: (p) => {
                 this.holdProgress = p;
                 this.draw();
@@ -10592,6 +10598,8 @@ class ActionView {
             },
             tooShort: () => {
                 this.holdProgress = null;
+                // nothing was sent: the press that holds it properly, right after, is not "repeated"
+                this.untake();
                 this.showToast("Hold to confirm", "keep it pressed 1.5 s", "warn");
             },
         });
@@ -10613,6 +10621,8 @@ class ActionView {
             return true;
         }
         this.armUnlock();
+        // the second press is asked for within the window: Ignore repeated presses must not swallow it
+        this.untake();
         // a ZIGMon that arms it hears the first press too, and unlocks only on the second; an older one hears nothing yet
         if (this.hub.supports?.("unlock-twice") === true)
             void this.run(cmd);
@@ -10694,6 +10704,8 @@ class ActionView {
             },
             tooShort: () => {
                 this.holdProgress = null;
+                // nothing was sent: the press that holds it properly, right after, is not "repeated"
+                this.untake();
                 this.showToast("Hold to confirm", "keep it pressed 1.5 s", "warn");
             },
         });
@@ -11396,7 +11408,7 @@ function strOf(v) {
 }
 
 /** The plugin's version; build.sh checks manifest.json and package.json say the same. */
-const PLUGIN_VERSION = "1.6.1";
+const PLUGIN_VERSION = "1.6.2";
 
 /**
  * What a gateway's tile keeps of a key's settings: everything that changes how the key looks (the property inspector's
@@ -11407,7 +11419,9 @@ const TILE_KEYS = ["theme", "accent", "accentOff", "accentBusy", "label", "nameF
     "showIcon", "showName", "showRoom", "showState", "showDetail", "showMode", "showGraph", "showBattery", "showScale", "showTarget",
     "countdownFrame", "countdownText", "span", "decimals", "warnBelow", "warnAbove", "critBelow", "critAbove",
     "glyph", "sceneShow", "sceneState", "thermoShow", "heatLook", "powerDecimals", "powerUnit", "powerKw", "smsMode", "minutes",
-    ...SIZE_KEYS];
+    ...SIZE_KEYS,
+    // (5.96.3) what a press does, as a key's options: the gateway holds, ZIGMon runs the rest
+    "hold", "byHand", "debounce", "debounceMs", "longMinutes"];
 class CaptureSurface {
     controller = "Keypad";
     deckId = "zigmon-gateway";
