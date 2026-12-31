@@ -4,6 +4,8 @@
   * "A OR B, AND C": C becoming true while A already holds is the edge the rule fires on
     (it waited for A or B to change again, and never fired when C was the last to come true);
   * the hourly cap ("max per hour") in the week's dry run and in "What would happen";
+  * "must hold" finished by the clock, then a wait: the cooldown is minded when it acts, not when it
+    is armed (stamped at arming, the light never went off with a cooldown longer than the wait);
   * two heating changes at once (a scene with two rooms, a knob's burst) each keep what they set;
 
     python3 test/hunt2_automation.py < /dev/null
@@ -158,6 +160,20 @@ try:
     d.heating_config = real_cfg.__get__(d)
     held = (d.heating_config()['rooms'].get('rA') or {}).get('hold_c')
     check(held == 18.5, 'three clicks of +0.5 from night (17): 18.5, not %r' % held)
+
+    print('"must hold 1 s, then wait 1 s" with a cooldown of 300, finished by the clock, still acts')
+    d.save_rules([{'id': 'quiet', 'device': PIR1, 'key': 'occupancy', 'op': '==', 'value': 0, 'plug': LAMP,
+                   'do': 'off', 'cooldown_s': 300, 'for_s': 1, 'after_s': 1}])
+    power(LAMP, True)
+    report('PIR-Hunt-1', {'occupancy': True})
+    report('PIR-Hunt-1', {'occupancy': False})               # quiet from now; the sensor says nothing more
+    time.sleep(1.2)
+    d.check_rule_for()
+    check('quiet' in d.rule_waiting, 'held 1 s: the wait is armed')
+    time.sleep(1.2)
+    d.check_rule_waiting()
+    time.sleep(0.2)
+    check(d.plugs[LAMP].output == 0, 'after the wait the lamp goes off (it was refused by its own cooldown)')
 finally:
     d.store.flush(5)
 

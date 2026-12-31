@@ -50652,11 +50652,17 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                 continue
             if now - rt['since'] < wait_s or rt.get('for_fired') == rt['since']:
                 continue
-            if now - rt['fired'] < int(r.get('cooldown_s') or 0):
+            # (hunt 2) a rule that then waits is held back by its cooldown and its hourly cap when
+            # it ACTS (_rule_act), as fire_rules has it: stamped here as well, "no motion for ten
+            # minutes, then wait 30 s" found its own stamp 30 s old at the end of the wait, inside
+            # the cooldown of 300, and the light was never switched off
+            later = int(r.get('after_s') or 0)
+            if not later and now - rt['fired'] < int(r.get('cooldown_s') or 0):
                 continue
-            if self._rate_limited(r, rt):
+            if not later and self._rate_limited(r, rt):
                 continue
-            rt['fired'] = now
+            if not later:
+                rt['fired'] = now
             rt['for_fired'] = rt['since']
             devname = (self.store.device(r['device']) or {}).get('name') or r['device']
             origin = '%s %s held %d s (now %s)' % (
