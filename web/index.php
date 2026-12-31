@@ -63481,7 +63481,7 @@ function mqxSetFind() {
 // section, card or setting, or a device - and going there.
 var TAB_NAMES = {overview: 'Overview', plugs: 'Plugs', sensors: 'Sensors', buttons: 'Buttons', heating: 'Heating',
                  history: 'History', devices: 'Devices', sms: 'SMS', wifi: 'WiFi', events: 'Events',
-                 approvals: 'Public API', mqtt: 'MQTT', control: 'Settings', all: 'All values'};
+                 approvals: 'Public API', mqtt: 'MQTT', audio: 'Audio', control: 'Settings', all: 'All values'};
 (function () {
   var box = $('app-find'), list = $('app-found');
   if (!box || !list) return;
