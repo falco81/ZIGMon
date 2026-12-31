@@ -30938,6 +30938,8 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
         names the exact topic holding the message, sub-topic and all: a device
         usually has more than one, and clearing the wrong one changes
         nothing."""
+        if name in (self.__dict__.get('_zb_groups') or ()):
+            return None                    # a Zigbee2MQTT group: its state is the group's, not a device's
         if self.bridge.get('devices_at'):
             topic = '%s/%s%s' % (CONFIG['base_topic'].rstrip('/'), name, ('/' + sub) if sub else '')
             last = self._stale_topics.get(topic, 0)
@@ -30966,12 +30968,26 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
     # on Zigbee2MQTT 1.x is several megabytes: parsed on the broker's own
     # thread and thrown away, it held that thread 137 ms (4.7 MB) on every
     # connect, with no report heard and no command sent meanwhile.
-    BRIDGE_IGNORED = ('definitions', 'groups', 'extensions', 'request', 'converters',
+    BRIDGE_IGNORED = ('definitions', 'extensions', 'request', 'converters',
                       'options', 'health')
 
     def handle_bridge(self, parts, raw):
         what = parts[0] if parts else ''
         if what in self.BRIDGE_IGNORED:
+            return
+        if what == 'groups':
+            # Only the names: a Zigbee2MQTT group publishes its state under its own name, as a device does, and
+            # with the groups unread that name was "a device Zigbee2MQTT does not have" - warned about, listed with
+            # the ghosts, and its topic wiped by "clear ghosts". A few kilobytes, read here.
+            groups = self.decode(raw)
+            if isinstance(groups, list):
+                names = {str(g.get('friendly_name')) for g in groups if isinstance(g, dict) and g.get('friendly_name')}
+                self._zb_groups = names
+                base = CONFIG['base_topic'].rstrip('/')
+                for topic in list(self._stale_topics):
+                    rest = topic[len(base) + 1:] if topic.startswith(base + '/') else ''
+                    if rest in names or rest.rsplit('/', 1)[0] in names:
+                        self._stale_topics.pop(topic, None)
             return
         # The big ones and the ones that write to the database or the disk are
         # handed over before anything is parsed: the device list (hundreds of

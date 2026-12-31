@@ -3,7 +3,9 @@
   * a friendly name with a slash in it ("Kitchen/Lamp" - Zigbee2MQTT allows it) is that device: its reports were taken
     for device "Kitchen" with a sub-topic "Lamp" and thrown away, and its availability was never heard;
   * a name shared by a device that has left and the one that replaced it means the one still here: the rules, the
-    charts and the room settings naming it went to the dead one.
+    charts and the room settings naming it went to the dead one;
+  * a Zigbee2MQTT group's state (published under the group's name) is not a ghost device: it was warned about,
+    listed with the ghosts and its topic wiped by "clear ghosts".
 
     PYTHONNOUSERSITE=1 python3 test/hunt3_devices.py < /dev/null
 
@@ -77,6 +79,15 @@ try:
     check(d.store.resolve('PIR Hall') == NEW, 'the name means the device still here: %r' % d.store.resolve('PIR Hall'))
     check(d.store.resolve('pir hall') == NEW, '...in any case')
     check(d.store.resolve(OLD) == OLD, 'the old one by its address still')
+
+    print('a Zigbee2MQTT group')
+    d.handle_zigbee('Living lights', json.dumps({'state': 'ON'}).encode())        # before the groups are known
+    d.handle_zigbee('bridge/groups', json.dumps([{'id': 1, 'friendly_name': 'Living lights', 'members': []}]).encode())
+    d.handle_zigbee('Living lights', json.dumps({'state': 'OFF'}).encode())
+    d.handle_zigbee('Living lights/availability', json.dumps({'state': 'online'}).encode())
+    check(not [t for t in d.ghost_topics() if 'Living lights' in t], 'a group listed as a ghost: %r' % d.ghost_topics())
+    d.handle_zigbee('Gone sensor', json.dumps({'temperature': 20}).encode())
+    check(d.ghost_topics() == ['zigbee2mqtt/Gone sensor'], 'a real ghost still is one: %r' % d.ghost_topics())
 finally:
     shutil.rmtree(str(W), ignore_errors=True)
 
