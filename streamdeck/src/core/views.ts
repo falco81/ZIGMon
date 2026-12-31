@@ -1877,6 +1877,11 @@ export class ActionView implements HubView {
     return false;
   }
 
+  /** The press just taken did not count (a hold let go too soon, an unlock's first press): the next one is not ignored. */
+  private untake(): void {
+    this.lastPressAt = Number.NEGATIVE_INFINITY;
+  }
+
   // ------------------------------------------------------------------ (1.3.4) a lock's command on its way
 
   /** Whether a press of this key waits drawn as working: a Control key on a lock. */
@@ -2082,7 +2087,9 @@ export class ActionView implements HubView {
       return;
     }
     this.press?.cancel();
-    this.press = new HoldPress(this.needsHold(it), {
+    // an unlock's own grant may ask for the hold where the lock's does not (ZIGMon asks both: Locks' and Unlock locks')
+    const hold = this.needsHold(it) || (isUnlock(cmd.action) && it.act?.[cmd.action]?.hold === true);
+    this.press = new HoldPress(hold, {
       progress: (p) => {
         this.holdProgress = p;
         this.draw();
@@ -2102,6 +2109,8 @@ export class ActionView implements HubView {
       },
       tooShort: () => {
         this.holdProgress = null;
+        // nothing was sent: the press that holds it properly, right after, is not "repeated"
+        this.untake();
         this.showToast("Hold to confirm", "keep it pressed 1.5 s", "warn");
       },
     });
@@ -2123,6 +2132,8 @@ export class ActionView implements HubView {
       return true;
     }
     this.armUnlock();
+    // the second press is asked for within the window: Ignore repeated presses must not swallow it
+    this.untake();
     // a ZIGMon that arms it hears the first press too, and unlocks only on the second; an older one hears nothing yet
     if (this.hub.supports?.("unlock-twice") === true) void this.run(cmd);
     return false;
@@ -2199,6 +2210,8 @@ export class ActionView implements HubView {
       },
       tooShort: () => {
         this.holdProgress = null;
+        // nothing was sent: the press that holds it properly, right after, is not "repeated"
+        this.untake();
         this.showToast("Hold to confirm", "keep it pressed 1.5 s", "warn");
       },
     });

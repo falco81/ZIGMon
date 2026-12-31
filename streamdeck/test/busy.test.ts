@@ -237,6 +237,22 @@ describe("(1.3.4) Ignore repeated presses", () => {
     await until(() => q.length === 2, 2000, "the press after the wait");
   });
 
+  it("a hold let go too soon, or an unlock's first press, is not a press taken: the next one right after is not ignored", async () => {
+    const sent: Sent[] = [];
+    const { v, s } = view("control", stubHub([lamp()], sent).hub, { item: "Lampa", press: "toggle", hold: true, debounce: true, debounceMs: 2000 });
+    v.keyDown(); v.keyUp();
+    assert.ok(s.svg.includes("Hold to confirm"), "too short");
+    v.keyDown();
+    await until(() => sent.length === 1, 3000, "the held press right after");
+    v.keyUp();
+    const ls: Sent[] = [];
+    const k = view("control", stubHub([lockItem(false)], ls).hub, { item: "esp:a1b2c3d4e5f6:yeelock.front", press: "unlock", debounce: true, debounceMs: 1000 });
+    first(k.v, k.s);
+    k.v.keyDown(); k.v.keyUp();
+    await until(() => ls.length === 1, 1000, "the second press of the unlock, within the window");
+    assert.equal(ls[0]!.action, "unlock");
+  });
+
   it("each key on its own, and on other actions too (a scene)", async () => {
     const sent: Sent[] = [];
     const { hub } = stubHub([lamp()], sent);

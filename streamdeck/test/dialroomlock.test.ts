@@ -383,6 +383,26 @@ describe("(1.3.6) a lock's key", () => {
     assert.deepEqual(sent.map((x) => x.action), ["unlock"]);
   });
 
+  it("an unlock whose own grant asks for the hold is held, though the lock's does not ask", async () => {
+    const sent: Sent[] = [];
+    const grant = { cap: "unlock", allowed: true, hold: true, once: true };
+    const { hub } = stubHub([lock({}, { unlock: grant, open: grant })], sent, { features: ["unlock-twice"] });
+    const s = new MockSurface("Keypad", "D");
+    const v = new ActionView("control", hub, s, { item: "esp:fa4efa4efa4e:yeelock.fake", press: "unlock" });
+    cleanups.push(() => v.dispose());
+    v.draw(true);
+    v.keyDown();
+    v.keyUp();
+    await sleep(30);
+    assert.equal(sent.length, 0, "a tap sends nothing: ZIGMon would only answer Hold to confirm");
+    assert.ok(s.svg.includes("Hold to confirm"));
+    v.keyDown();
+    await until(() => sent.length === 1, 3000, "the held unlock");
+    v.keyUp();
+    assert.equal(sent[0]!.action, "unlock");
+    assert.ok((sent[0]!.held_ms ?? 0) >= 1500, "sent with the time held");
+  });
+
   it("the window closes: the prompt goes, and the next press asks again", async () => {
     const sent: Sent[] = [];
     const { hub } = stubHub([lock({})], sent);

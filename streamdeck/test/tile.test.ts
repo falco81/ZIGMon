@@ -95,11 +95,12 @@ describe("ZIGMon's gateway tiles: the plugin's own keys", () => {
     assert.ok(L.texts.some((t) => t.key === "textValue") && L.countdown && L.watts);
   });
 
-  it("a tile keeps what changes how a key looks, by the plugin's rules, and nothing of what a press does", () => {
+  it("a tile keeps what changes how a key looks, and (5.96.3) a press's own options, by the plugin's rules; nothing else of what a press does", () => {
     const raw = { item: "x", press: "toggle", hold: true, byHand: true, debounce: true, theme: "neon", accent: "#ff0000", label: "  a\u202eb  ", textName: 150, textValue: 100,
       sizeBar: 53, showGraph: false, decimals: 2.5, warnBelow: "3", glyph: "bulb", heatLook: "4", tvKey: "KEY_MUTE", onPress: "app" };
     const c = cleanSettings(raw);
-    assert.deepEqual(c, { theme: "neon", accent: "#FF0000", label: "a b", showGraph: false, decimals: 3, warnBelow: 3, glyph: "bulb", heatLook: 4, textName: 150 });
+    assert.deepEqual(c, { theme: "neon", accent: "#FF0000", label: "a b", showGraph: false, decimals: 3, warnBelow: 3, glyph: "bulb", heatLook: 4, textName: 150,
+      hold: true, byHand: true, debounce: true });
     const n = normalizeAction(raw);
     for (const k of Object.keys(c)) assert.deepEqual((c as Record<string, unknown>)[k], n[k]);
     for (const k of Object.keys(c)) assert.ok(TILE_KEYS.includes(k));
