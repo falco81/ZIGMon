@@ -390,6 +390,14 @@ static void testFmPaths() {
   CHECK(!fmUrlDecode("%2", 2, u, sizeof u) && !fmUrlDecode("%zz", 3, u, sizeof u) && !fmUrlDecode("a%00b", 5, u, sizeof u));
   CHECK(!fmUrlDecode("abcdefgh", 8, u, 8) && fmUrlDecode("abcdefg", 7, u, 8));
   CHECK(fmInside("/a", "/a") && fmInside("/a", "/a/x") && !fmInside("/a", "/ab") && !fmInside("/a/x", "/a") && fmInside("/", "/q"));
+  // a recording into /rec after the file manager deleted that folder: it is made again first
+  char dd[64];
+  CHECK(openNeedsDir("/rec/rec-1.wav", "wb", dd, sizeof dd) && !strcmp(dd, "/rec"));
+  CHECK(openNeedsDir("/zigmon/deck/p1.bin.tmp", "ab", dd, sizeof dd) && !strcmp(dd, "/zigmon/deck"));
+  CHECK(!openNeedsDir("/rec/rec-1.wav", "rb", dd, sizeof dd) && !dd[0]);
+  CHECK(!openNeedsDir("/top.wav", "wb", dd, sizeof dd) && !dd[0]);
+  // FAT ignores case: "/Music" moved to "/music/x" is a folder into itself
+  CHECK(fmInside("/Music", "/music/x") && fmInside("/music", "/MUSIC") && !fmInside("/Music", "/musicx") && !fmInside("/Music", "/mus"));
 }
 
 // (sdcard 1.1.0) the card's first sector: an MBR with partitions, a FAT volume without one, a GPT, nothing

@@ -480,7 +480,11 @@ void full(const char* path, char* out, size_t cap) { snprintf(out, cap, "%s%s", 
 FILE* open(const char* path, const char* mode) {
   char f[sdlogic::PATH_LEN + 8];
   full(path, f, sizeof f);
-  return fopen(f, mode);
+  FILE* fp = fopen(f, mode);
+  // (1.1.0) its folder deleted in the file manager (/rec, /sounds are made only at a mount): made again, tried once more
+  char dir[sdlogic::PATH_LEN];
+  if (!fp && sdlogic::openNeedsDir(path, mode, dir, sizeof dir) && mkdirs(dir)) fp = fopen(f, mode);
+  return fp;
 }
 bool remove(const char* path) {
   char f[sdlogic::PATH_LEN + 8];
