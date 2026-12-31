@@ -270,6 +270,28 @@ let b = null;
         return r;
       });
       ok(rec.boxed && rec.same && rec.w > 40 && rec.w < 110, V + 'the record seconds on one line beside the choice: ' + JSON.stringify(rec));
+      // (5.96.4) every kind of target under its own heading, with its own icon: nothing but sockets among the sockets
+      const tg = await p.evaluate(() => {
+        const st = Object.assign({}, STATE.status, {
+          plugs: [{name: 'Plug-A', id: 'pa', role: 'plug', online: true}, {name: 'Plug-B', id: 'pb', role: 'plug', online: true},
+                  {name: 'Lamp-A', id: 'la', role: 'light', online: true}, {name: 'Lamp-B', id: 'lb', role: 'light', online: true}],
+          switch_targets: [{value: 'esp:aaaaaaaaaaaa:lock.door', name: 'Door', kind: 'switch', online: true, esp: {type: 'lock'}},
+                           {value: 'esp:aaaaaaaaaaaa:light.desk', name: 'Desk', kind: 'number', online: true, esp: {type: 'light'}},
+                           {value: 'audio:*', kind: 'audio', name: 'Every audio output', online: true},
+                           {value: 'audio:bbbbbbbbbbbb', kind: 'audio', name: 'GW (audio)', online: true},
+                           {value: 'zb:sw1', name: 'Wall switch', kind: 'switch', online: true}],
+          tells: [{key: 'weather', title: 'The weather'}], scenes: [{id: 's1', name: 'Evening'}]});
+        const opts = targetOptions(st, '');
+        const g = (v) => { const o = opts.filter(x => x[0] === v)[0]; return o ? [optionGroup(o[0], o[1]), o[1]] : null; };
+        const sockets = opts.filter(o => optionGroup(o[0], o[1]) === 'Sockets').map(o => o[0]);
+        return {lockIc: g('esp:aaaaaaaaaaaa:lock.door')[1].indexOf(ICON.lock) === 0, lightIc: g('esp:aaaaaaaaaaaa:light.desk')[1].indexOf(ICON.light) === 0,
+                sockets, lock: g('esp:aaaaaaaaaaaa:lock.door'), light: g('esp:aaaaaaaaaaaa:light.desk'), audio: g('audio:*'),
+                tell: g('tell:weather'), zb: g('zb:sw1'), lamp: g('Lamp-A'), scene: g('scene:s1')};
+      });
+      ok(tg.sockets.every(v => ['Plug-A', 'Plug-B', '*'].indexOf(v) >= 0) && tg.audio[0] === 'Audio' && tg.tell[0] === 'Ask it something'
+         && tg.lamp[0] === 'Lights' && tg.zb[0] === 'Zigbee switches' && tg.scene[0] === 'Scenes'
+         && tg.lockIc && tg.lightIc && /gateway/i.test(tg.lock[0]),
+         V + 'every target under its own heading and icon: ' + JSON.stringify(tg));
       // (5.93.3) the popover: pads, priority, how long, volume - the action keeps its old text form
       await p.evaluate(() => {
         const host = document.createElement('div');

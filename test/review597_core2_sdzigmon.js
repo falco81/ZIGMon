@@ -58,6 +58,13 @@ const look = () => {
       ok(s && s.qs, W + 'the shared filter (qsAttach)');
       ok(s && s.rows.includes('rec') && s.rows.includes('notes.txt') && s.rows.indexOf('notes.txt') > s.rows.indexOf('rec'), W + 'folders first: ' + JSON.stringify(s && s.rows));
       ok(s && !s.wide, W + 'nothing wider than the window');
+      // (5.96.4) the sheet redraws by itself: the card's content stays (it showed, then went blank)
+      await p.evaluate(() => espSheetDraw());
+      await wait(400);
+      await p.evaluate(() => espSheetDraw());
+      await wait(400);
+      const kept = await p.evaluate(() => !!document.querySelector('#esp-sheet .esp-sd .esp-sd-ov') && document.querySelectorAll('#esp-sheet .esp-sd .esp-sd-row').length > 0);
+      ok(kept, W + 'the card and its files still there after the sheet redrew');
       await p.screenshot({path: cfg.shots + '/zigmon-' + vw[2] + '-sdcard.png'});
       // into /rec: the download links go through ZIGMon
       await p.evaluate(() => document.querySelector('#esp-sheet .esp-sd-row[data-name="rec"] .esp-sd-open').click());

@@ -32800,7 +32800,10 @@ function targetOptions(st, current) {
     if (t.kind === 'tv') { out.push([t.value, withIcon('tv', t.name + ' (TV)')]); return; }
     if (t.kind === 'remote') { out.push([t.value, withIcon('tv', t.name + ' (Bluetooth remote)')]); return; }   // (5.63)
     if (t.kind === 'audio') { out.push([t.value, '\ud83d\udd0a ' + t.name + (t.online ? '' : ' (offline)')]); return; }   // (5.90)
-    out.push([t.value, withIcon('zb', t.name + (t.online ? '' : ' (offline)'))]);
+    // (5.96.4) a gateway's entity by what it is: a lock, a light, a blind, a thermostat - not all a switch's bolt
+    var et = t.esp && t.esp.type, ek = {light: 'light', lock: 'lock', cover: 'cover', climate: 'heat', button: 'button',
+      siren: 'bell', number: 'knob', select: 'knob', valve: 'valve'}[et] || 'zb';
+    out.push([t.value, withIcon(ek, t.name + (t.online ? '' : ' (offline)'))]);
   });
   // A script, which until now only an SMS command and a one-tap link could
   // run. It is the one place a value can be worked out rather than written
@@ -52207,7 +52210,9 @@ function espShSd(sec, g) {
     ESP_SD = {gw: g.id, path: '/', info: null, entries: [], sort: 'name', desc: false, q: '', up: null, err: '', loading: false, fmtSeen: false};
     espSdInfo(g);
   }
-  espSdDraw(g);
+  // (5.96.4) into this section's own box: the sheet redraws off the page and swaps in after - looked up by selector, the
+  // drawing went into the box being thrown away and the new one stayed empty (it showed, then went blank)
+  espSdDraw(g, host);
 }
 function espSdInfo(g) {
   return espAsk({action: 'sd_info', id: g.id}, null).then(function (d) {
@@ -52238,8 +52243,8 @@ function espSdList(g) {
   });
 }
 function espSdGo(g, p) { ESP_SD.path = p; ESP_SD.q = ''; espSdList(g); }
-function espSdDraw(g) {
-  var host = espSdHost();
+function espSdDraw(g, into) {
+  var host = into || espSdHost();
   if (!host) return;
   host.textContent = '';
   var d = ESP_SD.info, c = (d && d.card) || {}, l = (d && d.layout) || {}, f = l.format;
@@ -52374,10 +52379,10 @@ function espSdDraw(g) {
   fm.ondragleave = function (e) { if (!fm.contains(e.relatedTarget)) fm.classList.remove('drop'); };
   fm.ondrop = function (e) { e.preventDefault(); fm.classList.remove('drop'); var fs = Array.prototype.slice.call(e.dataTransfer.files || []); if (fs.length) espSdUpload(g, fs); };
   host.appendChild(fm);
-  espSdRows(g);
+  espSdRows(g, host);
 }
-function espSdRows(g) {
-  var host = espSdHost();
+function espSdRows(g, into) {
+  var host = into || espSdHost();
   var rows = host && host.querySelector('.esp-sd-rows');
   if (!rows) return;
   rows.textContent = '';
