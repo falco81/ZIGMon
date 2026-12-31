@@ -10913,6 +10913,17 @@ def _one_writer(fn):
     return held
 
 
+def _heat_writer(fn):
+    """(hunt 2) A method that reads the heating settings, changes a room and writes them all back:
+    one at a time. A scene putting two rooms on night started a thread for each, both read the
+    settings before either wrote, and the second write put the first room back as it was."""
+    @functools.wraps(fn)
+    def held(self, *a, **k):
+        with self.__dict__.setdefault('_heat_cfg_lock', threading.RLock()):
+            return fn(self, *a, **k)
+    return held
+
+
 def battery_span(d):
     """Days as a person says them: 40 days, 7 months, 3.8 years."""
     d = max(0, int(round(d or 0)))
@@ -50676,11 +50687,17 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                 continue
             if now - rt['since'] < wait_s or rt.get('for_fired') == rt['since']:
                 continue
-            if now - rt['fired'] < int(r.get('cooldown_s') or 0):
+            # (hunt 2) a rule that then waits is held back by its cooldown and its hourly cap when
+            # it ACTS (_rule_act), as fire_rules has it: stamped here as well, "no motion for ten
+            # minutes, then wait 30 s" found its own stamp 30 s old at the end of the wait, inside
+            # the cooldown of 300, and the light was never switched off
+            later = int(r.get('after_s') or 0)
+            if not later and now - rt['fired'] < int(r.get('cooldown_s') or 0):
                 continue
-            if self._rate_limited(r, rt):
+            if not later and self._rate_limited(r, rt):
                 continue
-            rt['fired'] = now
+            if not later:
+                rt['fired'] = now
             rt['for_fired'] = rt['since']
             devname = (self.store.device(r['device']) or {}).get('name') or r['device']
             origin = '%s %s held %d s (now %s)' % (
@@ -63308,11 +63325,18 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
         person = next((p for p in self.people() if who in (p['id'], p['name'])), None)
         if not person:
             return False
+        do = str(do or '').strip().lower()
+        if do.startswith('set:'):
+            # (hunt 2) a text command that takes a word ("I am {home}") hands over set:home -
+            # which was not "home", so the person who wrote that they were back was marked out
+            do = do[4:].strip()
+        if do in ('away', 'out', 'leave', 'left', 'off', 'false', '0'):
+            do = 'off'
         if do == 'toggle':
             was = (self.presence.get(person['id']) or {}).get('home')
             home = not bool(was)
         else:
-            home = do in ('on', 'home', 'arrive')
+            home = do in ('on', 'home', 'arrive', 'arrived', 'in', 'here', 'true', '1')
         ok, _ = self.presence_report('', 'home' if home else 'away', origin=origin, person=person)
         return ok
 
@@ -64686,6 +64710,9 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
             cooldown = float(r.get('cooldown_s') or 0)
             if holds and cooldown and time.time() - (runtime.get('fired') or 0) < cooldown:
                 why.append('the cooldown has %s left' % human_span(cooldown - (time.time() - (runtime.get('fired') or 0))))
+            limit = int(r.get('max_per_hour') or 0)
+            if holds and limit and len([t for t in runtime.get('fire_log') or [] if time.time() - t < 3600]) >= limit:
+                why.append('it has fired %d times in the last hour, its most' % limit)     # (hunt 2) max/h
             if holds and r.get('for_s'):
                 why.append('it must hold for %s first' % human_span(r['for_s']))
             if holds and r.get('after_s'):
@@ -64762,7 +64789,11 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                         f >= holds_since for f in fires[-3:])
                 else:
                     fire = not prev_holds
-            if fire and ts - last_fire >= int(r.get('cooldown_s') or 0):
+            # (hunt 2) the hourly cap as the daemon keeps it: a rule at "2 per hour" was shown
+            # firing at every edge of the week
+            limit = int(r.get('max_per_hour') or 0)
+            if fire and ts - last_fire >= int(r.get('cooldown_s') or 0) and not (
+                    limit and sum(1 for f in fires[-limit:] if ts - f < 3600) >= limit):
                 fires.append(ts)
                 last_fire = ts
             prev_holds = holds
@@ -66499,12 +66530,13 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                 on = self._obj_bool(value, label)
                 if dry:
                     return 'ok'
-                cfg = self.heating_config()
-                rooms = dict(cfg['rooms'])
-                one = dict(rooms.get(oid) or {})
-                one['heated'] = on
-                rooms[oid] = one
-                self.save_heating({'rooms': rooms, '_quiet': True})
+                with self.__dict__.setdefault('_heat_cfg_lock', threading.RLock()):
+                    cfg = self.heating_config()
+                    rooms = dict(cfg['rooms'])
+                    one = dict(rooms.get(oid) or {})
+                    one['heated'] = on
+                    rooms[oid] = one
+                    self.save_heating({'rooms': rooms, '_quiet': True})
                 self.store.add_event('heating', '%s %s heated (%s)' % (name, 'is' if on else 'is not', origin), 'info')
                 self.heating_apply()
                 return '%s is %s' % (label, 'yes' if on else 'no')
@@ -66673,6 +66705,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
             steps.append({'at': at, 'level': level, 'days': days})
         return sorted(steps, key=lambda x: x['at'])
 
+    @_heat_writer
     def _room_put(self, rid, changes):
         """Some of one room's heating settings, the rest of every room kept."""
         cfg = self.heating_config()
@@ -69260,6 +69293,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
             room['plan'] = plan if isinstance(plan, list) else []
         return cfg
 
+    @_heat_writer
     def save_heating(self, incoming):
         cfg = self.heating_config()
         if 'away' in (incoming or {}):
@@ -69626,6 +69660,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
 
     HEAT_WORDS = ('comfort', 'eco', 'night', 'max', 'plan', 'manual', 'off', 'next')
 
+    @_heat_writer
     def heat_say(self, words, origin='a script'):
         """The whole of the heating in one line, and a sentence back.
 
@@ -69760,6 +69795,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
         state = next((r for r in self.heating_state()['rooms'] if r['id'] == rid), None) or {}
         return fmt_num(state.get('wanted_c')) if state.get('wanted_c') is not None else '—'
 
+    @_heat_writer
     def heat_target(self, what, do, origin, hold_s=None):
         """Heating driven like a switch: heat:control and heat:away take on /
         off / toggle; a room takes set:<level> (comfort, eco, night, max, off,
@@ -72599,7 +72635,9 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
         # be heard, not only whichever tripped first while the other was
         # still occupied.
         if paired and r.get('combine') == 'or':
-            fresh = (holds_first and not rt.get('first')) or (holds_second and not rt.get('second'))
+            # ...and the whole becoming true is an edge as well: "A OR B, AND C" with A already
+            # holding fired only on A or B changing, never on C - the last to come true
+            fresh = was is not True or (holds_first and not rt.get('first')) or (holds_second and not rt.get('second'))
         else:
             fresh = was is not True
         rt['first'], rt['second'] = holds_first, holds_second
@@ -72638,6 +72676,9 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
             rt['for_fired'] = rt['since']
         if paired and second and not mine and holds_second:
             trip_key, trip_value, trip_op, trip_limit = r['key2'], other, r['op2'], r['value2']
+        elif third_src and not mine and not second and r.get('key3') and r.get('device3'):
+            # the third side's own words: "Door contact 0 == 0", not the first side's key under its name
+            trip_key, trip_value, trip_op, trip_limit = r['key3'], third, r['op3'], r['value3']
         else:
             trip_key, trip_value, trip_op, trip_limit = r['key'], reading, r['op'], r['value']
         origin = '%s %s %s %s %g' % (name, trip_key,
