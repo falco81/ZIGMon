@@ -7136,10 +7136,16 @@ class Storage(object):
             if d['id'] == key:
                 return d['id']
         low = key.lower()
+        # a device still here before one that has left under the same name: a dead sensor replaced by a new one
+        # given its name left the old record (removed, name and all) first in the list, and the rules, the
+        # charts and the room settings naming it went to the one that is gone
+        gone = None
         for d in listed:
             if (d['name'] or '').lower() == low or (d['alias'] or '').lower() == low:
-                return d['id']
-        return None
+                if not d.get('removed'):
+                    return d['id']
+                gone = gone or d['id']
+        return gone
 
     def set_alias(self, device_id, alias):
         with self.lock:
@@ -30799,6 +30805,22 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
             return
         name = parts[0]
         sub = parts[1] if len(parts) > 1 else ''
+        if len(parts) > 1:
+            # A friendly name may hold a slash ("kitchen/lamp" - Zigbee2MQTT allows it and its own docs use it): the
+            # longest known name the topic starts with is the device. Split at the first slash, "kitchen/lamp" was
+            # device "kitchen" with a sub-topic "lamp" - never recorded, and its availability never heard.
+            for depth in range(len(parts), 0, -1):
+                if '/'.join(parts[:depth]) in self.names:
+                    name = '/'.join(parts[:depth])
+                    sub = parts[depth] if depth < len(parts) else ''
+                    break
+            else:
+                if raw and self._devices_in_hand() and parts[-1] not in ('set', 'get'):
+                    # the list that may name it is being taken in: it waits for it, as a report does
+                    self.__dict__.setdefault('_parked_reports', collections.deque(maxlen=200)).append((rest, raw))
+                    return
+                if len(parts) > 2 and parts[-1] in ('availability', 'set', 'get'):
+                    name, sub = '/'.join(parts[:-1]), parts[-1]
         if not raw:
             # an empty retained message: someone cleared this topic, possibly us
             self._empty_seen['%s/%s' % (CONFIG['base_topic'].rstrip('/'), rest)] = time.time()
@@ -30918,6 +30940,8 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
         names the exact topic holding the message, sub-topic and all: a device
         usually has more than one, and clearing the wrong one changes
         nothing."""
+        if name in (self.__dict__.get('_zb_groups') or ()):
+            return None                    # a Zigbee2MQTT group: its state is the group's, not a device's
         if self.bridge.get('devices_at'):
             topic = '%s/%s%s' % (CONFIG['base_topic'].rstrip('/'), name, ('/' + sub) if sub else '')
             last = self._stale_topics.get(topic, 0)
@@ -30946,12 +30970,26 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
     # on Zigbee2MQTT 1.x is several megabytes: parsed on the broker's own
     # thread and thrown away, it held that thread 137 ms (4.7 MB) on every
     # connect, with no report heard and no command sent meanwhile.
-    BRIDGE_IGNORED = ('definitions', 'groups', 'extensions', 'request', 'converters',
+    BRIDGE_IGNORED = ('definitions', 'extensions', 'request', 'converters',
                       'options', 'health')
 
     def handle_bridge(self, parts, raw):
         what = parts[0] if parts else ''
         if what in self.BRIDGE_IGNORED:
+            return
+        if what == 'groups':
+            # Only the names: a Zigbee2MQTT group publishes its state under its own name, as a device does, and
+            # with the groups unread that name was "a device Zigbee2MQTT does not have" - warned about, listed with
+            # the ghosts, and its topic wiped by "clear ghosts". A few kilobytes, read here.
+            groups = self.decode(raw)
+            if isinstance(groups, list):
+                names = {str(g.get('friendly_name')) for g in groups if isinstance(g, dict) and g.get('friendly_name')}
+                self._zb_groups = names
+                base = CONFIG['base_topic'].rstrip('/')
+                for topic in list(self._stale_topics):
+                    rest = topic[len(base) + 1:] if topic.startswith(base + '/') else ''
+                    if rest in names or rest.rsplit('/', 1)[0] in names:
+                        self._stale_topics.pop(topic, None)
             return
         # The big ones and the ones that write to the database or the disk are
         # handed over before anything is parsed: the device list (hundreds of
