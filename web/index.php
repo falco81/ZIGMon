@@ -379,7 +379,10 @@ if (isset($_GET['api'])) {
         $device = (string) ($_GET['device'] ?? '');
         $range  = preg_replace('/[^0-9smhdwy.]/', '', (string) ($_GET['range'] ?? '24h'));
         $points = max(50, min(3000, (int) ($_GET['points'] ?? 600)));
-        $keys   = preg_replace('/[^A-Za-z0-9_.,:-]/', '', (string) ($_GET['keys'] ?? ''));
+        // (only what cannot be in a key is taken out: it goes on percent-encoded, and the daemon reads it as data.
+        // Cut down to ASCII letters, a reading of a generic MQTT device keyed "Power Factor" was asked as "PowerFactor"
+        // and charted as nothing)
+        $keys   = preg_replace('/[\x00-\x1f\x7f]/', '', (string) ($_GET['keys'] ?? ''));
         zigmon_relay('/api/history?device=' . rawurlencode($device) . '&range=' . rawurlencode($range)
                      . '&points=' . $points . ($keys !== '' ? '&keys=' . rawurlencode($keys) : ''),
                      'GET', null, 30.0);
@@ -388,7 +391,10 @@ if (isset($_GET['api'])) {
     if ($what === 'history-multi') {
         $range  = preg_replace('/[^0-9smhdwy.]/', '', (string) ($_GET['range'] ?? '24h'));
         $points = max(50, min(2000, (int) ($_GET['points'] ?? 400)));
-        $items  = preg_replace('/[^A-Za-z0-9_.,:|;-]/', '', (string) ($_GET['items'] ?? ''));
+        // a device id is "sensor:<its name>" and a name may hold a space, a letter with a diacritic, a bracket:
+        // cut down to ASCII, "sensor:Obývák" was asked as "sensor:Obvk", found nowhere, and left off the Overview's
+        // charts. Only control characters go; the rest goes on percent-encoded, as data.
+        $items  = preg_replace('/[\x00-\x1f\x7f]/', '', (string) ($_GET['items'] ?? ''));
         zigmon_relay('/api/history-multi?range=' . rawurlencode($range) . '&points=' . $points
                      . '&items=' . rawurlencode($items), 'GET', null, 30.0);
         exit;
