@@ -36,6 +36,7 @@ struct Dgram {
 };
 
 constexpr int ACCEPTQ = 4;
+constexpr size_t UDP_MOST = 65507;   // the most one IPv4 datagram carries (65535 - IP and UDP headers)
 constexpr int DGRAMQ = 6;
 
 struct Sock {
@@ -454,6 +455,7 @@ ssize_t send(int fd, const void* data, size_t size, int flags) {
   Sock* s = get(fd);
   if (!s) return fail(EBADF);
   if (s->kind == K_UDP) {
+    if (size > UDP_MOST) return fail(EMSGSIZE);   // (u16_t)size would allocate less than the memcpy writes
     pbuf* p = pbuf_alloc(PBUF_TRANSPORT, (u16_t)size, PBUF_RAM);
     if (!p) return fail(ENOMEM);
     memcpy(p->payload, data, size);
@@ -581,6 +583,7 @@ ssize_t sendto(int fd, const void* data, size_t size, int flags, const sockaddr*
   ip_addr_t ip;
   uint16_t port;
   fromSockaddr(to, &ip, &port);
+  if (size > UDP_MOST) return fail(EMSGSIZE);
   pbuf* p = pbuf_alloc(PBUF_TRANSPORT, (u16_t)size, PBUF_RAM);
   if (!p) return fail(ENOMEM);
   memcpy(p->payload, data, size);
@@ -748,8 +751,16 @@ int getpeername(int fd, sockaddr* name, socklen_t* namelen) {
 int getsockname(int fd, sockaddr* name, socklen_t* namelen) {
   Sock* s = get(fd);
   if (!s) return fail(EBADF);
-  if (s->kind == K_TCP && s->pcb) toSockaddr(&s->pcb->local_ip, s->pcb->local_port, name, namelen);
-  else if (s->kind == K_UDP && s->upcb) toSockaddr(&s->upcb->local_ip, s->upcb->local_port, name, namelen);
+  bool done = false;
+  if (s->kind == K_TCP)   // the PCB read in the lwIP task, only while lwIP still has it for this socket
+    inLwip([&] {
+      tcp_pcb* p = live(s);
+      if (!p) return;
+      toSockaddr(&p->local_ip, p->local_port, name, namelen);
+      done = true;
+    });
+  if (done) return 0;
+  if (s->kind == K_UDP && s->upcb) toSockaddr(&s->upcb->local_ip, s->upcb->local_port, name, namelen);
   else toSockaddr(&s->boundIp, s->boundPort, name, namelen);
   return 0;
 }

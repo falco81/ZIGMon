@@ -278,6 +278,10 @@ void handleConn(std::shared_ptr<Conn> c) {
       break;
     }
     httpd_req_t* req = (httpd_req_t*)calloc(1, sizeof(httpd_req_t));
+    if (!req) {   // out of memory: the connection ends, the gateway does not (a null request was written to)
+      connWrite(*c, std::string("HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"));
+      break;
+    }
     req->handle = s;
     req->method = method;
     memcpy((char*)req->uri, uri.c_str(), uri.size() + 1);
@@ -618,6 +622,7 @@ esp_err_t httpd_resp_send_chunk(httpd_req_t* r, const char* buf, ssize_t len) {
 esp_err_t httpd_req_async_handler_begin(httpd_req_t* r, httpd_req_t** out) {
   auto* x = ctxOf(r);
   auto* copy = (httpd_req_t*)calloc(1, sizeof(httpd_req_t));
+  if (!copy) return ESP_ERR_NO_MEM;   // the handler answers at once instead (the long poll's own fallback)
   memcpy(copy, r, sizeof *r);
   // the request's state lives on the connection thread's stack, which waits for complete(): it outlives the copy
   {
