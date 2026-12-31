@@ -353,6 +353,8 @@ void pickCall(JsonObjectConst in, https::Response& r) {
   sdcard::Hold h;
   struct stat st;
   if (!statOf(path, &st) || !S_ISREG(st.st_mode)) { https::error(r, 404, "no such file on the card"); return; }
+  // (an earlier pick whose link was never fetched kept its file open: every later pick was refused until a restart)
+  if (g_dlF && g_srcAdded) download::dropUnfetched(&kSource);
   if (g_dlF) { https::error(r, 409, "a download from the card runs: one at a time"); return; }
   if (!g_srcAdded) g_srcAdded = download::addSource(&kSource);
   if (!g_srcAdded) { https::error(r, 503, "no room for another download source"); return; }

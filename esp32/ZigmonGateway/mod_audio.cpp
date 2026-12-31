@@ -2460,6 +2460,7 @@ int Audio::sdCall(const char* n, bool post, JsonObjectConst in, JsonObject out, 
     if (!needPath()) return 400;
     sdcard::Hold h;
     if (!h.ok() || sdcard::size(path) < 0) { err = "not on the card"; return 404; }
+    download::dropUnfetched(&kSdSource);   // an earlier pick's link never fetched: its close() would clear this pick
     copyStr(g_dlPick, sizeof g_dlPick, path);
     out["ok"] = true;
     return 200;
