@@ -10918,10 +10918,10 @@ def _heat_writer(fn):
     one at a time. A scene putting two rooms on night started a thread for each, both read the
     settings before either wrote, and the second write put the first room back as it was."""
     @functools.wraps(fn)
-    def held(self, *a, **k):
+    def heat_held(self, *a, **k):
         with self.__dict__.setdefault('_heat_cfg_lock', threading.RLock()):
             return fn(self, *a, **k)
-    return held
+    return heat_held
 
 
 def battery_span(d):
