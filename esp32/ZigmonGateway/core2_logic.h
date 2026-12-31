@@ -833,7 +833,7 @@ inline bool audioModeBt(const char* mode) { return mode && (!strcmp(mode, "bluet
 struct MicFilter {
   int32_t dc = 0;   // the running mean, Q16
   int16_t step(int16_t x) {
-    dc += (((int32_t)x * 65536) - dc) / 1024;
+    dc += (int32_t)((((int64_t)x * 65536) - dc) >> 10);   // in 64 bits (x at one end, the mean at the other overflowed); /1024
     int32_t v = ((int32_t)x - (dc >> 16)) * MIC_GAIN;
     return (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
   }

@@ -152,6 +152,11 @@ static void testHoldAndMic() {
   CHECK(g.step(100) == 100 * MIC_GAIN);   // the gain on a fresh step (the mean still 0)
   MicFilter c;
   CHECK(c.step(30000) == 32767 && c.step(-30000) == -32768);       // clipped, not wrapped
+  MicFilter m;   // a microphone stuck at its lowest, then a full-scale step: the mean does not wrap round
+  for (int i = 0; i < 40000; i++) m.step(-32768);
+  int16_t last = 0;
+  for (int i = 0; i < 200; i++) last = m.step(32767);
+  CHECK(last == 32767);   // (it wrapped: the mean jumped to the top and the step came out silent)
 }
 
 // (1.15.4) empty slots, the tile's look and its accent
