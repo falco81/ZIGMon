@@ -10913,6 +10913,17 @@ def _one_writer(fn):
     return held
 
 
+def _heat_writer(fn):
+    """(hunt 2) A method that reads the heating settings, changes a room and writes them all back:
+    one at a time. A scene putting two rooms on night started a thread for each, both read the
+    settings before either wrote, and the second write put the first room back as it was."""
+    @functools.wraps(fn)
+    def held(self, *a, **k):
+        with self.__dict__.setdefault('_heat_cfg_lock', threading.RLock()):
+            return fn(self, *a, **k)
+    return held
+
+
 def battery_span(d):
     """Days as a person says them: 40 days, 7 months, 3.8 years."""
     d = max(0, int(round(d or 0)))
@@ -66471,12 +66482,13 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
                 on = self._obj_bool(value, label)
                 if dry:
                     return 'ok'
-                cfg = self.heating_config()
-                rooms = dict(cfg['rooms'])
-                one = dict(rooms.get(oid) or {})
-                one['heated'] = on
-                rooms[oid] = one
-                self.save_heating({'rooms': rooms, '_quiet': True})
+                with self.__dict__.setdefault('_heat_cfg_lock', threading.RLock()):
+                    cfg = self.heating_config()
+                    rooms = dict(cfg['rooms'])
+                    one = dict(rooms.get(oid) or {})
+                    one['heated'] = on
+                    rooms[oid] = one
+                    self.save_heating({'rooms': rooms, '_quiet': True})
                 self.store.add_event('heating', '%s %s heated (%s)' % (name, 'is' if on else 'is not', origin), 'info')
                 self.heating_apply()
                 return '%s is %s' % (label, 'yes' if on else 'no')
@@ -66645,6 +66657,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
             steps.append({'at': at, 'level': level, 'days': days})
         return sorted(steps, key=lambda x: x['at'])
 
+    @_heat_writer
     def _room_put(self, rid, changes):
         """Some of one room's heating settings, the rest of every room kept."""
         cfg = self.heating_config()
@@ -69227,6 +69240,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
             room['plan'] = plan if isinstance(plan, list) else []
         return cfg
 
+    @_heat_writer
     def save_heating(self, incoming):
         cfg = self.heating_config()
         if 'away' in (incoming or {}):
@@ -69593,6 +69607,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
 
     HEAT_WORDS = ('comfort', 'eco', 'night', 'max', 'plan', 'manual', 'off', 'next')
 
+    @_heat_writer
     def heat_say(self, words, origin='a script'):
         """The whole of the heating in one line, and a sentence back.
 
@@ -69727,6 +69742,7 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
         state = next((r for r in self.heating_state()['rooms'] if r['id'] == rid), None) or {}
         return fmt_num(state.get('wanted_c')) if state.get('wanted_c') is not None else '—'
 
+    @_heat_writer
     def heat_target(self, what, do, origin, hold_s=None):
         """Heating driven like a switch: heat:control and heat:away take on /
         off / toggle; a room takes set:<level> (comfort, eco, night, max, off,

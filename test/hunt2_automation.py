@@ -3,6 +3,8 @@
 
   * "A OR B, AND C": C becoming true while A already holds is the edge the rule fires on
     (it waited for A or B to change again, and never fired when C was the last to come true);
+  * the hourly cap ("max per hour") in the week's dry run and in "What would happen";
+  * two heating changes at once (a scene with two rooms, a knob's burst) each keep what they set;
 
     python3 test/hunt2_automation.py < /dev/null
 
@@ -131,6 +133,31 @@ try:
     one = [x for x in w['rules'] if x['id'] == 'hot']
     check(one and not one[0]['would_fire'] and 'hour' in one[0]['why'],
           'two fires in the last hour, at most 2: "What would happen" says it is held (%r)' % one)
+
+    print('heating: two rooms set at once (a scene, "all night") both keep what they were told')
+    import threading as _th
+    d.save_rooms([{'id': 'rA', 'name': 'Hunt Bedroom'}, {'id': 'rB', 'name': 'Hunt Kitchen'}])
+    d.save_heating({'rooms': {'rA': {'mode': 'plan'}, 'rB': {'mode': 'plan'}}})
+    real_cfg = zigmon.Daemon.heating_config
+
+    def slow_cfg(self):
+        got = real_cfg(self)
+        time.sleep(0.05)                  # a database busy for a moment, as a backup makes it
+        return got
+    d.heating_config = slow_cfg.__get__(d)
+    ts = [_th.Thread(target=d.heat_target, args=('room:' + rid, 'set:night', 'a scene')) for rid in ('rA', 'rB')]
+    [t.start() for t in ts]
+    [t.join() for t in ts]
+    d.heating_config = real_cfg.__get__(d)
+    modes = {rid: (d.heating_config()['rooms'].get(rid) or {}).get('mode') for rid in ('rA', 'rB')}
+    check(modes == {'rA': 'night', 'rB': 'night'}, 'both rooms on night: %r' % modes)
+    d.heating_config = slow_cfg.__get__(d)
+    ts = [_th.Thread(target=d.heat_target, args=('temp:rA', 'set:+0.5', 'a knob')) for _ in range(3)]
+    [t.start() for t in ts]
+    [t.join() for t in ts]
+    d.heating_config = real_cfg.__get__(d)
+    held = (d.heating_config()['rooms'].get('rA') or {}).get('hold_c')
+    check(held == 18.5, 'three clicks of +0.5 from night (17): 18.5, not %r' % held)
 finally:
     d.store.flush(5)
 
