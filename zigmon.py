@@ -63290,11 +63290,18 @@ class Daemon(EspGateways, AppleTVs, LgTVs, SamsungTVs, BleRemotes, SpotPrices, D
         person = next((p for p in self.people() if who in (p['id'], p['name'])), None)
         if not person:
             return False
+        do = str(do or '').strip().lower()
+        if do.startswith('set:'):
+            # (hunt 2) a text command that takes a word ("I am {home}") hands over set:home -
+            # which was not "home", so the person who wrote that they were back was marked out
+            do = do[4:].strip()
+        if do in ('away', 'out', 'leave', 'left', 'off', 'false', '0'):
+            do = 'off'
         if do == 'toggle':
             was = (self.presence.get(person['id']) or {}).get('home')
             home = not bool(was)
         else:
-            home = do in ('on', 'home', 'arrive')
+            home = do in ('on', 'home', 'arrive', 'arrived', 'in', 'here', 'true', '1')
         ok, _ = self.presence_report('', 'home' if home else 'away', origin=origin, person=person)
         return ok
 

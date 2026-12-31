@@ -6,6 +6,7 @@
   * the hourly cap ("max per hour") in the week's dry run and in "What would happen";
   * "must hold" finished by the clock, then a wait: the cooldown is minded when it acts, not when it
     is armed (stamped at arming, the light never went off with a cooldown longer than the wait);
+  * a text command taking a word aimed at who:me: "set:home" is home (it marked the sender out);
   * two heating changes at once (a scene with two rooms, a knob's burst) each keep what they set;
 
     python3 test/hunt2_automation.py < /dev/null
@@ -182,6 +183,20 @@ try:
     d.check_rule_waiting()
     time.sleep(0.2)
     check(d.plugs[LAMP].output == 0, 'after the wait the lamp goes off (it was refused by its own cooldown)')
+
+    print('a text command that takes a word, aimed at who:me: "jsem home" marks the sender home')
+    d.save_people([{'id': 'pHunt', 'name': 'Hunt Person', 'macs': [], 'phone': '+420700000001',
+                    'sms_commands': True}])
+    d.save_sms_commands([{'phrase': 'jsem', 'target': 'who:me', 'takes_value': True, 'answer': False}])
+    d.presence['pHunt'] = {'home': False, 'last_seen': None, 'since': time.time() - 3600, 'device': None,
+                           'on_wifi': False}
+    zigmon.CONFIG['sms_reply'] = False
+    d.sms_handle('+420700000001', 'jsem home')
+    time.sleep(0.5)
+    check((d.presence.get('pHunt') or {}).get('home') is True, '"jsem home": home (%r)' % d.presence.get('pHunt'))
+    d.sms_handle('+420700000001', 'jsem away')
+    time.sleep(0.5)
+    check((d.presence.get('pHunt') or {}).get('home') is False, '"jsem away": out (%r)' % d.presence.get('pHunt'))
 finally:
     d.store.flush(5)
 
