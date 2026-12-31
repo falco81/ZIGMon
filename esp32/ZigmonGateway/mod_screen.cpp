@@ -876,6 +876,12 @@ class Screen : public Module {
           }
         }
       }
+      if (pressTile_ >= 0 && !fired_ &&
+          !core2::pressKept(deck::tileAt(pressDeckPage_, x, y), pressTile_, x0_, y0_, x, y)) {
+        pressTile_ = -1;   // slid off the tile, or a swipe: its hold or long press does not run
+        holdPct_ = 0;
+        dirty_ = true;
+      }
       bool tLong = pressTile_ >= 0 && deck::tileLong(pressDeckPage_, pressTile_);
       if (pressTile_ >= 0 && (tLong || deck::tileHold(pressDeckPage_, pressTile_))) {
         // (1.16.3) a tile with a long press: the ring fills too; let go before it is full, the short press runs

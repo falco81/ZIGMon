@@ -314,11 +314,19 @@ inline bool fmJoin(const char* dir, const char* name, char* out, size_t cap) {
   if (n < 0 || (size_t)n >= cap || (size_t)n >= FM_PATH) { out[0] = 0; return false; }
   return true;
 }
-// b is a or inside it ("/a" and "/a/x": a folder cannot be moved into itself); "/ab" is not inside "/a"
+// b is a or inside it ("/a" and "/a/x": a folder cannot be moved into itself); "/ab" is not inside "/a". FAT's names
+// ignore case, so "/A/x" is inside "/a" too (else a rename would hang the folder under itself).
 inline bool fmInside(const char* a, const char* b) {
   size_t n = strlen(a);
   if (fmIsRoot(a)) return true;
-  return !strncmp(a, b, n) && (b[n] == 0 || b[n] == '/');
+  for (size_t i = 0; i < n; i++) {
+    unsigned char x = (unsigned char)a[i], y = (unsigned char)b[i];
+    if (!y) return false;
+    if (x >= 'A' && x <= 'Z') x = (unsigned char)(x + 32);
+    if (y >= 'A' && y <= 'Z') y = (unsigned char)(y + 32);
+    if (x != y) return false;
+  }
+  return b[n] == 0 || b[n] == '/';
 }
 // A query value as the browser sends it (encodeURIComponent: %XX, and '+' as a space from a form) into out; false for
 // a broken escape, a NUL in it, or one that does not fit
@@ -344,6 +352,16 @@ inline bool fmUrlDecode(const char* in, size_t n, char* out, size_t cap) {
   }
   if (!cap) return false;
   out[o] = 0;
+  return true;
+}
+// A file opened for writing whose folder is not there (the file manager deleted /rec or /sounds, which are made only
+// when the card mounts): the folder to make before trying again - true with it in dirOut; false for a read, or a file
+// at the card's root.
+inline bool openNeedsDir(const char* path, const char* mode, char* dirOut, size_t cap) {
+  if (cap) dirOut[0] = 0;
+  if (!path || !mode || (mode[0] != 'w' && mode[0] != 'a') || path[0] != '/' || cap < 2) return false;
+  fmParent(path, dirOut, cap);
+  if (fmIsRoot(dirOut)) { dirOut[0] = 0; return false; }
   return true;
 }
 // An upload's file while it comes: "<path>.part" (renamed to its name when the last piece came)

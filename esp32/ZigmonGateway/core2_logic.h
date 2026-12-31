@@ -463,6 +463,11 @@ inline int swipe(int x0, int y0, int x1, int y1) {
   if (ax < 60 || ax < 2 * ay) return 0;
   return dx < 0 ? 1 : -1;
 }
+// (1.16.3) A press on a deck tile goes on only while the finger stays on that tile and does not swipe: slid off, or a
+// swipe begun on it, ends the press (a slow swipe from a tile ran its hold - an alarm - or its long press - a timer).
+inline bool pressKept(int tileNow, int pressed, int x0, int y0, int x, int y) {
+  return pressed >= 0 && tileNow == pressed && !swipe(x0, y0, x, y);
+}
 inline int nextPage(int page, int step, int pages) {
   if (pages <= 0) return 0;
   int p = (page + step) % pages;
@@ -833,7 +838,7 @@ inline bool audioModeBt(const char* mode) { return mode && (!strcmp(mode, "bluet
 struct MicFilter {
   int32_t dc = 0;   // the running mean, Q16
   int16_t step(int16_t x) {
-    dc += (((int32_t)x * 65536) - dc) / 1024;
+    dc += (int32_t)((((int64_t)x * 65536) - dc) >> 10);   // in 64 bits (x at one end, the mean at the other overflowed); /1024
     int32_t v = ((int32_t)x - (dc >> 16)) * MIC_GAIN;
     return (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
   }

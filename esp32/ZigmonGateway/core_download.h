@@ -37,6 +37,9 @@ struct Source {
   void (*close)();
 };
 bool addSource(const Source* s);   // at most 4
+// (sdcard 1.1.0) The source's offer that was never fetched (the browser never asked for its link) let go - its close()
+// runs - so the next pick does not find the file still open. False when none, or while a download streams.
+bool dropUnfetched(const Source* s);
 
 }  // namespace download
 }  // namespace gw

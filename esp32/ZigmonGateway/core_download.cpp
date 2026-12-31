@@ -96,6 +96,13 @@ bool addSource(const Source* s) {
   return true;
 }
 
+bool dropUnfetched(const Source* s) {
+  Guard g;
+  if (g_busy || g_t.what != W_SOURCE || g_t.src != s) return false;
+  dropTicket();
+  return true;
+}
+
 int offer(int slot, JsonObjectConst in, JsonObject out, String& err) {
   if (g_busy) { err = "a download is running: one at a time"; return 409; }
   dropTicket();

@@ -3221,7 +3221,7 @@ function qsTake(i) {
       const c = st.info && st.info.card || {};
       if (!c.mounted) { toast('No card mounted', 'crit'); return; }
       const total = files.reduce((m, f) => m + f.size, 0);
-      let sent = 0, okN = 0;
+      let sent = 0, okN = 0, okName = '';
       const t0 = Date.now();
       st.uploading = true;
       ui.upB.disabled = ui.newB.disabled = true;
@@ -3254,8 +3254,9 @@ function qsTake(i) {
             if (!live()) return;
           }
           okN++;
+          okName = file.name;
         }
-        if (okN) toast(okN === 1 ? files[0].name + ' is on the card' : okN + ' files are on the card', 'ok');
+        if (okN) toast(okN === 1 ? okName + ' is on the card' : okN + ' files are on the card', 'ok');
       } catch (e) { fail(e); } finally {
         st.uploading = false;
         if (live()) { showEl(ui.prog, false); showEl(ui.progT, false); ui.upB.disabled = ui.newB.disabled = false; await list(); }
