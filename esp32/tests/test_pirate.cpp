@@ -26,6 +26,31 @@ static Ev runTicks(Buttons& b, uint32_t from, uint32_t to) {
   return got;
 }
 
+// a tap shorter than the debounce: its release is dropped as a bounce, the button must not stay down (Y's hold ran a
+// hold tile, its long hold stopped every sound, A held made Y's next press the A+Y identify)
+static void testShortTap() {
+  printf("a tap shorter than the debounce\n");
+  Buttons b;
+  b.reset();
+  CHECK(b.edge(BY, true, 1000).kind == EV_NONE);
+  CHECK(b.edge(BY, false, 1015).kind == EV_NONE);    // inside 25 ms: dropped for now
+  Ev e = runTicks(b, 1020, 4000);
+  CHECK(e.kind == EV_PRESS && e.btn == BY);          // the tap, once the line settled
+  CHECK(!b.down(BY));
+  CHECK(runTicks(b, 4020, 6000).kind == EV_NONE);    // no hold, no long
+  // the next press works as always
+  b.edge(BY, true, 7000);
+  CHECK(b.edge(BY, false, 7100).kind == EV_PRESS);
+  // a bounce burst on a press that ends down: down it stays, a hold as usual
+  b.edge(BX, true, 8000);
+  b.edge(BX, false, 8003);
+  b.edge(BX, true, 8006);
+  e = runTicks(b, 8020, 8800);
+  CHECK(e.kind == EV_HOLD && e.btn == BX);
+  b.edge(BX, false, 9000);
+  CHECK(!b.down(BX));
+}
+
 static void testButtons() {
   printf("the buttons\n");
   Buttons b;
@@ -35,6 +60,8 @@ static void testButtons() {
   CHECK(e.kind == EV_PRESS && e.btn == BA);
   // a bounce inside 25 ms is ignored
   CHECK(b.edge(BA, true, 1210).kind == EV_NONE && !b.down(BA));
+  CHECK(b.edge(BA, false, 1212).kind == EV_NONE && !b.down(BA));   // the bounce's own release
+  CHECK(b.tick(1300).kind == EV_NONE && !b.down(BA));
   // a hold: EV_HOLD once at 700 ms, no press when let go
   b.edge(BY, true, 2000);
   e = runTicks(b, 2020, 2800);
@@ -175,6 +202,7 @@ int main() {
   testRotation();
   testScreens();
   testButtons();
+  testShortTap();
   testPages();
   testActions();
   testCursorVolume();

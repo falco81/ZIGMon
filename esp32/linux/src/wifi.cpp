@@ -222,7 +222,20 @@ static std::string liveSsid() {
   size_t p = l.find("SSID: ");
   if (p == std::string::npos) return std::string();
   size_t e = l.find('\n', p);
-  return l.substr(p + 6, e == std::string::npos ? std::string::npos : e - p - 6);
+  std::string v = l.substr(p + 6, e == std::string::npos ? std::string::npos : e - p - 6);
+  // iw prints every byte that is not printable ASCII (UTF-8 too, "Dom\xc3\xa1c\xc3\xad"), a backslash and a space at
+  // either end as \xNN: the name back as its bytes, else a network named in Czech never equalled its own name
+  std::string out;
+  for (size_t i = 0; i < v.size(); i++) {
+    if (v[i] == '\\' && i + 3 < v.size() && v[i + 1] == 'x' && isxdigit((unsigned char)v[i + 2]) &&
+        isxdigit((unsigned char)v[i + 3])) {
+      out += (char)strtoul(v.substr(i + 2, 2).c_str(), nullptr, 16);
+      i += 3;
+    } else {
+      out += v[i];
+    }
+  }
+  return out;
 }
 // (1.15.0, the third bug hunt) kept 30 s, and read again at once when the address changes: Pirate Audio's screen asks
 // every second from the main loop, and each look was a fork of iw (20-40 ms on a Zero 2 W)

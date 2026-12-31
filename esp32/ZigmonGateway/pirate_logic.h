@@ -43,8 +43,9 @@ class Buttons {
   Ev edge(uint8_t b, bool down, uint32_t now) {
     Ev e = {EV_NONE, b};
     if (b >= NBTN) return e;
+    level_[b] = down;   // the line's level now: the last edge says it
     if (down == down_[b]) return e;
-    if (now - last_[b] < DEBOUNCE_MS && last_[b]) return e;   // a bounce
+    if (now - last_[b] < DEBOUNCE_MS && last_[b]) return e;   // a bounce (tick() takes the level once it settled)
     last_[b] = now;
     down_[b] = down;
     if (down) {
@@ -61,6 +62,13 @@ class Buttons {
   // called often (every 20-50 ms): the holds, the long hold, the combination
   Ev tick(uint32_t now) {
     Ev e = {EV_NONE, 0};
+    // an edge dropped as a bounce that was the last one (a tap shorter than DEBOUNCE_MS): the button follows its line
+    // once it has settled - else it stayed down, and its hold (a hold tile) and Y's long (stop every sound) fired
+    for (uint8_t b = 0; b < NBTN; b++)
+      if (level_[b] != down_[b] && now - last_[b] >= DEBOUNCE_MS) {
+        e = edge(b, level_[b], now);
+        if (e.kind != EV_NONE) return e;
+      }
     if (down_[BA] && down_[BY] && !combo_ && now - since_[BA] >= COMBO_MS && now - since_[BY] >= COMBO_MS) {
       combo_ = true;
       held_[BA] = held_[BY] = longd_[BY] = true;
@@ -93,6 +101,7 @@ class Buttons {
 
  private:
   bool down_[NBTN];
+  bool level_[NBTN];
   bool held_[NBTN];
   bool longd_[NBTN];
   uint32_t since_[NBTN];
